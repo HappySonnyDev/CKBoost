@@ -19,7 +19,7 @@
 
 升级后再次对当前 live 数据只读核验：原测试活动 `8a05055c…9bad32`、Account 3 的 owner、Account 4 的 Reviewer、Account 2 的原 UserCell 和 **1 Point** 均保留；活动和 UserCell 的原 outpoint/data 未改变。新 Registry 初始 revision=0，阈值 1,000/5,000/10,000 CKB、有效期 30 天、Approver 为 Account 3。Organizer 身份本身不授予 Tip 背书权。
 
-金融签名页 `/revamp/testnet-admin-financial-sign` 将审阅、签名保存、单次显式广播和确认分开。已保存广播尝试后只能查原回执，不重新签发；刷新保留已签字节。下方逐项记录手工验证、奖励周期和 Tip 的实际钱包验收结果；尚未完成的指定 Approver 最终背书、资金与支付不能由合约部署确认代替。
+金融签名页 `/revamp/testnet-admin-financial-sign` 将审阅、签名保存、单次显式广播和确认分开。已保存广播尝试后只能查原回执，不重新签发；刷新保留已签字节。下方逐项记录手工验证、奖励周期和 Tip 的实际钱包验收结果；合约部署确认与每个业务操作的真实验收分别记录。
 
 签名页初版全量 dapp Jest 131 suites / 1,127 tests 通过。最终审查补充广播实际边界的账户、客户端、scope 与完整签名字节校验，保留 CCC 的手续费校验及缓存；相关 4 suites / 81 tests 通过，包含 6 个新增回归场景。发布配置与 QA 工具 85 项 Node tests、最终同一 v4 的 production build 通过；实际启动验证也修复了新版 pnpm 需要明确 Netlify 可执行文件的问题。历史 6 项类型诊断的界限仍见下方第六节。
 
@@ -65,7 +65,7 @@ Account 1 重新审阅后创建成功，交易为 `0xd36e2b719fc504c794f34e47301
 
 两笔均核对实际输入父交易、canonical raw hash 和当时 live 输出。首审完成时 QA 资金池仍为空，Account 2 未收到 1,000 tCKB；Registry revision=2、手工验证和奖励周期、Protocol、Campaign、UserCell、原 1 Point 均保留。
 
-随后 Account 1 的存款交易 `0x63b88f02656580d1ac4eee2fb3829bda79931a53dc08195b73a7490d740e4bcc` 已核验 committed/current live。它仅消费 Account 1 的普通资金、创建完整 QA FundingLock 下唯一 **1,000 tCKB** 的无 type、空 data 池 Cell，其余找零归 Account 1，手续费 **0.00010700 tCKB**。池 Cell 最低 73 tCKB 容量包含在 1,000 内，不额外预留 73；本笔没有消费或修改原提案，仍为 1/2，没有向 Account 2 付款。上述 Registry、协议、活动、用户及 1 Point 保持原样。Account 3 的最终审批和实际支付仍待签名及独立核验。
+随后 Account 1 的存款交易 `0x63b88f02656580d1ac4eee2fb3829bda79931a53dc08195b73a7490d740e4bcc` 已核验 committed，并在充值后的取样中 current live。它仅消费 Account 1 的普通资金、创建完整 QA FundingLock 下唯一 **1,000 tCKB** 的无 type、空 data 池 Cell，其余找零归 Account 1，手续费 **0.00010700 tCKB**。池 Cell 最低 73 tCKB 容量包含在 1,000 内，不额外预留 73；本笔没有消费或修改原提案，仍为 1/2，没有向 Account 2 付款。上述 Registry、协议、活动、用户及 1 Point 保持原样。充值本身不执行最终审批，后续实际付款见下文。
 
 资金核验工具最初将空 data 的通用 Blake2b 哈希与节点的 Cell data hash 比较而停止，未将该失败当成充值失败。精确只读原始响应证实：CKB RPC 的空数据 hash 是全零 Byte32；现已仅对空 `0x` 使用该规则，非空仍校验 Blake2b，并保留与 canonical 父交易完整脚本、容量和 data 的比较。修正后重新执行完整核验通过，未重新签名或发送。首审、资金和最终支付的独立核验工具分别有 11、11、14 项离线测试通过；最终支付工具的通过测试不代表实际付款已经发生。
 
@@ -77,7 +77,19 @@ Account 3 首次尝试最终背书时，在钱包签名前收到 `Failed to reso
 
 原提案允许未注册的有效 CKB 地址收款。为保持这项行为，只有完整查找明确没有 UserCell 时才返回专用 not-found 结果，并保留原 preimage 搜索；新版 QA 对该返回值额外核对完整 Script hash。未知错误、错误脚本、解析失败或 `undefined` 不能冒充 not-found。旧流程和旧页面的配置及调用路径未切换。
 
-实际只读探针使用真实 helper、CCC NoCache API 和固定官方 Testnet 节点，以 Account 3 scope 在 5.159 秒内核验出 Account 2 的 OmniLock（`args=0x121eed0a14e8cc8d5f81e2a82abc4e8f70bc772d4400`），地址末尾 gp89、hash `36495d2c…1e338b`，与原提案一致；签名、发送、SSRI 和 Explorer 调用数均为 0。三组 service、recipient helper 和 hook 测试 **68 项通过**，QA production build 通过，已检查本地实际提供的 32 个初始 JS 和 2 个延迟 chunk 含新逻辑及同一 4faf profile。此次修复不需要重新部署合约、存入资金或改线上配置，最终审批仍需用户显式签名后另行核验。
+实际只读探针使用真实 helper、CCC NoCache API 和固定官方 Testnet 节点，以 Account 3 scope 在 5.159 秒内核验出 Account 2 的 OmniLock（`args=0x121eed0a14e8cc8d5f81e2a82abc4e8f70bc772d4400`），地址末尾 gp89、hash `36495d2c…1e338b`，与原提案一致；签名、发送、SSRI 和 Explorer 调用数均为 0。三组 service、recipient helper 和 hook 测试 **68 项通过**，QA production build 通过，已检查本地实际提供的 32 个初始 JS 和 2 个延迟 chunk 含新逻辑及同一 4faf profile。此次修复不需要重新部署合约、存入资金或改线上配置；该次只读探针不代替用户签名，实际最终审批结果如下。
+
+### 已确认 Account 3 最终背书与真实付款（2026-11-30）
+
+用户通过 Account 3（gver）签名的[最终交易](https://testnet.explorer.nervos.org/transaction/0xe4f5d295d702a7db016d61f14f2c5eb585ac854e525a96b093dff5d98905447f) 已核验 committed。原完整提案身份保留，当前 Tip 为该交易输出 1；supporters 精确为 Account 1、Account 3，状态 granted，对应页面 **2/2、Rewards granted**。当前 Registry revision=2 的显式 Approver 是 Account 3；该账户不是 Platform Admin，因此本次验证了独立 Approver 的实际执行路径。提案原 Account 1 owner、metadata、收款锁和奖励内容均保持不变。
+
+交易仅消费原 1/2 Tip、已核验的 1,000 tCKB 池 Cell 和 Account 3 的一个普通资金输入；输出仅为原完整 Tip、Account 2 原生收款和 Account 3 找零。输出 0 精确归 Account 2（gp89）所有，容量 **1,000 tCKB**，无 type、空 data，当前 live；本交易没有 Account 2 输入，故该锁在本交易的净增量也是精确 **1,000 tCKB**。收款 Cell 的存储容量包含在该金额内，不是另扣 63 tCKB。完整 QA FundingLock 命名空间当前为空，池余额 **1,000 → 0**。
+
+Tip 数据 **436 → 467 字节**，容量 **662 → 693 tCKB**，动态最低容量亦为 693。Account 3 独立支付 **31 tCKB** 存储增量及实际手续费 **0.00034600 tCKB**；1,000 tCKB 奖励来自资金池，不由 Account 3 的普通输入代付。创建、首次审批、存款、最终付款四笔手续费合计 **0.00102440 tCKB**，与当前提案占用的 693 tCKB、已支付的 1,000 tCKB 分开计算。
+
+最终核验重放各阶段 canonical raw body 和真实输入父交易，当前收款和 Tip 输出另查 live；没有把已经消费的历史 Tip 或池 Cell 冒充当前 live。Registry、Protocol、原 Campaign、UserCell 和 Account 2 的原 Points Cell 仍为相同 outpoint/data，余额 **1 Point** 保留，无 Points 铸造或其它代币付款。此次证明真实到账输出和交易净增量，不将其冒充整个钱包在同一时刻的全局余额快照。
+
+本条 **Account 1 创建 → Account 1 首审 → Account 1 充值 → Account 3 最终背书 → Account 2 实收** 的 CKB 打赏流程已通过。此次仅操作独立 QA 协议及其专用 Tip/Funding 状态，没有发布网站或切换线上配置。该结果不覆盖 UDT、Points 打赏、阈值/有效期修改、Activity bonus、成就领取或排行榜结算；已保存奖励周期仍只是计划配置，不代表已经铸造或发放 100 Points。
 
 ## 11 月 25 日交付时记录（历史）
 
