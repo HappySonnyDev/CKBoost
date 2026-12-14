@@ -11,6 +11,8 @@ import { buildReviewExport, buildReviewQueue, getScopedReviewCounts, reconcileRe
 import { formatCampaignSchedule } from "@/lib/revamp/campaign-discovery";
 import { cellToCampaignDisplay } from "@/lib/utils/campaign-utils";
 import { useSubmissionReview, type ReviewApprovalState } from "@/lib/revamp/use-submission-review";
+import {reviewerPermissionsEnabled} from "@/lib/revamp/reviewer-access-code";
+import {formatCreationReward} from "@/lib/revamp/creation-rewards";
 import { RevampButton, RevampIcon, RevampSelect, RevampTag } from "./ui";
 import { useRevampTheme } from "./theme";
 import { RevampSiteShell } from "./site-shell";
@@ -35,9 +37,9 @@ const readName = (id: string, user?: UserDataLike) => {
   return name && name !== "Anonymous" ? name : shorten(id);
 };
 
-function ReviewEvidence({row, quest, index, user, busy, approvedAt, onApprove}: {
+function ReviewEvidence({row, quest, index, user, busy, approvedAt, onApprove, canApprove=true}: {
   row: ReviewRow; quest: QuestDataLike; index: number; user?: UserDataLike;
-  busy: boolean; approvedAt?: number; onApprove: () => void;
+  busy: boolean; approvedAt?: number; onApprove: () => void;canApprove?:boolean;
 }) {
   const {fetchSubmission} = useNostrFetch();
   const [resolved, setResolved] = useState<ResolvedSubmissionContent | null>(null);
@@ -66,14 +68,14 @@ function ReviewEvidence({row, quest, index, user, busy, approvedAt, onApprove}: 
       {resolvedQuest && <SubmissionResponseFields quest={resolvedQuest} content={resolved?.resolvedContent ?? ""} heading={<div className={styles.responseHeading}><span>Quest {index + 1}</span><strong>{resolvedQuest.metadata.title}</strong><span className={styles.points}><FigmaIcon name="trophy" size={20} />{String(quest.points)} points</span></div>} />}
       <SubmissionNostrEvidence events={resolved?.events ?? []} loading={loading} error={error} onRetry={() => setRetry(value => value + 1)} />
     </>}
-    <div className={styles.detailActions}>{row.status === "pending"
+    <div className={styles.detailActions}>{row.status === "pending" && canApprove
       ? <RevampButton variant="secondary" disabled={busy || loading || Boolean(error) || Boolean(unsupportedReviewRewardReason(quest))} aria-describedby={unsupportedReviewRewardReason(quest) ? `review-quest-${Number(quest.quest_id)}-unsupported` : undefined} onClick={onApprove}>Approve</RevampButton>
-      : <p className={styles.approvedNote}>Approved on-chain{approvedAt ? ` · ${timeLabel(approvedAt)}` : " · Approval time unavailable"}</p>}
+      : row.status === "approved" ? <p className={styles.approvedNote}>Approved on-chain{approvedAt ? ` · ${timeLabel(approvedAt)}` : " · Approval time unavailable"}</p>:<p className={styles.approvedNote}>View access · Approval requires Edit permission.</p>}
     </div>
   </div>;
 }
 
-function ApprovalProgress({approval, explorerBaseUrl, onCheck}: {approval: ReviewApprovalState; explorerBaseUrl: string; onCheck: () => void}) {
+function ApprovalProgress({approval, explorerBaseUrl, onCheck,canFund=false}: {approval: ReviewApprovalState; explorerBaseUrl: string; onCheck: () => void;canFund?:boolean}) {
   const title = {
     checking: "Checking current review access and responses…", signing: "Confirm approval in your wallet",
     confirming: "Approval broadcast · Waiting for confirmation", pending: "Approval is still awaiting confirmation",
@@ -81,6 +83,7 @@ function ApprovalProgress({approval, explorerBaseUrl, onCheck}: {approval: Revie
   }[approval.phase];
   return <section className={styles.transaction} role={approval.phase === "error" ? "alert" : "status"}>
     <div><strong>{title}</strong>{approval.message && <p>{approval.message}</p>}</div>
+    {approval.phase==="error"&&approval.funding?.needsFunding&&canFund&&<div><ul>{approval.funding.assets.filter(asset=>BigInt(asset.shortfall)>0n).map(asset=><li key={asset.symbol}>{asset.symbol}: required {formatCreationReward(BigInt(asset.required),asset.decimals)}, available {formatCreationReward(BigInt(asset.available),asset.decimals)}. Suggested deposit: {formatCreationReward(BigInt(asset.suggested),asset.decimals)} {asset.symbol}.</li>)}</ul><p>The deposit funds the campaign. It does not approve a submission until you return and approve it.</p><RevampButton asChild variant="secondary"><Link href={approval.funding.topupHref}>Top up missing rewards</Link></RevampButton></div>}
     {approval.txHash && <a href={`${explorerBaseUrl}${approval.txHash}`} target="_blank" rel="noopener noreferrer">{shorten(approval.txHash)} ↗</a>}
     {approval.phase === "pending" && <RevampButton size="small" variant="secondary" onClick={onCheck}>Check confirmation</RevampButton>}
   </section>;
@@ -142,14 +145,16 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
     const questId = Number(quest.quest_id);
     setExporting(questId); setExportError(null);
     try {
+      await review.authorizeExport();
       const requirements = await resolveReviewQuestContent(quest, fetchSubmission);
       const output = await buildReviewExport({format, campaignTitle: campaign.metadata.title, campaignTypeId, quest: requirements, rows: queue.byQuest.get(questId) ?? [], userDetails: data.userDetails, fetchSubmission});
+      await review.authorizeExport();
       const url = URL.createObjectURL(new Blob([output.content], {type: output.mimeType}));
       const link = document.createElement("a"); link.href = url; link.download = output.filename;
       document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (failure) {setExportError(failure instanceof Error ? failure.message : "Export failed.");}
     finally {setExporting(null);}
-  }, [campaign.metadata.title, campaignTypeId, queue, data.userDetails, fetchSubmission]);
+  }, [campaign.metadata.title, campaignTypeId, queue, data.userDetails, fetchSubmission,review.authorizeExport]);
 
   const isApproved = data.context.capabilities.isApproved;
   return <>
@@ -164,7 +169,8 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
       </div>
       {review.error && <p role="alert" className={styles.error}>{review.error}</p>}
       {exportError && <p role="alert" className={styles.error}>{exportError}</p>}
-      {review.approval && <ApprovalProgress approval={review.approval} explorerBaseUrl={review.explorerBaseUrl} onCheck={() => void review.checkConfirmation()} />}
+      {review.approval && <ApprovalProgress approval={review.approval} explorerBaseUrl={review.explorerBaseUrl} onCheck={() => void review.checkConfirmation()} canFund={data.context.capabilities.canEditCampaign} />}
+      {reviewerPermissionsEnabled()&&data.context.capabilities.canEditCampaign&&<p><Link href={`/revamp/campaign/${campaignTypeId}/funding`}>Top up campaign rewards →</Link></p>}
       <div className={styles.questCards}>{visibleQuests.map(quest => {
         const questId = Number(quest.quest_id);
         const index = campaign.quests.indexOf(quest);
@@ -186,7 +192,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
               <DropdownMenu.Root><DropdownMenu.Trigger asChild><RevampButton variant="secondary" disabled={exporting !== null} className={styles.exportButton}><span aria-hidden className={styles.exportIcon} />{exporting === questId ? "Exporting…" : `Export Quest ${index + 1}`}<RevampIcon name="caret-down" /></RevampButton></DropdownMenu.Trigger>
                 <DropdownMenu.Portal container={portalContainer ?? undefined}><DropdownMenu.Content className={styles.exportMenu} sideOffset={4} align="end"><DropdownMenu.Item onSelect={() => void exportQuest(quest, "csv")}>CSV</DropdownMenu.Item><DropdownMenu.Item onSelect={() => void exportQuest(quest, "markdown")}>Markdown</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal>
               </DropdownMenu.Root>
-              {status === "pending" && pendingRows.length > 0 && <RevampButton disabled={busy || Boolean(unsupported)} aria-describedby={unsupported ? `review-quest-${questId}-unsupported` : undefined} className={styles.batchButton} onClick={() => void review.approve(questId, pendingRows)}>Approve {pendingRows.length} submission{pendingRows.length === 1 ? "" : "s"}</RevampButton>}
+              {status === "pending" && data.context.capabilities.canReviewSubmissions && pendingRows.length > 0 && <RevampButton disabled={busy || Boolean(unsupported)} aria-describedby={unsupported ? `review-quest-${questId}-unsupported` : undefined} className={styles.batchButton} onClick={() => void review.approve(questId, pendingRows)}>Approve {pendingRows.length} submission{pendingRows.length === 1 ? "" : "s"}</RevampButton>}
             </div>}
           </div>
           {isExpanded && unsupported && <p className={styles.error} id={`review-quest-${questId}-unsupported`}>{unsupported}</p>}
@@ -197,7 +203,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
                 <code title={row.userTypeId}>{readName(row.userTypeId, data.userDetails.get(row.userTypeId))}</code><span>{sharedOffset ? timeLabel(row.submission_timestamp).replace(/ \(UTC[^)]+\)$/, "") : timeLabel(row.submission_timestamp)}</span>
               </button></li>)}</ul> : <div className={styles.empty}><strong>{status === "pending" ? "No pending submissions" : "No approved submissions"}</strong>{status === "pending" && <button onClick={() => {setStatus("approved"); setSelected({});}}>View approved submissions</button>}</div>}
             </div>
-            {currentRow ? <ReviewEvidence key={`${currentRow.key}:${String(currentRow.submission_timestamp)}`} row={currentRow} quest={quest} index={index} user={data.userDetails.get(currentRow.userTypeId)} busy={busy} approvedAt={review.approvalTimes[currentRow.key]} onApprove={() => void review.approve(questId, [currentRow])} /> : <div className={styles.emptyDetail}><p>{status === "pending" ? "Select another quest or view approved submissions." : "No approved response is available for this quest."}</p></div>}
+            {currentRow ? <ReviewEvidence key={`${currentRow.key}:${String(currentRow.submission_timestamp)}`} row={currentRow} quest={quest} index={index} user={data.userDetails.get(currentRow.userTypeId)} busy={busy} canApprove={data.context.capabilities.canReviewSubmissions} approvedAt={review.approvalTimes[currentRow.key]} onApprove={() => void review.approve(questId, [currentRow])} /> : <div className={styles.emptyDetail}><p>{status === "pending" ? "Select another quest or view approved submissions." : "No approved response is available for this quest."}</p></div>}
           </div>}
         </article>;
       })}</div>

@@ -144,7 +144,7 @@ export async function confirmAdminTipReceipt(scope:ProfileReadScope,receipt:Admi
   const inputs=await read(()=>readProtocolTipTransactionInputs(scope,tx,signal));assertProtocolTipActorSpend(scope,tx,inputs);
   if(action.kind==="fund"){
     const asset=adminTipAssets(scope).find(value=>value.id===action.assetId&&value.kind!=="points");if(!asset)throw new Error("The saved funding asset is not configured in this protocol.");
-    const delta=await read(()=>readProtocolTipDepositDelta(scope,tx,asset,signal));if(delta<action.amount)throw new Error("The transaction does not prove the saved funding amount in this exact pool.");return {kind:"fund",result:tx.hash()};
+    const delta=await read(()=>readProtocolTipDepositDelta(scope,tx,asset,signal));if(delta!==action.amount)throw new Error("The confirmed pool deposit does not match the saved funding amount.");return {kind:"fund",result:tx.hash()};
   }
   let id:ccc.Hex,before:ReturnType<typeof TippingData.decode>,type:ccc.Script,lock:ccc.Script,next:ReturnType<typeof TippingData.decode>;
   if(action.kind==="support"){

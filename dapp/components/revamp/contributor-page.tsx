@@ -4,6 +4,7 @@ import Link from "next/link";
 import { CheckCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import {reviewerPermissionsEnabled} from "@/lib/revamp/reviewer-access-code";
 import { contributorCapabilities } from "@/lib/revamp/contributor-data";
 import { useContributorCampaign, useContributorSubmit } from "@/lib/revamp/contributor-hooks";
 import { buildCampaignRewards } from "@/lib/revamp/campaign-rewards";
@@ -35,9 +36,10 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   const points=rewards.find(reward=>reward.kind==="points");
   const progress=getCampaignProgress(campaign,now);
   return <RevampSiteShell><main id="revamp-main">
-    <CampaignHero campaign={campaign} now={now} platformApproved={capabilities.isApproved} actions={capabilities.canEditCampaign || capabilities.canReviewSubmissions ? <>
+    <CampaignHero campaign={campaign} now={now} platformApproved={capabilities.isApproved} actions={capabilities.canEditCampaign || capabilities.canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
       {capabilities.canEditCampaign && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/edit`}>Edit campaign</Link></RevampButton>}
-      {capabilities.canReviewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`}>Review submissions</Link></RevampButton>}
+      {capabilities.canViewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`}>{capabilities.canReviewSubmissions?"Review submissions":"View submissions"}</Link></RevampButton>}
+      {reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerView||capabilities.roles.reviewerPending)&&<RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link></RevampButton>}
     </> : undefined}/>
     <div className={styles.layout}>
       <div className={styles.main}>

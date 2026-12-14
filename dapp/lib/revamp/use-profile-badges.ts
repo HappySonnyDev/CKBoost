@@ -60,6 +60,7 @@ export function useProfileBadges({ protocolCell, identity }: ProfileBadgesOption
   const retry = useCallback(() => setRevision(value => value + 1), []);
   return {
     badges: visible?.result?.badges ?? [],
+    definitionsStatus: visible?.result?.definitionsStatus ?? null,
     isLoading: Boolean(signer && identity && key && !visible),
     error: scope.error || visible?.error || null,
     eligibilityUnavailableReason: visible?.result?.eligibilityUnavailableReason ?? null,

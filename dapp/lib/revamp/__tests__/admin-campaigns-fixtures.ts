@@ -10,7 +10,7 @@ export function adminCampaignApprovalFixture(){
  const actorParent=ccc.Transaction.from({inputs:[{previousOutput:{txHash:h("f"),index:0}}],outputs:[{capacity:10000000000n,lock:base.lock}],outputsData:["0x"]});
  base.protocolCell=ccc.Cell.from({...base.protocolCell,outPoint:{txHash:protocolParent.hash(),index:0}});base.scope.protocolCell=base.protocolCell;
  const actorCell=ccc.Cell.from({outPoint:{txHash:actorParent.hash(),index:0},cellOutput:actorParent.outputs[0],outputData:"0x"});
- const approved=ProtocolData.decode(base.protocolCell.outputData);approved.campaigns_approved.push(base.campaignId);approved.last_updated=BigInt(base.now);
+ const approved=ProtocolData.decode(base.protocolCell.outputData);approved.campaigns_approved.push(base.campaignId);approved.last_updated=BigInt(Math.floor(base.now/1000));
  const transaction=(data=approved)=>ccc.Transaction.from({inputs:[{previousOutput:base.protocolCell.outPoint},{previousOutput:actorCell.outPoint}],outputs:[base.protocolCell.cellOutput,{capacity:9900000000n,lock:base.lock}],outputsData:[ccc.hexFrom(ProtocolData.encode(data)),"0x"]});
  const parents=new Map<string,ccc.ClientTransactionResponse>([[protocolParent.hash(),{transaction:protocolParent,status:"committed",blockNumber:1n}as ccc.ClientTransactionResponse],[actorParent.hash(),{transaction:actorParent,status:"committed",blockNumber:2n}as ccc.ClientTransactionResponse]]);
  return{...base,protocolParent,actorParent,actorCell,approved,transaction,parents};

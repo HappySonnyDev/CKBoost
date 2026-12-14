@@ -1,5 +1,5 @@
 import { ccc } from "@ckb-ccc/connector-react";
-import { ConnectedTypeID, ProtocolData } from "ssri-ckboost/types";
+import { AchievementDataVec, ConnectedTypeID, ProtocolData } from "ssri-ckboost/types";
 import { toAchievementEntries } from "@/lib/ckb/achievement-cells";
 import { normalizePermissionHash } from "./campaign-permissions";
 import { runDiscoveryRequest } from "./discovery-loader";
@@ -28,6 +28,7 @@ export const BADGE_ELIGIBILITY_UNAVAILABLE =
   "Badge eligibility is unavailable: the existing eligibility service does not isolate achievement definitions by protocol. Badge claiming is disabled here.";
 
 export interface ProfileBadgeResult {
+  definitionsStatus: "not-configured" | "ready";
   badges: ProfileBadge[];
   eligibilityUnavailableReason: string | null;
 }
@@ -41,10 +42,18 @@ export function profileBadgeScope(protocolCell: ccc.Cell) {
   const achievementCodeHash = normalizePermissionHash(ccc.hexFrom(codes.ckb_boost_achievement_type_code_hash));
   const userCodeHash = normalizePermissionHash(ccc.hexFrom(codes.ckb_boost_user_type_code_hash));
   if (!achievementCodeHash || !userCodeHash) throw new Error("The protocol's badge configuration is unavailable.");
+  const registered = data.protocol_config.achievement_type_hashes;
+  if (!Array.isArray(registered)) throw new Error("The protocol's badge registry is unavailable.");
+  const registeredTypeHashes = new Set(registered.map(value => {
+    const hash = normalizePermissionHash(ccc.hexFrom(value));
+    if (!hash) throw new Error("The protocol's badge registry contains an invalid identity.");
+    return hash;
+  }));
   return {
     protocolTypeHash: protocolTypeHash as ccc.Hex,
     achievementCodeHash: achievementCodeHash as ccc.Hex,
     userCodeHash: userCodeHash as ccc.Hex,
+    registeredTypeHashes,
     // Data changes invalidate pending reads even while the protocol's identity stays the same.
     key: `${protocolTypeHash}:${ccc.hashCkb(protocolCell.outputData)}`,
   };
@@ -90,17 +99,48 @@ export async function readProfileBadges({ client, protocolCell, identity, isCurr
   assertCurrent();
   if (!lockHash || address.script.hash().toLowerCase() !== lockHash) throw new Error("The current wallet identity could not be verified.");
 
-  // The service is framework independent; the legacy dashboard/providers need not mount.
-  const { AchievementService } = await import("@/lib/services/achievement-service");
-  assertCurrent();
-  const service = new AchievementService(client, scope.achievementCodeHash);
-  const achievementCell = await service.getAchievementCell(scope.protocolTypeHash);
-  assertCurrent();
-  if (!hasProtocolType(achievementCell, scope.achievementCodeHash, scope.protocolTypeHash)) {
-    throw new Error("The badge definitions do not belong to the current protocol.");
+  // Shared bytecode is not a published definition. An explicit empty registry
+  // is an unconfigured feature, not an RPC failure or proof of eligibility.
+  if (!scope.registeredTypeHashes.size) {
+    return { definitionsStatus: "not-configured", badges: [], eligibilityUnavailableReason: null };
   }
-  const entries = toAchievementEntries(achievementCell);
-  if (entries.length === 0) return { badges: [], eligibilityUnavailableReason: null };
+
+  const definitions = new Map<string, ccc.Cell>(), definitionPoints = new Set<string>();
+  let definitionCursor: string | undefined, definitionsComplete = false;
+  for (let page = 0; page < 20; page++) {
+    assertCurrent();
+    const result = await runDiscoveryRequest(client, () => client.findCellsPaged({
+      script: { codeHash: scope.achievementCodeHash, hashType: "type", args: "0x" },
+      scriptType: "type", scriptSearchMode: "prefix", withData: true,
+    }, "asc", 100, definitionCursor));
+    assertCurrent();
+    for (const cell of result.cells) {
+      const point = `${cell.outPoint.txHash}:${cell.outPoint.index}`;
+      if (definitionPoints.has(point)) throw new Error("The badge definitions query repeated a cell. Please retry.");
+      definitionPoints.add(point);
+      if (!hasProtocolType(cell, scope.achievementCodeHash, scope.protocolTypeHash)) continue;
+      const typeHash = cell.cellOutput.type!.hash().toLowerCase();
+      if (!scope.registeredTypeHashes.has(typeHash)) continue;
+      if (definitions.has(typeHash)) throw new Error("Multiple live cells identify the same published badge registry.");
+      definitions.set(typeHash, cell);
+    }
+    if (result.cells.length < 100) { definitionsComplete = true; break; }
+    if (!result.lastCursor || result.lastCursor === definitionCursor) throw new Error("The badge definitions query did not finish. Please retry.");
+    definitionCursor = result.lastCursor;
+  }
+  if (!definitionsComplete) throw new Error("The badge definitions query exceeds the current limit. Its status is unavailable.");
+  if (definitions.size !== scope.registeredTypeHashes.size) throw new Error("Some registered badge definitions are unavailable. Please retry.");
+  const entries = [...definitions].flatMap(([typeHash, cell]) => {
+    const decoded = AchievementDataVec.decode(cell.outputData);
+    if (ccc.hexFrom(AchievementDataVec.encode(decoded)) !== cell.outputData.toLowerCase()) throw new Error("A published badge definition is not canonical.");
+    const titles = new Set<string>();
+    return toAchievementEntries(cell).map((entry, index) => {
+      if (!entry.title || titles.has(entry.title)) throw new Error("Published badge titles must identify distinct definitions in their registry.");
+      titles.add(entry.title);
+      return { entry, id: `${typeHash}:${index}` };
+    });
+  });
+  if (entries.length === 0) return { definitionsStatus: "ready", badges: [], eligibilityUnavailableReason: null };
 
   // Only this wallet's canonical User type connected to this protocol can match a receiver.
   // Avoid the legacy latest-user helper's fallback to an arbitrary first cell on RPC failure.
@@ -142,11 +182,10 @@ export async function readProfileBadges({ client, protocolCell, identity, isCurr
     userCell = ranked[0].cell;
   }
   const userTypeHash = userCell?.cellOutput.type?.hash().toLowerCase();
-  const achievementTypeHash = achievementCell.cellOutput.type!.hash();
-  const badges: ProfileBadge[] = entries.map((entry, index) => {
+  const badges: ProfileBadge[] = entries.map(({ entry, id }) => {
     const record = userTypeHash ? entry.records.find(receiver => ccc.hexFrom(receiver.receiver_user_type_hash).toLowerCase() === userTypeHash) : undefined;
     return {
-      id: `${achievementTypeHash}:${index}`,
+      id,
       title: entry.title,
       description: null,
       image: { kind: "none" },
@@ -158,5 +197,5 @@ export async function readProfileBadges({ client, protocolCell, identity, isCurr
     };
   });
   assertCurrent();
-  return { badges, eligibilityUnavailableReason: badges.some(badge => !badge.claimed) ? BADGE_ELIGIBILITY_UNAVAILABLE : null };
+  return { definitionsStatus: "ready", badges, eligibilityUnavailableReason: badges.some(badge => !badge.claimed) ? BADGE_ELIGIBILITY_UNAVAILABLE : null };
 }

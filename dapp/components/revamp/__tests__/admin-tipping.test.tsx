@@ -1,3 +1,4 @@
+jest.mock("@/lib/revamp/use-tipping-description",()=>({useTippingDescription:()=>({data:null,isPending:false,error:null,refetch:jest.fn()})}));
 import React from "react";
 import {fireEvent,render,screen,waitFor,within} from "@testing-library/react";
 import {AdminTippingWorkspace,TipFundingModal,TipProposalForm,TipProposalDetail,TipSettingsForm,TipPendingConfirmation,type AdminTippingState} from "../admin-tipping";
@@ -46,6 +47,19 @@ test("a valid proposal requires a concrete review and one explicit confirmation"
   fireEvent.click(within(dialog).getByRole("button",{name:"Confirm & sign"}));
   await waitFor(()=>expect(model.createProposal).toHaveBeenCalledTimes(1));
   await waitFor(()=>expect(push).toHaveBeenCalledWith(`/revamp/admin/tipping/${hash(2)}`));
+});
+test.each([false,true])("proposal feedback deduplicates identical errors but preserves distinct errors (distinct=%s)",async distinct=>{
+  const failure="Contract code verification timed out.",operationError=distinct?"A different saved transaction needs confirmation.":failure;
+  const model=state();model.createProposal=jest.fn(async()=>{model.operation={key:"offline-ui-scope",phase:"error",error:operationError};throw new Error(failure);});
+  mount(<TipProposalForm state={model}/>);
+  fireEvent.change(screen.getByLabelText("Proposal title"),{target:{value:"QA contribution"}});fireEvent.change(screen.getByLabelText("Recipient CKB address"),{target:{value:"ckt1qa-recipient"}});fireEvent.change(screen.getByLabelText("Contribution summary"),{target:{value:"Test contribution"}});fireEvent.change(screen.getByLabelText("Reward 1 amount"),{target:{value:"2"}});
+  fireEvent.click(screen.getByRole("button",{name:"Add proposal"}));const dialog=await screen.findByRole("dialog");fireEvent.click(within(dialog).getByRole("button",{name:"Confirm & sign"}));
+  await waitFor(()=>expect(within(dialog).getAllByRole("alert")).toHaveLength(distinct?2:1));
+  expect(within(dialog).getAllByText(failure)).toHaveLength(1);if(distinct)expect(within(dialog).getByText(operationError)).toBeInTheDocument();expect(model.createProposal).toHaveBeenCalledTimes(1);
+});
+test("preparation status does not tell the user a wallet signature was already requested",()=>{
+  const model=state({operation:{key:"offline-ui-scope",phase:"preparing"}});mount(<TipProposalForm state={model}/>);
+  expect(screen.getByRole("status")).toHaveTextContent("Preparing the transaction and verifying current protocol permissions");expect(screen.queryByText(/Follow any wallet prompts/)).not.toBeInTheDocument();expect(model.createProposal).not.toHaveBeenCalled();
 });
 test("funding reads an unavailable wallet balance as unknown and never deposits on open",async()=>{
   const model=state({walletBalance:jest.fn().mockRejectedValue(new Error("RPC timeout"))});mount(<TipFundingModal state={model} onClose={jest.fn()}/>);

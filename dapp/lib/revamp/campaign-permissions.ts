@@ -1,4 +1,5 @@
 import { getDiscoveryStatus, type CampaignDate, type CampaignDiscoveryStatus } from "./campaign-discovery";
+import {decodeCampaignReviewers} from "./reviewer-access";
 
 export interface CampaignPermissionProtocol {
   adminLockHashes: readonly string[];
@@ -144,7 +145,10 @@ export function getCampaignCapabilities(facts: CampaignPermissionFacts) {
   const owner = Boolean(hasCampaign && hash && ownership?.[ownershipVerification] === true &&
     ownership.campaignTypeId === campaignId && ownership.protocolTypeHash === normalizePermissionHash(facts.protocol?.protocolTypeHash) &&
     ownership.ownerLockHash === hash);
-  const staff = Boolean(hasCampaign && includesHash(facts.campaign?.staffLockHashes, hash));
+  const reviewerPolicy=hasCampaign?decodeCampaignReviewers(facts.campaign?.staffLockHashes??[],facts.protocol?.protocolTypeHash??""):null;
+  const reviewer=reviewerPolicy?.version===2?reviewerPolicy.reviewers.find(r=>r.lock===hash):undefined;
+  const reviewerView=Boolean(reviewer?.accepted),reviewerEdit=Boolean(reviewer?.accepted&&reviewer.permission==="edit");
+  const staff = Boolean(hasCampaign && (reviewerPolicy?.version===2?reviewerEdit:includesHash(facts.campaign?.staffLockHashes, hash)));
   const isApproved = Boolean(hasCampaign && includesHash(facts.protocol?.approvedCampaignTypeIds, campaignId));
 
   let status: CampaignDiscoveryStatus | null = null;
@@ -166,15 +170,17 @@ export function getCampaignCapabilities(facts: CampaignPermissionFacts) {
   return {
     // Any connected actor can also participate as a contributor; management
     // roles do not authorize editing another contributor's response.
-    roles: { admin, organizer, endorser, owner, staff, contributor: Boolean(hash) },
+    roles: { admin, organizer, endorser, owner, staff, reviewerView, reviewerEdit, reviewerPending:Boolean(reviewer&&!reviewer.accepted), contributor: Boolean(hash) },
     isOwnSubmission,
     isApproved,
     status,
     submissionsOpen,
     canCreateCampaign: Boolean(facts.protocol && (admin || organizer)),
-    canEditCampaign: Boolean(hasCampaign && (admin || (organizer && owner))),
+    canEditCampaign: Boolean(hasCampaign && (admin || (organizer && owner) || reviewerEdit)),
     canManageStaff: Boolean(hasCampaign && (admin || (organizer && owner))),
     canReviewSubmissions: Boolean(hasCampaign && (admin || staff || (organizer && owner))),
+    canViewSubmissions: Boolean(hasCampaign && (admin || staff || reviewerView || (organizer && owner))),
+    canExportSubmissions: Boolean(hasCampaign && (admin || staff || reviewerView || (organizer && owner))),
     canApproveCampaign: Boolean(hasCampaign && admin && !isApproved),
     canSubmitQuest: Boolean(canParticipate && !submission),
     canEditSubmission,

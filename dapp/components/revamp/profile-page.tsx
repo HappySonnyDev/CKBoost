@@ -7,6 +7,7 @@ import { useProfileBadges } from "@/lib/revamp/use-profile-badges";
 import { ProfileWorkspace, type ProfileClaimedBadge } from "./profile-workspace";
 import { RevampSiteShell } from "./site-shell";
 import { RevampButton } from "./ui";
+import { ProfileActivity } from "./profile-activity";
 
 export function ProfilePage() {
   const workspace = useProfileWorkspace();
@@ -27,10 +28,12 @@ export function ProfilePage() {
     }
   }
   return <RevampSiteShell><ProfileWorkspace {...workspace}
+    activitiesContent={workspace.scope?<ProfileActivity scope={workspace.scope} submissions={workspace.activities.data??[]} badges={badges.badges}/>:undefined}
     onSaveName={saveName}
     rewardsDescription={workspace.rewardsLabel}
     rewardsActions={<RevampButton asChild size="small" variant="secondary"><Link prefetch={false} href="/profile">Manage reward claims</Link></RevampButton>}
     achievements={{ data: workspace.identity && !badges.isLoading && !badges.error ? claimed : null, loading: badges.isLoading, error: badges.error }}
+    achievementDefinitionsStatus={badges.definitionsStatus}
     onRetryAchievements={badges.retry}
   /></RevampSiteShell>;
 }

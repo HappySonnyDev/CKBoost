@@ -12,7 +12,7 @@ const withNextra = nextra({
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.join(__dirname, "..");
 const isolated = getIsolatedRuntime();
-const isolatedDist = isolated ? `.next-isolated-${isolated.profileHash.slice(2, 14)}` : undefined;
+const isolatedDist = isolated ? `.next-isolated-${(isolated.revisionHash??isolated.profileHash).slice(2, 14)}` : undefined;
 if (isolated && process.env.CKBOOST_NEXT_DIST_DIR !== isolatedDist) throw new Error("Isolated QA requires its exact separate build directory.");
 
 export default withNextra({

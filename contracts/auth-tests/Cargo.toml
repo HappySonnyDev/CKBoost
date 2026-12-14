@@ -9,6 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
+ckboost-reviewer-access = { path = "../reviewer-access" }
 ckboost-shared = { path = "../libs/ckboost-shared" }
 ckb_deterministic = { path = "../../../ckb_deterministic/ckb_deterministic" }
 ckb-std = { version = "0.16.4", default-features = false, features = ["allocator", "ckb-types", "dummy-atomic"] }

@@ -24,11 +24,12 @@ const details = new Map([[ada, "Ada"], [bea, "Bea"], [cam, "Cam"], [dee, "Dee"]]
 function fixture(single = false) {
   const campaign = {metadata: {title: "Build on CKB"}, quests: single ? [quest(0, [])] : [quest(0, [cam]), quest(1, [ada])]} as unknown as CampaignDataLike;
   const submissions = new Map(single ? [[0, [response(ada, 0, 1000)]]] : [[0, [response(ada, 0, 1000), response(bea, 0, 2000), response(cam, 0, 3000)]], [1, [response(ada, 1, 4000)]]]);
-  const review = {dataset: {campaignData: campaign, submissions, userDetails: details, context: {campaignCell: {outputData: campaign}, capabilities: {isApproved: true}}}, access: "allowed", approval: null, approvalTimes: {}, error: null, refreshing: false, refresh: jest.fn(), approve: jest.fn(), checkConfirmation: jest.fn(), explorerBaseUrl: "https://example.com/"} as unknown as ReturnType<typeof useSubmissionReview>;
+  const review = {dataset: {campaignData: campaign, submissions, userDetails: details, context: {campaignCell: {outputData: campaign}, capabilities: {isApproved: true,canReviewSubmissions:true,canViewSubmissions:true,canExportSubmissions:true}}}, access: "allowed", approval: null, approvalTimes: {}, error: null, refreshing: false, refresh: jest.fn(), approve: jest.fn(), authorizeExport:jest.fn(async()=>{}), checkConfirmation: jest.fn(), explorerBaseUrl: "https://example.com/"} as unknown as ReturnType<typeof useSubmissionReview>;
   return {campaign, review};
 }
 
 describe("review workspace interactions", () => {
+  it("shows the real shortfall and separate top-up action without approving automatically",async()=>{const{campaign,review}=fixture(true);review.dataset!.context.capabilities.canEditCampaign=true;review.approval={phase:"error",questId:0,userTypeIds:[ada],message:"Campaign reward funding is insufficient",funding:{campaignTypeId:campaignId,questId:0,selectedCount:1,needsFunding:true,topupHref:`/revamp/campaign/${campaignId}/funding?token=100`,assets:[{symbol:"QAUDT",decimals:0,required:"100",available:"0",shortfall:"100",suggested:"100"}],campaignOutPoint:"",protocolOutPoint:"",campaignDataHex:"",protocolDataHex:""}};render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);expect(screen.getByRole("link",{name:"Top up missing rewards"})).toHaveAttribute("href",`/revamp/campaign/${campaignId}/funding?token=100`);expect(screen.getByText(/QAUDT: required 100, available 0/)).toBeInTheDocument();expect(review.approve).not.toHaveBeenCalled();});
   it("defaults to all quests/pending, preserves a selected contributor on refresh, and scopes filter counts", async () => {
     const {campaign, review} = fixture();
     const {rerender} = render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review} />);
@@ -79,4 +80,10 @@ describe("review workspace interactions", () => {
     await waitFor(()=>expect(screen.getByRole("button",{name:"Approve"})).toBeDisabled());
     expect(screen.getByText(/NFT reward approval is unavailable/)).toBeInTheDocument();expect(screen.getByRole("button",{name:/Export Quest 1/})).toBeEnabled();expect(review.approve).not.toHaveBeenCalled();
   });
+  it("View reviewers can inspect evidence and export without approval controls",async()=>{
+    const {campaign,review}=fixture(true);review.dataset!.context.capabilities.canReviewSubmissions=false;
+    render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);
+    await screen.findByRole("heading",{name:"Ada"});expect(screen.queryByRole("button",{name:"Approve"})).not.toBeInTheDocument();expect(screen.queryByRole("button",{name:"Approve 1 submission"})).not.toBeInTheDocument();expect(screen.getByRole("button",{name:/Export Quest 1/})).toBeEnabled();
+  });
+
 });

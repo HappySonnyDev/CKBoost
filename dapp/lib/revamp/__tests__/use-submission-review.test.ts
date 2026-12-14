@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { ccc } from "@ckb-ccc/connector-react";
 import { useSubmissionReview } from "../use-submission-review";
+import {encodeCampaignReviewers,REVIEWER_QA_PROTOCOL} from "../reviewer-access";
 import { buildReviewQueue } from "../submission-review";
 import { REVIEW_AUTH_TIMEOUT_MS, REVIEW_SCAN_TIMEOUT_MS } from "../review-request";
 
@@ -9,6 +10,11 @@ const mockDirectApprove = jest.fn();
 const mockProxyApprove = jest.fn();
 const mockProtocol = jest.fn();
 const mockCampaign = jest.fn();
+const mockFundingRead=jest.fn();
+var mockFundingEnabled=false;
+var mockFundingMissing=false;
+jest.mock("../reviewer-access-code",()=>({reviewerPermissionsEnabled:()=>mockFundingEnabled,verifyReviewerCodes:jest.fn(async()=>{})}));
+jest.mock("../completion-approval-funding",()=>({readCompletionApprovalFunding:(...args:unknown[])=>mockFundingRead(...args)}));
 let mockServiceSigner: ccc.Signer;
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {useSigner: jest.fn(), hexFrom: (value: unknown) => value, stringify: JSON.stringify}, ssri: {ExecutorJsonRpc: jest.fn()}}));
 jest.mock("../../../../packages/ssri-ckboost/dist/index.js", () => ({Campaign: jest.fn()}));
@@ -51,11 +57,13 @@ describe("live review authority and transaction lifecycle", () => {
   afterEach(() => jest.useRealTimers());
   beforeEach(() => {
     jest.clearAllMocks();
+    mockFundingEnabled=false;mockFundingMissing=false;
+    mockFundingRead.mockImplementation(async()=>({campaignTypeId:id,questId:0,selectedCount:1,needsFunding:mockFundingMissing,assets:[{symbol:"QAUDT",decimals:0,required:"100",available:mockFundingMissing?"0":"100",shortfall:mockFundingMissing?"100":"0",suggested:mockFundingMissing?"100":"0"}],topupHref:`/revamp/campaign/${id}/funding?token=100`,campaignOutPoint:`0x${"55".repeat(32)}:0`,protocolOutPoint:`0x${"88".repeat(32)}:0`,campaignDataHex:campaign,protocolDataHex:protocol}));
     currentHash = reviewer;
     ownerHash = reviewer;
     protocol = {protocol_config: {admin_lock_hash_vec: [reviewer], script_code_hashes: {ckb_boost_campaign_type_code_hash: campaignCode, ckb_boost_protocol_lock_code_hash: lockCode, ckb_boost_user_type_code_hash: `0x${"44".repeat(32)}`}}, endorsers_whitelist: [], campaigns_approved: [id]};
     campaign = {starting_time: 1, ending_time: 2, endorser_lock_hash: `0x${"00".repeat(32)}`, staff_lock_hash_vec: [], quests: [{quest_id: 0, accepted_submission_user_type_ids: [], sub_tasks: [], metadata: {title: "Proof"}}]};
-    mockProtocol.mockImplementation(async () => ({outputData: protocol, cellOutput: {type: {hash: () => protocolHash}, lock:{hashType:"type"}}}));
+    mockProtocol.mockImplementation(async () => ({outPoint:{txHash:`0x${"88".repeat(32)}`,index:0n},outputData: protocol, cellOutput: {type: {hash: () => protocolHash}, lock:{hashType:"type"}}}));
     mockCampaign.mockImplementation(async () => ({outPoint:{txHash:`0x${"55".repeat(32)}`,index:0n},outputData: campaign, cellOutput: {type: {codeHash:campaignCode,hashType:"type",args:connected(id),hash: () => campaignHash},lock:{codeHash:lockCode,hashType:"type",args:connected(ownerHash)}}}));
     mockFetch.mockImplementation(async () => ({campaignData: campaign, submissions: new Map([[0, [{...record, userTypeId: userId}]]]), userDetails: new Map(), stats: {totalSubmissions: 1, pendingReview: 1, approved: 0}}));
     mockDirectApprove.mockResolvedValue("0xtx"); mockProxyApprove.mockResolvedValue("0xtx");
@@ -71,6 +79,16 @@ describe("live review authority and transaction lifecycle", () => {
     expect(mockFetch).not.toHaveBeenCalled();
     expect(result.current.dataset).toBeNull();
   });
+  it("shows a QA funding shortfall before SDK/wallet calls and permits a fresh approval after funding",async()=>{
+    mockFundingEnabled=true;mockFundingMissing=true;const{result}=await load();await act(async()=>result.current.approve(0,currentRows()));
+    expect(result.current.approval?.phase).toBe("error");expect(result.current.approval?.funding?.needsFunding).toBe(true);expect(result.current.approval?.funding?.topupHref).toContain("token=100");expect(result.current.busy).toBe(false);expect(mockDirectApprove).not.toHaveBeenCalled();expect(signer.sendTransaction).not.toHaveBeenCalled();
+    mockFundingMissing=false;await act(async()=>result.current.approve(0,currentRows()));expect(mockDirectApprove).toHaveBeenCalledTimes(1);expect(result.current.approval?.phase).toBe("confirmed");
+  });
+  it("rejects a quote for different state and does not query the QA funding adapter by default",async()=>{
+    const{result}=await load();await act(async()=>result.current.approve(0,currentRows()));expect(mockFundingRead).not.toHaveBeenCalled();
+    mockFundingEnabled=true;mockFundingRead.mockResolvedValue({needsFunding:true,campaignOutPoint:"changed"});await act(async()=>result.current.approve(0,currentRows()));expect(result.current.approval?.message).toContain("changed while checking funding");expect(result.current.approval?.funding).toBeUndefined();expect(mockDirectApprove).toHaveBeenCalledTimes(1);
+  });
+  it("deduplicates selected contributor IDs before quoting or approving",async()=>{mockFundingEnabled=true;const{result}=await load();const rows=currentRows();await act(async()=>result.current.approve(0,[rows[0],rows[0]]));expect(mockFundingRead).toHaveBeenCalledWith(signer,id,0,1,expect.any(Function));expect(mockDirectApprove).toHaveBeenCalledWith(id,0,[userId]);});
 
   it("rechecks revoked membership before any wallet signing", async () => {
     const {result} = await load();
@@ -275,4 +293,17 @@ describe("live review authority and transaction lifecycle", () => {
     expect(result.current.dataset?.signer).toBe(signer);
     expect(result.current.error).toBeNull();
   });
+  it("accepted View can read/export but cannot approve; revocation blocks the next export",async()=>{
+    ownerHash=otherOwner;protocol.protocol_config.admin_lock_hash_vec=[];
+    campaign.staff_lock_hash_vec=encodeCampaignReviewers([{lock:reviewer,permission:"view",accepted:true}]);
+    mockProtocol.mockImplementation(async()=>({outputData:protocol,cellOutput:{type:{hash:()=>REVIEWER_QA_PROTOCOL},lock:{hashType:"type"}}}));
+    mockCampaign.mockImplementation(async()=>({outPoint:{txHash:`0x${"55".repeat(32)}`,index:0n},outputData:campaign,cellOutput:{type:{codeHash:campaignCode,hashType:"type",args:connected(id,REVIEWER_QA_PROTOCOL),hash:()=>campaignHash},lock:{codeHash:lockCode,hashType:"type",args:connected(otherOwner,REVIEWER_QA_PROTOCOL)}}}));
+    const {result}=await load();expect(result.current.dataset?.context.capabilities.canReviewSubmissions).toBe(false);
+    await expect(result.current.authorizeExport()).resolves.toBeUndefined();
+    expect(mockDirectApprove).not.toHaveBeenCalled();
+    campaign.staff_lock_hash_vec=encodeCampaignReviewers([]);
+    await act(async()=>{await expect(result.current.authorizeExport()).rejects.toThrow(/permission changed/);});
+    expect(result.current.dataset).toBeNull();expect(result.current.access).toBe("denied");
+  });
+
 });

@@ -1,5 +1,6 @@
 import { ccc } from "@ckb-ccc/core";
 import { CampaignData, ConnectedTypeID, ProtocolData, type CampaignDataLike } from "../generated";
+import {decodeCampaignReviewers,assertReviewerTransition,REVIEWER_QA_PROTOCOL} from "./reviewer-access.js";
 
 /** Review authority belongs to the consumed campaign, never desired output
  * metadata. A current Organizer grant must accompany verified lock ownership;
@@ -26,7 +27,8 @@ export function assertCampaignReviewAuthority(options: {
   const ownerLockHash = ccc.hexFrom(lockConnection.type_id);
   const admin = protocol.protocol_config.admin_lock_hash_vec.some(value => ccc.hexFrom(value).toLowerCase() === signer);
   const organizer = protocol.endorsers_whitelist.some(value => ccc.hexFrom(value.endorser_lock_hash).toLowerCase() === signer);
-  const staff = inputData.staff_lock_hash_vec.some(value => ccc.hexFrom(value).toLowerCase() === signer);
+  const policy=decodeCampaignReviewers(inputData.staff_lock_hash_vec.map(v=>ccc.hexFrom(v)),protocolHash);
+  const staff = policy.version===2?policy.reviewers.some(r=>r.lock===signer&&r.permission==="edit"&&r.accepted):policy.staff.includes(signer);
   const owner = ownerLockHash.toLowerCase() === signer;
   if (!admin && !staff && !(organizer && owner)) throw new Error("Only a current platform admin, this campaign's authorized Organizer owner, or an assigned input reviewer can approve submissions.");
   return {ownerLockHash, admin, organizer, staff, owner};
@@ -78,10 +80,22 @@ export function assertCampaignSettingsAuthority(options: {
       || existingCampaignCell.cellOutput.lock.hash() !== expectedLock(owner).hash()) throw new Error("Campaign ownership or protocol binding is invalid. Ownership cannot be changed by editing.");
     const connection = ConnectedTypeID.decode(campaignScript.args);
     if (ccc.hexFrom(connection.connected_key) !== protocolHash) throw new Error("Campaign belongs to a different protocol.");
-    if (!admins.has(signer) && !(organizers.has(signer) && signer === owner.toLowerCase())) throw new Error("Only a current platform admin or this campaign's authorized Organizer can edit settings and reviewer assignments.");
+    const manages=admins.has(signer)||(organizers.has(signer)&&signer===owner.toLowerCase());
+    let permitted=manages;
+    if(protocolHash===REVIEWER_QA_PROTOCOL){
+      const before=original.staff_lock_hash_vec.map(v=>ccc.hexFrom(v)),after=campaignData.staff_lock_hash_vec.map(v=>ccc.hexFrom(v));
+      const policy=decodeCampaignReviewers(before,protocolHash);decodeCampaignReviewers(after,protocolHash);
+      if(manages)assertReviewerTransition(before,after,signer,true);
+      else if(JSON.stringify(before)!==JSON.stringify(after)){
+        assertReviewerTransition(before,after,signer,false);
+        if(ccc.hexFrom(CampaignData.encode({...campaignData,staff_lock_hash_vec:original.staff_lock_hash_vec}))!==existingCampaignCell.outputData)throw new Error("Accepting an invitation may change only your pending acceptance.");
+        permitted=true;
+      }else permitted=policy.version===2&&policy.reviewers.some(r=>r.lock===signer&&r.permission==="edit"&&r.accepted);
+    }
+    if (!permitted) throw new Error(protocolHash===REVIEWER_QA_PROTOCOL?"Editing requires a current admin, authorized campaign owner or accepted Edit reviewer. Reviewer management remains an owner/admin action.":"Only a current platform admin or this campaign's authorized Organizer can edit settings and reviewer assignments.");
     assertSettingsPreserveApprovals(campaignData, original);
   } else if (owner.toLowerCase() !== signer || (!admins.has(signer) && !organizers.has(signer))) {
     throw new Error("Only a current platform admin or authorized Organizer can create a campaign they own.");
-  } else assertSettingsPreserveApprovals(campaignData);
+  } else {if(protocolHash===REVIEWER_QA_PROTOCOL)assertReviewerTransition([],campaignData.staff_lock_hash_vec.map(v=>ccc.hexFrom(v)),signer,true);assertSettingsPreserveApprovals(campaignData);}
   return {ownerLockHash: owner, protocolLock: expectedLock(owner)};
 }

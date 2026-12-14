@@ -1,0 +1,95 @@
+{
+  "schema": "ckboost-reward-settlement-test-release/v1",
+  "purpose": "synthetic-vm-only",
+  "deployable": false,
+  "expectedStateTypeId": "0x69dd35db9b4e2305839cef4db8b925b883c7d90fcf8e44f9a3aef098ea847e43",
+  "syntheticSeed": {
+    "transactionHash": "0x7777777777777777777777777777777777777777777777777777777777777777",
+    "index": 0,
+    "since": "0",
+    "stateOutputIndex": 0
+  },
+  "binary": {
+    "path": "contracts/reward-settlement-ledger/target/riscv64imac-unknown-none-elf/release/ckboost-reward-settlement-ledger",
+    "byteLength": 61720,
+    "dataHash": "0x5ac241655eac6aa3bd88baa7fa8845476e74cd468420474f9b489738dec193af",
+    "sha256": "ae16cdcef3af35e031e75ce8b73eb8913937f15972f8de3d24461fae0083c47e"
+  },
+  "build": {
+    "rustc": "1.89.0 (29483883e 2025-08-04)",
+    "target": "riscv64imac-unknown-none-elf",
+    "rustflags": "-C target-feature=+zba,+zbb,+zbc,+zbs,-a",
+    "strip": "symbols",
+    "optLevel": "s",
+    "features": [
+      "onchain"
+    ],
+    "locked": true,
+    "offline": true
+  },
+  "buildSourceFingerprintSha256": "ac17bbf4bf5bc6bcbbd194a93a9055d1de628eac1ba7cb35f81ca1c9790d4d64",
+  "buildInputs": [
+    {
+      "path": "contracts/admin-registry/Cargo.toml",
+      "sha256": "4d1ad261c4d22b652c4c70c05205b6ae36fee375b8b257a18bcea20878c37eb1"
+    },
+    {
+      "path": "contracts/admin-registry/src/lib.rs",
+      "sha256": "5bb6ecaecc7f03b87ed4df596d014dab6b8a7910ecaaf1a7f52189ecfdf620a9"
+    },
+    {
+      "path": "contracts/admin-registry/src/protocol.rs",
+      "sha256": "f7f6beac3f23a80020b9a28e554d1fc4ce4c1b558e7a115847aab8020d584db0"
+    },
+    {
+      "path": "contracts/admin-registry/src/registry_policy.rs",
+      "sha256": "7a60ff7d95eea4d2161385055039bcc5e56d99a3fffa8b9d2ba1c9162a637f91"
+    },
+    {
+      "path": "contracts/reward-settlement-ledger/Cargo.lock",
+      "sha256": "48e6b2314e4458586895d01b4ee7c0fc047f6817055818ff35ec4ab5714e4846"
+    },
+    {
+      "path": "contracts/reward-settlement-ledger/Cargo.toml",
+      "sha256": "37d8b10bae733e984f18561a2ce0e8b7f44549c66883b49a3464f80611f2ab02"
+    },
+    {
+      "path": "contracts/reward-settlement-ledger/build.rs",
+      "sha256": "116769bef0160a3ff93e8de1d806bd30862086b3d63b1686419c52459a51ecfc"
+    },
+    {
+      "path": "contracts/reward-settlement-ledger/src/lib.rs",
+      "sha256": "ecdd551b70add32e1eb42188cd009821202c8bb30c4b916cd0ca8b83f4ef134c"
+    },
+    {
+      "path": "contracts/reward-settlement-ledger/src/main.rs",
+      "sha256": "58f4f196241364b1bc1a59d96623a38572788d1cb575561b0f4cbb50112a6e6e"
+    },
+    {
+      "path": "contracts/reward-settlement-ledger/src/onchain.rs",
+      "sha256": "0ea0e05bb5f08634c0bb3a45c0c91d7e1f8ddb240b0f14d958ac280f5f17ccb1"
+    },
+    {
+      "path": "contracts/reward-settlement-ledger/src/policy.rs",
+      "sha256": "6240606d37edd494964bf68ebe3dc51d09c57eb246aef1212f2b3bb4e57f5013"
+    },
+    {
+      "path": "contracts/reward-settlement-ledger/src/protocol.rs",
+      "sha256": "e307b051091bbb2a9c5c9b34b8dec38aec79da648148d28e4e659afa4e21ca4d"
+    }
+  ],
+  "validation": {
+    "nativeGroups": 12,
+    "actualVmGroups": 14,
+    "frontendCodecTests": 15,
+    "codeLoading": "new Ledger TypeID-referenced hashType:type; real unchanged fcb4 Points TypeID; official ACP",
+    "networkRequests": 0,
+    "walletActions": 0
+  },
+  "limitations": [
+    "Synthetic creation seed: final reserved real seed requires a new explicit pin build and matching tests.",
+    "Admin signs config/evidence; no onchain reconstruction of Registry opaque period JSON, rankings or eligibility.",
+    "Canonical-ledger double-payment prevention does not revoke independent Admin wallet transfer or Points mint authority.",
+    "UDT real-VM transfer uses the unchanged fcb4 binary under another complete accepted script; not a claim of universal token compatibility."
+  ]
+}

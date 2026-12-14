@@ -11,7 +11,7 @@ jest.mock("../profile-badges", () => ({
 const lockA = `0x${"11".repeat(32)}`, lockB = `0x${"22".repeat(32)}`;
 function signer(hash = lockA) { return { getRecommendedAddressObj: jest.fn(async () => ({ script: { hash: () => hash } })) } as unknown as ccc.Signer; }
 function scope(protocol = "p1", lockHash = lockA): ProfileBadgesOptions { return { protocolCell: { outputData: protocol } as unknown as ccc.Cell, identity: { address: `ckt1${lockHash.slice(-8)}`, lockHash } }; }
-function response(title = "Actual badge"): ProfileBadgeResult { return { badges: [{ id: title, title, claimed: true, claimedAt: 1_795_162_000_000, claimable: false, description: null, image: { kind: "none" }, classification: "other", metadataNeventId: "" }], eligibilityUnavailableReason: null }; }
+function response(title = "Actual badge"): ProfileBadgeResult { return { definitionsStatus: "ready", badges: [{ id: title, title, claimed: true, claimedAt: 1_795_162_000_000, claimable: false, description: null, image: { kind: "none" }, classification: "other", metadataNeventId: "" }], eligibilityUnavailableReason: null }; }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 const rpc = {} as ccc.Client;
 function connected(wallet: ccc.Signer | undefined, client = rpc) {
@@ -24,8 +24,10 @@ it("loads independently without a legacy provider and makes no read while discon
   connected(undefined);
   const { result, rerender } = renderHook(useProfileBadges, { initialProps: scope() });
   expect(result.current.badges).toEqual([]); expect(result.current.isLoading).toBe(false); expect(readProfileBadges).not.toHaveBeenCalled();
+  expect(result.current.definitionsStatus).toBeNull();
   connected(signer()); rerender(scope());
   await waitFor(() => expect(result.current.badges[0]?.title).toBe("Actual badge"));
+  expect(result.current.definitionsStatus).toBe("ready");
 });
 
 it("clears old-wallet results immediately and ignores a late previous wallet result", async () => {
@@ -36,11 +38,13 @@ it("clears old-wallet results immediately and ignores a late previous wallet res
   await waitFor(() => expect(readProfileBadges).toHaveBeenCalledTimes(1));
   connected(signer(lockB)); rerender(scope("p1", lockB));
   expect(result.current.badges).toEqual([]);
+  expect(result.current.definitionsStatus).toBeNull();
   await waitFor(() => expect(result.current.badges[0]?.title).toBe("Wallet B badge"));
   await act(async () => old.resolve(response("Wallet A private badge")));
   expect(result.current.badges[0]?.title).toBe("Wallet B badge");
   connected(undefined); rerender(scope("p1", lockB));
   expect(result.current.badges).toEqual([]); expect(result.current.isLoading).toBe(false);
+  expect(result.current.definitionsStatus).toBeNull();
 });
 
 it("rejects an account changed in the same signer object while the read was pending", async () => {
@@ -52,6 +56,7 @@ it("rejects an account changed in the same signer object while the read was pend
   await act(async () => pending.resolve(response("Stale badge")));
   await waitFor(() => expect(result.current.error).toContain("wallet account changed"));
   expect(result.current.badges).toEqual([]);
+  expect(result.current.definitionsStatus).toBeNull();
 });
 
 it("never displays a preceding protocol or RPC client's result in the new scope", async () => {
@@ -74,4 +79,20 @@ it("reports an RPC failure without claimed/claimable fabrication and supports a 
   act(() => result.current.retry());
   await waitFor(() => expect(result.current.badges).toHaveLength(1));
   expect(result.current.error).toBeNull();
+  expect(result.current.definitionsStatus).toBe("ready");
+});
+
+it("preserves not-configured separately from loading, failure or a ready empty definition list", async () => {
+  connected(signer());
+  jest.mocked(readProfileBadges).mockResolvedValueOnce({definitionsStatus:"not-configured",badges:[],eligibilityUnavailableReason:null});
+  const {result} = renderHook(useProfileBadges, {initialProps:scope()});
+  expect(result.current.definitionsStatus).toBeNull();
+  await waitFor(() => expect(result.current.definitionsStatus).toBe("not-configured"));
+  expect(result.current.badges).toEqual([]); expect(result.current.error).toBeNull(); expect(result.current.isLoading).toBe(false);
+  expect(result.current.eligibilityUnavailableReason).toBeNull();
+  jest.mocked(readProfileBadges).mockResolvedValueOnce({definitionsStatus:"ready",badges:[],eligibilityUnavailableReason:null});
+  act(() => result.current.retry());
+  expect(result.current.definitionsStatus).toBeNull();
+  await waitFor(() => expect(result.current.definitionsStatus).toBe("ready"));
+  expect(result.current.badges).toEqual([]);
 });

@@ -1,4 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
+import {QA_UDT_TYPE_SCRIPT,QA_UDT_METADATA} from "./qa-udt-setup";
 import {ConnectedTypeID,ProtocolData,TippingData,type TippingDataLike} from "ssri-ckboost/types";
 import {isOverviewAdmin,type AdminTippingRecord} from "./admin-overview-model";
 import {profileTimestamp,readProfilePages,withProfileDeadline,type ProfileReadScope} from "./profile-model";
@@ -15,10 +17,10 @@ export interface AdminTipPerson {lockHash:ccc.Hex;name:string|null;address:strin
 export interface AdminTipRow extends AdminTippingRecord {
   title:string;summary:string;createdAt:number|null;proposer:AdminTipPerson;recipient:AdminTipPerson;
   rewards:AdminTipReward[];requiredApprovals:number;supporters:ccc.Hex[];
-  status:"pending"|"endorsing"|"granted"|"expired";expiresAt:number|null;
+  status:"pending"|"endorsing"|"granted"|"expired"|"rejected";expiresAt:number|null;rejectionReason:string|null;
 }
 export interface AdminTipPool {ckb:bigint;udts:Array<{asset:AdminRewardsAsset;amount:bigint;precisionKnown:boolean}>;cells:ccc.Cell[]}
-export interface AdminTipHistory {id:string;kind:"created"|"approved"|"endorsed"|"granted";actorLockHash:ccc.Hex|null;at:number;transactionHash:ccc.Hex}
+export interface AdminTipHistory {id:string;kind:"created"|"approved"|"endorsed"|"granted"|"rejected"|"resubmitted";data?:ReturnType<typeof TippingData.decode>;actorLockHash:ccc.Hex|null;at:number;transactionHash:ccc.Hex}
 export interface AdminTipDraft {title:string;recipient:string;summary:string;rewards:Array<{assetId:string;amount:string}>}
 export interface AdminTipSettingsDraft {expirationDays:string;approverLockHashes:string[];thresholdsCkb:string[]}
 export const ADMIN_TIP_REGISTRY_UPGRADE_REQUIRED=ADMIN_TIP_PAIRING_REQUIRED;
@@ -50,6 +52,7 @@ export function adminTipAssets(scope:ProfileReadScope):AdminRewardsAsset[] {
     if (type.eq(points) || assets.some(asset=>asset.id===type.hash()) || !token || token.network!==scope.network) continue;
     assets.push({id:type.hash(),kind:"udt",symbol:token.symbol,decimals:token.decimals,typeScript:{codeHash:type.codeHash,hashType:type.hashType,args:type.args}});
   }
+  const runtime=getIsolatedRuntime();if(runtime?.protocol.typeHash===scope.protocolHash&&runtime.network===scope.network&&codes.accepted_udt_type_scripts.some(s=>ccc.Script.from(s).eq(QA_UDT_TYPE_SCRIPT))&&!assets.some(a=>a.id===ccc.Script.from(QA_UDT_TYPE_SCRIPT).hash()))assets.push({id:ccc.Script.from(QA_UDT_TYPE_SCRIPT).hash(),kind:"udt",symbol:QA_UDT_METADATA.symbol,decimals:QA_UDT_METADATA.decimals,typeScript:QA_UDT_TYPE_SCRIPT});
   return assets;
 }
 export function canonicalAdminTipAsset(scope:ProfileReadScope, asset:AdminRewardsAsset):AdminRewardsAsset {
@@ -66,10 +69,12 @@ export function canonicalProtocolTipAsset(scope:ProfileReadScope, asset:AdminRew
 export async function readAdminTipDepositDelta(scope:ProfileReadScope,transaction:ccc.Transaction,asset:AdminRewardsAsset,signal?:AbortSignal):Promise<bigint> {
   assertTippingAdmin(scope);return readProtocolTipDepositDelta(scope,transaction,asset,signal);
 }
-export async function readProtocolTipTransactionInputs(scope:ProfileReadScope,transaction:ccc.Transaction,signal?:AbortSignal):Promise<ccc.Cell[]> {
+export async function readProtocolTipTransactionInputs(scope:ProfileReadScope,transaction:ccc.Transaction,signal?:AbortSignal,verifiedParents:readonly ccc.Transaction[]=[]):Promise<ccc.Cell[]> {
   assertTippingProtocolScope(scope);
   const hashes=[...new Set(transaction.inputs.map(input=>input.previousOutput.txHash))];if(hashes.length>100)throw new Error("Transaction evidence exceeds the 100-parent proof budget.");
+  const verifiedByHash=new Map(verifiedParents.map(parent=>[parent.hash(),parent]));
   const parents=new Map(await Promise.all(hashes.map(async hash=>{
+    const verified=verifiedByHash.get(hash);if(verified)return [hash,verified] as const;
     const parent=await withProfileDeadline(()=>coalesceDiscoveryRead(scope.client,`admin-tip-parent:${hash}`,()=>runDiscoveryRequest(scope.client,()=>scope.client.getTransaction(hash),{signal})),signal);
     if(signal?.aborted)throw new Error("The confirmation check expired.");
     if(!parent||parent.status!=="committed"||parent.transaction.hash()!==hash)throw new Error("A deposit input parent could not be verified.");return [hash,parent.transaction] as const;
@@ -81,9 +86,15 @@ export function assertProtocolTipActorSpend(scope:ProfileReadScope,transaction:c
   if(!ownInputs.some(cell=>!cell.cellOutput.type&&cell.outputData==="0x")||ownInputs.reduce((sum,cell)=>sum+cell.cellOutput.capacity,0n)<=ownOutputs.reduce((sum,output)=>sum+output.capacity,0n))throw new Error("The transaction does not prove this wallet's signed native capacity spend.");
 }
 /** Confirmation-only public evidence reader; it grants no permission to fund. */
+function tipPoolLock(scope:ProfileReadScope) {
+  return ccc.Script.from({codeHash:ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes.ckb_boost_funding_lock_code_hash),hashType:"type",args:scope.protocolHash});
+}
+export function minimumTipDeposit(scope:ProfileReadScope):bigint {
+  return ccc.CellOutput.from({lock:tipPoolLock(scope)},"0x").capacity;
+}
 export async function readProtocolTipDepositDelta(scope:ProfileReadScope,transaction:ccc.Transaction,asset:AdminRewardsAsset,signal?:AbortSignal):Promise<bigint> {
   const configured=canonicalProtocolTipAsset(scope,asset); if(configured.kind==="points")throw new Error("Points cannot be deposited into the tip pool.");
-  const lock=ccc.Script.from({codeHash:ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes.ckb_boost_funding_lock_code_hash),hashType:"type",args:scope.protocolHash});
+  const lock=tipPoolLock(scope);
   const inputs=(await readProtocolTipTransactionInputs(scope,transaction,signal)).map(cell=>({output:cell.cellOutput,outputData:cell.outputData}));
   const outputs=transaction.outputs.map((output,index)=>({output,outputData:transaction.outputsData[index]}));
   const amount=(cell:{output:ccc.CellOutput;outputData:ccc.Hex})=>{
@@ -113,6 +124,7 @@ export async function readAdminTips(scope:ProfileReadScope,id?:string,signal?:Ab
 export async function readProtocolTip(scope:ProfileReadScope,id:string,signal?:AbortSignal):Promise<AdminTippingRecord[]> {
   assertTippingProtocolScope(scope);return readTips(scope,registryHash(id),signal);
 }
+export async function readPublicTips(scope:ProfileReadScope,signal?:AbortSignal):Promise<AdminTippingRecord[]>{assertTippingProtocolScope(scope);return readTips(scope,undefined,signal);}
 async function readTips(scope:ProfileReadScope,id?:string,signal?:AbortSignal):Promise<AdminTippingRecord[]> {
   const codeHash=ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes.ckb_boost_tipping_type_code_hash);
   const args=id?ccc.hexFrom(ConnectedTypeID.encode({type_id:registryHash(id),connected_key:scope.protocolHash})):"0x";
@@ -143,22 +155,22 @@ export function buildProtocolTipRows(scope:ProfileReadScope,records:readonly Adm
     const supporters=record.data.supporter_lock_hashes.map(hash=>registryHash(ccc.hexFrom(hash)));
     if(new Set(supporters).size!==supporters.length)throw new Error("Duplicate supporters make this proposal's progress invalid.");
     const requiredApprovals=1+settings.thresholdsShannons.filter(value=>record.data.rewards.ckb_amount>=BigInt(value)).length;
-    const createdAt=profileTimestamp(record.data.metadata.creation_timestamp),duration=BigInt(settings.expirationSeconds),expiration=createdAt===null||duration===0n?null:BigInt(createdAt)+duration*1000n;
+    const durations=record.data.metadata.contribution_type_tags.filter(t=>t.startsWith("ckboost:expiration-seconds:")).map(t=>t.slice("ckboost:expiration-seconds:".length));if(durations.length>1||durations.some(v=>!/^\d{1,10}$/.test(v)))throw new Error("Invalid recorded proposal expiration.");const createdAt=profileTimestamp(record.data.metadata.creation_timestamp),duration=BigInt(durations[0]??settings.expirationSeconds),expiration=createdAt===null||duration===0n?null:BigInt(createdAt)+duration*1000n;
     const expiresAt=expiration!==null&&expiration<=BigInt(Number.MAX_SAFE_INTEGER)?Number(expiration):null;
     const proposerHash=registryHash(ccc.hexFrom(record.data.proposer_lock_hash)),recipientHash=registryHash(ccc.hexFrom(record.data.target_lock_hash));
-    const granted=record.data.status==="granted";
+    const granted=record.data.status==="granted",rejectionReason=record.data.status.startsWith("rejected:")?record.data.status.slice(9):null;if(rejectionReason!==null&&(!rejectionReason.trim()||rejectionReason.length>1000||supporters.length))throw new Error("Invalid rejected proposal state.");
     if(granted&&(supporters.length<requiredApprovals||!profileTimestamp(record.data.granted_at)))throw new Error("The granted proposal has incomplete approval evidence.");
     return {...record,title:record.data.metadata.contribution_title,summary:record.data.metadata.short_description,createdAt,
       proposer:people.get(proposerHash)??{lockHash:proposerHash,name:null,address:null},recipient:people.get(recipientHash)??{lockHash:recipientHash,name:null,address:null},
-      supporters,requiredApprovals,rewards:tipRewards(scope,record.data.rewards),expiresAt,
-      status:granted?"granted":expiresAt!==null&&now>=expiresAt?"expired":supporters.length?"endorsing":"pending"};
+      supporters,requiredApprovals,rejectionReason,rewards:tipRewards(scope,record.data.rewards),expiresAt,
+      status:rejectionReason!==null?"rejected":granted?"granted":expiresAt!==null&&now>=expiresAt?"expired":supporters.length?"endorsing":"pending"};
   });
 }
 export async function readAdminTipPool(scope:ProfileReadScope,signal?:AbortSignal):Promise<AdminTipPool> {
   assertTippingAdmin(scope);return readProtocolTipPool(scope,signal);
 }
 export async function readProtocolTipPool(scope:ProfileReadScope,signal?:AbortSignal):Promise<AdminTipPool> {
-  assertTippingProtocolScope(scope);const lock=ccc.Script.from({codeHash:ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes.ckb_boost_funding_lock_code_hash),hashType:"type",args:scope.protocolHash});
+  assertTippingProtocolScope(scope);const lock=tipPoolLock(scope);
   const cells=(await readProfilePages(scope,{script:lock,scriptType:"lock",scriptSearchMode:"exact",withData:true},`admin-tip-pool:${scope.protocolHash}:${lock.hash()}`,signal)).filter(cell=>cell.cellOutput.lock.eq(lock));
   const accepted=new Set(scope.protocol.protocol_config.script_code_hashes.accepted_udt_type_scripts.map(script=>ccc.Script.from(script).hash()));
   const udts=new Map<string,AdminTipPool["udts"][number]>();let ckb=0n;
@@ -221,13 +233,20 @@ export async function readProtocolTipHistory(scope:ProfileReadScope,record:Admin
     const parents:ccc.Cell[]=await Promise.all(tx.inputs.map(async input=>{const parent=await withProfileDeadline(()=>scope.client.getTransaction(input.previousOutput.txHash),signal);if(!parent||parent.transaction.hash()!==input.previousOutput.txHash)throw new Error("A proposal history input could not be verified.");const output=parent.transaction.outputs[Number(input.previousOutput.index)],outputData=parent.transaction.outputsData[Number(input.previousOutput.index)];if(!output||outputData==null)throw new Error("A proposal history input is missing.");return ccc.Cell.from({outPoint:input.previousOutput,cellOutput:output,outputData});}));
     const previous:ccc.Cell[]=parents.filter(cell=>cell.cellOutput.type?.eq(type));if(previous.length>1)throw new Error("Ambiguous proposal history.");
     const inputData=previous[0]?TippingData.decode(previous[0].outputData):null;
-    if(!inputData){if(!tx.inputs[0]||ccc.hashTypeId(tx.inputs[0],index)!==record.id)throw new Error("The earliest history does not prove proposal creation.");history.push({id:`${tx.hash()}:created`,kind:"created",actorLockHash:registryHash(ccc.hexFrom(data.proposer_lock_hash)),at,transactionHash:tx.hash()});cursor=null;continue;}
+    if(!inputData){if(!tx.inputs[0]||ccc.hashTypeId(tx.inputs[0],index)!==record.id)throw new Error("The earliest history does not prove proposal creation.");history.push({id:`${tx.hash()}:created`,kind:"created",data,actorLockHash:registryHash(ccc.hexFrom(data.proposer_lock_hash)),at,transactionHash:tx.hash()});cursor=null;continue;}
+    const rejected=data.status.startsWith("rejected:"),resubmitted=inputData.status.startsWith("rejected:")&&data.status==="created";
+    if(rejected||resubmitted){
+      if(data.supporter_lock_hashes.length||inputData.supporter_lock_hashes.length)throw new Error("A rejected or resubmitted proposal retained approvals.");
+      const spenders=[...new Set(parents.filter(c=>!c.cellOutput.type&&c.outputData==="0x").map(c=>c.cellOutput.lock.hash()))].filter(actor=>parents.filter(c=>c.cellOutput.lock.hash()===actor).reduce((n,c)=>n+c.cellOutput.capacity,0n)>tx.outputs.filter(o=>o.lock.hash()===actor).reduce((n,o)=>n+o.capacity,0n));
+      if(spenders.length!==1||resubmitted&&spenders[0]!==ccc.hexFrom(data.proposer_lock_hash))throw new Error("The rejection or resubmission actor is ambiguous.");
+      history.push({id:`${tx.hash()}:${rejected?"rejected":"resubmitted"}`,kind:rejected?"rejected":"resubmitted",actorLockHash:spenders[0],at,transactionHash:tx.hash(),data});cursor=previous[0];continue;
+    }
     const old=new Set(inputData.supporter_lock_hashes.map(value=>ccc.hexFrom(value))),added=data.supporter_lock_hashes.map(value=>registryHash(ccc.hexFrom(value))).filter(value=>!old.has(value));
     if(added.length!==1||data.supporter_lock_hashes.length!==inputData.supporter_lock_hashes.length+1||inputData.supporter_lock_hashes.some((value,i)=>ccc.hexFrom(value)!==ccc.hexFrom(data.supporter_lock_hashes[i])))throw new Error("The historical endorsement change is ambiguous.");
     const actor=added[0],spent=parents.filter(cell=>cell.cellOutput.lock.hash()===actor).reduce((sum,cell)=>sum+cell.cellOutput.capacity,0n),returned=tx.outputs.filter(output=>output.lock.hash()===actor).reduce((sum,output)=>sum+output.capacity,0n);
     if(spent<=returned)throw new Error("The approval actor's signed capacity spend could not be proven.");
-    history.push({id:`${tx.hash()}:support`,kind:old.size?"endorsed":"approved",actorLockHash:actor,at,transactionHash:tx.hash()});
-    if(data.status==="granted"&&inputData.status!=="granted")history.push({id:`${tx.hash()}:granted`,kind:"granted",actorLockHash:actor,at,transactionHash:tx.hash()});
+    history.push({id:`${tx.hash()}:support`,kind:old.size?"endorsed":"approved",data,actorLockHash:actor,at,transactionHash:tx.hash()});
+    if(data.status==="granted"&&inputData.status!=="granted")history.push({id:`${tx.hash()}:granted`,kind:"granted",data,actorLockHash:actor,at,transactionHash:tx.hash()});
     cursor=previous[0];
   }
   if(cursor)throw new Error("Proposal history exceeds the 64-update proof budget.");return history.sort((a,b)=>a.at-b.at||(a.kind==="granted"?1:b.kind==="granted"?-1:0));

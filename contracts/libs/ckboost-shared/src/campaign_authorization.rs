@@ -14,6 +14,43 @@ use ckb_std::{
     high_level::{load_cell_capacity, load_cell_lock_hash},
 };
 use molecule::prelude::{Builder, Entity};
+use ckboost_reviewer_access::{self as access, Hash};
+
+fn reviewer_words(data: &CampaignData) -> Result<alloc::vec::Vec<Hash>, Error> {
+    data.staff_lock_hash_vec().into_iter().map(|v|v.as_slice().try_into().map_err(|_|Error::InvalidCampaignData)).collect()
+}
+fn is_qa(protocol: &CellInfo) -> bool { protocol.type_hash == Some(access::QA_PROTOCOL) }
+/// On-chain identity and acceptance come from the INPUT campaign, not an
+/// optimistic UI role or a separate reward pool's historical invitation.
+fn reviewer_edits(protocol: &CellInfo, campaign: &CampaignData, actor: &Hash) -> Result<bool,Error> {
+    let words=reviewer_words(campaign)?;
+    if is_qa(protocol) {if let Some(rows)=access::decode(&words).map_err(|_|Error::InvalidCampaignData)? {return Ok(access::can_edit(&rows,actor))}}
+    Ok(words.contains(actor))
+}
+fn settings_actor_allowed(protocol_cell: &CellInfo, protocol: &ProtocolData, input: Option<&CellInfo>, output: &CellInfo, actor: &Hash) -> Result<bool, Error> {
+    let owner=connection(&output.lock)?.type_id();
+    let after=CampaignData::from_slice(&output.data).map_err(|_|Error::InvalidCampaignData)?;
+    let manages=is_admin(protocol,actor)||(owner.as_slice()==actor&&is_organizer(protocol,actor));
+    if let Some(input)=input {
+        if !is_qa(protocol_cell) {return Ok(manages)}
+        let before=CampaignData::from_slice(&input.data).map_err(|_|Error::InvalidCampaignData)?;
+        let old=reviewer_words(&before)?;let next=reviewer_words(&after)?;
+        let old_rows=access::decode(&old).map_err(|_|Error::InvalidCampaignData)?;
+        access::decode(&next).map_err(|_|Error::InvalidCampaignData)?;
+        if manages {return Ok(access::transition(&old,&next,actor,true).is_ok())}
+        if old!=next {
+            // Acceptance changes exactly the invitee's pending bit. No content,
+            // deadline, owner, reward, counter or other reviewer may change.
+            let normalized=after.as_builder().staff_lock_hash_vec(before.staff_lock_hash_vec()).build();
+            return Ok(normalized.as_slice()==before.as_slice()&&access::transition(&old,&next,actor,false).is_ok())
+        }
+        Ok(old_rows.map_or(false,|rows|access::can_edit(&rows,actor)))
+    } else {
+        if owner.as_slice()!=actor||!manages {return Ok(false)}
+        if is_qa(protocol_cell) {return Ok(access::transition(&[],&reviewer_words(&after)?,actor,true).is_ok())}
+        Ok(true)
+    }
+}
 
 fn is_admin(protocol: &ProtocolData, hash: &[u8]) -> bool {
     protocol
@@ -172,12 +209,8 @@ pub fn validate_campaign_settings(
         {
             return Err(Error::InvalidCampaignCreator);
         }
-        if context.input_cells.get_simple_ckb().iter().any(|cell| {
-            is_admin(&protocol, &cell.lock_hash)
-                || (cell.lock_hash.as_slice() == owner.as_slice()
-                    && is_organizer(&protocol, &cell.lock_hash))
-        }) {
-            return Ok(());
+        for cell in context.input_cells.get_simple_ckb() {
+            if settings_actor_allowed(protocol_cell,&protocol,Some(input),output,&cell.lock_hash)? {return Ok(())}
         }
     } else if output_data.total_completions().as_slice() != [0u8; 4]
         || output_data.participants_count().as_slice() != [0u8; 4]
@@ -190,14 +223,10 @@ pub fn validate_campaign_settings(
             || quest.completion_count().as_slice() != [0u8; 4]
     }) {
         return Err(Error::InvalidQuestData);
-    } else if (is_admin(&protocol, owner.as_slice()) || is_organizer(&protocol, owner.as_slice()))
-        && context
-            .input_cells
-            .get_simple_ckb()
-            .iter()
-            .any(|cell| cell.lock_hash.as_slice() == owner.as_slice())
-    {
-        return Ok(());
+    } else {
+        for cell in context.input_cells.get_simple_ckb() {
+            if settings_actor_allowed(protocol_cell,&protocol,None,output,&cell.lock_hash)? {return Ok(())}
+        }
     }
     Err(Error::UnauthorizedOperation)
 }
@@ -266,14 +295,11 @@ pub fn validate_campaign_review(
     let (protocol_cell, protocol) = campaign_protocol(context, input)?;
     let before = CampaignData::from_slice(&input.data).map_err(|_| Error::InvalidCampaignData)?;
     let after = CampaignData::from_slice(&output.data).map_err(|_| Error::InvalidCampaignData)?;
-    if !context.input_cells.get_simple_ckb().iter().any(|cell| {
-        is_admin(&protocol, &cell.lock_hash)
-            || is_campaign_organizer_owner(protocol_cell, &protocol, input, &cell.lock_hash)
-            || before
-                .staff_lock_hash_vec()
-                .into_iter()
-                .any(|hash| hash.as_slice() == cell.lock_hash.as_slice())
-    }) {
+    let mut authorized=false;
+    for cell in context.input_cells.get_simple_ckb() {
+        if is_admin(&protocol,&cell.lock_hash)||is_campaign_organizer_owner(protocol_cell,&protocol,input,&cell.lock_hash)||reviewer_edits(protocol_cell,&before,&cell.lock_hash)? {authorized=true;break}
+    }
+    if !authorized {
         return Err(Error::UnauthorizedOperation);
     }
     if before.quests().len() != after.quests().len() {
@@ -384,24 +410,13 @@ pub fn require_campaign_settings_actor_spend(
         .get_custom("campaign")
         .and_then(|cells| cells.first())
         .ok_or(Error::CampaignCellNotFound)?;
-    let (_, protocol) = campaign_protocol(context, output)?;
-    let owner = connection(&output.lock)?.type_id();
-    let editing = context
-        .input_cells
-        .get_custom("campaign")
-        .map(|cells| !cells.is_empty())
-        .unwrap_or(false);
+    let (protocol_cell, protocol) = campaign_protocol(context, output)?;
+    let input=context.input_cells.get_custom("campaign").and_then(|cells|cells.first());
     for cell in context.input_cells.get_simple_ckb() {
         if !cell.data.is_empty() {
             continue;
         }
-        let eligible = if editing {
-            is_admin(&protocol, &cell.lock_hash)
-                || (cell.lock_hash.as_slice() == owner.as_slice()
-                    && is_organizer(&protocol, &cell.lock_hash))
-        } else {
-            cell.lock_hash.as_slice() == owner.as_slice()
-        };
+        let eligible=settings_actor_allowed(protocol_cell,&protocol,input,output,&cell.lock_hash)?;
         if eligible && actor_spends_capacity(&cell.lock_hash)? {
             return Ok(());
         }
@@ -423,10 +438,7 @@ pub fn require_campaign_review_actor_spend(
         if cell.data.is_empty()
             && (is_admin(&protocol, &cell.lock_hash)
                 || is_campaign_organizer_owner(protocol_cell, &protocol, input, &cell.lock_hash)
-                || campaign
-                    .staff_lock_hash_vec()
-                    .into_iter()
-                    .any(|hash| hash.as_slice() == cell.lock_hash.as_slice()))
+                || reviewer_edits(protocol_cell,&campaign,&cell.lock_hash)?)
             && actor_spends_capacity(&cell.lock_hash)?
         {
             return Ok(());

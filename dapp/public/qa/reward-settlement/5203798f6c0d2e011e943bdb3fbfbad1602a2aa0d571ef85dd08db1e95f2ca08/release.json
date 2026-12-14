@@ -1,0 +1,24 @@
+{
+  "schema": "ckboost-reward-ledger-release/v1",
+  "purpose": "reviewed-real-reservation",
+  "deployable": true,
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "protocolHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "registryTypeHash": "0x97e23b14d33e0445c1eac09f1948e2c3652547bfbb7fb7db56978f48baff9690",
+  "expectedStateTypeId": "0x5203798f6c0d2e011e943bdb3fbfbad1602a2aa0d571ef85dd08db1e95f2ca08",
+  "reservationTransactionHash": "0xbbff22b6e42e8031e62c23aed4a877552fe1e62d8e1f9b24a7315a8d934e7ea0",
+  "binary": {
+    "byteLength": 61720,
+    "dataHash": "0x73c0b75284547c9775cdc02822a659106ad709a162be53297940792c27ebeafb",
+    "sha256": "57afc5752bfb97797c1bf09b4fc3500af42aff7615d6ba027e06f1eeeb8a23cb"
+  },
+  "buildSourceFingerprintSha256": "ac17bbf4bf5bc6bcbbd194a93a9055d1de628eac1ba7cb35f81ca1c9790d4d64",
+  "validation": {
+    "expectedStateTypeId": "0x5203798f6c0d2e011e943bdb3fbfbad1602a2aa0d571ef85dd08db1e95f2ca08",
+    "binaryDataHash": "0x73c0b75284547c9775cdc02822a659106ad709a162be53297940792c27ebeafb",
+    "nativeGroups": 12,
+    "actualVmGroups": 14,
+    "codecTests": 15,
+    "synthetic": false
+  }
+}

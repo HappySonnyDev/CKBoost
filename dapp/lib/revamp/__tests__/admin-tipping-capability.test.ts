@@ -1,15 +1,20 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ProtocolData} from "ssri-ckboost/types";
-import {readAdminTipCapability,type AdminTipDeploymentManifest} from "../admin-tipping-capability";
+import {readAdminTipCapability,reviewerCompatibleTipHashes,type AdminTipDeploymentManifest} from "../admin-tipping-capability";
 import type {AdminTipReleasePin} from "@/lib/ckb/admin-tipping-release-pins";
 import {encodeAdminRegistry} from "../admin-registry-model";
 import {makeProfileReadScope} from "../profile-model";
+import {reviewedQaDeploymentReaders} from "../reviewed-qa-deployment";
 import {adminUsersFixture,userHash as h} from "./admin-users-fixtures";
 
-let mockPins:AdminTipReleasePin[]=[],mockRuntime:{protocol:{typeHash:string}}|null=null;
+let mockPins:AdminTipReleasePin[]=[],mockRuntime:any=null;
+let mockCommunityRelease:typeof import("@/lib/ckb/community-release-pins.mjs").COMMUNITY_RELEASE|undefined;
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
+jest.mock("@/lib/ckb/reviewer-access-release-pins.mjs",()=>({REVIEWER_ACCESS_RELEASE:{...jest.requireActual("@/lib/ckb/reviewer-access-release-pins.mjs").REVIEWER_ACCESS_RELEASE,verified:true}}));
 jest.mock("@/lib/ckb/admin-tipping-release-pins",()=>({get ADMIN_TIP_RELEASE_PINS(){return mockPins;}}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime,ISOLATED_QA_PINS:[]}));
+jest.mock("@/lib/ckb/community-release-pins.mjs",()=>({get COMMUNITY_RELEASE(){return mockCommunityRelease??jest.requireActual("@/lib/ckb/community-release-pins.mjs").COMMUNITY_RELEASE;}}));
+jest.mock("../reviewed-qa-deployment",()=>({reviewedQaDeploymentReaders:jest.fn()}));
 
 /** Pure public synthetic cells. Pins only exist in this test module and are
  * never installed as a deployable release or used for any node/wallet action. */
@@ -33,7 +38,7 @@ function fixture(){
   scope.client.getCellLive=jest.fn(async point=>cells.find(cell=>cell.outPoint.eq(point)));
   return {scope,registry,cells,manifest};
 }
-beforeEach(()=>{mockPins=[];mockRuntime=null;});
+beforeEach(()=>{mockPins=[];mockRuntime=null;mockCommunityRelease=undefined;});
 afterEach(()=>{delete process.env.NEXT_PUBLIC_CKBOOST_ADMIN_TIPPING;});
 test("a non-Admin obtains capability only after all three exact current code byte hashes and Registry identity match",async()=>{
   const f=fixture();await expect(readAdminTipCapability(f.scope,f.registry)).resolves.toMatchObject({available:true,manifest:f.manifest});expect(f.scope.client.findCellsPaged).toHaveBeenCalledTimes(3);
@@ -53,4 +58,78 @@ test("an otherwise valid approver registry for a different full state identity c
 test("spent indexed code cannot stand in for the actual live reviewed executable",async()=>{
   const f=fixture();f.scope.client.getCellLive=jest.fn().mockResolvedValue(undefined);
   await expect(readAdminTipCapability(f.scope,f.registry)).rejects.toThrow(/no longer live|differs|changed|live/);
+});
+
+test("v6 uses the reviewed deployment with exact data-free indexed and live outputs", async () => {
+  const f = fixture();
+  const actualRelease = jest.requireActual<typeof import("@/lib/ckb/community-release-pins.mjs")>("@/lib/ckb/community-release-pins.mjs").COMMUNITY_RELEASE;
+  const names = ["ckboostProtocolLock", "ckboostTippingType", "ckboostFundingLock"] as const;
+  const original = [f.cells[2], f.cells[0], f.cells[1]];
+  const transaction = ccc.Transaction.from({outputs: original.map(c => c.cellOutput), outputsData: original.map(c => c.outputData)});
+  const transactionHash = transaction.hash();
+  const profiles = names.map((name, index) => {
+    const data = transaction.outputsData[index];
+    const code = {path: actualRelease.codes[name].path, dataHash: ccc.hashCkb(data), byteLength: ccc.bytesFrom(data).length};
+    const outPoint = {txHash: transactionHash, index};
+    const cell = ccc.Cell.from({outPoint, cellOutput: transaction.outputs[index], outputData: "0x"});
+    return {name, code, cell, outPoint, typeHash: cell.cellOutput.type!.hash()};
+  });
+  const revisionHash = h("8"), profileHash = h("7");
+  mockCommunityRelease = {
+    ...actualRelease, profileHash, protocolHash: f.scope.protocolHash, registryTypeHash: f.manifest.registryTypeHash, verified: true,
+    codes: {...actualRelease.codes, ...Object.fromEntries(profiles.map(p => [p.name, p.code]))},
+  };
+  mockRuntime = {
+    schema: "ckboost-isolated-testnet-runtime/v6", network: "testnet", profileHash, revisionHash,
+    protocol: {typeHash: f.scope.protocolHash},
+    current: {testnet: Object.fromEntries(profiles.map(p => [p.name, {
+      transactionHash, index: ccc.numToHex(p.outPoint.index), typeHash: p.typeHash,
+      typeScript: p.cell.cellOutput.type, dataHash: p.code.dataHash, contractSize: p.code.byteLength,
+    }]))},
+    communityAuthorization: {
+      releaseId: actualRelease.releaseId, revisionHash, transactionHash, blockNumber: "0x10",
+      codes: profiles.map(p => ({name: p.name, transactionHash, index: ccc.numToHex(p.outPoint.index), dataHash: p.code.dataHash, typeHash: p.typeHash})),
+    },
+  };
+  const readReviewed = jest.fn(async () => ({transaction, blockNumber: 16n}));
+  jest.mocked(reviewedQaDeploymentReaders).mockReturnValue(new Map([[transactionHash, readReviewed]]));
+  const changeCapacity = (cell: ccc.Cell) => ccc.Cell.from({
+    outPoint: cell.outPoint, cellOutput: {...cell.cellOutput, capacity: cell.cellOutput.capacity + 1n}, outputData: "0x",
+  });
+  let changed: "index" | "live" | null = null;
+  const indexed = jest.fn(async (search: Parameters<ccc.Client["findCellsPaged"]>[0]) => ({
+    cells: profiles.filter(p => p.cell.cellOutput.type?.eq(search.script)).map(p => changed === "index" ? changeCapacity(p.cell) : p.cell),
+    lastCursor: "done",
+  }));
+  const live = jest.fn(async (outPoint: ccc.OutPointLike) => {
+    const cell = profiles.find(p => p.cell.outPoint.eq(outPoint))?.cell;
+    return changed === "live" && cell ? changeCapacity(cell) : cell;
+  });
+  f.scope.client.findCellsPaged = indexed;
+  f.scope.client.getCellLiveNoCache = live;
+
+  await expect(readAdminTipCapability(f.scope, f.registry)).resolves.toMatchObject({available: true});
+  expect(readReviewed).toHaveBeenCalled();
+  expect(indexed).toHaveBeenCalledTimes(3);
+  for (const {cell} of profiles) {
+    expect(indexed).toHaveBeenCalledWith(expect.objectContaining({script: cell.cellOutput.type, scriptType: "type", scriptSearchMode: "exact", withData: false}), "asc", 100, undefined);
+    expect(live).toHaveBeenCalledWith(cell.outPoint, false, true);
+  }
+  expect(f.scope.client.getCellLive).not.toHaveBeenCalled();
+
+  changed = "index";
+  await expect(readAdminTipCapability(f.scope, f.registry)).rejects.toThrow();
+  changed = "live";
+  await expect(readAdminTipCapability(f.scope, f.registry)).rejects.toThrow();
+});
+
+
+test("v4 keeps every original financial hash; a validated reviewer revision replaces ProtocolLock only",()=>{
+ const f=fixture(),pin=mockPins[0];expect(reviewerCompatibleTipHashes(f.scope,pin)).toEqual(pin.dataHashes);
+ const release=jest.requireActual("@/config/reviewer-access-release.json"),replacement=release.codes.ckboostProtocolLock,tx=h("7"),revision=h("8");
+ const scope={...f.scope,protocolHash:release.protocolTypeHash},p={...pin,registryTypeHash:release.registryTypeHash};
+ mockRuntime={schema:"ckboost-isolated-testnet-runtime/v5",profileHash:release.profileHash,revisionHash:revision,current:{testnet:{ckboostProtocolLock:{dataHash:replacement.dataHash,contractSize:replacement.byteLength,transactionHash:tx}}},reviewerAuthorization:{revisionHash:revision,transactionHash:tx,codes:[{name:"ckboostProtocolLock",dataHash:replacement.dataHash,transactionHash:tx}]}};
+ expect(reviewerCompatibleTipHashes(scope,p)).toEqual({...pin.dataHashes,protocolLock:replacement.dataHash});
+ for(const key of ["profileHash","revisionHash"]){const old=mockRuntime[key];mockRuntime[key]=h("f");expect(()=>reviewerCompatibleTipHashes(scope,p)).toThrow(/compatibility proof/);mockRuntime[key]=old;}
+ mockRuntime.current.testnet.ckboostProtocolLock.dataHash=h("f");expect(()=>reviewerCompatibleTipHashes(scope,p)).toThrow(/compatibility proof/);
 });

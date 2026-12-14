@@ -172,6 +172,8 @@ export async function validateAdminRewardPeriod(draft: AdminRewardPeriodDraft, a
 }
 
 export function validateActivityBonus(days: string, points: string): {seconds: bigint;points:bigint} {
-  if (!/^\d+$/.test(days)||BigInt(days)<=0n||BigInt(days)*86400n>(1n<<64n)-1n) throw new Error("Enter positive whole days within the supported interval.");
-  return {seconds:BigInt(days)*86400n,points:parseRewardAmount(points,0)};
+  if (!/^\d+$/.test(days)||BigInt(days)*86400n>(1n<<64n)-1n) throw new Error("Enter whole days within the supported interval.");
+  const seconds=BigInt(days)*86400n,amount=parseRewardAmount(points,0,true);
+  if ((seconds===0n)!==(amount===0n)) throw new Error("Set both values to 0 to turn off activity bonuses, or enter positive days and points.");
+  return {seconds,points:amount};
 }

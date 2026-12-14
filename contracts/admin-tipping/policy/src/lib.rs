@@ -6,6 +6,8 @@ use ckboost_shared::types::{Script, TippingData};
 use molecule::prelude::*;
 #[cfg(feature = "onchain")]
 pub mod onchain;
+#[cfg(feature="community-v2")]
+pub mod community;
 include!(concat!(env!("OUT_DIR"), "/registry_anchor.rs"));
 
 pub const MAX_SUPPORTERS: usize = 513;
@@ -169,12 +171,15 @@ pub fn validate_transition(
     if creation > now_ms {
         return Err(Error::InvalidTimestamp);
     }
-    if policy.expiration_seconds != 0
+    #[cfg(feature="community-v2")]
+    let expiration_seconds=community::expiration_seconds(after,policy)?;
+    #[cfg(not(feature="community-v2"))]
+    let expiration_seconds=policy.expiration_seconds;
+    if expiration_seconds != 0
         && now_ms
             >= creation
                 .checked_add(
-                    policy
-                        .expiration_seconds
+                    expiration_seconds
                         .checked_mul(1000)
                         .ok_or(Error::InvalidTimestamp)?,
                 )
@@ -182,6 +187,8 @@ pub fn validate_transition(
     {
         return Err(Error::Expired);
     }
+    #[cfg(feature="community-v2")]
+    if let Some(transition)=community::special_transition(before,after,admins,signed_actors,now_ms)?{return Ok(transition);}
     let actor = match before {
         None => {
             if !after.supporters.is_empty()

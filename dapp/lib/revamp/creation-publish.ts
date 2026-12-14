@@ -11,6 +11,10 @@ import { getCreationCapabilities } from "./creation-authorization";
 import { assertCreationEditDeployment } from "./creation-deployment";
 import { createCreationCampaignService } from "./creation-service";
 import { creationScheduleUnix, getCreationQuestDeletionReason, validateCreation, type CreationModel } from "./creation-model";
+import {prepareCreationRewardFunding} from "./creation-reward-funding";
+import {creationQuestRewardAssets} from "./creation-rewards";
+import {assertReviewerTransition,decodeCampaignReviewers,REVIEWER_QA_PROTOCOL} from "./reviewer-access";
+import {verifyReviewerCodes} from "./reviewer-access-code";
 
 export type CreationPublishStage = "storage" | "wallet" | "broadcast" | "confirming" | "confirmed";
 export interface CreationStorageInput {
@@ -23,6 +27,8 @@ export interface CreationPublishOptions {
   storeContent:(input:CreationStorageInput)=>Promise<string>;
   fetchContent?:(reference:string)=>Promise<string|null>;
   onStage:(stage:CreationPublishStage,detail:string)=>void;
+  /** Called after a signed transaction is saved durably, before its one send. */
+  onSubmissionAttempt?:(txHash:ccc.Hex)=>void;
 }
 
 /** Only editable content comes from the draft. Counters, assets and acceptance
@@ -44,7 +50,9 @@ export function buildCreationQuest(model:CreationModel, index:number, current?:Q
 
 export async function publishCreation(options:CreationPublishOptions):Promise<string> {
   const {model,signer,campaignTypeId,onStage}=options;
-  if(Object.keys(validateCreation(model)).length) throw new Error("Complete the required campaign fields before publishing.");
+  const hasFunding=model.quests.some(quest=>(quest.rewards?.length??0)>0);
+  if(!hasFunding&&Object.keys(validateCreation(model)).length) throw new Error("Complete the required campaign fields before publishing.");
+  if(hasFunding&&campaignTypeId)throw Error("Published reward definitions are preserved. Use the campaign’s funding and approval flow to top up existing rewards.");
   const assertAccount=async()=>{
     if(!options.isCurrentAccount()) throw new Error("The connected account changed. Reopen this draft with its original account.");
     const hash=(await signer.getRecommendedAddressObj()).script.hash();
@@ -62,10 +70,24 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
     return {hash,cell,data};
   };
   const initial=await loadAuthority();
+  const funding=hasFunding?await prepareCreationRewardFunding(signer,initial.cell,model.quests,options.isCurrentAccount,options.onSubmissionAttempt):null;
+  if(Object.keys(validateCreation(model,funding?.assets)).length)throw Error("Complete the required campaign and reward fields before publishing.");
   const campaignHash=ccc.hexFrom(initial.data.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash);
   let existing:ccc.Cell|null=null;
   let current:CampaignDataLike|undefined;
   const resolvedQuests=new Map<number,QuestDataLike>();
+  let granular=false;
+  const assertReviewerEdit=async(authority:typeof initial,cell:ccc.Cell,data:CampaignDataLike)=>{
+    if(authority.cell.cellOutput.type?.hash()!==REVIEWER_QA_PROTOCOL)return;
+    const before=data.staff_lock_hash_vec.map(v=>ccc.hexFrom(v)),after=model.staff;
+    granular=decodeCampaignReviewers(before,REVIEWER_QA_PROTOCOL).version===2||decodeCampaignReviewers(after,REVIEWER_QA_PROTOCOL).version===2;
+    if(!granular)return;
+    const caps=getCreationCapabilities(authority.hash,authority.cell,authority.data,{id:campaignTypeId!,cell,data});
+    if(!caps.canEditCampaign)throw Error("Your current campaign permission does not allow editing.");
+    if(caps.canManageStaff)assertReviewerTransition(before,after,authority.hash,true);
+    else if(JSON.stringify(before)!==JSON.stringify(after))throw Error("Only the campaign owner or a platform admin can manage reviewers.");
+    await verifyReviewerCodes(signer.client,()=>{if(!options.isCurrentAccount())throw Error("The connected account changed.");});
+  };
   let changedRequirements:number[]=[];
   let deletedIds:number[]=[];
   const verifyRequirements=async(authority:typeof initial)=>{
@@ -92,6 +114,7 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
     const permission=getCreationCapabilities(initial.hash,initial.cell,initial.data,{id:campaignTypeId,cell:existing,data:current});
     if(!permission.canEditCampaign)throw new Error("Only the currently authorized Organizer who owns this campaign, or a platform admin, can edit it.");
     assertCreationEditDeployment(permission.roles.admin,existing.cellOutput.lock.codeHash);
+    await assertReviewerEdit(initial,existing,current);
     if(model.sourceOutPoint&&model.sourceOutPoint!==`${existing.outPoint.txHash}:${String(existing.outPoint.index)}`) throw new Error("This campaign changed on-chain. Reload it before saving your edits.");
     if(!model.original||String(current.metadata.last_updated)!==String(model.original.metadata.last_updated)) throw new Error("This campaign changed on-chain. Reload it before saving your edits.");
     const ids=new Set(model.quests.map(quest=>quest.id));
@@ -120,6 +143,7 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
     const quest=model.quests[index];
     const old=resolvedQuests.get(quest.id);
     const normalized=buildCreationQuest(model,index,old);
+    if(funding)normalized.rewards_on_completion=creationQuestRewardAssets(quest.id,funding.summary,funding.scripts);
     const content=JSON.stringify(buildQuestContentPayload(normalized),(_key,value)=>typeof value==="bigint"?value.toString():value);
     const nevent=await options.storeContent({campaignTypeId:reference,contentType:"quest_content",content,metadata:{format:"json",type:"quest_content",content_format:QUEST_CONTENT_FORMAT,version:String(QUEST_CONTENT_VERSION),quest_id:String(quest.id)}});
     await assertAccount();
@@ -140,6 +164,7 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
     const permission=getCreationCapabilities(authority.hash,authority.cell,authority.data,{id:campaignTypeId,cell:latest,data:latestData});
     if(!permission.canEditCampaign)throw new Error("Campaign editing access changed while content was being verified. Your draft is preserved.");
     assertCreationEditDeployment(permission.roles.admin,latest.cellOutput.lock.codeHash);
+    await assertReviewerEdit(authority,latest,latestData);
   }
   // Pending contributor responses live in user cells, so they can change even
   // while the campaign outpoint is unchanged. Recheck after relay verification.
@@ -159,10 +184,21 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
   if(!outPoint||!protocolHash||deployedHash?.toLowerCase()!==campaignHash.toLowerCase()) throw new Error("Campaign deployment does not match the current protocol configuration. Reload before publishing.");
   const executor=new ssri.ExecutorJsonRpc(process.env.NEXT_PUBLIC_SSRI_EXECUTOR_URL||"http://localhost:9090");
   const instance=new Campaign(outPoint,existing?.cellOutput.type??ccc.Script.from({codeHash:campaignHash,hashType:"type",args:"0x"}),authority.cell,{executor});
-  const service=createCreationCampaignService(signer,authority.cell,authority.data,instance);
+  // Versioned Edit access must still be current at each wallet and raw-send
+  // boundary, including a revocation that happened after content uploads.
+  const verifyEdit=async()=>{
+    const fresh=await loadAuthority();
+    const cell=await fetchCampaignByTypeId(campaignTypeId as ccc.Hex,campaignHash,signer.client,fresh.cell);
+    if(!cell||!existing||!cell.outPoint.eq(existing.outPoint)||cell.outputData!==existing.outputData)throw Error("Campaign permissions changed. Reload your preserved draft.");
+    await assertReviewerEdit(fresh,cell,CampaignData.decode(cell.outputData));
+    await assertAccount();
+  };
+  const guardedClient=granular?new Proxy(signer.client,{get(target,key,receiver){const fn=Reflect.get(target,key,target);if(key==="sendTransaction"||key==="sendTransactionNoCache")return async(...args:unknown[])=>{await verifyEdit();return fn.apply(key==="sendTransaction"?receiver:target,args);};return typeof fn==="function"?fn.bind(target):fn;}}):signer.client;
+  const guardedSigner=granular?new Proxy(signer,{get(target,key,receiver){if(key==="client")return guardedClient;const fn=Reflect.get(target,key,target);if(["prepareTransaction","signTransaction","signOnlyTransaction","sendTransaction"].includes(String(key)))return async(...args:unknown[])=>{await verifyEdit();return fn.apply(receiver,args);};return typeof fn==="function"?fn.bind(target):fn;}}):signer;
+  const service=createCreationCampaignService(guardedSigner,authority.cell,authority.data,instance);
   onStage("wallet","Build the transaction and approve it in your connected wallet.");
   await assertAccount();
-  const txHash=await service.updateCampaign(data,undefined,undefined);
+  const txHash=funding?await service.updateCampaign(data,undefined,undefined,undefined,undefined,funding.funding):await service.updateCampaign(data,undefined,undefined);
   onStage("broadcast","Transaction sent to the network.");
   registerPendingTransaction(txHash,{label:campaignTypeId?"Update campaign":"Launch campaign",description:model.title,context:"revamp-creation"});
   onStage("confirming","Waiting for the transaction to be confirmed on-chain.");

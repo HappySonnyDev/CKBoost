@@ -55,10 +55,11 @@ export const RevampSwitch = forwardRef<React.ElementRef<typeof Switch>, Componen
 });
 
 /** Portals stay inside the themed scope, including when the old site is Light. */
-export function RevampSelect({ label, options, placeholder, triggerClassName, leadingIcon, displayValue, value, defaultValue, onValueChange, ...props }: ComponentProps<typeof SelectPrimitive.Root> & {
+export function RevampSelect({ label, options, placeholder, triggerClassName, contentClassName, leadingIcon, displayValue, value, defaultValue, onValueChange, ...props }: ComponentProps<typeof SelectPrimitive.Root> & {
   label: string;
   placeholder?: string;
   triggerClassName?: string;
+  contentClassName?: string;
   leadingIcon?: RevampIconName;
   displayValue?: string;
   options: readonly {value: string; label: string; disabled?: boolean}[];
@@ -74,7 +75,7 @@ export function RevampSelect({ label, options, placeholder, triggerClassName, le
       <SelectPrimitive.Icon asChild><RevampIcon name="caret-down" /></SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
     <SelectPrimitive.Portal container={portalContainer ?? undefined}>
-      <SelectPrimitive.Content className={styles.selectContent} position="popper" sideOffset={4}>
+      <SelectPrimitive.Content className={cn(styles.selectContent,contentClassName)} position="popper" sideOffset={4}>
         <SelectPrimitive.ScrollUpButton className={styles.scrollButton}>↑</SelectPrimitive.ScrollUpButton>
         <SelectPrimitive.Viewport className={styles.selectViewport}>
           {options.map(option => <SelectPrimitive.Item key={option.value} value={option.value} disabled={option.disabled} className={styles.selectItem}>

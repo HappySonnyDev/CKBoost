@@ -49,7 +49,7 @@ export function qaPaths(dappDirectory = APP_DIRECTORY, profileHash = QA_PROFILE_
 export function netlifyConfiguration(paths) {
   // The generated directory is dapp/.qa-local/<hash>. This fixed relative
   // command has no checkout path to interpolate into a platform shell.
-  const command = paths.adminProfile ? 'node ../../scripts/qa-admin.mjs next' : 'node ../../scripts/qa.mjs next';
+  const command = paths.reviewerProfile ? 'node ../../scripts/qa-reviewers.mjs next' : paths.adminProfile ? 'node ../../scripts/qa-admin.mjs next' : 'node ../../scripts/qa.mjs next';
   const routes = ['telegram-authenticate', 'resolve-lock-script', 'achievement-validate', 'achievement-query', 'streakBonus-query', 'streakBonus-validate', 'staff-approve-submissions', 'vellum-quest-claim', 'social-interactions', 'update-tipping-comments'];
   return `[functions]\ndirectory = ${JSON.stringify(paths.functions)}\n\n[dev]\ncommand = ${JSON.stringify(command)}\nframework = "#custom"\ntargetPort = ${PORTS.next}\nport = ${PORTS.browser}\nfunctionsPort = ${PORTS.functions}\nautoLaunch = false\npublish = "."\n\n` +
     routes.map(name => `[[redirects]]\nfrom = "/api/${name}"\nto = "/.netlify/functions/${name}"\nstatus = 200\n`).join('\n') +
@@ -99,7 +99,8 @@ export function runChild(command, args, cwd, publicEnvironment) {
 
 /** Injectable side effects are for focused offline tests. CLI users cannot
  * override the root, profile, code pins, endpoints, ports or process command. */
-export function createQaLauncher({ dappDirectory = APP_DIRECTORY, io = fs, runner = runChild, ssriReady = checkSsriTcp, freePort = requireFreePort, nodeExecutable = process.execPath, nodeVersion = process.versions.node, runtimeLoader, adminProfile = false } = {}) {
+export function createQaLauncher({ dappDirectory = APP_DIRECTORY, io = fs, runner = runChild, ssriReady = checkSsriTcp, freePort = requireFreePort, nodeExecutable = process.execPath, nodeVersion = process.versions.node, runtimeLoader, adminProfile = false, reviewerProfile = false } = {}) {
+  assert(!(adminProfile&&reviewerProfile), 'Choose exactly one explicit local QA release.');
   let paths = qaPaths(dappDirectory);
   async function dependencyCheck() {
     const required = [paths.next, path.resolve(paths.dapp, '../packages/ssri-ckboost/dist/index.js'), path.resolve(paths.dapp, '../packages/ssri-ckboost/dist/generated/ckboost.js'), path.resolve(paths.dapp, '../packages/ssri-ckboost/dist/logging/index.js'), path.join(paths.dapp, 'node_modules/ckb-claimable-pool-lock/dist/index.js'), path.join(paths.dapp, 'public/tinymce/tinymce.min.js')];
@@ -112,16 +113,21 @@ export function createQaLauncher({ dappDirectory = APP_DIRECTORY, io = fs, runne
     requireSupportedNode(nodeVersion);
     await dependencyCheck();
     let profile;
-    const profileFile = adminProfile ? path.join(paths.dapp, '.qa-local/admin-upgrade/active-runtime.json') : paths.profile;
+    const profileFile = reviewerProfile ? path.join(paths.dapp, '.qa-local/reviewer-upgrade/active-runtime.json') : adminProfile ? path.join(paths.dapp, '.qa-local/admin-upgrade/active-runtime.json') : paths.profile;
     try { profile = await readJson(profileFile, io); }
-    catch (cause) { throw new Error(`${adminProfile ? 'No explicitly selected confirmed Admin v4 profile exists. Run qa-admin confirm, then qa-admin activate.' : `The committed public QA profile ${QA_DEFAULT_PROFILE.file} could not be loaded.`} No fallback is allowed. ${cause.message}`); }
+    catch (cause) { throw new Error(`${reviewerProfile ? 'No explicitly selected, chain-confirmed Reviewer v5 profile exists. Run qa-reviewers activate first.' : adminProfile ? 'No explicitly selected confirmed Admin v4 profile exists. Run qa-admin confirm, then qa-admin activate.' : `The committed public QA profile ${QA_DEFAULT_PROFILE.file} could not be loaded.`} No fallback is allowed. ${cause.message}`); }
     let runtime;
     try { runtime = await (runtimeLoader ? runtimeLoader() : import(pathToFileURL(path.join(paths.dapp, 'lib/ckb/isolated-runtime.mjs')).href)); }
     catch (cause) { throw new Error(`QA runtime dependencies could not be loaded. ${PREPARE} ${cause.message}`); }
-    const config = adminProfile ? runtime.validateIsolatedRuntimeConfig(profile) : validateQaPublishedRuntime(QA_DEFAULT_PROFILE, profile, runtime);
+    const config = adminProfile||reviewerProfile ? runtime.validateIsolatedRuntimeConfig(profile) : validateQaPublishedRuntime(QA_DEFAULT_PROFILE, profile, runtime);
     if (adminProfile) {
       assert(config.schema === 'ckboost-isolated-testnet-runtime/v4' && config.sources.adminParentProfileHash === QA_BASE_PROFILE_HASH && config.protocol.typeHash === QA_PROTOCOL_HASH, 'Only an independently confirmed Admin v4 profile derived from the exact 129c parent may be selected. No default fallback is permitted.');
       paths = qaPaths(dappDirectory, config.profileHash, profileFile, true);
+    }
+    if (reviewerProfile) {
+      assert(['ckboost-isolated-testnet-runtime/v5','ckboost-isolated-testnet-runtime/v6'].includes(config.schema)&&config.profileHash===QA_PROFILE_HASH&&config.sources.adminParentProfileHash===QA_BASE_PROFILE_HASH&&config.protocol.typeHash===QA_PROTOCOL_HASH&&/^0x[0-9a-f]{64}$/.test(config.revisionHash), 'Only the exact chain-confirmed Reviewer v5 QA revision may be selected. No default fallback is permitted.');
+      paths=qaPaths(dappDirectory,config.revisionHash,profileFile,true);
+      delete paths.adminProfile;paths.reviewerProfile=true;
     }
     const env = qaEnvironment(config, runtime), toml = netlifyConfiguration(paths);
     return { paths, config, env, toml, summary: { schema: 'ckboost-portable-qa-plan/v1', mode: 'explicit-testnet-qa', profileFile: paths.profile, profileHash: config.profileHash, protocolTypeHash: config.protocol.typeHash, userTypeCodeHash: config.current.testnet.ckboostUserType.typeHash, projectDirectory: paths.dapp, localDirectory: paths.local, distDir: env.CKBOOST_NEXT_DIST_DIR, rpcUrl: config.rpcUrl, executorUrl: config.executorUrl, ports: PORTS, browserUrl: 'http://localhost:9004/revamp', netlifyCliVersion: NETLIFY_CLI_VERSION, setupEnabled: false, ssriRequirement: 'Run node scripts/ssri-qa.mjs start separately. check/build/start require TCP reachability at 127.0.0.1:9091; that check does not prove executor compatibility or code-cell liveness.', publicNetworkBoundary: 'This profile scopes shared public Testnet state and shared Nostr relays; it is not a private chain or a separate relay service.', filesWritten: false, processesStarted: false, networkChecks: false } };

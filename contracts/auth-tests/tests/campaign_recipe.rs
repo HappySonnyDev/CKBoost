@@ -529,3 +529,65 @@ fn reviewer_cannot_change_settings_while_approving() {
         assert!((authorization.predicate)(&tx).is_err(), "review cannot also reassign staff signer={signer}");
     }
 }
+
+fn access_words(rows: &[(u8,bool,bool)]) -> mol::Byte32Vec {
+    let rows=rows.iter().map(|(n,edit,accepted)|ckboost_reviewer_access::Reviewer{lock:[*n;32],edit:*edit,accepted:*accepted}).collect::<Vec<_>>();
+    mol::Byte32Vec::from(ckboost_reviewer_access::encode(&rows).unwrap().iter().map(|h|mol::Byte32::from_slice(h).unwrap()).collect::<Vec<_>>())
+}
+fn qa_access_context(signer:u8,rows:&[(u8,bool,bool)]) -> TransactionContext<RuleBasedClassifier> {
+    let mut tx=context(false,signer,&[OWNER],OWNER,&[]);
+    let connection=|id:u8|mol::ConnectedTypeID::new_builder().type_id(b32(id)).connected_key(mol::Byte32::from_slice(&ckboost_reviewer_access::QA_PROTOCOL).unwrap()).build().as_slice().to_vec();
+    for cells in [&mut tx.input_cells,&mut tx.output_cells] {
+        let c=&mut cells.custom_cells.get_mut("campaign").unwrap()[0];
+        c.type_script=Some(script(CAMPAIGN_CODE,connection(31)));c.lock=script(LOCK_CODE,connection(OWNER));c.lock_hash=c.lock.calc_script_hash().unpack();
+        c.data=mol::CampaignData::from_slice(&c.data).unwrap().as_builder().staff_lock_hash_vec(access_words(rows)).build().as_slice().to_vec();
+    }
+    let dep=&mut tx.cell_deps.custom_cells.get_mut("protocol").unwrap()[0];dep.type_hash=Some(ckboost_reviewer_access::QA_PROTOCOL);
+    tx
+}
+fn access_output(tx:&mut TransactionContext<RuleBasedClassifier>,rows:&[(u8,bool,bool)]) {
+    let c=&mut tx.output_cells.custom_cells.get_mut("campaign").unwrap()[0];
+    c.data=mol::CampaignData::from_slice(&c.data).unwrap().as_builder().staff_lock_hash_vec(access_words(rows)).build().as_slice().to_vec();
+}
+#[test]
+fn qa_v2_only_accepted_edit_can_edit_and_review() {
+    for (edit,accepted,allowed) in [(false,false,false),(false,true,false),(true,false,false),(true,true,true)] {
+        let mut tx=qa_access_context(STAFF,&[(STAFF,edit,accepted)]);
+        let c=&mut tx.output_cells.custom_cells.get_mut("campaign").unwrap()[0];
+        c.data=mol::CampaignData::from_slice(&c.data).unwrap().as_builder().ending_time(mol::Uint64::from_slice(&200u64.to_le_bytes()).unwrap()).build().as_slice().to_vec();
+        assert_eq!(ckboost_shared::campaign_authorization::validate_campaign_settings(&tx).is_ok(),allowed,"settings edit={edit} accepted={accepted}");
+        let review=review_context(qa_access_context(STAFF,&[(STAFF,edit,accepted)]));
+        assert_eq!(ckboost_shared::campaign_authorization::validate_campaign_review(&review).is_ok(),allowed,"review edit={edit} accepted={accepted}");
+    }
+}
+#[test]
+fn qa_v2_invitation_and_removal_require_manager_and_reset_changed_permissions() {
+    let before=[(STAFF,false,true)];
+    for signer in [OWNER,ADMIN,STAFF,OTHER] {
+        let mut tx=qa_access_context(signer,&before);access_output(&mut tx,&[(STAFF,true,false)]);
+        assert_eq!(ckboost_shared::campaign_authorization::validate_campaign_settings(&tx).is_ok(),signer==OWNER||signer==ADMIN);
+        access_output(&mut tx,&[(STAFF,true,true)]);
+        assert!(ckboost_shared::campaign_authorization::validate_campaign_settings(&tx).is_err());
+        access_output(&mut tx,&[]);
+        assert_eq!(ckboost_shared::campaign_authorization::validate_campaign_settings(&tx).is_ok(),signer==OWNER||signer==ADMIN);
+    }
+}
+#[test]
+fn qa_v2_acceptance_changes_exactly_one_invitees_pending_bit() {
+    for signer in [STAFF,OTHER,OWNER,ADMIN] {
+        let mut tx=qa_access_context(signer,&[(STAFF,false,false)]);access_output(&mut tx,&[(STAFF,false,true)]);
+        assert_eq!(ckboost_shared::campaign_authorization::validate_campaign_settings(&tx).is_ok(),signer==STAFF);
+        let c=&mut tx.output_cells.custom_cells.get_mut("campaign").unwrap()[0];
+        c.data=mol::CampaignData::from_slice(&c.data).unwrap().as_builder().ending_time(mol::Uint64::from_slice(&200u64.to_le_bytes()).unwrap()).build().as_slice().to_vec();
+        assert!(ckboost_shared::campaign_authorization::validate_campaign_settings(&tx).is_err());
+    }
+}
+#[test]
+fn qa_v2_cannot_downgrade_or_self_grant_during_settings() {
+    let mut tx=qa_access_context(ADMIN,&[(STAFF,true,true)]);
+    let c=&mut tx.output_cells.custom_cells.get_mut("campaign").unwrap()[0];
+    c.data=mol::CampaignData::from_slice(&c.data).unwrap().as_builder().staff_lock_hash_vec(mol::Byte32Vec::from(vec![b32(STAFF)])).build().as_slice().to_vec();
+    assert!(ckboost_shared::campaign_authorization::validate_campaign_settings(&tx).is_err());
+    let mut tx=qa_access_context(OTHER,&[]);access_output(&mut tx,&[(OTHER,true,true)]);
+    assert!(ckboost_shared::campaign_authorization::validate_campaign_settings(&tx).is_err());
+}

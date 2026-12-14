@@ -44,6 +44,7 @@ export async function saveAdminActivityBonus({scope,signer,days,points,isCurrent
   if(!cell||!cell.cellOutput.type?.eq(scope.protocolCell.cellOutput.type!))throw new Error("The current protocol is unavailable.");
   const fresh=makeProfileReadScope(scope.client,cell,address,scope.network);
   assertRewardsAdmin(fresh);
+  if(BigInt(fresh.protocol.protocol_config.streak_bonus_interval)===values.seconds&&BigInt(fresh.protocol.protocol_config.streak_bonus_amount)===values.points)throw new Error("No changes to save.");
   const unchanged=async()=>{
     await isCurrent();
     const actual=(await signer.getRecommendedAddressObj()).script.hash();

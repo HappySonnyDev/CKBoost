@@ -401,17 +401,37 @@ fn validate(mode: Mode) -> Result<(), Error> {
         .into_iter()
         .map(|h| code(h.as_slice()))
         .collect::<Result<Vec<_>, _>>()?;
-    let organizers = protocol
+    let mut organizers = protocol
         .endorsers_whitelist()
         .into_iter()
         .map(|h| code(h.endorser_lock_hash().as_slice()))
         .collect::<Result<Vec<_>, _>>()?;
+    #[cfg(feature="community-v2")]
+    {
+        // A real, current protocol User dependency proves Telegram verification.
+        // Labels, local allowlists and client-provided booleans grant no role.
+        let user_code=code(codes.ckb_boost_user_type_code_hash().as_slice())?;
+        let mut i=0;
+        loop {match load_cell(i,Source::CellDep){
+            Ok(cell)=>{if let Some(typ)=cell.type_().to_opt(){
+                if typ.code_hash().as_slice()==user_code&&connection(&typ,&protocol_hash).is_ok()&&hash(&cell.lock())==after.proposer{
+                    let bytes=load_cell_data(i,Source::CellDep).map_err(|_|Error::Syscall)?;
+                    let user=ckboost_shared::types::UserData::from_slice(&bytes).map_err(|_|Error::InvalidScope)?;
+                    if user.verification_data().telegram_personal_chat_id().as_slice().iter().any(|b|*b!=0)&&!organizers.contains(&after.proposer){organizers.push(after.proposer);}
+                }
+            }},Err(SysError::IndexOutOfBound)=>break,Err(_)=>return Err(Error::Syscall)
+        }i+=1;}
+    }
     let actor = before.as_ref().map_or(after.proposer, |_| {
         after.supporters.last().copied().unwrap_or([0; 32])
     });
     let mut signed = vec![];
     if actor_spends(&actor, &inputs, &outputs)? {
         signed.push(actor);
+    }
+    #[cfg(feature="community-v2")]
+    for candidate in admins.iter().chain(core::iter::once(&after.proposer)) {
+        if !signed.contains(candidate)&&actor_spends(candidate,&inputs,&outputs)?{signed.push(*candidate);}
     }
     let time = recipe_time(output_index)?;
     let transition = validate_transition(

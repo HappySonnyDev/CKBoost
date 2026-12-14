@@ -1,0 +1,23 @@
+{
+  "schema": "ckboost-reward-workflow-pools/v1",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "codeDataHash": "0x517a53ef3394b0b4c68374040c5993ea4891c83771960cd9d06394a6991b5359",
+  "pools": [
+    {
+      "campaignTypeId": "0x8a05055c554cc72ffbd47473116caef14956b2972913d83736fec1fc909bad32",
+      "campaignTitle": "CKBoost QA Organizer 2026-11-20",
+      "stateTypeHash": "0xf12b68ccba29436147f2ff6ff1d6a1bf929e6f8617ff04584bf69ff6d08bbd30",
+      "ownerLockHash": "0x5538b22a20cabb3e33634a339d1ecbeb9557a00b73a6d81fba9eab957a8f711c",
+      "initializationTransaction": "0xbae79ad5ad1404a0ef287daa0491e8a88af0e8f50462759ee158f0eeb20561c6",
+      "initializationOutputIndex": 0,
+      "initialStorageShannons": "45200000000"
+    }
+  ],
+  "testReviewer": {
+    "address": "ckt1qrejnmlar3r452tcg57gvq8patctcgy8acync0hxfnyka35ywafvkqgjrmks598gejx4lq0z4q4tcn50wz78wt2yqqsjgp89",
+    "lockHash": "0x36495d2ce662042a50ff73e1be89227fa05ea044d84b954041e119d4a11e338b",
+    "userTypeId": "0xb79cec80984809b30f771d3367126a234e490346041170c8907da0553761d370",
+    "label": "QA Contributor (Account 2)"
+  }
+}

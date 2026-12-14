@@ -3,6 +3,8 @@ import { useState } from "react";
 import type { CreationErrors, CreationQuest, CreationSubtask } from "@/lib/revamp/creation-model";
 import { RevampButton, RevampInput, RevampSelect, RevampTag } from "./ui";
 import styles from "./creation-workspace.module.css";
+import {CreationQuestRewards} from "./creation-rewards";
+import type {CreationRewardAsset} from "@/lib/revamp/creation-rewards";
 
 export function CreationAsset({name}:{name:"collapse"|"trash"|"plus"|"close"|"copy"|"remove"|"check"|"save"}) {
   if(name==="copy") return <span className={styles.copyIcon} aria-hidden="true">{Array.from({length:8},(_,index)=><i key={index}/>)}</span>;
@@ -14,9 +16,10 @@ export function CreationField({label,error,hint,children}:{label:string;error?:s
 const difficulties=[{value:"1",label:"Easy"},{value:"2",label:"Intermediate"},{value:"3",label:"Hard"}];
 export {difficulties as creationDifficulties};
 
-export function CreationQuestEditor({quest,index,total,errors,dirty,disabled,onChange,onDelete,onMove}:{
+export function CreationQuestEditor({quest,index,total,errors,dirty,disabled,onChange,onDelete,onMove,rewardAssets}:{
   quest:CreationQuest;index:number;total:number;errors:CreationErrors;dirty:boolean;disabled:boolean;
   onChange:(quest:CreationQuest)=>void;onDelete:()=>void;onMove:(delta:number)=>void;
+  rewardAssets?:CreationRewardAsset[];
 }) {
   const [collapsed,setCollapsed]=useState(false);
   const [deleted,setDeleted]=useState<{task:CreationSubtask;index:number}|null>(null);
@@ -55,6 +58,7 @@ export function CreationQuestEditor({quest,index,total,errors,dirty,disabled,onC
         {deleted&&<p className={styles.undo} role="status">Subtask removed. <button type="button" className={styles.textButton} disabled={disabled||locked} onClick={()=>{const subtasks=[...quest.subtasks];subtasks.splice(deleted.index,0,deleted.task);set({subtasks});setDeleted(null);}}>Undo</button></p>}
         <button type="button" className={styles.textButton} disabled={disabled||locked||quest.nextSubtaskId>255} onClick={()=>set({subtasks:[...quest.subtasks,{id:quest.nextSubtaskId,title:"",type:"text",description:"",evidence:"",required:true}],nextSubtaskId:quest.nextSubtaskId+1})}><CreationAsset name="plus"/>Add subtask</button>
       </div>
+      {rewardAssets&&<CreationQuestRewards quest={quest} index={index} assets={rewardAssets} errors={errors} disabled={disabled} onChange={rewards=>set({rewards})}/>}
     </fieldset>}
   </section>;
 }

@@ -787,9 +787,14 @@ dependencies = [
  "ckb-std",
  "ckb-testtool",
  "ckb_deterministic",
+ "ckboost-reviewer-access",
  "ckboost-shared",
  "molecule 0.8.0",
 ]
+
+[[package]]
+name = "ckboost-reviewer-access"
+version = "0.1.0"
 
 [[package]]
 name = "ckboost-shared"
@@ -800,6 +805,7 @@ dependencies = [
  "ckb-ssri-std-proc-macro",
  "ckb-std",
  "ckb_deterministic",
+ "ckboost-reviewer-access",
  "molecule 0.8.0",
  "moleculec",
 ]

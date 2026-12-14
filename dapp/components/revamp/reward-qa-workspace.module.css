@@ -1,0 +1,15 @@
+.main{width:min(1320px,100%);margin:auto;padding:48px 32px 96px;color:var(--ckb-text-primary)}
+.heading{display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;margin:28px 0}
+.heading h1{font-size:40px;font-weight:600;margin:0 0 12px}.main p{line-height:1.6;color:var(--ckb-text-secondary)}
+.panel{padding:28px;border:1px solid var(--ckb-border-subtle);border-radius:12px;background:var(--ckb-background-surface);margin:24px 0}
+.panel h2{font-size:24px;margin:0 0 16px;font-weight:600}.panel h3{font-size:18px;font-weight:600}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:20px}.actions a{display:inline-flex}
+.label{display:grid;gap:8px;margin:16px 0}.main code{font-size:12px;overflow-wrap:anywhere}.main a{color:var(--ckb-text-link)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}.stat{border-radius:8px;padding:18px;background:var(--ckb-background-raised);display:grid;gap:10px}.stat strong{font-size:24px}.stat span{color:var(--ckb-text-secondary)}
+.error{padding:16px;color:var(--ckb-status-error-text);background:var(--ckb-background-raised);border:1px solid currentColor;border-radius:8px;overflow-wrap:anywhere}
+.success{padding:16px;color:var(--ckb-status-success-text);border:1px solid currentColor;border-radius:8px}
+.list{display:grid;gap:12px;padding:0;list-style:none}.list a{display:block;padding:16px;background:var(--ckb-background-raised);border-radius:8px;overflow-wrap:anywhere}
+.details{display:grid;grid-template-columns:160px minmax(0,1fr);gap:16px}.details dt{color:var(--ckb-text-secondary)}.details dd{margin:0;overflow-wrap:anywhere}
+.overlay{position:fixed;inset:0;z-index:100;background:rgb(0 0 0/.72)}.modal{position:fixed;z-index:101;top:50%;left:50%;transform:translate(-50%,-50%);width:min(680px,calc(100% - 32px));max-height:calc(100dvh - 48px);overflow-y:auto;background:var(--ckb-background-raised);border:1px solid var(--ckb-border-subtle);border-radius:12px;padding:28px;color:var(--ckb-text-primary)}
+.modal h2{font-size:26px;font-weight:600;margin:0 0 16px}.modal p{color:var(--ckb-text-secondary);line-height:1.6}.back{display:block;margin-bottom:24px}.close{float:right;border:0;background:none;color:inherit;font-size:22px;padding:0 6px;cursor:pointer}
+@media(max-width:700px){.main{padding:24px 16px 56px}.heading h1{font-size:30px}.panel{padding:20px}.grid{grid-template-columns:1fr}.details{grid-template-columns:1fr;gap:8px}.details dd{margin-bottom:12px}.actions>*{max-width:100%}}

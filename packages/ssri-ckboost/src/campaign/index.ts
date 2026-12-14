@@ -6,6 +6,7 @@ import {
   type CampaignDataLike,
 } from "../generated";
 import { encodeClaimablePoolData } from "ckb-claimable-pool-lock";
+import {fundingUdtAmount,selectNativeRewardFunding} from "./funding.js";
 import { createScopedLogger } from "../logging/index.js";
 import { assertCampaignSettingsAuthority, assertCampaignReviewAuthority } from "./authorization";
 import {retainOutputCapacityFloor} from "./actor-proof";
@@ -409,12 +410,7 @@ export class Campaign extends ssri.Trait {
 
     for (const cell of campaignUdtCells) {
       // UDT amount is stored in the first 16 bytes of output data (Uint128)
-      const outputData = cell.outputData;
-      if (outputData.length >= 16) {
-        const amountBytes = outputData.slice(0, 16);
-        const amount = ccc.numFromBytes(amountBytes);
-        totalBalance += amount;
-      }
+      totalBalance += fundingUdtAmount(cell.outputData);
     }
 
     return totalBalance;
@@ -446,7 +442,7 @@ export class Campaign extends ssri.Trait {
 
     const campaignCkbCells: ccc.Cell[] = [];
     for await (const cell of fundingLockedCells) {
-      if (!cell.cellOutput.type) {
+      if (!cell.cellOutput.type && cell.outputData === "0x") {
         campaignCkbCells.push(cell);
       }
     }
@@ -881,25 +877,19 @@ export class Campaign extends ssri.Trait {
             );
           }
 
-          let remainingToClaim = totalRequired;
-          let selectedTotal = 0n;
-          const inputCells: ccc.Cell[] = [];
-          for (const campaignCkbCell of campaignCkbCells) {
-            if (remainingToClaim <= 0n) break;
-            const cellCapacity = ccc.numFrom(campaignCkbCell.cellOutput.capacity);
-            if (cellCapacity <= 0n) continue;
+          const selected=selectNativeRewardFunding(campaignCkbCells,totalRequired,
+            ccc.CellOutput.from({lock:campaignCkbCells[0].cellOutput.lock},"0x").capacity);
+          const inputCells=selected.cells;
+          for (const campaignCkbCell of inputCells) {
             resTx.res.addInput({
               previousOutput: campaignCkbCell.outPoint,
               since: "0x0",
             });
-            inputCells.push(campaignCkbCell);
-            selectedTotal += cellCapacity;
-            remainingToClaim -= cellCapacity;
           }
 
           addPoolOutputs(buildEntries(ckbAmountPerClaimant), "CKB");
 
-          const changeCapacity = selectedTotal - totalRequired;
+          const changeCapacity = selected.change;
           if (changeCapacity > 0n) {
             resTx.res.addOutput(
               {

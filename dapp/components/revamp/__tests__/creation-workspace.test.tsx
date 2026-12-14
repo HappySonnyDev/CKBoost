@@ -11,8 +11,10 @@ const mockClient={},mockOpen=jest.fn(),mockPush=jest.fn();
 const mockAdminSigner={getRecommendedAddressObj:async()=>({script:{hash:()=>mockAdmin}})};
 const mockOutsiderSigner={getRecommendedAddressObj:async()=>({script:{hash:()=>mockOutsider}})};
 let mockSigner:typeof mockAdminSigner|undefined;
+let mockRewardsEnabled=false;
+jest.mock("@/lib/revamp/creation-reward-funding",()=>({creationRewardsEnabled:()=>mockRewardsEnabled,creationRewardCatalog:async()=>[{id:"ckb",symbol:"tCKB",decimals:8,max:(1n<<64n)-1n},{id:"0xb904a80d4e2dd2f27d9a22cf151e33657e1e628ad724821a3f6b12744fe2669e",symbol:"QAUDT",decimals:0,max:(1n<<128n)-1n}]}));
 const mockProtocol={protocolCell:{cellOutput:{type:{hash:()=>mockProtocolHash}}},protocolData:{protocol_config:{admin_lock_hash_vec:[mockAdmin]},campaigns_approved:[]},error:null};
-const mockPending={pendingTransactions:[],refresh:jest.fn(),explorerBaseUrl:"https://example.com/tx/"};
+const mockPending={pendingTransactions:[] as {txHash:string;status:string}[],register:jest.fn(),refresh:jest.fn(),explorerBaseUrl:"https://example.com/tx/"};
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{useSigner:()=>mockSigner,useCcc:()=>({client:mockClient,open:mockOpen}),hexFrom:(value:string)=>value}}));
 jest.mock("@/lib/revamp/creation-access",()=>({useCreationAuthorization:()=>{
   const React=require("react");
@@ -36,7 +38,7 @@ jest.mock("../theme",()=>({useRevampTheme:()=>({portalContainer:document.body,th
 
 describe("organizer workspace account and draft behavior",()=>{
   beforeAll(()=>Object.defineProperty(crypto,"randomUUID",{configurable:true,value:()=>"new-draft-id"}));
-  beforeEach(()=>{localStorage.clear();jest.clearAllMocks();mockSigner=undefined;});
+  beforeEach(()=>{localStorage.clear();jest.clearAllMocks();mockSigner=undefined;mockRewardsEnabled=false;mockPending.pendingTransactions=[];});
   it("shows a read-only Figma form and connect action to visitors",()=>{
     render(<CreationWorkspace/>);
     expect(screen.getByRole("heading",{name:"Create campaign"})).toBeInTheDocument();
@@ -127,4 +129,51 @@ describe("organizer workspace account and draft behavior",()=>{
     expect(screen.getByLabelText("Start time")).toHaveValue("2026-11-18T04:00");
     expect(screen.getByText(/UTC-05:00.*America\/New_York/)).toBeInTheDocument();
   });
+  it("keeps funding controls absent from the default creation flow",async()=>{
+    mockSigner=mockAdminSigner;render(<CreationWorkspace/>);await waitFor(()=>expect(screen.getByRole("textbox",{name:"Campaign title"})).toBeEnabled());fireEvent.click(screen.getByRole("tab",{name:"Quests"}));expect(screen.queryByRole("button",{name:"Add token reward"})).not.toBeInTheDocument();
+  });
+  it("reviews exact upfront totals before passing reward settings to the existing publisher",async()=>{
+    mockSigner=mockAdminSigner;mockRewardsEnabled=true;jest.mocked(publishCreation).mockResolvedValueOnce(hash("d"));render(<CreationWorkspace/>);
+    await waitFor(()=>expect(screen.getByRole("textbox",{name:"Campaign title"})).toBeEnabled());
+    for(const [label,value]of [["Campaign title","QA funded creation"],["Campaign summary","Summary"],["Full description","Instructions"],["Start time","2026-12-07T09:00"],["End time","2026-12-18T09:00"]])fireEvent.change(screen.getByLabelText(label),{target:{value}});
+    fireEvent.click(screen.getByRole("tab",{name:"Quests"}));fireEvent.change(screen.getByLabelText("Quest 1 title"),{target:{value:"QA quest"}});fireEvent.click(screen.getByRole("button",{name:"Add token reward"}));fireEvent.change(screen.getByLabelText("Quest 1 reward 1 upfront submissions"),{target:{value:"20"}});
+    expect(screen.getAllByText("2,000 tCKB").length).toBeGreaterThan(0);fireEvent.click(screen.getByRole("button",{name:"Fund & Launch"}));expect(screen.getByRole("dialog",{name:"Review campaign funding"})).toBeInTheDocument();expect(publishCreation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button",{name:"Continue to wallet"}));await waitFor(()=>expect(publishCreation).toHaveBeenCalledTimes(1));expect(jest.mocked(publishCreation).mock.calls[0][0].model.quests[0].rewards).toEqual([{id:1,asset:"ckb",amount:"100",count:"20"}]);
+  });
+
+  it("loads the editable section-one acceptance draft only inside the isolated QA feature",async()=>{
+    window.history.replaceState({},"","/revamp/campaigns/new?acceptance=section1");mockSigner=mockAdminSigner;mockRewardsEnabled=true;render(<CreationWorkspace/>);await waitFor(()=>expect(screen.getByLabelText("Campaign title")).toHaveValue("CKBoost QA Rewards - Section 1"));expect(screen.getAllByText("200 tCKB").length).toBeGreaterThan(0);window.history.replaceState({},"","/");
+  });
+  it("creates a separate zero-funded QAUDT acceptance draft without publishing",async()=>{window.history.replaceState({},"","/revamp/campaigns/new?acceptance=section4");mockSigner=mockAdminSigner;mockRewardsEnabled=true;render(<CreationWorkspace/>);await waitFor(()=>expect(screen.getByLabelText("Campaign title")).toHaveValue("CKBoost QA Rewards - Section 4 Unfunded"));expect(publishCreation).not.toHaveBeenCalled();expect(screen.getAllByText(/0 QAUDT/).length).toBeGreaterThan(0);window.history.replaceState({},"","/");});
+
+  it("opens the separate deadline case without inheriting an earlier acceptance publishing lock",async()=>{
+    window.history.replaceState({},"","/revamp/campaigns/new?acceptance=section3");mockSigner=mockAdminSigner;mockRewardsEnabled=true;
+    const key=creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockAdmin})+":receipt",receipt=JSON.stringify({txHash:hash("d"),draftId:"acceptance:reward-section1"});localStorage.setItem(key,receipt);
+    render(<CreationWorkspace/>);await waitFor(()=>expect(screen.getByLabelText("Campaign title")).toHaveValue("CKBoost QA Rewards - Section 3 Deadline"));expect(screen.getByRole("button",{name:"Launch campaign"})).toBeEnabled();expect(localStorage.getItem(key)).toBe(receipt);expect(mockPending.register).not.toHaveBeenCalled();expect(publishCreation).not.toHaveBeenCalled();window.history.replaceState({},"","/");
+  });
+  it("ignores the deadline fixture query outside the isolated reward feature",async()=>{window.history.replaceState({},"","/revamp/campaigns/new?acceptance=section3");mockSigner=mockAdminSigner;render(<CreationWorkspace/>);await waitFor(()=>expect(screen.getByRole("button",{name:"Save draft"})).toBeEnabled());expect(screen.getByLabelText("Campaign title")).toHaveValue("");expect(publishCreation).not.toHaveBeenCalled();window.history.replaceState({},"","/");});
+
+  it("keeps an older QA section's receipt without locking a separate acceptance draft",async()=>{
+    window.history.replaceState({},"","/revamp/campaigns/new?acceptance=section4");mockSigner=mockAdminSigner;mockRewardsEnabled=true;
+    const key=creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockAdmin})+":receipt";
+    const receipt=JSON.stringify({txHash:hash("d"),draftId:"acceptance:reward-section1",title:"Previous campaign"});localStorage.setItem(key,receipt);
+    render(<CreationWorkspace/>);await waitFor(()=>expect(screen.getByRole("button",{name:"Fund & Launch"})).toBeEnabled());
+    expect(screen.getByRole("button",{name:"Save draft"})).toBeEnabled();expect(localStorage.getItem(key)).toBe(receipt);expect(mockPending.register).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button",{name:"Fund & Launch"}));expect(await screen.findByRole("dialog",{name:"Review campaign funding"})).toBeInTheDocument();expect(publishCreation).not.toHaveBeenCalled();window.history.replaceState({},"","/");
+  });
+  it("still locks the same QA draft and exposes its recovered publishing progress",async()=>{
+    window.history.replaceState({},"","/revamp/campaigns/new?acceptance=section4");mockSigner=mockAdminSigner;mockRewardsEnabled=true;
+    const key=creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockAdmin})+":receipt";
+    localStorage.setItem(key,JSON.stringify({txHash:hash("d"),draftId:"acceptance:reward-section4"}));
+    render(<CreationWorkspace/>);await screen.findByText("This draft has a publishing transaction in progress. Check it before launching again.");
+    expect(screen.getByRole("button",{name:"Fund & Launch"})).toBeDisabled();expect(mockPending.register).toHaveBeenCalledWith(hash("d"),expect.anything());
+    fireEvent.click(screen.getByRole("button",{name:"Show publishing progress"}));expect(screen.getByRole("button",{name:"Check confirmation"})).toBeVisible();expect(publishCreation).not.toHaveBeenCalled();window.history.replaceState({},"","/");
+  });
+  it("does not use a QA acceptance query to bypass default-flow receipt recovery",async()=>{
+    window.history.replaceState({},"","/revamp/campaigns/new?acceptance=section4");mockSigner=mockAdminSigner;
+    const key=creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockAdmin})+":receipt";
+    localStorage.setItem(key,JSON.stringify({txHash:hash("d"),draftId:"normal-draft"}));
+    render(<CreationWorkspace/>);await screen.findByText("Resumed tracking the published campaign transaction.");expect(screen.getByRole("button",{name:"Save draft"})).toBeDisabled();expect(mockPending.register).toHaveBeenCalled();expect(publishCreation).not.toHaveBeenCalled();window.history.replaceState({},"","/");
+  });
+
 });

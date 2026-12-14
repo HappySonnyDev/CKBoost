@@ -1,5 +1,7 @@
 import type { AssetListLike, CampaignDataLike, QuestDataLike } from "ssri-ckboost/types";
 import { creationUnixTime, creationDateInput, decodeCreationDescription, requiredResponse } from "./creation-content";
+import {summarizeCreationRewards,type CreationRewardAsset,type CreationRewardRow} from "./creation-rewards";
+import {REVIEWER_ACCESS_MARKER,REVIEWER_QA_PROTOCOL,decodeCampaignReviewers} from "./reviewer-access";
 
 export interface CreationSubtask {
   id: number; title: string; type: string; description: string; evidence: string; required?: boolean;
@@ -8,6 +10,7 @@ export interface CreationQuest {
   id: number; title: string; description: string; difficulty: number; minutes: string; points: string;
   quota: string; ckb: string; subtasks: CreationSubtask[]; nextSubtaskId: number;
   longDescription?:string;requirements?:string;rewardAssets?:AssetListLike[];
+  rewards?:CreationRewardRow[];
   original?: QuestDataLike; requiredLocked?: boolean; deletionBlockedReason?:string;
 }
 export interface CreationModel {
@@ -61,8 +64,9 @@ export function getCreationQuestDeletionReason(quest:Pick<QuestDataLike,"accepte
   return undefined;
 }
 
-export function validateCreation(model: CreationModel): CreationErrors {
+export function validateCreation(model: CreationModel,rewardAssets:CreationRewardAsset[]=[]): CreationErrors {
   const errors: CreationErrors = {};
+  Object.assign(errors,summarizeCreationRewards(model.quests,rewardAssets).errors);
   if (!model.title.trim()) errors.title="Enter a campaign title.";
   if (!model.summary.trim()) errors.summary="Enter a one-sentence summary.";
   if (!model.description.trim()) errors.description="Enter the full description.";
@@ -95,7 +99,8 @@ export function validateCreation(model: CreationModel): CreationErrors {
       // Required response is independent of required organizer setup fields.
     }
   }
-  if (new Set(model.staff.map(hash=>hash.toLowerCase())).size!==model.staff.length || model.staff.some(hash=>!/^0x[0-9a-f]{64}$/i.test(hash))) errors.staff="Reviewers require unique full lock hashes.";
+  if(model.staff[0]===REVIEWER_ACCESS_MARKER){try{decodeCampaignReviewers(model.staff,REVIEWER_QA_PROTOCOL);}catch{errors.staff="The reviewer invitations are malformed. Review their identities and permissions.";}}
+  else if (new Set(model.staff.map(hash=>hash.toLowerCase())).size!==model.staff.length || model.staff.some(hash=>!/^0x[0-9a-f]{64}$/i.test(hash))) errors.staff="Reviewers require unique full lock hashes.";
   return errors;
 }
 

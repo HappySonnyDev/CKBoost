@@ -10,18 +10,27 @@ import {coalesceDiscoveryRead,runDiscoveryRequest} from "./discovery-loader";
 export function assertAdminQaScope(scope:Pick<ProfileReadScope,"network"|"protocolHash">):void{const runtime=getIsolatedRuntime();if(!runtime||runtime.network!=="testnet"||scope.network!=="testnet"||runtime.protocol.typeHash.toLowerCase()!==scope.protocolHash.toLowerCase())throw Error("New Admin writes are enabled only for the explicitly configured isolated Testnet QA protocol. This environment is read-only.");}
 export type AdminCampaignApprovalPlan={campaignId:ccc.Hex;campaignTitle:string;protocolHash:ccc.Hex;protocolOutPoint:string;protocolDataHash:ccc.Hex;campaignOutPoint:string;campaignDataHash:ccc.Hex;actorLockHash:ccc.Hex;updated:ReturnType<typeof ProtocolData.decode>};
 export const adminCampaignPoint=(cell:ccc.Cell)=>`${cell.outPoint.txHash}:${cell.outPoint.index}`;
+function approvalUnixSeconds(now:number):bigint{
+ if(!Number.isSafeInteger(now)||now<1000)throw Error("The approval time must be positive safe-integer milliseconds.");
+ const seconds=BigInt(Math.floor(now/1000));
+ if(profileTimestamp(seconds)!==Number(seconds)*1000)throw Error("The approval time cannot be represented as a valid Unix-second timestamp.");
+ return seconds;
+}
 export function makeAdminCampaignApprovalPlan(scope:ProfileReadScope,campaign:AdminCampaignRecord,now=Date.now()):AdminCampaignApprovalPlan{
  assertAdminQaScope(scope);
  if(!isOverviewAdmin(scope))throw Error("Only a current platform Admin can approve campaigns.");
+ const timestamp=approvalUnixSeconds(now);
  const row=adminCampaignRows(scope,[campaign],now)[0];
  if(row.status!=="under-review")throw Error("This campaign is already approved. Reload its current status.");
  if(!row.ownerLockHash)throw Error("This campaign's full ownership and protocol lock could not be verified.");
- const updated=ProtocolData.decode(ProtocolData.encode(scope.protocol));updated.campaigns_approved.push(campaign.id);updated.last_updated=BigInt(now);
+ const updated=ProtocolData.decode(ProtocolData.encode(scope.protocol));updated.campaigns_approved.push(campaign.id);updated.last_updated=timestamp;
  return{campaignId:campaign.id,campaignTitle:row.title,protocolHash:scope.protocolHash,protocolOutPoint:adminCampaignPoint(scope.protocolCell),protocolDataHash:ccc.hashCkb(scope.protocolCell.outputData),campaignOutPoint:adminCampaignPoint(campaign.cell),campaignDataHash:ccc.hashCkb(campaign.cell.outputData),actorLockHash:scope.lockHash,updated};
 }
 export function assertAdminCampaignApprovalPlan(plan:AdminCampaignApprovalPlan,scope:ProfileReadScope,campaign:AdminCampaignRecord){
  if(scope.protocolHash!==plan.protocolHash||scope.lockHash!==plan.actorLockHash||adminCampaignPoint(scope.protocolCell)!==plan.protocolOutPoint||ccc.hashCkb(scope.protocolCell.outputData)!==plan.protocolDataHash||adminCampaignPoint(campaign.cell)!==plan.campaignOutPoint||ccc.hashCkb(campaign.cell.outputData)!==plan.campaignDataHash)throw Error("The protocol permissions or campaign changed after review. Reload before approving.");
- const rebuilt=makeAdminCampaignApprovalPlan(scope,campaign,Number(plan.updated.last_updated));
+ const seconds=ccc.numFrom(plan.updated.last_updated),milliseconds=profileTimestamp(seconds);
+ if(milliseconds===null||BigInt(Math.floor(milliseconds/1000))!==seconds)throw Error("The approval preview timestamp must use Unix seconds.");
+ const rebuilt=makeAdminCampaignApprovalPlan(scope,campaign,milliseconds);
  if(ccc.hexFrom(ProtocolData.encode(rebuilt.updated))!==ccc.hexFrom(ProtocolData.encode(plan.updated)))throw Error("The approval preview does not match the current protocol.");
 }
 export type PendingAdminCampaignApproval={schema:"ckboost-admin-campaign-approval/v1";network:"testnet"|"mainnet";protocolHash:ccc.Hex;campaignId:ccc.Hex;actorLockHash:ccc.Hex;transactionHash:ccc.Hex};

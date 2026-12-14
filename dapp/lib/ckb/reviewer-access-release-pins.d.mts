@@ -1,0 +1,1 @@
+export const REVIEWER_ACCESS_RELEASE:Readonly<{schema:string;profileHash:string;protocolTypeHash:string;registryTypeHash:string;verified:boolean;deployed:boolean;codes:Readonly<Record<"ckboostProtocolLock"|"ckboostCampaignType",{path:string;byteLength:number;dataHash:string}>>}>;

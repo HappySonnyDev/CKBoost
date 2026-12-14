@@ -520,6 +520,9 @@ export class TippingService {
       return existing;
     }
 
+    const {qaCompletionTokenDependency}=await import("../revamp/qa-completion-token");
+    if(this.signer){const dep=await qaCompletionTokenDependency(this.signer.client,this.protocolCell,udtScript);if(dep){const token=new udt.Udt(dep.outPoint,udtScript);this.udtInstances.set(scriptHash,token);return token;}}
+
     const token = udtRegistry.getTokenByScriptHash(scriptHash);
     if (!token) {
       throw new Error(

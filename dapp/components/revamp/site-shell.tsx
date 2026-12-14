@@ -58,8 +58,8 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
     </Link>
     <nav className={styles.navigation} aria-label="Main navigation">
       <Link href="/revamp" prefetch={false} aria-current={pathname === "/revamp" || pathname.startsWith("/revamp/campaign") ? "page" : undefined}><span className={styles.navFlag} aria-hidden="true" />Campaigns</Link>
-      <Link href="/leaderboard" prefetch={false}><span className={styles.navTrophy}><FigmaIcon name="trophy" size={18} /></span>Leaderboard</Link>
-      <Link href="/tipping" prefetch={false}><FigmaIcon name="udt" size={18} />Tipping</Link>
+      <Link href="/revamp/leaderboard" prefetch={false} aria-current={pathname.startsWith("/revamp/leaderboard")?"page":undefined}><span className={styles.navTrophy}><FigmaIcon name="trophy" size={18} /></span>Leaderboard</Link>
+      <Link href="/revamp/tipping" prefetch={false} aria-current={pathname.startsWith("/revamp/tipping")?"page":undefined}><FigmaIcon name="udt" size={18} />Tipping</Link>
       {isPlatformAdmin && <Link href="/revamp/admin" prefetch={false} aria-current={pathname === "/revamp/admin" || pathname.startsWith("/revamp/admin/") ? "page" : undefined}><span className={styles.navAdmin} aria-hidden="true" />Admin console</Link>}
     </nav>
     <div className={styles.actions}>

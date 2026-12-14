@@ -100,54 +100,59 @@ export class Tipping extends ssri.Trait {
       resTx.res.addCellDeps({
         outPoint: this.code,
         depType: "code",
-      }); // SSRI Method might fail to find the tipping cell by out point, so we need to find it manually for both input and output
-      log.info("Finding tipping cell by type:", {
-        codeHash: this.script.codeHash,
-        hashType: "type",
-        args: this.script.args,
       });
-      for await (const cell of signer.client.findCellsByType({
-        codeHash: this.script.codeHash,
-        hashType: "type",
-        args: this.script.args, // Empty args to match any args
-      })) {
-        log.info("Found tipping cell:", cell.outPoint);
-        // Check if the cell is in the inputs of the transaction. If none, add it as an input.
-        const existingInput = resTx.res.inputs.find(
-          (input) =>
-            input.previousOutput.txHash === cell.outPoint.txHash &&
-            input.previousOutput.index === cell.outPoint.index
-        );
-        if (existingInput) {
-          // Molecule serializes only the reference and since. Restore the
-          // resolved cell metadata so callers can distinguish an update from
-          // creation without replacing the original owner's lock.
-          existingInput.cellOutput = cell.cellOutput;
-          existingInput.outputData = cell.outputData;
-        } else {
-          log.info("Adding tipping cell as input:", cell.outPoint);
-          resTx.res.addInput(cell);
-        }
-        // Check if the cell is in the outputs of the transaction. If none, add it as an output.
-        if (
-          !resTx.res.outputs.some(
-            (output) =>
-              output.type?.codeHash === cell.cellOutput.type?.codeHash &&
-              output.type?.args === cell.cellOutput.type?.args
-          )
-        ) {
-          log.info("Adding new tipping cell as output:", cell.outPoint);
-          const tippingCellOutput = ccc.CellOutput.from({
-            lock: cell.cellOutput.lock,
-            type: cell.cellOutput.type,
-          });
-          resTx.res.addOutput(
-            tippingCellOutput,
-            ccc.hexFrom(TippingData.encode(tippingData))
+      // A new proposal uses the all-zero placeholder ID and has no previous
+      // Cell to hydrate. Query only updates, whose existing owner and capacity
+      // must be restored from the actual input Cell.
+      if (!isNewTipping) {
+        log.info("Finding tipping cell by type:", {
+          codeHash: this.script.codeHash,
+          hashType: "type",
+          args: this.script.args,
+        });
+        for await (const cell of signer.client.findCellsByType({
+          codeHash: this.script.codeHash,
+          hashType: "type",
+          args: this.script.args,
+        })) {
+          log.info("Found tipping cell:", cell.outPoint);
+          // Check if the cell is in the inputs of the transaction. If none, add it as an input.
+          const existingInput = resTx.res.inputs.find(
+            (input) =>
+              input.previousOutput.txHash === cell.outPoint.txHash &&
+              input.previousOutput.index === cell.outPoint.index
           );
+          if (existingInput) {
+            // Molecule serializes only the reference and since. Restore the
+            // resolved cell metadata so callers can distinguish an update from
+            // creation without replacing the original owner's lock.
+            existingInput.cellOutput = cell.cellOutput;
+            existingInput.outputData = cell.outputData;
+          } else {
+            log.info("Adding tipping cell as input:", cell.outPoint);
+            resTx.res.addInput(cell);
+          }
+          // Check if the cell is in the outputs of the transaction. If none, add it as an output.
+          if (
+            !resTx.res.outputs.some(
+              (output) =>
+                output.type?.codeHash === cell.cellOutput.type?.codeHash &&
+                output.type?.args === cell.cellOutput.type?.args
+            )
+          ) {
+            log.info("Adding new tipping cell as output:", cell.outPoint);
+            const tippingCellOutput = ccc.CellOutput.from({
+              lock: cell.cellOutput.lock,
+              type: cell.cellOutput.type,
+            });
+            resTx.res.addOutput(
+              tippingCellOutput,
+              ccc.hexFrom(TippingData.encode(tippingData))
+            );
+          }
+          const preserved = resTx.res.outputs.find(output => output.type?.eq(cell.cellOutput.type!));
+          if (preserved && preserved.capacity < cell.cellOutput.capacity) preserved.capacity = cell.cellOutput.capacity;
         }
-        const preserved = resTx.res.outputs.find(output => output.type?.eq(cell.cellOutput.type!));
-        if (preserved && preserved.capacity < cell.cellOutput.capacity) preserved.capacity = cell.cellOutput.capacity;
       }
 
       // Find the tipping cell output (should be the first output with the tipping type script)

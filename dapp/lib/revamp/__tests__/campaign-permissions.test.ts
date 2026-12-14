@@ -34,7 +34,7 @@ describe("campaign capabilities from current facts", () => {
       protocol: {...base.protocol!, endorserLockHashes: [viewer]},
       submission: pending,
     });
-    expect(result.roles).toEqual({admin: false, organizer:true,endorser: true, owner: true, staff: false, contributor: true});
+    expect(result.roles).toEqual({admin: false, organizer:true,endorser: true, owner: true, staff: false,reviewerView:false,reviewerEdit:false,reviewerPending:false, contributor: true});
     expect(result).toMatchObject({canCreateCampaign: true, canEditCampaign: true, canManageStaff: true,
       canReviewSubmissions: true, canApproveCampaign: false, canEditSubmission: true});
   });
@@ -163,4 +163,12 @@ describe("authoritative campaign ownership verification",()=>{
     const result=getCampaignCapabilities({...base,protocol:{...base.protocol!,endorserLockHashes:[viewer]},campaign:{...base.campaign!,ownerLockHash:viewer,ownershipVerified:verifyCampaignOwnership(source)}});
     expect(result).toMatchObject({roles:{owner:false},canEditCampaign:false,canManageStaff:false,canReviewSubmissions:false});
   });
+});
+
+import {encodeCampaignReviewers,REVIEWER_QA_PROTOCOL}from '../reviewer-access';
+describe('campaign-scoped QA View/Edit invitations',()=>{
+ const actor='0x'+'77'.repeat(32),id='0x'+'88'.repeat(32);
+ const caps=(words:string[])=>getCampaignCapabilities({signerLockHash:actor,protocol:{protocolTypeHash:REVIEWER_QA_PROTOCOL,adminLockHashes:[],approvedCampaignTypeIds:[id]},campaign:{typeId:id,staffLockHashes:words,startDate:0,endDate:4_000_000_000_000}});
+ test.each([['view',false,false,false],['view',true,true,false],['edit',false,false,false],['edit',true,true,true]]as const)('%s accepted=%s reads=%s writes=%s',(permission,accepted,reads,writes)=>{const c=caps(encodeCampaignReviewers([{lock:actor,permission,accepted}]));expect(c.canViewSubmissions).toBe(reads);expect(c.canExportSubmissions).toBe(reads);expect(c.canReviewSubmissions).toBe(writes);expect(c.canEditCampaign).toBe(writes);expect(c.canManageStaff).toBe(false);expect(c.canApproveCampaign).toBe(false);expect(c.canCreateCampaign).toBe(false);});
+ test('removal revokes every derived reviewer capability',()=>{const c=caps(encodeCampaignReviewers([]));expect(c.canViewSubmissions||c.canExportSubmissions||c.canReviewSubmissions||c.canEditCampaign).toBe(false);});
 });

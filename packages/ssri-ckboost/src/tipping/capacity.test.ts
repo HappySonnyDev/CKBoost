@@ -14,6 +14,7 @@ const wallet=ccc.Script.from({codeHash:omniCode,hashType:"type",args:"0x1270de01
 const recipient=ccc.Script.from({codeHash:omniCode,hashType:"type",args:"0x121eed0a14e8cc8d5f81e2a82abc4e8f70bc772d4400"});
 const approver=ccc.Script.from({codeHash:omniCode,hashType:"type",args:"0x12951f05826ebb466bcb231615a3d73de139ffbe0600"});
 const at=1795878000000n;
+type UpdateCalls={findCellsByType:jest.Mock;prepareTransaction:jest.Mock;sendTransaction:jest.Mock;runScript:jest.Mock};
 
 function proposal():TippingDataLike{return {
   target_lock_hash:recipient.hash(),proposer_lock_hash:wallet.hash(),supporter_lock_hashes:[],
@@ -36,7 +37,7 @@ function fixture(){
 
 /** The executor response deliberately round-trips Molecule, including the
  * undersized capacity and missing resolved input metadata seen in production. */
-async function update(options:{before?:TippingDataLike;after?:TippingDataLike;capacity?:bigint;ownerCapacity?:bigint;actor?:ccc.Script;extraOutputs?:ccc.CellOutputLike[];extraData?:ccc.Hex[];returnedArgs?:ccc.Hex;legacy?:boolean}={}){
+async function update(options:{before?:TippingDataLike;after?:TippingDataLike;capacity?:bigint;ownerCapacity?:bigint;actor?:ccc.Script;extraOutputs?:ccc.CellOutputLike[];extraData?:ccc.Hex[];returnedArgs?:ccc.Hex;legacy?:boolean;queryError?:Error;observe?:(calls:UpdateCalls)=>void}={}){
   const f=fixture(),after=options.after??proposal(),isNew=!options.before;
   const encoded=ccc.hexFrom(TippingData.encode(after));
   const previous=isNew?undefined:ccc.Cell.from({outPoint:{txHash:h("4"),index:0},cellOutput:{capacity:options.ownerCapacity??ccc.CellOutput.from({lock:f.ownerLock,type:f.type},ccc.hexFrom(TippingData.encode(options.before!))).capacity,lock:f.ownerLock,type:f.type},outputData:ccc.hexFrom(TippingData.encode(options.before!))});
@@ -46,15 +47,47 @@ async function update(options:{before?:TippingDataLike;after?:TippingDataLike;ca
   const returned=ccc.Transaction.from({inputs:[...(previous?[{previousOutput:previous.outPoint,since:123}]:[]),{previousOutput:f.funding.outPoint}],outputs:[{capacity:draftCapacity,lock:draftLock,type:returnedType},...(options.extraOutputs??[])],outputsData:[encoded,...(options.extraData??[])]});
   const runScript=jest.fn(async(_code:unknown,_method:string,_args:unknown[])=>({map:(map:(bytes:ccc.Hex)=>unknown)=>({res:map(ccc.hexFrom(returned.toBytes()))})}));
   const sendTransaction=jest.fn(()=>{throw new Error("No signing or broadcasting in a capacity test");});
-  const signer={client:{async *findCellsByType(){if(previous)yield previous;},getCell:jest.fn(async(point:ccc.OutPoint)=>point.eq(f.funding.outPoint)?f.funding:previous),getKnownScript:jest.fn(async()=>({codeHash:h("e"),hashType:"type"}))},
-    getRecommendedAddressObj:jest.fn(async()=>({script:options.actor??wallet})),prepareTransaction:jest.fn(async(tx:ccc.Transaction)=>tx),sendTransaction} as unknown as ccc.Signer;
+  const findCellsByType=jest.fn(async function*(){if(options.queryError)throw options.queryError;if(previous)yield previous;}),prepareTransaction=jest.fn(async(tx:ccc.Transaction)=>tx);
+  const signer={client:{findCellsByType,getCell:jest.fn(async(point:ccc.OutPoint)=>point.eq(f.funding.outPoint)?f.funding:previous),getKnownScript:jest.fn(async()=>({codeHash:h("e"),hashType:"type"}))},
+    getRecommendedAddressObj:jest.fn(async()=>({script:options.actor??wallet})),prepareTransaction,sendTransaction} as unknown as ccc.Signer;
+  options.observe?.({findCellsByType,prepareTransaction,sendTransaction,runScript});
   const script=ccc.Script.from({...f.type,args:isNew?f.connection(zero):f.type.args});
   const tipping=new Tipping({txHash:h("5"),index:0},script,f.protocol,{executor:{runScript} as never});
   const result=await tipping.updateTipping(signer,after,ccc.Transaction.from({inputs:[{previousOutput:f.funding.outPoint}]}),options.legacy?undefined:at+1n);
-  return {...f,previous,returned,tx:result.res,signer,sendTransaction,runScript};
+  return {...f,previous,returned,tx:result.res,signer,sendTransaction,runScript,findCellsByType,prepareTransaction};
 }
 
 describe("Tip output capacity after final scripts and data",()=>{
+  it("does not query a previous Cell for the all-zero new-proposal ID",async()=>{
+    const f=await update({queryError:new Error("An unnecessary old-Cell query would abort")});
+    expect(f.findCellsByType).not.toHaveBeenCalled();
+    expect(f.runScript).toHaveBeenCalledTimes(1);
+    expect(f.tx.outputs[0].type!.eq(f.type)).toBe(true);
+    expect(f.tx.outputs[0].lock.eq(f.ownerLock)).toBe(true);
+    expect(f.tx.outputs[0].capacity).toBe(630n*CKB);
+    expect(f.prepareTransaction).not.toHaveBeenCalled();
+    expect(f.sendTransaction).not.toHaveBeenCalled();
+  });
+  it("still queries updates and hydrates the original owner and overfunded capacity floor",async()=>{
+    const before=proposal(),after=TippingData.decode(TippingData.encode(before));after.supporter_lock_hashes=[wallet.hash()];after.status="approved";
+    const f=await update({before,after,actor:approver,ownerCapacity:1000n*CKB,capacity:630n*CKB});
+    expect(f.findCellsByType).toHaveBeenCalledTimes(1);
+    expect(f.findCellsByType).toHaveBeenCalledWith({codeHash:f.type.codeHash,hashType:"type",args:f.type.args});
+    expect(f.tx.inputs[0].cellOutput!.lock.eq(f.ownerLock)).toBe(true);
+    expect(f.tx.inputs[0].outputData).toBe(f.previous!.outputData);
+    expect(f.tx.outputs[0].lock.eq(f.ownerLock)).toBe(true);
+    expect(f.tx.outputs[0].capacity).toBe(1000n*CKB);
+    expect(f.prepareTransaction).not.toHaveBeenCalled();
+    expect(f.sendTransaction).not.toHaveBeenCalled();
+  });
+  it("propagates an update hydration abort without preparing or sending a wallet transaction",async()=>{
+    const error=new Error("signal is aborted without reason"),calls:{value?:UpdateCalls}={};
+    await expect(update({before:proposal(),queryError:error,observe:value=>{calls.value=value;}})).rejects.toBe(error);
+    expect(calls.value!.runScript).toHaveBeenCalledTimes(1);
+    expect(calls.value!.findCellsByType).toHaveBeenCalledTimes(1);
+    expect(calls.value!.prepareTransaction).not.toHaveBeenCalled();
+    expect(calls.value!.sendTransaction).not.toHaveBeenCalled();
+  });
   it("reproduces the real MetaMask 576 CKB draft and returns a valid 630 CKB protocol-owned output",async()=>{
     const f=await update(),data=f.tx.outputsData[0],out=f.tx.outputs[0];
     expect(ccc.bytesFrom(data)).toHaveLength(404);

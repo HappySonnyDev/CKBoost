@@ -15,6 +15,10 @@ export type ProfileRewardRow = {id: string; campaignId: string | null; campaignT
 /** Supply confirmed claims only. Unknown badge kinds retain their real name. */
 export type ProfileClaimedBadge = {id: string; name: string; kind?: "telegram" | "first-submission"};
 export type ProfileWorkspaceProps = {
+  publicView?: boolean;
+  breadcrumb?: ReactNode;
+  sidebarAction?: ReactNode;
+  activitiesContent?: ReactNode;
   status: "disconnected" | "loading" | "ready" | "no-user" | "error";
   error?: string | null;
   identity: ProfileIdentity | null;
@@ -24,6 +28,7 @@ export type ProfileWorkspaceProps = {
   activities: ProfileResource<ProfileActivityRow[]>;
   rewards: ProfileResource<ProfileRewardRow[]>;
   achievements: ProfileResource<ProfileClaimedBadge[]>;
+  achievementDefinitionsStatus?: "not-configured" | "ready" | null;
   onConnect?: () => void;
   onRetry?: () => void;
   onRetryPoints?: () => void;
@@ -136,7 +141,7 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
 
   return <main className={styles.main} id="revamp-main">
     <div className={styles.container}>
-      <h1>My profile</h1>
+      {props.publicView?props.breadcrumb:<h1>My profile</h1>}
       <p className={feedback ? styles.feedback : styles.srOnly} role="status" aria-live="polite">{feedback}</p>
       {status === "disconnected" ? <div className={styles.connectionState}><h2>Connect your wallet</h2><p>View your profile, campaign activity and on-chain rewards.</p>{props.onConnect && <RevampButton onClick={props.onConnect}>Connect wallet</RevampButton>}</div> : !identity ? <div className={styles.connectionState} aria-busy={status === "loading"}><h2>{status === "loading" ? "Loading your profile…" : "Profile unavailable"}</h2>{props.error && <p role="alert">{props.error}</p>}{props.onRetry && status !== "loading" && <RevampButton variant="secondary" onClick={props.onRetry}>Retry profile</RevampButton>}</div> : <>
         {(props.error || status === "no-user") && <div className={props.error ? styles.pageError : styles.pageNotice} role={props.error ? "alert" : "status"}>{props.error ?? "No on-chain profile yet. Your wallet is connected; a profile is created by your first profile or quest transaction."}{props.error && props.onRetry && <button type="button" onClick={props.onRetry}>Retry profile</button>}</div>}
@@ -156,8 +161,9 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
               </form>}
               <p className={styles.lastActive}>Last active · {status === "loading" && identity.lastActiveAt == null ? "Loading…" : dateLabel(identity.lastActiveAt, mounted)}</p>
               {identity.verifiedTelegram && <RevampTag tone="blue" pill>Telegram</RevampTag>}
-              <p className={styles.role}>{props.roleLabel ?? (status === "loading" ? "Checking role…" : "Role unavailable")}</p>
+              {props.publicView&&<small className={styles.roleCaption}>Role</small>}<p className={styles.role}>{props.roleLabel ?? (status === "loading" ? "Checking role…" : "Role unavailable")}</p>
             </div>
+            {props.sidebarAction&&<div className={styles.sidebarAction}>{props.sidebarAction}</div>}
             <div className={styles.totals}>
               <div className={styles.totalPoints}><p title="Spendable Points currently held by this wallet.">Total points</p><strong aria-label={`Total points: ${number(points.data)}`}>{number(points.data)}</strong><ResourceNotice resource={points} label="points" retry={props.onRetryPoints} /></div>
               <dl className={styles.counts}><div><dt>Participated</dt><dd>{number(campaigns.data?.participated.length)}</dd></div><div><dt>Created</dt><dd>{number(campaigns.data?.created.length)}</dd></div><div><dt>Quests</dt><dd>{number(activities.data?.length)}</dd></div></dl>
@@ -167,8 +173,8 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
               <div><div className={styles.identifierLabel}>User type ID{identity.userTypeId && <button type="button" aria-label="Copy user type ID" onClick={() => void copy(identity.userTypeId!, "User type ID")}><AssetIcon kind="copy" /></button>}</div>{identity.userTypeId ? <code>{identity.userTypeId}</code> : <p className={styles.unavailable}>{status === "loading" ? "Loading user type ID…" : status === "no-user" ? "Not created yet" : "Unavailable"}</p>}</div>
             </div>
             <section className={styles.achievements} aria-labelledby={`${uid}-achievements`}><h3 id={`${uid}-achievements`}>Achievements</h3><ResourceNotice resource={achievements} label="achievements" retry={props.onRetryAchievements} />
-              {achievements.data && achievements.data.length > 0 ? <ul className={styles.badges}>{achievements.data.map(badge => {const kind = badge.kind ?? (badge.id === "telegram" || badge.id === "first-submission" ? badge.id : null); return <li key={badge.id}>{kind ? <img src={`/assets/revamp/profile-${kind === "telegram" ? "telegram" : "first-submission"}-64.svg`} width="64" height="64" alt={badge.name} title={badge.name} /> : <span className={styles.unknownBadge}>{badge.name}</span>}</li>;})}</ul> : achievements.data && !achievements.loading && !achievements.error ? <p className={styles.unavailable}>No claimed badges yet.</p> : !achievements.loading && !achievements.error && <p className={styles.unavailable}>Claimed badges unavailable.</p>}
-              <Link prefetch={false} href="/revamp/profile/badges">View claimable badges</Link>
+              {!achievements.loading && !achievements.error && props.achievementDefinitionsStatus === "not-configured" ? <p className={styles.unavailable}>No badges are configured for this protocol yet.</p> : achievements.data && achievements.data.length > 0 ? <ul className={styles.badges}>{achievements.data.map(badge => {const kind = badge.kind ?? (badge.id === "telegram" || badge.id === "first-submission" ? badge.id : null); return <li key={badge.id}>{kind ? <img src={`/assets/revamp/profile-${kind === "telegram" ? "telegram" : "first-submission"}-64.svg`} width="64" height="64" alt={badge.name} title={badge.name} /> : <span className={styles.unknownBadge}>{badge.name}</span>}</li>;})}</ul> : achievements.data && !achievements.loading && !achievements.error ? <p className={styles.unavailable}>No claimed badges yet.</p> : !achievements.loading && !achievements.error && <p className={styles.unavailable}>Claimed badges unavailable.</p>}
+              {!props.publicView&&<Link prefetch={false} href="/revamp/profile/badges">View claimable badges</Link>}
             </section>
           </aside>
           <section className={styles.workspace} aria-label="Profile activity">
@@ -180,9 +186,9 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
                   {campaignRows.length > 0 ? <div className={styles.tableScroll}><table className={styles.campaignTable} aria-label={`${campaignTab === "participated" ? "Participated" : "Created"} campaigns`}><colgroup><col /><col className={styles.questColumn} /><col className={styles.pointsColumn} /></colgroup><thead><tr>{sortable("Campaign", "title")}{sortable("Quests submitted", "questsSubmitted")}{sortable("Points earned", "pointsEarned")}</tr></thead><tbody>{campaignRows.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(row.id)}`}>{row.title}</Link></td><td>{number(row.questsSubmitted)}</td><td className={styles.accent}>{number(row.pointsEarned)}</td></tr>)}</tbody></table></div> : campaigns.data && !campaigns.loading && !campaigns.error ? <Empty>{campaignTab === "participated" ? "No participated campaigns yet." : "No created campaigns yet."}</Empty> : !campaigns.loading && !campaigns.error && <Empty retry={props.onRetryCampaigns}>Campaign data unavailable.</Empty>}
                 </div>
               </>}
-              {tab === "activities" && <div className={styles.panel} aria-busy={activities.loading}><h2>Contribution activity</h2><p className={styles.panelDescription}>Submission history with the current review status.</p><ResourceNotice resource={activities} label="activities" retry={props.onRetryActivities} />
+              {tab === "activities" && (props.activitiesContent ?? <div className={styles.panel} aria-busy={activities.loading}><h2>Contribution activity</h2><p className={styles.panelDescription}>Submission history with the current review status.</p><ResourceNotice resource={activities} label="activities" retry={props.onRetryActivities} />
                 {activityRows.length > 0 ? <div className={styles.tableScroll}><table className={styles.activityTable} aria-label="Contribution activity"><colgroup><col /><col className={styles.dateColumn} /><col className={styles.statusColumn} /></colgroup><thead><tr><th scope="col">Campaign / Quest</th><th scope="col" aria-sort={activityDirection ?? "none"}><button type="button" onClick={() => setActivityDirection(previous => previous === "ascending" ? "descending" : "ascending")} aria-label="Sort by submitted time">Submitted (local time)<AssetIcon kind="sort" /></button></th><th scope="col">Current status</th></tr></thead><tbody>{activityRows.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(row.campaignId)}?tab=quests`}>{row.campaignTitle} · {row.questTitle || `Quest ${row.questId}`}</Link></td><td>{dateLabel(row.submittedAt, mounted)}</td><td><RevampTag pill tone={row.status === "approved" ? "green" : "amber"}>{row.status === "approved" ? "Approved" : "Under review"}</RevampTag></td></tr>)}</tbody></table></div> : activities.data && !activities.loading && !activities.error ? <Empty>No submissions yet.</Empty> : !activities.loading && !activities.error && <Empty retry={props.onRetryActivities}>Submission activity unavailable.</Empty>}
-              </div>}
+              </div>)}
               {tab === "rewards" && <div className={styles.panel} aria-busy={rewards.loading}><div className={styles.panelHeading}><h2>Reward transactions</h2>{props.rewardsActions}</div><p className={styles.panelDescription}>{props.rewardsDescription ?? "On-chain reward history · Times shown in your local time"}</p><ResourceNotice resource={rewards} label="rewards" retry={props.onRetryRewards} />
                 {rewards.data && rewards.data.length > 0 ? <ul className={styles.rewardRows}>{rewards.data.map(row => {const url = safeExternal(row.explorerUrl); return <li key={row.id}><div className={styles.rewardEvent}><strong>{row.campaignId ? <Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(row.campaignId)}`}>{row.campaignTitle}</Link> : row.campaignTitle}</strong><span className={styles.rewardAmount}><span className={styles.trophy}><FigmaIcon name="trophy" size={20} /></span>{row.amount >= 0n ? "+" : ""}{number(row.amount)} {row.assetLabel ?? "points"}</span></div><div className={styles.rewardDetails}><time>{dateLabel(row.occurredAt, mounted)}</time>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{row.transactionHash && `${shortHash(row.transactionHash)} · `}View on explorer</a> : row.transactionHash ? <span title={row.transactionHash}>{shortHash(row.transactionHash)} · Explorer unavailable</span> : <span>Transaction reference unavailable</span>}</div></li>;})}</ul> : rewards.data && !rewards.loading && !rewards.error ? <Empty>No reward transactions yet.</Empty> : !rewards.loading && !rewards.error && <Empty retry={props.onRetryRewards}>Reward history has not been loaded.</Empty>}
               </div>}

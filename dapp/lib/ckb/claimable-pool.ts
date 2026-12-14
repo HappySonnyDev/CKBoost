@@ -9,6 +9,10 @@ import { deploymentManager, type Network } from "./deployment-manager";
 import { getIsolatedRuntime } from "./isolated-runtime.mjs";
 import { sendTransactionWithFeeRetry } from "./transaction-wrapper";
 import { udtRegistry } from "../services/udt-registry";
+import { fetchProtocolCell } from "./protocol-cells";
+import {qaCompletionTokenDependency} from "../revamp/qa-completion-token";
+import {QA_UDT_TYPE_SCRIPT} from "../revamp/qa-udt-setup";
+import {REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "../revamp/reward-qa-scope";
 
 const log = createScopedLogger("ClaimablePool");
 
@@ -128,6 +132,15 @@ export async function addClaimablePoolAssetCellDep(
       throw new Error("Points UDT contract outPoint is not configured.");
     }
     tx.addCellDeps({ outPoint, depType: "code" });
+    return;
+  }
+
+  const qa=getIsolatedRuntime();
+  if(qa?.network==="testnet"&&qa.profileHash===REWARD_QA_PROFILE&&qa.protocol.typeHash===REWARD_QA_PROTOCOL&&typeScript.eq(QA_UDT_TYPE_SCRIPT)){
+    const protocol=await fetchProtocolCell(client);
+    const dep=await qaCompletionTokenDependency(client,protocol,typeScript,{requireAccepted:false});
+    if(!dep)throw new Error("The exact QA completion-reward token dependency is unavailable.");
+    tx.addCellDeps(dep);
     return;
   }
 

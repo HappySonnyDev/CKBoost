@@ -6,6 +6,8 @@ import { CampaignAdminService } from "@/lib/services/campaign-admin-service";
 import { registerPendingTransaction } from "@/lib/pending-transactions";
 import { newCreationModel, newCreationQuest, type CreationModel } from "../creation-model";
 import { buildCreationQuest, publishCreation, type CreationStorageInput } from "../creation-publish";
+import * as fundingModule from "../creation-reward-funding";
+import {CREATION_CKB,summarizeCreationRewards} from "../creation-rewards";
 
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{hexFrom:(value:string)=>value,Script:{from:(script:unknown)=>script}},ssri:{ExecutorJsonRpc:jest.fn()}}));
 jest.mock("ssri-ckboost",()=>({Campaign:jest.fn()}),{virtual:true});
@@ -16,6 +18,7 @@ jest.mock("@/lib/ckb/campaign-cells",()=>({fetchCampaignByTypeId:jest.fn()}));
 jest.mock("@/lib/ckb/deployment-manager",()=>({deploymentManager:{getCurrentNetwork:()=>"testnet",getContractOutPoint:()=>({txHash:"code",index:0}),getContractCodeHash:()=>`0x${"2".repeat(64)}`}}));
 jest.mock("@/lib/services/campaign-admin-service",()=>({CampaignAdminService:jest.fn()}));
 jest.mock("@/lib/pending-transactions",()=>({registerPendingTransaction:jest.fn()}));
+jest.mock("../creation-reward-funding",()=>({prepareCreationRewardFunding:jest.fn()}));
 
 const hash=(value:string)=>`0x${value.repeat(64)}`;
 const decodeCampaignFixture=CampaignData.decode;
@@ -31,6 +34,12 @@ function oldCampaign():CampaignDataLike {return {endorser_lock_hash:hash("5"),st
 function options(value=model()) {return {model:value,signer,expectedSignerLockHash:admin,isCurrentAccount:()=>true,storeContent:jest.fn(async(_input:CreationStorageInput)=>"nevent1verified"),fetchContent:jest.fn(async()=>JSON.stringify({format:"ckboost-campaign-quest-content",version:1,quest_id:1,metadata:{...oldQuest().metadata,long_description:"<p>Original rich details</p>",requirements:"Keep this evidence policy"},sub_tasks:[]})),onStage:jest.fn()};}
 
 describe("organizer publication boundaries",()=>{
+  it("passes reviewed fixed reward definitions and the isolated funding adapter to the original campaign service",async()=>{
+    const value=model();value.quests[0].rewards=[{id:1,asset:"ckb",amount:"100",count:"2"}];
+    const summary=summarizeCreationRewards(value.quests,[CREATION_CKB]),funding={addToTransaction:jest.fn(),guardSigner:jest.fn()};
+    const prepare=jest.mocked(fundingModule.prepareCreationRewardFunding).mockResolvedValue({assets:[CREATION_CKB],summary,scripts:new Map(),funding,fresh:jest.fn()} as never);
+    try{const input=options(value);await publishCreation(input);const sent=update.mock.calls[0][0]as CampaignDataLike;expect(sent.quests[0].rewards_on_completion).toEqual([{points_amount:0n,ckb_amount:10000000000n,nft_assets:[],udt_assets:[]}]);expect(update.mock.calls[0].slice(1)).toEqual([undefined,undefined,undefined,undefined,funding]);expect(prepare).toHaveBeenCalledWith(signer,protocolCell,value.quests,input.isCurrentAccount,undefined);}finally{prepare.mockReset();}
+  });
   beforeAll(()=>{Object.defineProperty(crypto,"randomUUID",{configurable:true,value:()=>"test-draft-id"});jest.spyOn(ProtocolData,"decode");jest.spyOn(CampaignData,"decode");});
   beforeEach(()=>{
     jest.clearAllMocks();

@@ -32,7 +32,7 @@ beforeEach(() => {
   mockRow = adminUserFromCell(mockFixture.scope, mockFixture.userCell());
   mockQaRuntime = {network: "testnet", protocol: {typeHash: mockFixture.scope.protocolHash}};
   jest.mocked(readAdminUsers).mockResolvedValue([mockRow]); jest.mocked(readAdminUser).mockResolvedValue(mockRow); jest.mocked(readAdminUserJoinDates).mockResolvedValue({[mockRow.id]: {at: null, error: "No verified birth"}});
-  jest.mocked(readProfilePoints).mockResolvedValue(3n); jest.mocked(readProfileCampaigns).mockResolvedValue({participated: [], created: [], activities: [], reviewerAssigned: false, approvedPoints: 0n}); jest.mocked(readProfileRewards).mockResolvedValue([]); jest.mocked(readProfileBadges).mockResolvedValue({badges: [], eligibilityUnavailableReason: null});
+  jest.mocked(readProfilePoints).mockResolvedValue(3n); jest.mocked(readProfileCampaigns).mockResolvedValue({participated: [], created: [], activities: [], reviewerAssigned: false, approvedPoints: 0n}); jest.mocked(readProfileRewards).mockResolvedValue([]); jest.mocked(readProfileBadges).mockResolvedValue({definitionsStatus:"not-configured", badges: [], eligibilityUnavailableReason: null});
   mockGetProtocolCell.mockImplementation(async () => mockLatestCell); mockUpdate.mockImplementation(async data => {mockLatestCell = ccc.Cell.from({...mockProtocolCell, outPoint: {txHash: h("d"), index: 0}, outputData: ccc.hexFrom(ProtocolData.encode(data))}); return h("d");});
 });
 describe("Admin Users access and query scope", () => {

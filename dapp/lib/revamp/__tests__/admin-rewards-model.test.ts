@@ -13,4 +13,15 @@ describe("Rewards exact protocol records and amounts",()=>{
  it("validates an actual schedule, exact shares and integer-base-unit allocation without persistence",async()=>{const draft={...newAdminRewardPeriodDraft(),name:"QA period",start:"2026-11-25T12:00",end:"2026-11-26T12:00",timeZone:"UTC",totalAmount:"9007199254741000"};const assets=[{id:"ckb",kind:"ckb" as const,symbol:"CKB",decimals:8}];const value=await validateAdminRewardPeriod(draft,assets,"period-qa");expect(value.errors).toEqual({});expect(value.period?.totalAmount).toBe("900719925474100000000000");expect(value.period?.tiers[3]).toEqual({fromRank:4,toRank:10,shareBps:2000});expect((await validateAdminRewardPeriod({...draft,shares:["40","25","15","19"]},assets,"qa")).errors.shares).toMatch(/100%/);expect((await validateAdminRewardPeriod({...draft,assetId:"unknown"},assets,"qa")).errors.assetId).toBeTruthy();const points=[{id:"ckb",kind:"points" as const,symbol:"Points",decimals:0}];expect((await validateAdminRewardPeriod({...draft,totalAmount:"1"},points,"qa")).errors.share0).toMatch(/fractional/);});
  it("rejects DST gaps, invalid verification, reversed windows and overflowing eligibility",async()=>{const draft={...newAdminRewardPeriodDraft(),name:"QA",start:"2026-03-08T02:30",end:"2026-03-09T02:30",timeZone:"America/New_York",totalAmount:"100",minimumApprovedQuests:"4294967296"};const result=await validateAdminRewardPeriod(draft,[{id:"ckb",kind:"ckb",symbol:"CKB",decimals:8}],"qa");expect(result.errors.start).toBeTruthy();expect(result.errors.minimumApprovedQuests).toBeTruthy();expect(periodStatus({startAtMs:10,endAtMs:20},9)).toBe("upcoming");expect(periodStatus({startAtMs:10,endAtMs:20},10)).toBe("active");expect(periodStatus({startAtMs:10,endAtMs:20},20)).toBe("completed");});
  it("converts bonus day intervals to Uint64 seconds without rounding",()=>{expect(validateActivityBonus("7","9007199254740993")).toEqual({seconds:604800n,points:9007199254740993n});for(const days of ["0","1.5",((1n<<64n)/86400n+1n).toString()])expect(()=>validateActivityBonus(days,"1")).toThrow();expect(()=>validateActivityBonus("1","0")).toThrow();});
+ it("accepts the disabled zero pair while rejecting either mixed zero configuration",()=>{
+  expect(validateActivityBonus("0","0")).toEqual({seconds:0n,points:0n});
+  expect(()=>validateActivityBonus("0","1")).toThrow(/both values to 0|positive days and points/);
+  expect(()=>validateActivityBonus("1","0")).toThrow(/both values to 0|positive days and points/);
+ });
+ it("retains the exact Uint64 interval and Uint128 Points boundaries when bonuses are enabled",()=>{
+  const days=((1n<<64n)-1n)/86400n,points=(1n<<128n)-1n;
+  expect(validateActivityBonus(days.toString(),points.toString())).toEqual({seconds:days*86400n,points});
+  expect(()=>validateActivityBonus((days+1n).toString(),"1")).toThrow(/supported interval/);
+  expect(()=>validateActivityBonus("1",(points+1n).toString())).toThrow();
+ });
 });

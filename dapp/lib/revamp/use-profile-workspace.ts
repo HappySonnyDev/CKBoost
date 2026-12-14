@@ -87,7 +87,7 @@ export function useProfileWorkspace() {
   const identity = scope && !identityQuery.error ? identityQuery.data ?? null : null;
   const campaignsEnabled = Boolean(scope && identity);
   const campaignsQuery = useQuery({
-    queryKey: [...key, "campaigns", identity?.userCell?.outPoint.txHash ?? "no-user", identity?.userCell?.outPoint.index ?? null], enabled: campaignsEnabled,
+    queryKey: [...key, "campaigns", identity?.userCell?.outPoint.txHash ?? "no-user", identity?.userCell ? ccc.numToHex(identity.userCell.outPoint.index) : null], enabled: campaignsEnabled,
     staleTime: 30_000, refetchOnWindowFocus: false, retry: shouldRetryDiscovery,
     queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = currentScope.current; await assertCurrent(captured); const result = await readProfileCampaigns(scope!, identity!, signal); await assertCurrent(captured); return result;}, signal, 25_000),
   });
@@ -141,7 +141,7 @@ export function useProfileWorkspace() {
   }
   const error = protocolError ?? configuration.error ?? (scopeQuery.error ? message(scopeQuery.error) : null) ?? (identityQuery.error ? message(identityQuery.error) : null);
   const status: ProfileStatus = !signer ? "disconnected" : error ? "error" : !scope || !identity ? "loading" : !identity.userCell ? "no-user" : "ready";
-  return {status, error, identity, roleLabel: scope ? profileRoleLabel(scope, campaignResource.data?.reviewerAssigned) : null,
+  return {status, error, identity, scope, roleLabel: scope ? profileRoleLabel(scope, campaignResource.data?.reviewerAssigned) : null,
     points, campaigns, activities, rewards, approvedPoints: campaignResource.data?.approvedPoints ?? null,
     approvedPointsLabel: "Current approved quest Points, including unclaimed rewards; not spendable wallet balance.",
     rewardsLabel: "Positive Points changes within up to 20 matching wallet transactions; not complete earnings history.",

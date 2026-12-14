@@ -14,5 +14,6 @@ ckb-testtool = { version = "=0.15.1", optional = true }
 
 [features]
 default = []
+community-v2 = []
 onchain = ["dep:ckb-std", "dep:ckb_deterministic"]
 vm-tests = ["dep:ckb-testtool"]

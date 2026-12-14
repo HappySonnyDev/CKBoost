@@ -112,6 +112,9 @@ describe("public Tip receipts and deterministic capacity recovery",()=>{
   it("the existing committed confirmation path accepts v2 without clearing or broadcasting",async()=>{
     const f=adminUsersFixture(),pool=ccc.Script.from({codeHash:h("4"),hashType:"type",args:f.scope.protocolHash}),parent=ccc.Transaction.from({outputs:[{capacity:200000000000n,lock:f.lock}],outputsData:["0x"]}),tx=ccc.Transaction.from({inputs:[{previousOutput:{txHash:parent.hash(),index:0}}],outputs:[{capacity:100000000000n,lock:f.lock},{capacity:99900000000n,lock:pool}],outputsData:["0x","0x"]});
     f.client.getTransaction=jest.fn(async hash=>({status:"committed",transaction:hash===tx.hash()?tx:parent,blockNumber:10n}) as never);f.client.getHeaderByNumber=jest.fn().mockResolvedValue({number:10n,hash:h("a")});
-    const receipt=makeAdminTipReceipt("fund:ckb:1",tx);await expect(confirmAdminTipReceipt(f.scope,receipt,{confirmationTarget:0})).resolves.toEqual({kind:"fund",result:tx.hash()});expect(parseAdminTipReceipt(JSON.stringify(receipt))).toEqual(receipt);
+    const receipt=makeAdminTipReceipt("fund:ckb:99900000000",tx);await expect(confirmAdminTipReceipt(f.scope,receipt,{confirmationTarget:0})).resolves.toEqual({kind:"fund",result:tx.hash()});expect(parseAdminTipReceipt(JSON.stringify(receipt))).toEqual(receipt);
+    for(const amount of ["99900000001","99899999999"]){
+      await expect(confirmAdminTipReceipt(f.scope,makeAdminTipReceipt(`fund:ckb:${amount}`,tx),{confirmationTarget:0})).rejects.toThrow(/does not match the saved funding amount/);
+    }
   });
 });

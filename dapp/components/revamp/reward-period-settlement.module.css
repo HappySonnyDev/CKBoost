@@ -1,0 +1,50 @@
+.panel { min-width: 0; display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--ckb-border-subtle); padding-top: 24px; color: var(--ckb-text-primary); font-size: 14px; line-height: 20px; }
+.panel h3, .panel h4, .panel p { margin: 0; }
+.panel h3 { font-size: 18px; line-height: 24px; font-weight: 700; }
+.panel h4 { font-size: 14px; line-height: 20px; font-weight: 700; }
+.heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.heading > div { min-width: 0; }
+.heading p, .caption, .tableHeading p, .costs > p { color: var(--ckb-text-secondary); font-size: 12px; line-height: 18px; }
+.heading p { margin-top: 4px; font-size: 14px; line-height: 20px; }
+.complete { color: var(--ckb-status-success-text); border: 1px solid currentColor; border-radius: 24px; padding: 2px 8px; white-space: nowrap; }
+.notice, .error { padding: 12px 16px; border-radius: 8px; overflow-wrap: anywhere; }
+.notice { color: var(--ckb-text-secondary); background: var(--ckb-background-raised); }
+.notice p { margin-top: 4px; }
+.error { color: var(--ckb-status-error-text); border: 1px solid var(--ckb-status-error-border); }
+.snapshot, .totals { margin: 0; display: grid; gap: 12px; min-width: 0; }
+.snapshot > div { display: grid; grid-template-columns: minmax(120px,1fr) minmax(0,2fr); gap: 8px 16px; }
+.snapshot dt, .totals dt { color: var(--ckb-text-muted); }
+.snapshot dd, .totals dd { margin: 0; overflow-wrap: anywhere; }
+.snapshot code, .recipient code, .transaction code { display: block; overflow-wrap: anywhere; white-space: normal; font-size: 12px; line-height: 18px; }
+.snapshot code { color: var(--ckb-text-secondary); margin-top: 4px; }
+.totals { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 16px; border: 1px solid var(--ckb-border-subtle); border-radius: 8px; }
+.totals dd { margin-top: 4px; font-size: 16px; line-height: 24px; font-weight: 700; }
+.notice .totals { margin-top: 12px; }
+.tableHeading { display: flex; flex-direction: column; gap: 4px; }
+.tableScroll { max-width: 100%; min-width: 0; overflow-x: auto; }
+.table { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 620px; }
+.table th { font-size: 12px; line-height: 16px; text-align: left; font-weight: 400; color: var(--ckb-text-muted); padding: 8px 12px 8px 0; }
+.table th:first-child { width: 44px; }
+.table th:nth-child(2) { width: 42%; }
+.table th:nth-child(3), .table th:nth-child(4) { width: 88px; }
+.table td { border-top: 1px solid var(--ckb-border-subtle); vertical-align: top; padding: 12px 12px 12px 0; overflow-wrap: anywhere; }
+.table th:last-child, .table td:last-child { padding-right: 0; }
+.table td:last-child { color: var(--ckb-accent-text); }
+.recipient { min-width: 0; }
+.recipient details { margin-top: 4px; color: var(--ckb-text-muted); font-size: 12px; line-height: 18px; }
+.recipient details span { display: block; margin-top: 4px; }
+.panel summary { cursor: pointer; }
+.coverage { background: var(--ckb-background-raised); border-radius: 8px; padding: 12px 16px; }
+.coverage summary { font-weight: 700; }
+.coverage p, .coverage li { color: var(--ckb-text-secondary); font-size: 12px; line-height: 18px; }
+.coverage p { margin-top: 8px; }
+.coverage ul { padding-left: 18px; margin: 8px 0 0; }
+.coverage li + li { margin-top: 4px; }
+.costs { display: flex; flex-direction: column; gap: 12px; }
+.transaction { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.transaction > span { font-weight: 700; }
+.transaction p { font-size: 12px; line-height: 18px; color: var(--ckb-text-secondary); }
+.actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.pagination { display: flex; justify-content: flex-end; align-items: center; gap: 12px; font-size: 12px; }
+.panel :is(summary, [tabindex="0"]):focus-visible { outline: 2px solid var(--ckb-brand-text); outline-offset: 3px; }
+@media(max-width:600px) { .snapshot > div { grid-template-columns: minmax(0,1fr); gap: 4px; } .totals { padding: 12px; gap: 12px; } .totals dd { font-size: 14px; line-height: 20px; } .actions { justify-content: flex-start; } .heading { gap: 8px; } }

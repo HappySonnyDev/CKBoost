@@ -28,6 +28,13 @@ import {
 
 const log = createScopedLogger("CampaignAdminService");
 
+/** Optional isolated callers may append reviewed funding while retaining the
+ * existing campaign construction. Ordinary callers retain their original path. */
+export interface CampaignCreationFunding {
+  addToTransaction(tx:ccc.Transaction):Promise<number[]>;
+  guardSigner(signer:ccc.Signer):ccc.Signer;
+}
+
 /**
  * Comprehensive service for campaign admin operations
  * Handles all campaign management tasks including submissions, quests, and analytics
@@ -332,7 +339,8 @@ export class CampaignAdminService {
     campaignTypeId?: ccc.Hex,
     _tx?: ccc.Transaction, // Kept for backward compatibility but not used
     udtFunding?: Array<{ scriptHash: string; amount: bigint }>,
-    ckbFunding?: bigint
+    ckbFunding?: bigint,
+    reviewedFunding?: CampaignCreationFunding
   ): Promise<ccc.Hex> {
     if (!this.signer) {
       throw new Error(
@@ -636,6 +644,7 @@ export class CampaignAdminService {
       }
 
       await this.ensureSignerPlainCkbInput(updateTx, currentUserLock);
+      const fundingOutputs=reviewedFunding?await reviewedFunding.addToTransaction(updateTx):[];
 
       // Log the finalized transaction shape before fee completion and signing.
       const txBytes = updateTx.toBytes();
@@ -683,7 +692,8 @@ export class CampaignAdminService {
       log.info("Transaction Size:", txBytes.length, "bytes");
       log.info("=== END TRANSACTION BYTES ===");
 
-      const txHash = await sendTransactionWithFeeRetry(guardPrivilegedActorSigner(this.signer,currentUserLock.hash()), updateTx,{preserveOutputCapacityIndices:new Set([campaignCellOutputIndex])});
+      const fundingSigner=reviewedFunding?reviewedFunding.guardSigner(this.signer):this.signer;
+      const txHash = await sendTransactionWithFeeRetry(guardPrivilegedActorSigner(fundingSigner,currentUserLock.hash()), updateTx,{preserveOutputCapacityIndices:new Set([campaignCellOutputIndex,...fundingOutputs]),...(reviewedFunding?{allowFeeRetry:false}:{})});
 
       log.info("Campaign updated:", { campaignTypeId, txHash });
       return txHash;
@@ -1000,6 +1010,12 @@ export class CampaignAdminService {
             ccc.hexFrom(udtAssetScript.hash())
           );
           if (!udtToken) {
+            // QAUDT belongs only to the isolated QA Protocol. Resolve its
+            // exact accepted script and pinned code without changing the
+            // shared registry or the ordinary token approval path.
+            const {qaCompletionTokenDependency}=await import("@/lib/revamp/qa-completion-token");
+            const qaDependency=await qaCompletionTokenDependency(this.signer.client,this.protocolCell,udtAssetScript);
+            if(qaDependency){tx.addCellDeps(qaDependency);continue;}
             throw new Error(
               `UDT token not found for script hash: ${udtAsset.udt_script.codeHash}`
             );

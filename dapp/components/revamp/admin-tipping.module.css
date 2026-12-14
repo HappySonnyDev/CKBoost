@@ -104,3 +104,5 @@
 .proposalForm input,.proposalForm textarea,.proposalForm button[role='combobox'],.dialog input,.dialog button[role='combobox'],.settings input,.settings button[role='combobox'] { font-size:14px;line-height:20px;font-weight:400;padding-inline:16px; }
 .addApprover .field { font-size:12px;line-height:16px; }
 .ruleTable td:last-child { line-height:16px; }.ruleTable td:last-child>button { vertical-align:middle; }
+
+.proposalSearch{flex:1;min-width:160px;max-width:320px}.toolbar>[data-state]{width:224px;flex-shrink:0}.proposalSearch input{width:100%}.toolbar{flex-wrap:wrap}

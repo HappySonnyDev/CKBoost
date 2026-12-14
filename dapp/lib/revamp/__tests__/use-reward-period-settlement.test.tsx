@@ -1,0 +1,133 @@
+import "@testing-library/jest-dom";
+import {act,fireEvent,render,renderHook,screen,waitFor} from "@testing-library/react";
+import {ccc} from "@ckb-ccc/connector-react";
+import {useRewardPeriodSettlement} from "../use-reward-period-settlement";
+import {getLeaderboardClaimPin} from "../leaderboard-claims";
+import {rewardsFixture} from "@/test/fixtures/admin-rewards";
+import {readDiscoveryProtocol} from "../discovery-cells";
+import {readAdminRegistry} from "../admin-registry-service";
+import {getRewardSettlementBinding,readRewardSettlementBinding} from "../reward-settlement-binding";
+import {prepareRewardSettlementTransaction,sendPreparedRewardSettlement,readRewardSettlementLedger,readRewardSettlementReceipt,confirmRewardSettlement} from "../reward-settlement-transactions";
+import {readRewardSettlementSnapshot} from "../reward-settlement-history";
+import {rewardSettlementConfigDigest,rewardSettlementPeriodKey,type RewardSettlementSnapshot} from "../reward-settlement-model";
+import {encodeAdminRegistry} from "../admin-registry-model";
+import type {AdminRewardPeriod} from "../admin-rewards-model";
+import {RewardPeriodSettlementContainer} from "@/components/revamp/reward-period-settlement-container";
+
+let mockSigner:ccc.Signer|undefined,mockWalletClient:ccc.Client,mockClient:ccc.Client,mockProtocolCell:ccc.Cell,mockSignerInfo:object,mockRuntime:unknown;
+jest.mock("@ckb-ccc/connector-react",()=>({ccc:{...jest.requireActual("@ckb-ccc/core"),useSigner:()=>mockSigner,useCcc:()=>({client:mockWalletClient,signerInfo:mockSignerInfo})}}));
+jest.mock("@/lib/providers/protocol-provider",()=>({useProtocol:()=>({protocolCell:mockProtocolCell,isLoading:false,error:null})}));
+jest.mock("@/lib/ckb/current-deployment",()=>({currentDeployment:{getCurrentNetwork:()=>"testnet"}}));
+jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime}));
+jest.mock("../discovery-read-client",()=>({getDiscoveryReadClient:()=>mockClient}));
+jest.mock("../discovery-cells",()=>({readDiscoveryProtocol:jest.fn()}));
+jest.mock("../admin-registry-service",()=>({readAdminRegistry:jest.fn()}));
+jest.mock("../reward-settlement-binding",()=>({getRewardSettlementBinding:jest.fn(),readRewardSettlementBinding:jest.fn()}));
+jest.mock("../reward-settlement-history",()=>({readRewardSettlementSnapshot:jest.fn()}));
+jest.mock("../leaderboard-claims",()=>({getLeaderboardClaimPin:jest.fn()}));
+jest.mock("../reward-settlement-transactions",()=>({prepareRewardSettlementTransaction:jest.fn(),sendPreparedRewardSettlement:jest.fn(),readRewardSettlementLedger:jest.fn(),readRewardSettlementReceipt:jest.fn(),confirmRewardSettlement:jest.fn()}));
+const h=(n:number)=>`0x${n.toString(16).padStart(64,"0")}` as ccc.Hex;
+let f:ReturnType<typeof rewardsFixture>,period:AdminRewardPeriod,snapshot:RewardSettlementSnapshot,binding:NonNullable<ReturnType<typeof getRewardSettlementBinding>>,ledger:Awaited<ReturnType<typeof readRewardSettlementLedger>>,prepared:Awaited<ReturnType<typeof prepareRewardSettlementTransaction>>,receipt:NonNullable<ReturnType<typeof readRewardSettlementReceipt>>;
+const mockSign=jest.fn(),mockSend=jest.fn();
+let consoleError:jest.SpyInstance;
+beforeEach(()=>{
+  jest.resetAllMocks();jest.mocked(getLeaderboardClaimPin).mockReturnValue({profileHash:"offline-fixture"} as ReturnType<typeof getLeaderboardClaimPin>);consoleError=jest.spyOn(console,"error");localStorage.clear();f=rewardsFixture();mockClient=f.client;mockWalletClient={addressPrefix:"ckt"} as ccc.Client;mockSignerInfo={};mockProtocolCell=f.protocolCell;
+  mockSigner={client:mockWalletClient,getRecommendedAddressObj:jest.fn().mockResolvedValue(f.address),onReplaced:()=>()=>{}} as unknown as ccc.Signer;
+  mockRuntime={network:"testnet",profileHash:h(70),protocol:{typeHash:f.scope.protocolHash},claimablePool:{typeHash:h(9),transactionHash:h(10),index:"0x0",dataHash:h(11),contractSize:100}};
+  const asset=ccc.Script.from({codeHash:ccc.hexFrom(f.scope.protocol.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash),hashType:"type",args:f.scope.protocolHash});
+  period={id:"controller-offline-period",name:"Offline controller test",startAtMs:1800000000000,endAtMs:1800000010000,timeZone:"UTC",asset:{id:asset.hash(),kind:"points",symbol:"Points",decimals:0,typeScript:{codeHash:asset.codeHash,hashType:asset.hashType,args:asset.args}},totalAmount:"100",tiers:[{fromRank:1,toRank:1,shareBps:4000},{fromRank:2,toRank:2,shareBps:2500},{fromRank:3,toRank:3,shareBps:1500},{fromRank:4,toRank:10,shareBps:2000}],eligibility:{minimumPoints:"1",minimumApprovedQuests:1,verification:"manual"}};
+  const registryType=ccc.Script.from({codeHash:h(40),hashType:"type",args:ccc.hexFrom(ccc.bytesConcat(h(41),f.scope.protocolHash))});
+  const data={schema:"ckboost-admin-registry/v1" as const,protocolTypeHash:f.scope.protocolHash,revision:"1",tipping:{expirationSeconds:"0",approverLockHashes:[],thresholdsShannons:[]},attestations:[],periods:[period]};
+  const registryCell=ccc.Cell.from({outPoint:{txHash:h(42),index:0},cellOutput:{lock:registryType,type:registryType},outputData:encodeAdminRegistry(data)});
+  const ledgerType=ccc.Script.from({codeHash:h(50),hashType:"type",args:ccc.hexFrom(ccc.bytesConcat(h(51),f.scope.protocolHash))});
+  binding={network:"testnet",profileHash:h(70),protocolHash:f.scope.protocolHash,registryTypeScript:registryType,ledgerTypeScript:ledgerType} as typeof binding;
+  const ledgerCell=ccc.Cell.from({outPoint:{txHash:h(52),index:0},cellOutput:{lock:ledgerType,type:ledgerType},outputData:"0x"});
+  ledger={cell:ledgerCell,data:{protocolHash:f.scope.protocolHash,registryTypeHash:registryType.hash(),revision:0n,records:[]}};
+  snapshot={schema:"ckboost-reward-settlement-snapshot/v1",protocolHash:f.scope.protocolHash,registryTypeHash:registryType.hash(),period,periodKey:rewardSettlementPeriodKey(f.scope.protocolHash,registryType.hash(),period.id),configDigest:rewardSettlementConfigDigest(period),anchor:{number:"14",hash:h(14),timestampMs:period.endAtMs+1000,tipNumber:"20",confirmationTarget:6},participants:[{lockHash:f.targetLock.hash(),lockScript:f.targetLock,points:"2",approvedQuests:1,telegram:false,manual:true,userTypeId:h(60),userTypeHash:h(61)}],coverage:{historyComplete:true,eligibility:"current-records-at-confirmed-anchor",historicalApprovalTimeProven:false,transactionsScanned:1,mintTransactions:1,excludedSettlementTransactions:0,userCells:1,campaignCells:1,limitations:[]}};
+  prepared={schema:"ckboost-reward-settlement-prepared/v1",beforeLedger:ledgerCell,storageCkbShannons:14400000000n,ledgerIncreaseShannons:1000000000n,feeShannons:1000n} as typeof prepared;
+  receipt={schema:"ckboost-reward-settlement-pending/v1",transactionHash:h(80),periodId:period.id,phase:"broadcast-attempted"} as unknown as typeof receipt;
+  jest.mocked(readDiscoveryProtocol).mockResolvedValue(mockProtocolCell);jest.mocked(readAdminRegistry).mockResolvedValue({available:true,unavailableReason:null,cell:registryCell,data,transactionHash:registryCell.outPoint.txHash});
+  jest.mocked(getRewardSettlementBinding).mockReturnValue(binding);jest.mocked(readRewardSettlementBinding).mockReturnValue({available:true,binding,unavailableReason:null});
+  jest.mocked(readRewardSettlementLedger).mockResolvedValue(ledger);jest.mocked(readRewardSettlementReceipt).mockReturnValue(null);jest.mocked(readRewardSettlementSnapshot).mockResolvedValue(snapshot);jest.mocked(prepareRewardSettlementTransaction).mockResolvedValue(prepared);
+  jest.mocked(sendPreparedRewardSettlement).mockImplementation(async options=>{await options.revalidate?.();mockSign();await options.revalidate?.();await options.onBroadcast?.(receipt);mockSend();return receipt;});
+  jest.mocked(confirmRewardSettlement).mockResolvedValue({status:"pending",transactionHash:receipt.transactionHash,message:"Awaiting six confirmations."});
+});
+afterEach(()=>{try{expect(consoleError).not.toHaveBeenCalled();}finally{consoleError.mockRestore();}});
+const useController=({sessionKey="parent-session",enabled=true}:{sessionKey?:string;enabled?:boolean}={})=>useRewardPeriodSettlement({period,sessionKey,enabled});
+async function prepare(result:{current:ReturnType<typeof useController>}){await waitFor(()=>expect(result.current.setupReady).toBe(true));await act(async()=>result.current.onPrepare());expect(result.current.phase).toBe("review");}
+
+test("initialization and explicit preparation perform reads only; the prepared review has exact separate costs",async()=>{
+  const {result}=renderHook(()=>useController());await prepare(result);
+  expect(result.current).not.toHaveProperty("key");
+  expect(result.current.preview?.payouts[0].amount).toBe("40");expect(result.current.storageCkbShannons).toBe("14400000000");expect(result.current.ledgerIncreaseShannons).toBe("1000000000");expect(result.current.feeShannons).toBe("1000");
+  expect(mockSign).not.toHaveBeenCalled();expect(mockSend).not.toHaveBeenCalled();expect(sendPreparedRewardSettlement).not.toHaveBeenCalled();
+  expect(readRewardSettlementSnapshot).toHaveBeenCalledWith(expect.objectContaining({ledgerType:binding.ledgerTypeScript,claimablePool:expect.objectContaining({codeHash:h(9)})}));
+});
+test("unconfigured setup allows a read-only snapshot but never constructs or signs a transaction",async()=>{
+  jest.mocked(getRewardSettlementBinding).mockReturnValue(null);jest.mocked(readRewardSettlementBinding).mockReturnValue({available:false,binding:null,unavailableReason:"No reviewed ledger is deployed."});
+  const {result}=renderHook(()=>useController());await waitFor(()=>expect(result.current.setupUnavailableReason).toContain("No reviewed"));await act(async()=>result.current.onPrepare());
+  expect(result.current.phase).toBe("review");expect(result.current.preview).not.toBeNull();expect(result.current.setupReady).toBe(false);await act(async()=>result.current.onConfirm());expect(prepareRewardSettlementTransaction).not.toHaveBeenCalled();expect(mockSign).not.toHaveBeenCalled();
+});
+test("rebuilds the same anchored snapshot before sign and broadcast, then retains a pending hash without resending",async()=>{
+  const {result}=renderHook(()=>useController());await prepare(result);await act(async()=>result.current.onConfirm());
+  expect(mockSign).toHaveBeenCalledTimes(1);expect(mockSend).toHaveBeenCalledTimes(1);expect(readRewardSettlementSnapshot).toHaveBeenLastCalledWith(expect.objectContaining({anchor:snapshot.anchor}));
+  expect(result.current.transactionHash).toBe(receipt.transactionHash);expect(result.current.phase).toBe("error");expect(result.current.error).toContain("Awaiting six");
+  await act(async()=>result.current.onConfirm());expect(mockSign).toHaveBeenCalledTimes(1);expect(mockSend).toHaveBeenCalledTimes(1);
+});
+test("changed scoring before signature rejects the review without opening the wallet",async()=>{
+  const {result}=renderHook(()=>useController());await prepare(result);jest.mocked(readRewardSettlementSnapshot).mockResolvedValue({...snapshot,participants:snapshot.participants.map(row=>({...row,points:"3"}))});
+  await act(async()=>result.current.onConfirm());expect(result.current.error).toContain("ranking, eligibility");expect(mockSign).not.toHaveBeenCalled();expect(mockSend).not.toHaveBeenCalled();
+});
+test("restores a durable receipt after reload and only checks confirmation",async()=>{
+  jest.mocked(readRewardSettlementReceipt).mockReturnValue(receipt);const {result}=renderHook(()=>useController());await waitFor(()=>expect(result.current.transactionHash).toBe(receipt.transactionHash));
+  expect(confirmRewardSettlement).not.toHaveBeenCalled();expect(readRewardSettlementSnapshot).not.toHaveBeenCalled();await act(async()=>result.current.onConfirm());expect(mockSign).not.toHaveBeenCalled();
+  await act(async()=>result.current.onCheckConfirmation());expect(confirmRewardSettlement).toHaveBeenCalledTimes(1);expect(result.current.transactionHash).toBe(receipt.transactionHash);expect(mockSend).not.toHaveBeenCalled();
+});
+test("a lost acknowledgement keeps the helper's saved transaction and never automatically retries",async()=>{
+  const {result}=renderHook(()=>useController());await prepare(result);
+  jest.mocked(sendPreparedRewardSettlement).mockImplementation(async options=>{await options.revalidate?.();mockSign();await options.onBroadcast?.(receipt);jest.mocked(readRewardSettlementReceipt).mockReturnValue(receipt);mockSend();throw new Error("The acknowledgement was lost.");});
+  await act(async()=>result.current.onConfirm());expect(result.current.transactionHash).toBe(receipt.transactionHash);expect(result.current.error).toContain("acknowledgement");await act(async()=>result.current.onConfirm());expect(mockSign).toHaveBeenCalledTimes(1);expect(mockSend).toHaveBeenCalledTimes(1);
+});
+test("a settled record blocks preparation and signing after local reload",async()=>{
+  const record={periodId:period.id,awardedAmount:40n,remainderAmount:60n} as typeof ledger.data.records[number];jest.mocked(readRewardSettlementLedger).mockResolvedValue({...ledger,data:{...ledger.data,records:[record]}});
+  const {result}=renderHook(()=>useController());await waitFor(()=>expect(result.current.phase).toBe("confirmed"));await act(async()=>result.current.onPrepare());await act(async()=>result.current.onConfirm());expect(result.current.settledRecord?.awardedAmount).toBe("40");expect(readRewardSettlementSnapshot).not.toHaveBeenCalled();expect(mockSign).not.toHaveBeenCalled();
+});
+test("a retained Signer whose actual account changes cannot sign the old Admin review",async()=>{
+  const {result}=renderHook(()=>useController());await prepare(result);jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(f.targetAddress);await act(async()=>result.current.onConfirm());expect(mockSign).not.toHaveBeenCalled();expect(mockSend).not.toHaveBeenCalled();
+});
+test("late history results from an old client/session cannot repopulate the new review",async()=>{
+  let resolve!:(value:RewardSettlementSnapshot)=>void;jest.mocked(readRewardSettlementSnapshot).mockImplementation(()=>new Promise(done=>{resolve=done;}));
+  const {result,rerender}=renderHook(({sessionKey})=>useController({sessionKey}),{initialProps:{sessionKey:"first"}});await waitFor(()=>expect(result.current.setupReady).toBe(true));let pending!:Promise<void>|void;act(()=>{pending=result.current.onPrepare();});await waitFor(()=>expect(readRewardSettlementSnapshot).toHaveBeenCalled());
+  mockWalletClient={addressPrefix:"ckt"} as ccc.Client;(mockSigner as unknown as {client:ccc.Client}).client=mockWalletClient;rerender({sessionKey:"next"});
+  await act(async()=>{resolve(snapshot);await pending;});expect(result.current.preview).toBeNull();expect(mockSign).not.toHaveBeenCalled();expect(mockSend).not.toHaveBeenCalled();
+});
+test("a client replacement alone immediately invalidates the unsigned review",async()=>{
+  const {result,rerender}=renderHook(()=>useController());await prepare(result);
+  mockWalletClient={addressPrefix:"ckt"} as ccc.Client;(mockSigner as unknown as {client:ccc.Client}).client=mockWalletClient;rerender();
+  expect(result.current.preview).toBeNull();expect(result.current.error).toBeNull();await act(async()=>result.current.onConfirm());expect(mockSign).not.toHaveBeenCalled();
+});
+test("rejected confirmation keeps the recorded hash and never prepares a replacement",async()=>{
+  jest.mocked(readRewardSettlementReceipt).mockReturnValue(receipt);jest.mocked(confirmRewardSettlement).mockResolvedValue({status:"rejected",transactionHash:receipt.transactionHash,message:"The node rejected this transaction. Inspect the saved evidence."});
+  const {result}=renderHook(()=>useController());await waitFor(()=>expect(result.current.transactionHash).toBe(receipt.transactionHash));await act(async()=>result.current.onCheckConfirmation());
+  expect(result.current.error).toContain("rejected");expect(result.current.transactionHash).toBe(receipt.transactionHash);expect(prepareRewardSettlementTransaction).not.toHaveBeenCalled();expect(mockSign).not.toHaveBeenCalled();expect(mockSend).not.toHaveBeenCalled();
+});
+test("a bounded setup read cannot resume further reads or overwrite its timeout after returning late",async()=>{
+  jest.useFakeTimers();let resolve!:(cell:ccc.Cell)=>void;jest.mocked(readDiscoveryProtocol).mockImplementation(()=>new Promise(done=>{resolve=done;}));
+  try{
+    const {result}=renderHook(()=>useController());await act(async()=>{});expect(readDiscoveryProtocol).toHaveBeenCalledTimes(1);
+    await act(async()=>{jest.advanceTimersByTime(45_001);});expect(result.current.phase).toBe("error");expect(result.current.error).toMatch(/timed out/i);
+    await act(async()=>{resolve(mockProtocolCell);});expect(readAdminRegistry).not.toHaveBeenCalled();expect(result.current.phase).toBe("error");expect(mockSign).not.toHaveBeenCalled();
+  }finally{jest.useRealTimers();}
+});
+test("the actual container exposes signing only after review and switches a saved pending result to check-only UI",async()=>{
+  render(<RewardPeriodSettlementContainer period={period} enabled sessionKey="container-offline"/>);
+  await waitFor(()=>expect(screen.getByRole("button",{name:"Prepare read-only review"})).toBeEnabled());expect(mockSign).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"Prepare read-only review"}));await waitFor(()=>expect(screen.getByRole("button",{name:"Confirm & sign"})).toBeEnabled());expect(mockSign).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"Confirm & sign"}));await waitFor(()=>expect(screen.getByRole("button",{name:"Check confirmation"})).toBeEnabled());expect(screen.queryByRole("button",{name:"Confirm & sign"})).not.toBeInTheDocument();expect(mockSign).toHaveBeenCalledTimes(1);
+});
+test("leaving the page while the wallet request is outstanding rejects the later broadcast boundary",async()=>{
+  let resolve!:()=>void;const wallet=new Promise<void>(done=>{resolve=done;});
+  jest.mocked(sendPreparedRewardSettlement).mockImplementation(async options=>{await options.revalidate?.();mockSign();await wallet;await options.isCurrent();mockSend();return receipt;});
+  const {result,unmount}=renderHook(()=>useController());await prepare(result);let pending!:Promise<void>|void;act(()=>{pending=result.current.onConfirm();});await waitFor(()=>expect(mockSign).toHaveBeenCalledTimes(1));
+  unmount();await act(async()=>{resolve();await pending;});expect(mockSend).not.toHaveBeenCalled();
+});

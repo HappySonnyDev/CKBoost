@@ -252,3 +252,17 @@ test('Node version and command parsing reject unsupported or override invocation
   await assert.rejects(main(['deploy'], launcher), /Usage/);
   assert.equal(called, false);
 });
+
+test('Reviewer launch has no fallback to the published v4 profile', async t=>{
+ const f=await fixture(t,{reviewerProfile:true});await assert.rejects(f.launcher.plan(),/chain-confirmed Reviewer v5/);assert.equal(f.calls.length,0);
+ const file=path.join(f.paths.dapp,'.qa-local/reviewer-upgrade/active-runtime.json');await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,serialize(publicProfile));await assert.rejects(f.launcher.plan(),/exact chain-confirmed Reviewer v5/);assert.equal(f.calls.length,0);
+});
+test('explicit Reviewer revision gets separate build paths and retains the existing receipt namespace',async t=>{
+ // Derivation is validated separately by reviewer-runtime.test.ts. This fixture
+ // injects a trusted derivation result to test launcher selection/path behavior.
+ const revision=`0x${'e1'.repeat(32)}`,config={...publicProfile,schema:'ckboost-isolated-testnet-runtime/v5',revisionHash:revision};
+ const runtimeLoader=async()=>({...runtime,validateIsolatedRuntimeConfig:v=>{assert.deepEqual(v,config);return config;},isolatedRuntimeEnvironment:()=>({...runtime.isolatedRuntimeEnvironment(publicProfile),CKBOOST_NEXT_DIST_DIR:`.next-isolated-${revision.slice(2,14)}`})});
+ const f=await fixture(t,{reviewerProfile:true,runtimeLoader}),file=path.join(f.paths.dapp,'.qa-local/reviewer-upgrade/active-runtime.json');await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,serialize(config));const p=await f.launcher.plan();
+ assert.equal(p.config.profileHash,publicProfile.profileHash);assert.equal(path.basename(p.paths.dist),`.next-isolated-${revision.slice(2,14)}`);assert.notEqual(p.paths.local,f.paths.local);assert.match(p.toml,/qa-reviewers\.mjs next/);assert.deepEqual(f.calls,[]);assert.deepEqual(JSON.parse(await fs.readFile(f.paths.profile,'utf8')),publicProfile);
+});
+test('Admin and Reviewer local release selectors cannot be combined',()=>{assert.throws(()=>createQaLauncher({adminProfile:true,reviewerProfile:true}),/exactly one/);});

@@ -12,9 +12,11 @@ export interface ProfileBadgesProps {
   loading: boolean;
   error: string | null;
   eligibilityUnavailableReason: string | null;
+  definitionsStatus: "not-configured" | "ready" | null;
   badges: ProfileBadge[];
   onConnect: () => void;
   onRetry: () => void;
+  firstSubmissionReviewHref?: string;
 }
 
 function ClaimedIcon() {
@@ -44,7 +46,7 @@ export function ProfileBadges(props: ProfileBadgesProps) {
   const claimable = props.badges.filter(badge => !badge.claimed && badge.claimable === true);
   const eligibilityUnknown = props.badges.some(badge => !badge.claimed && badge.claimable === null);
   const rows = tab === "claimed" ? claimed : claimable;
-  const ready = props.connected && !props.loading && !props.error;
+  const ready = props.connected && !props.loading && !props.error && props.definitionsStatus === "ready";
   const unknown = Boolean(props.eligibilityUnavailableReason || eligibilityUnknown);
   return <main id="revamp-main" className={styles.main}>
     <div className={styles.container}>
@@ -60,8 +62,11 @@ export function ProfileBadges(props: ProfileBadgesProps) {
           }}>{value === "claimable" ? "Claimable" : "Claimed"} ({!ready || value === "claimable" && unknown ? "—" : value === "claimable" ? claimable.length : claimed.length})</button>)}
         </div>
         <div role="tabpanel" id={`${uid}-list`} aria-labelledby={`${uid}-${tab}`} aria-busy={props.loading} className={styles.list}>
-          {props.loading ? <p role="status" className={styles.notice}>Loading badges…</p> : props.error ? <div role="alert" className={styles.error}><p>{props.error}</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></div> : <>
-            {tab === "claimable" && unknown && <div className={styles.notice} role="status"><p>Badge eligibility is unavailable for this environment.</p><p>Claimed records are available in the Claimed tab.</p><RevampButton variant="secondary" size="small" onClick={props.onRetry}>Retry badges</RevampButton></div>}
+          {props.loading ? <p role="status" className={styles.notice}>Loading badges…</p> : props.error ? <div role="alert" className={styles.error}><p>{props.error}</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></div> : props.definitionsStatus === "not-configured" ? <section className={styles.empty}><h2>No badges are configured for this protocol yet.</h2><p>Published badge definitions will appear here.</p></section> : props.definitionsStatus !== "ready" ? <section className={styles.empty}><h2>Badge definitions unavailable</h2><p>Load this protocol’s badge definitions before viewing claims.</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></section> : !props.badges.length ? <section className={styles.empty}><h2>No badges published</h2><p>No published badge definitions are available for this protocol.</p></section> : <>
+            {tab === "claimable" && unknown && <div className={styles.notice} role="status">
+              {props.firstSubmissionReviewHref ? <><p>First Submission eligibility is checked during claim review. This QA claim requires administrator approval and your wallet signature.</p><Link prefetch={false} href={props.firstSubmissionReviewHref} className={styles.textLink}>Review First Submission</Link></> : <p>Badge eligibility is unavailable for this environment.</p>}
+              <p>Claimed records are available in the Claimed tab.</p><RevampButton variant="secondary" size="small" onClick={props.onRetry}>Retry badges</RevampButton>
+            </div>}
             {rows.map(badge => <article key={badge.id} className={styles.card}>
               {badge.classification !== "other" && <img src={`/assets/revamp/profile-${badge.classification === "telegram-verification" ? "telegram" : "first-submission"}-80.svg`} width="80" height="80" alt="" />}
               <div className={styles.information}><h2>{badge.title}</h2><p>{badge.description || (badge.claimed ? badge.claimedAt && mounted ? `Claimed · ${claimedDate(badge.claimedAt)}` : "This badge has been claimed." : "Claim availability is being verified.")}</p></div>

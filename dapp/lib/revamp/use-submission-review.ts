@@ -11,6 +11,8 @@ import { deploymentManager } from "@/lib/ckb/deployment-manager";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { getCampaignCapabilities, verifyCampaignOwnership } from "./campaign-permissions";
 import { normalizeReviewId, unsupportedReviewRewardReason, type ReviewRow } from "./submission-review";
+import {verifyReviewerCodes,reviewerPermissionsEnabled} from "./reviewer-access-code";
+import type {CompletionFundingRequirement} from "./completion-approval-funding";
 import { createContributorSigner } from "./contributor-transaction";
 import { createReviewReadSigner, REVIEW_AUTH_TIMEOUT_MS, REVIEW_SCAN_TIMEOUT_MS, withReviewDeadline } from "./review-request";
 
@@ -31,6 +33,7 @@ export type ReviewApprovalState = {
   txHash?: string;
   confirmedAt?: number;
   message?: string;
+  funding?: CompletionFundingRequirement;
 };
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "Unable to load submissions.";
@@ -147,13 +150,13 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     try {
       const context = await readReviewContext(signer, campaignTypeId, isCurrent);
       if (generation !== request.current || current.current.signer !== signer) return;
-      if (!context.capabilities.canReviewSubmissions) {setDataset(null); setAccess("denied"); return;}
+      if (!context.capabilities.canViewSubmissions) {setDataset(null); setAccess("denied"); return;}
       const data = await withReviewDeadline(active => createReviewService(createReviewReadSigner(signer, active), context).fetchCampaignSubmissions(campaignTypeId.toLowerCase() as ccc.Hex), REVIEW_SCAN_TIMEOUT_MS, "Submission scan timed out after 30 seconds. Try again to reload this campaign's responses.", isCurrent);
       if (generation !== request.current || current.current.signer !== signer) return;
       // Review membership and accepted IDs can change during the contributor scan.
       const latestContext = await readReviewContext(signer, campaignTypeId, isCurrent);
       if (generation !== request.current || current.current.signer !== signer) return;
-      if (!latestContext.capabilities.canReviewSubmissions) {setDataset(null); setAccess("denied"); return;}
+      if (!latestContext.capabilities.canViewSubmissions) {setDataset(null); setAccess("denied"); return;}
       if (latestContext.lockHash.toLowerCase() !== context.lockHash.toLowerCase()) throw new Error("Wallet changed. Reopen the submission queue.");
       setDataset({...data, userDetails: new Map(Array.from(data.userDetails, ([id, user]) => [normalizeReviewId(id), user])), campaignData: latestContext.campaignData, context: latestContext, signer, campaignTypeId});
       setAccess("allowed");
@@ -213,7 +216,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
 
   const approve = useCallback(async (questId: number, rows: readonly ReviewRow[]) => {
     if (approvalLock.current || !signer || !dataset || dataset.signer !== signer || dataset.campaignTypeId !== campaignTypeId) return;
-    const pendingRows = rows.filter(row => row.status === "pending" && Number(row.quest_id) === questId && normalizeReviewId(row.campaign_type_id) === campaignTypeId.toLowerCase());
+    const pendingRows = [...new Map(rows.filter(row => row.status === "pending" && Number(row.quest_id) === questId && normalizeReviewId(row.campaign_type_id) === campaignTypeId.toLowerCase()).map(row=>[normalizeReviewId(row.userTypeId),row])).values()];
     if (!pendingRows.length) return;
     approvalLock.current = true;
     setOperationBusy(true);
@@ -223,6 +226,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     const isScopeCurrent = () => current.current.epoch === epoch && current.current.signer === signer && current.current.campaignTypeId === campaignTypeId;
     const assertScope = () => {if (!isScopeCurrent()) throw new Error("Wallet or campaign changed. Review again before approving.");};
     const state: ReviewApprovalState = {phase: "checking", questId, userTypeIds: pendingRows.map(row => row.userTypeId)};
+    let funding: CompletionFundingRequirement | undefined;
     setApproval(state);
     try {
       let context = await readReviewContext(signer, campaignTypeId, isScopeCurrent);
@@ -256,9 +260,18 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       const latestAccepted = new Set(finalQuest.accepted_submission_user_type_ids.map(normalizeReviewId));
       if (pendingRows.some(row => latestAccepted.has(normalizeReviewId(row.userTypeId)))) throw new Error("One of these submissions has already been approved. Refresh the queue.");
       context = finalContext;
+      if(reviewerPermissionsEnabled()&&context.capabilities.canEditCampaign){
+        const {readCompletionApprovalFunding}=await import("./completion-approval-funding");
+        const required=await readCompletionApprovalFunding(signer,campaignTypeId,questId,state.userTypeIds.length,isScopeCurrent);assertScope();
+        const point=(cell:ccc.Cell)=>`${cell.outPoint.txHash}:${cell.outPoint.index}`;
+        if(required.campaignOutPoint!==point(context.campaignCell)||required.protocolOutPoint!==point(context.protocolCell)||required.campaignDataHex!==context.campaignCell.outputData||required.protocolDataHex!==context.protocolCell.outputData)throw Error("Campaign or Protocol changed while checking funding. Refresh before approving.");
+        if(required.needsFunding){funding=required;throw Error("Campaign reward funding is insufficient. Add the missing rewards, confirm the deposit, then return to review this submission.");}
+      }
+      if(context.capabilities.roles.reviewerEdit)await verifyReviewerCodes(signer.client,assertScope);
       const guardedSigner = createContributorSigner(signer, async () => {
         assertScope();
         const latest = await readReviewContext(signer, campaignTypeId, isScopeCurrent);
+        if(latest.capabilities.roles.reviewerEdit)await verifyReviewerCodes(signer.client,assertScope);
         assertScope();
         if (latest.lockHash.toLowerCase() !== context.lockHash.toLowerCase()) throw new Error("Wallet changed before broadcast. Review again before approving.");
         if (!latest.capabilities.canReviewSubmissions) {setDataset(null);setAccess("denied");throw new Error("Review permission was revoked before broadcast.");}
@@ -270,7 +283,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
           }));
           assertScope();
         }
-      }, () => {});
+      }, () => {},context.capabilities.roles.reviewerEdit);
       const service = createReviewService(guardedSigner, context, true);
       setApproval({...state, phase: "signing"});
       // The same-protocol campaign input authorizes exact Points minting for
@@ -280,9 +293,16 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       setApproval({...state, phase: "confirming", txHash});
       await waitForApproval();
     } catch (failure) {
-      if (!pendingContext.current) {approvalLock.current = false;setOperationBusy(false); if (current.current.epoch === epoch) setApproval({...state, phase: "error", message: messageOf(failure)});}
+      if (!pendingContext.current) {approvalLock.current = false;setOperationBusy(false); if (current.current.epoch === epoch) setApproval({...state, phase: "error", message: messageOf(failure),funding});}
     }
   }, [signer, dataset, campaignTypeId, waitForApproval]);
 
-  return {dataset: dataset && dataset.signer === signer && dataset.campaignTypeId === campaignTypeId ? dataset : null, access: signer ? access : "disconnected" as const, refreshing, error, refresh, approval, approvalTimes, approve, checkConfirmation: waitForApproval, explorerBaseUrl, busy: operationBusy};
+  const authorizeExport=useCallback(async()=>{
+    if(!signer||!dataset||dataset.signer!==signer||dataset.campaignTypeId!==campaignTypeId)throw Error("Reload this wallet's current submission access before exporting.");
+    const epoch=current.current.epoch,isCurrent=()=>current.current.epoch===epoch&&current.current.signer===signer;
+    const fresh=await readReviewContext(signer,campaignTypeId,isCurrent);
+    if(!isCurrent())throw Error("The wallet changed during export.");
+    if(!fresh.capabilities.canExportSubmissions||fresh.lockHash!==dataset.context.lockHash){setDataset(null);setAccess("denied");throw Error("Submission export permission changed. Reload the campaign.");}
+  },[signer,dataset,campaignTypeId]);
+  return {dataset: dataset && dataset.signer === signer && dataset.campaignTypeId === campaignTypeId ? dataset : null, access: signer ? access : "disconnected" as const, refreshing, error, refresh, approval, approvalTimes, approve, authorizeExport, checkConfirmation: waitForApproval, explorerBaseUrl, busy: operationBusy};
 }

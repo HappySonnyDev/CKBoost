@@ -1,3 +1,4 @@
+import {COMMUNITY_RELEASE}from"@/lib/ckb/community-release-pins.mjs";
 import {ccc} from "@ckb-ccc/connector-react";
 import {ADMIN_TIP_RELEASE_PINS,type AdminTipReleasePin} from "@/lib/ckb/admin-tipping-release-pins";
 import {getIsolatedRuntime,ISOLATED_QA_PINS} from "@/lib/ckb/isolated-runtime.mjs";
@@ -5,6 +6,8 @@ import {readProfilePages,withProfileDeadline,type ProfileReadScope} from "./prof
 import {decodeAdminRegistry,registryHash} from "./admin-registry-model";
 import type {AdminRegistrySnapshot} from "./admin-registry-service";
 import type {AdminTippingExecutionPolicy} from "@/lib/services/tipping-service";
+import {REVIEWER_ACCESS_RELEASE}from"@/lib/ckb/reviewer-access-release-pins.mjs";
+import {reviewedQaDeploymentReaders} from "./reviewed-qa-deployment";
 
 const TYPE_ID="0x00000000000000000000000000000000000000000000000000545950455f4944";
 const QA_LOCK="0xe91b5a78463c293318331c21d372e031eb9ffad87b379fbe0563222fcdd28815";
@@ -15,6 +18,16 @@ export interface AdminTipDeploymentManifest {
   scripts:Record<"tippingType"|"fundingLock"|"protocolLock",ccc.ScriptLike>;
 }
 export interface AdminTipCapability {available:boolean;unavailableReason:string|null;manifest:AdminTipDeploymentManifest|null}
+export function reviewerCompatibleTipHashes(scope:ProfileReadScope,pin:AdminTipReleasePin){
+ const r=getIsolatedRuntime();if(r?.schema==="ckboost-isolated-testnet-runtime/v6"){
+  const proof=r.communityAuthorization,p=COMMUNITY_RELEASE; if(!p.verified||r.profileHash!==p.profileHash||scope.protocolHash!==p.protocolHash||pin.registryTypeHash!==p.registryTypeHash||proof?.releaseId!==p.releaseId||proof.revisionHash!==r.revisionHash)throw Error("The QA community upgrade has no exact reviewed financial compatibility proof.");
+  for(const name of ["ckboostTippingType","ckboostFundingLock","ckboostProtocolLock"] as const){const actual=r.current.testnet[name],expected=p.codes[name];if(actual?.dataHash!==expected.dataHash||actual.contractSize!==expected.byteLength||actual.transactionHash!==proof.transactionHash||!proof.codes.some(c=>c.name===name&&c.dataHash===expected.dataHash))throw Error("The QA community code differs from its reviewed proof.");}
+  return {tippingType:p.codes.ckboostTippingType.dataHash,fundingLock:p.codes.ckboostFundingLock.dataHash,protocolLock:p.codes.ckboostProtocolLock.dataHash};
+ }if(r?.schema!=="ckboost-isolated-testnet-runtime/v5")return pin.dataHashes;
+ const p=REVIEWER_ACCESS_RELEASE.codes.ckboostProtocolLock,code=r.current.testnet.ckboostProtocolLock,proof=r.reviewerAuthorization;
+ if(!REVIEWER_ACCESS_RELEASE.verified||r.profileHash!==REVIEWER_ACCESS_RELEASE.profileHash||scope.protocolHash!==REVIEWER_ACCESS_RELEASE.protocolTypeHash||pin.registryTypeHash!==REVIEWER_ACCESS_RELEASE.registryTypeHash||!proof||proof.revisionHash!==r.revisionHash||code?.dataHash!==p.dataHash||code.contractSize!==p.byteLength||proof.transactionHash!==code.transactionHash||!proof.codes.some(v=>v.name==="ckboostProtocolLock"&&v.dataHash===p.dataHash&&v.transactionHash===code.transactionHash))throw Error("The QA reviewer authorization upgrade has no exact reviewed financial compatibility proof.");
+ return{...pin.dataHashes,protocolLock:p.dataHash};
+}
 /** A local flag or a new registry is not evidence of a deployed VM upgrade.
  * Only a source-pinned reviewed release can even start the code-cell checks. */
 export function declaredAdminTipCapability(scope:ProfileReadScope,raw=process.env.NEXT_PUBLIC_CKBOOST_ADMIN_TIPPING,pins:readonly AdminTipReleasePin[]=ADMIN_TIP_RELEASE_PINS):AdminTipCapability {
@@ -37,14 +50,39 @@ export function declaredAdminTipCapability(scope:ProfileReadScope,raw=process.en
 /** Full live code/data identity proof, independent of an environment flag. */
 export async function readAdminTipCapability(scope:ProfileReadScope,registry:AdminRegistrySnapshot,signal?:AbortSignal):Promise<AdminTipCapability> {
   const declared=declaredAdminTipCapability(scope);if(!declared.available||!declared.manifest)return declared;
-  const manifest=declared.manifest,pin=ADMIN_TIP_RELEASE_PINS.find(pin=>pin.releaseId===manifest.releaseId)!;
+  const manifest=declared.manifest,pin=ADMIN_TIP_RELEASE_PINS.find(pin=>pin.releaseId===manifest.releaseId)!,dataHashes=reviewerCompatibleTipHashes(scope,pin);
   if(!registry.available||!registry.cell||!registry.data||registry.cell.cellOutput.type?.hash()!==manifest.registryTypeHash||!registry.cell.cellOutput.lock.eq(registry.cell.cellOutput.type!)||registry.data.protocolTypeHash!==scope.protocolHash)throw new Error("The reviewed tipping policy registry is not the current exact registry");
+  const runtime=getIsolatedRuntime();
+  if(runtime?.schema==="ckboost-isolated-testnet-runtime/v6"){
+    const deployment=runtime.communityAuthorization;
+    if(!deployment)throw new Error("The reviewed QA tipping deployment proof is unavailable.");
+    const read=reviewedQaDeploymentReaders(scope,signal).get(deployment.transactionHash as ccc.Hex);
+    if(!read)throw new Error("The reviewed QA tipping deployment proof is unavailable.");
+    const {transaction}=await read();
+    const names={tippingType:"ckboostTippingType",fundingLock:"ckboostFundingLock",protocolLock:"ckboostProtocolLock"} as const;
+    await Promise.all((["tippingType","fundingLock","protocolLock"] as const).map(async name=>{
+      const code=runtime.current.testnet[names[name]],type=ccc.Script.from(manifest.scripts[name]);
+      if(!code||code.transactionHash!==deployment.transactionHash)throw new Error(`The reviewed ${name} deployment outpoint is missing.`);
+      const outPoint=ccc.OutPoint.from({txHash:code.transactionHash,index:code.index}),index=Number(outPoint.index);
+      const output=transaction.outputs[index],data=transaction.outputsData[index];
+      if(!output?.type?.eq(type)||!data||ccc.bytesFrom(data).length!==code.contractSize||ccc.hashCkb(data)!==dataHashes[name])throw new Error(`The ${name} executable differs from the reviewed release.`);
+      // The confirmed transaction hash binds the bytes to this immutable outpoint.
+      const [indexed,live]=await Promise.all([
+        readProfilePages(scope,{script:type,scriptType:"type",scriptSearchMode:"exact",withData:false},`admin-tip-capability-outpoint:${scope.protocolHash}:${type.hash()}`,signal),
+        withProfileDeadline(()=>scope.client.getCellLiveNoCache(outPoint,false,true),signal),
+      ]);
+      const cells=indexed.filter(cell=>cell.cellOutput.type?.eq(type));
+      if(cells.length!==1||!cells[0].outPoint.eq(outPoint)||!cells[0].cellOutput.eq(output))throw new Error(`The reviewed ${name} executable is missing, ambiguous or changed in the index.`);
+      if(!live?.outPoint.eq(outPoint)||!live.cellOutput.eq(output))throw new Error(`The reviewed ${name} executable is no longer live.`);
+    }));
+    return declared;
+  }
   await Promise.all((["tippingType","fundingLock","protocolLock"] as const).map(async name=>{
     const type=ccc.Script.from(manifest.scripts[name]);
     const cells=(await readProfilePages(scope,{script:type,scriptType:"type",scriptSearchMode:"exact",withData:true},`admin-tip-capability:${scope.protocolHash}:${type.hash()}`,signal)).filter(cell=>cell.cellOutput.type?.eq(type));
-    if(cells.length!==1||ccc.hashCkb(cells[0].outputData)!==pin.dataHashes[name])throw new Error(`The ${name} executable is missing, ambiguous or differs from the reviewed release`);
+    if(cells.length!==1||ccc.hashCkb(cells[0].outputData)!==dataHashes[name])throw new Error(`The ${name} executable is missing, ambiguous or differs from the reviewed release`);
     const live=await withProfileDeadline(()=>scope.client.getCellLive(cells[0].outPoint),signal);
-    if(!live||!live.outPoint.eq(cells[0].outPoint)||!live.cellOutput.type?.eq(type)||ccc.hashCkb(live.outputData)!==pin.dataHashes[name])throw new Error(`The reviewed ${name} executable is no longer live`);
+    if(!live||!live.outPoint.eq(cells[0].outPoint)||!live.cellOutput.type?.eq(type)||ccc.hashCkb(live.outputData)!==dataHashes[name])throw new Error(`The reviewed ${name} executable is no longer live`);
   }));
   return declared;
 }

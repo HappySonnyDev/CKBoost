@@ -679,6 +679,41 @@ fn organizer_can_create_fresh_type_id_with_empty_supporters() {
     verify(&s, &tx, true, "fresh Organizer tip creation");
 }
 
+#[cfg(feature="community-v2")]
+fn revision(s:&mut Setup,before:mol::TippingData,after:mol::TippingData,actor:Script)->TransactionView{
+ let state=s.context.create_cell(output(&s.tip_lock,1000,Some(&s.tip)),before.as_bytes());
+ let funds=s.context.create_cell(output(&actor,1000,None),Bytes::new());
+ let tx=TransactionBuilder::default().inputs(vec![CellInput::new_builder().previous_output(state).build(),CellInput::new_builder().previous_output(funds).build()])
+ .outputs(vec![output(&s.tip_lock,1000,Some(&s.tip)),output(&actor,999,None)]).outputs_data(vec![after.as_bytes().pack(),Bytes::new().pack()])
+ .cell_deps(vec![s.protocol_dep.clone(),s.registry_dep.clone()]).witnesses(vec![recipe(NOW,0,false).pack()]).build();s.context.complete_tx(tx)
+}
+#[cfg(feature="community-v2")]
+#[test]
+fn rejection_and_original_proposer_revision_execute_actual_tip_and_protocol_lock(){
+ let mut s=setup(false,false,86400);let before=tip(&s,vec![],b"created",0);let rejected=before.clone().as_builder().status(mol::String::from(b"rejected:Please include the complete tutorial link".to_vec())).build();
+ let actor=s.admin.clone();let tx=revision(&mut s,before.clone(),rejected.clone(),actor);verify(&s,&tx,true,"admin rejection with required reason");
+ let metadata=rejected.metadata().as_builder().contribution_title(mol::String::from(b"Improved tutorial".to_vec())).creation_timestamp(mol::Uint64::from_slice(&NOW.to_le_bytes()).unwrap()).build();
+ let after=rejected.clone().as_builder().metadata(metadata).status(mol::String::from(b"created".to_vec())).build();
+ let actor=s.organizer.clone();let tx=revision(&mut s,rejected.clone(),after.clone(),actor);verify(&s,&tx,true,"original proposer revision resets review");
+ let actor=s.admin.clone();let tx=revision(&mut s,rejected,after,actor);verify(&s,&tx,false,"admin cannot resubmit another proposer's content");
+ let changed=before.clone().as_builder().target_lock_hash(b32(&hash(&s.foreign))).status(mol::String::from(b"rejected:Reason".to_vec())).build();let actor=s.admin.clone();let tx=revision(&mut s,before,changed,actor);verify(&s,&tx,false,"reject cannot change the recipient");
+}
+
+#[cfg(feature="community-v2")]
+#[test]
+fn verified_telegram_member_can_create_but_unverified_or_foreign_profile_cannot(){
+ for (chat,foreign,expected) in [(123u64,false,true),(0,false,false),(123,true,false)]{
+  let mut s=setup(false,false,86400);let proposer=s.approver.clone();
+  let (protocol_out,bytes)=s.context.get_cell(&s.protocol_dep.out_point()).unwrap();let protocol=mol::ProtocolData::from_slice(&bytes).unwrap();
+  let codes=protocol.protocol_config().script_code_hashes().as_builder().ckb_boost_user_type_code_hash(b32(&[0x22;32])).build();let config=protocol.protocol_config().as_builder().script_code_hashes(codes).build();let protocol=protocol.as_builder().protocol_config(config).build();
+  let protocol_point=s.context.create_cell(protocol_out,protocol.as_bytes());s.protocol_dep=dep(protocol_point);
+  let user=mol::UserData::default();let verification=user.verification_data().as_builder().telegram_personal_chat_id(u128mol(chat as u128)).build();let user=user.as_builder().verification_data(verification).build();
+  let user_type=script(&[0x22;32],&connected(&[0x88;32],&if foreign{vec![0x99;32]}else{hex(PROTOCOL)}));let user_point=s.context.create_cell(output(&proposer,1000,Some(&user_type)),user.as_bytes());
+  let native=s.context.create_cell(output(&proposer,2000,None),Bytes::new());let input=CellInput::new_builder().previous_output(native).build();let id=ckboost_shared::type_id::calculate_type_id(input.as_slice(),0);let typ=script(s.tip.code_hash().as_slice(),&connected(&id,&hex(PROTOCOL)));let lock=script(s.tip_lock.code_hash().as_slice(),&connected(&hash(&proposer),&hex(PROTOCOL)));
+  let data=tip(&s,vec![],b"created",0).as_builder().proposer_lock_hash(b32(&hash(&proposer))).build();let tx=TransactionBuilder::default().input(input).outputs(vec![output(&lock,1000,Some(&typ)),output(&proposer,999,None)]).outputs_data(vec![data.as_bytes().pack(),Bytes::new().pack()]).cell_deps(vec![s.protocol_dep.clone(),s.registry_dep.clone(),dep(user_point)]).witnesses(vec![recipe(NOW,0,false).pack()]).build();let tx=s.context.complete_tx(tx);verify(&s,&tx,expected,"Telegram creator verification must be protocol-bound");
+ }
+}
+
 #[test]
 fn a_different_current_platform_admin_can_complete_the_final_approval() {
     let mut s = setup(false, false, 86400);

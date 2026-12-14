@@ -35,6 +35,19 @@ describe("pure profile workspace", () => {
     expect(screen.getByText("Community contributor")).toBeInTheDocument(); expect(screen.queryByRole("img", {name: "First Submission"})).not.toBeInTheDocument();
   });
 
+  it("distinguishes an unconfigured protocol from no claimed badges while preserving failure and retry", () => {
+    const props=fixture(),{rerender}=render(<ProfileWorkspace {...props} achievementDefinitionsStatus="not-configured" />);
+    expect(screen.getByText("No badges are configured for this protocol yet.")).toBeInTheDocument();
+    expect(screen.queryByText("No claimed badges yet.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("img",{name:"Telegram Verification"})).not.toBeInTheDocument();
+    rerender(<ProfileWorkspace {...props} achievementDefinitionsStatus="not-configured" achievements={{data:null,loading:false,error:"Badge proof unavailable"}} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Badge proof unavailable");
+    expect(screen.queryByText("No badges are configured for this protocol yet.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Retry achievements"}));expect(props.onRetryAchievements).toHaveBeenCalledTimes(1);
+    rerender(<ProfileWorkspace {...props} achievementDefinitionsStatus="ready" />);
+    expect(screen.getByText("No claimed badges yet.")).toBeInTheDocument();
+  });
+
   it("sorts actual rows without rounding bigint amounts and switches to the real empty created list", () => {
     render(<ProfileWorkspace {...fixture()} />); const table = screen.getByRole("table", {name: "Participated campaigns"});
     fireEvent.click(within(table).getByRole("button", {name: "Sort by points earned"}));

@@ -1,0 +1,119 @@
+import {readFinalLeaderboardEvidence} from "./leaderboard-final-evidence";
+import type {RewardSettlementPreview} from "./reward-settlement-model";
+import {ccc} from "@ckb-ccc/connector-react";
+import configured from "@/config/leaderboard-claim.json";
+import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
+import {getRewardSettlementBinding,verifyRewardSettlementCode} from "./reward-settlement-binding";
+import {assertRewardSettlementAppend,decodeRewardSettlementLedger,encodeRewardSettlementLedger,rewardSettlementPeriodKey,type RewardSettlementRecord} from "./reward-settlement-codec";
+import {readProfilePages,type ProfileReadScope} from "./profile-model";
+import {personalTipScope} from "./personal-tip-transactions";
+import {readProtocolTipTransactionInputs} from "./admin-tipping-model";
+import {reviewedQaDeploymentReaders} from "./reviewed-qa-deployment";
+
+export interface LeaderboardClaimPin {profileHash:string;protocolHash:ccc.Hex;typeScript:ccc.ScriptLike;outPoint:ccc.OutPointLike;dataHash:ccc.Hex;byteLength:number}
+const MAGIC="CKBLBCLM",TYPE_ID="0x00000000000000000000000000000000000000000000000000545950455f4944";
+const assert:(v:unknown,m:string)=>asserts v=(v,m)=>{if(!v)throw new Error(m);};
+const point=(p:ccc.OutPointLike)=>{const a=ccc.OutPoint.from(p);return `${a.txHash}:${a.index}`;};
+export function getLeaderboardClaimPin(scope:Pick<ProfileReadScope,"protocolHash"|"network">):LeaderboardClaimPin|null{
+ const runtime=getIsolatedRuntime();if(!runtime||scope.network!=="testnet"||runtime.protocol.typeHash!==scope.protocolHash)return null;
+ assert(configured.schema==="ckboost-leaderboard-claim-bindings/v1"&&Array.isArray(configured.bindings),"Invalid leaderboard claim catalogue.");
+ const catalogue=runtime.leaderboardClaim?[runtime.leaderboardClaim as LeaderboardClaimPin]:configured.bindings as LeaderboardClaimPin[];
+ const matches=catalogue.filter(p=>p.profileHash===runtime.profileHash&&p.protocolHash===scope.protocolHash);assert(matches.length<=1,"Ambiguous leaderboard claim deployment.");if(!matches.length)return null;
+ const pin=matches[0],type=ccc.Script.from(pin.typeScript);assert(type.codeHash===TYPE_ID&&type.hashType==="type"&&ccc.bytesFrom(type.args).length===32&&/^0x[0-9a-f]{64}$/.test(pin.dataHash)&&Number.isSafeInteger(pin.byteLength)&&pin.byteLength>64,"Invalid leaderboard claim executable identity.");return pin;
+}
+export function makeLeaderboardClaimLock(pin:LeaderboardClaimPin,periodKey:ccc.Hex,recipient:ccc.ScriptLike):ccc.Script{
+ const lock=ccc.Script.from(recipient);return ccc.Script.from({codeHash:ccc.Script.from(pin.typeScript).hash(),hashType:"type",args:ccc.hexFrom(ccc.bytesConcat(ccc.bytesFrom(MAGIC,"utf8"),pin.protocolHash,periodKey,lock.toBytes()))});
+}
+export function leaderboardClaimRecipient(pin:LeaderboardClaimPin,lock:ccc.Script,periodKey:ccc.Hex):ccc.Script|null{
+ if(lock.codeHash!==ccc.Script.from(pin.typeScript).hash()||lock.hashType!=="type")return null;
+ const bytes=ccc.bytesFrom(lock.args);assert(bytes.length>=125&&ccc.hexFrom(bytes.slice(0,8))===ccc.hexFrom(ccc.bytesFrom(MAGIC,"utf8"))&&ccc.hexFrom(bytes.slice(8,40))===pin.protocolHash&&ccc.hexFrom(bytes.slice(40,72))===periodKey,"The recorded claim lock belongs to another protocol or reward period.");
+ const recipient=ccc.Script.fromBytes(bytes.slice(72));assert(ccc.hexFrom(recipient.toBytes())===ccc.hexFrom(bytes.slice(72)),"Noncanonical claim recipient.");return recipient;
+}
+export async function verifyLeaderboardClaimCode(scope:ProfileReadScope,pin=getLeaderboardClaimPin(scope),signal?:AbortSignal){
+ assert(pin,"Deploy and confirm the independent QA leaderboard claim contract before publishing claimable rewards.");
+ const client=scope.client,cell=await client.getCellLiveNoCache(pin.outPoint,true,true),type=ccc.Script.from(pin.typeScript);
+ assert(cell&&cell.outPoint.eq(pin.outPoint)&&cell.cellOutput.type?.eq(type)&&ccc.hashCkb(cell.outputData)===pin.dataHash&&ccc.bytesFrom(cell.outputData).length===pin.byteLength,"The leaderboard claim executable does not match its reviewed live pin.");
+ const reviewed=reviewedQaDeploymentReaders(scope,signal).get(cell.outPoint.txHash);
+ const readParent=reviewed??(async()=>{
+  const parent=await client.getTransactionNoCache(cell.outPoint.txHash);
+  assert(parent?.status==="committed"&&parent.blockNumber!=null,"The claim executable has no matching committed deployment.");
+  const header=await client.getHeaderByNumberNoCache(parent.blockNumber);
+  assert(header?.hash===parent.blockHash,"The claim executable deployment is no longer canonical.");
+  return {transaction:parent.transaction,blockNumber:parent.blockNumber};
+ });
+ const [{transaction,blockNumber},tip]=await Promise.all([readParent(),client.getTipHeader()]);
+ const index=Number(cell.outPoint.index);
+ assert(transaction.hash()===cell.outPoint.txHash&&transaction.outputs[index]?.eq(cell.cellOutput)&&transaction.outputsData[index]===cell.outputData,"The claim executable has no matching committed deployment.");
+ assert(tip.number-blockNumber+1n>=6n,"The claim executable needs six canonical confirmations.");
+ return cell;
+}
+export interface PublicLeaderboardSettlement {record:RewardSettlementRecord;transactionHash:ccc.Hex;finalPreview:RewardSettlementPreview|null;claims:Array<{recipient:ccc.Script;payout:RewardSettlementRecord["payouts"][number];cell:ccc.Cell;claimed:boolean}>}
+/** Read-only counterpart to the Admin settlement controller. Proves the exact
+ * current ledger and walks its canonical immutable append chain to the payout.
+ * Reading records never grants settlement or funding authority. */
+export async function readPublicLeaderboardSettlement(scope:ProfileReadScope,periodId:string,signal?:AbortSignal):Promise<PublicLeaderboardSettlement|null>{
+ const runtime=getIsolatedRuntime();if(!runtime||runtime.protocol.typeHash!==scope.protocolHash)return null;const binding=getRewardSettlementBinding(scope);if(!binding)return null;
+ await verifyRewardSettlementCode(scope,binding,signal);const type=binding.ledgerTypeScript,cells=await readProfilePages(scope,{script:type,scriptType:"type",scriptSearchMode:"exact",withData:true},`public-ledger:${type.hash()}`,signal);assert(cells.length===1&&cells[0].cellOutput.lock.eq(type),"The canonical reward ledger is missing or ambiguous.");
+ const liveState=await scope.client.getCellLiveNoCache(cells[0].outPoint,true,true);assert(liveState&&liveState.cellOutput.eq(cells[0].cellOutput)&&liveState.outputData===cells[0].outputData,"The current reward ledger changed during the read.");let cursor=cells[0],data=decodeRewardSettlementLedger(cursor.outputData);assert(data.protocolHash===scope.protocolHash&&data.registryTypeHash===binding.registryTypeScript.hash(),"The public ledger has a foreign scope.");
+ if(!data.records.some(r=>r.periodId===periodId))return null;
+ const pin=getLeaderboardClaimPin(scope);if(pin)await verifyLeaderboardClaimCode(scope,pin,signal);
+ const seen=new Set<string>();
+ for(let n=0;n<129;n++){
+  if(signal?.aborted)throw new DOMException("Read cancelled","AbortError");assert(!seen.has(point(cursor.outPoint)),"Repeated reward ledger parent.");seen.add(point(cursor.outPoint));
+  const parent=await scope.client.getTransactionNoCache(cursor.outPoint.txHash),index=Number(cursor.outPoint.index);assert(parent?.status==="committed"&&parent.blockNumber!=null&&parent.transaction.hash()===cursor.outPoint.txHash&&parent.transaction.outputs[index]?.eq(cursor.cellOutput)&&parent.transaction.outputsData[index]===cursor.outputData,"The reward ledger differs from its canonical parent.");
+  const header=await scope.client.getHeaderByNumberNoCache(parent.blockNumber);assert(header?.hash===parent.blockHash,"The reward ledger parent is not canonical.");
+  if(data.records.at(-1)?.periodId===periodId){const record=data.records.at(-1)!,key=rewardSettlementPeriodKey(scope.protocolHash,binding.registryTypeScript.hash(),periodId),claims:PublicLeaderboardSettlement["claims"]=[];
+   for(const payout of record.payouts){const out=parent.transaction.outputs[payout.outIndex],raw=parent.transaction.outputsData[payout.outIndex];assert(out?.lock.eq(payout.fullLock),"The recorded payout output is inconsistent.");const recipient=pin?leaderboardClaimRecipient(pin,payout.fullLock,key):null;if(!recipient)continue;
+    const cell=ccc.Cell.from({outPoint:{txHash:parent.transaction.hash(),index:payout.outIndex},cellOutput:out,outputData:raw});
+    // A transaction in the pool may reserve the allocation before it spends it on chain.
+    const live=await scope.client.getCellLiveNoCache(cell.outPoint,true,false);
+    if(live)assert(live.cellOutput.eq(out)&&live.outputData===raw,"The claim cell changed.");
+    claims.push({recipient,payout,cell,claimed:!live});}
+   const finalPreview=readFinalLeaderboardEvidence(parent.transaction,record.evidenceHash);if(finalPreview)assert(finalPreview.protocolHash===scope.protocolHash&&finalPreview.periodKey===key&&finalPreview.period.id===record.periodId&&finalPreview.configDigest===record.configHash&&finalPreview.payouts.length===record.payouts.length&&finalPreview.payouts.every((p,i)=>{const paid=record.payouts[i],recipient=pin?leaderboardClaimRecipient(pin,paid.fullLock,key):paid.fullLock;return p.rank===paid.rank&&BigInt(p.amount)===paid.amount&&recipient?.eq(p.lockScript);}),"The published final standings belong to another period.");if(finalPreview){const period=finalPreview.period,kind=period.asset.kind==="ckb"?0:period.asset.kind==="points"?1:2;assert(record.assetKind===kind&&(kind===0?record.assetScript===null:record.assetScript?.eq(period.asset.typeScript!))&&record.totalAmount===BigInt(period.totalAmount)&&record.startAtMs===BigInt(period.startAtMs)&&record.endAtMs===BigInt(period.endAtMs)&&record.awardedAmount===BigInt(finalPreview.distributedAmount)&&record.remainderAmount===BigInt(finalPreview.unallocatedAmount),"The published reward asset or amounts differ from the final standings.");}
+   return {record,transactionHash:parent.transaction.hash(),finalPreview,claims};
+  }
+  const previous=(await readProtocolTipTransactionInputs(scope,parent.transaction)).filter(c=>c.cellOutput.type?.eq(type));assert(previous.length===1&&previous[0].cellOutput.lock.eq(type),"The reward ledger does not descend from its canonical identity.");const before=decodeRewardSettlementLedger(previous[0].outputData);assertRewardSettlementAppend(before,data);cursor=previous[0];data=before;
+ }throw new Error("The reward ledger history exceeds the complete read limit.");
+}
+export interface PreparedLeaderboardClaim {transaction:ccc.Transaction;pool:ccc.Cell;actor:ccc.Hex;periodId:string;fee:bigint;claim:PublicLeaderboardSettlement["claims"][number]}
+async function validateClaimTransaction(scope:ProfileReadScope,tx:ccc.Transaction,pool:ccc.Cell){
+ const inputs=await readProtocolTipTransactionInputs(scope,tx);
+ assert(tx.version===0n&&tx.inputs.length<=100&&tx.outputs.length===tx.outputsData.length&&tx.toBytes().length<200_000&&tx.inputs.every(i=>i.since===0n)&&new Set(tx.inputs.map(i=>point(i.previousOutput))).size===tx.inputs.length,"Unexpected claim transaction shape.");
+ assert(inputs[0]?.outPoint.eq(pool.outPoint)&&inputs[0].cellOutput.eq(pool.cellOutput)&&inputs[0].outputData===pool.outputData&&inputs.length>1&&inputs.slice(1).every(c=>c.cellOutput.lock.eq(scope.walletLock)&&!c.cellOutput.type&&c.outputData==="0x"),"Claim fees require this recipient's separate plain capacity.");
+ assert(tx.outputs[0]?.lock.eq(scope.walletLock)&&tx.outputs[0].capacity===pool.cellOutput.capacity&&tx.outputs[0].type?.hash()===pool.cellOutput.type?.hash()&&tx.outputsData[0]===pool.outputData&&tx.outputs.slice(1).every((o,i)=>o.lock.eq(scope.walletLock)&&!o.type&&tx.outputsData[i+1]==="0x"),"The complete allocation and change must return to the recipient.");
+ tx.outputs.forEach((o,i)=>assert(o.capacity>=ccc.CellOutput.from({lock:o.lock,type:o.type},tx.outputsData[i]).capacity,"A claim output is below occupied capacity."));
+ const fee=inputs.reduce((n,c)=>n+c.cellOutput.capacity,0n)-tx.getOutputsCapacity();assert(fee>0n&&fee<=100_000_000n,"Invalid claim network fee.");
+ const code=await verifyLeaderboardClaimCode(scope);assert(tx.cellDeps.some(d=>d.depType==="code"&&d.outPoint.eq(code.outPoint)),"The reviewed claim executable dependency is missing.");
+ for(const input of inputs){const live=await scope.client.getCellLiveNoCache(input.outPoint,true,true);assert(live&&live.cellOutput.eq(input.cellOutput)&&live.outputData===input.outputData,"A reviewed claim input is no longer live.");}return fee;
+}
+export async function prepareLeaderboardClaim(scope:ProfileReadScope,signer:ccc.Signer,periodId:string):Promise<PreparedLeaderboardClaim>{
+ const fresh=await personalTipScope(scope,signer),settled=await readPublicLeaderboardSettlement(fresh,periodId),claim=settled?.claims.find(c=>c.recipient.eq(fresh.walletLock));assert(claim&&!claim.claimed,"There is no unclaimed allocation for this wallet.");const code=await verifyLeaderboardClaimCode(fresh),pool=claim.cell;
+ const tx=ccc.Transaction.from({inputs:[pool],outputs:[{capacity:pool.cellOutput.capacity,lock:fresh.walletLock,type:pool.cellOutput.type}],outputsData:[pool.outputData],cellDeps:[{outPoint:code.outPoint,depType:"code"}]});
+ if(pool.cellOutput.type){const runtime=getIsolatedRuntime()!,pointType=runtime.current.testnet.ckboostPointsUdt;if(pointType&&pool.cellOutput.type.codeHash===pointType.typeHash)tx.addCellDeps({outPoint:{txHash:pointType.transactionHash,index:pointType.index},depType:"code"});else{const {qaCompletionTokenDependency}=await import("./qa-completion-token");const dep=await qaCompletionTokenDependency(fresh.client,fresh.protocolCell,pool.cellOutput.type,{requireAccepted:false});assert(dep,"The claim asset executable is not configured.");tx.addCellDeps(dep);}}
+ await tx.completeFeeBy(signer,2000);const ready=await signer.prepareTransaction(tx);const inputs=await readProtocolTipTransactionInputs(fresh,ready);assert(inputs[0].outPoint.eq(pool.outPoint)&&inputs.slice(1).length>0&&inputs.slice(1).every(c=>c.cellOutput.lock.eq(fresh.walletLock)&&!c.cellOutput.type&&c.outputData==="0x"),"Claim fees require this wallet's separate plain capacity.");assert(ready.outputs.every(o=>o.lock.eq(fresh.walletLock))&&ready.outputs[0].capacity===pool.cellOutput.capacity&&ready.outputs[0].type?.hash()===pool.cellOutput.type?.hash()&&ready.outputsData[0]===pool.outputData,"The claim does not return the complete allocation to its recipient.");const fee=inputs.reduce((n,c)=>n+c.cellOutput.capacity,0n)-ready.getOutputsCapacity();assert(fee>0n&&fee<=100_000_000n,"Invalid claim network fee.");return {transaction:ready,pool,actor:fresh.lockHash,periodId,fee,claim};
+}
+export interface LeaderboardClaimReceipt{schema:"ckboost-leaderboard-claim-receipt/v1";protocolHash:ccc.Hex;periodId:string;actor:ccc.Hex;pool:{txHash:ccc.Hex;index:string};transactionHash:ccc.Hex;transactionHex:ccc.Hex;phase:"signed"|"broadcast-attempted"}
+export const leaderboardClaimReceiptKey=(scope:ProfileReadScope,periodId:string,actor:ccc.Hex)=>`ckboost:leaderboard-claim:${scope.network}:${scope.protocolHash}:${periodId}:${actor}`;
+export function readLeaderboardClaimReceipt(scope:ProfileReadScope,periodId:string,actor:ccc.Hex):LeaderboardClaimReceipt|null{
+ const raw=localStorage.getItem(leaderboardClaimReceiptKey(scope,periodId,actor));if(!raw)return null;assert(raw.length<=400_000,"Oversized claim receipt.");const r=JSON.parse(raw) as LeaderboardClaimReceipt;assert(r.schema==="ckboost-leaderboard-claim-receipt/v1"&&r.protocolHash===scope.protocolHash&&r.actor===actor&&r.periodId===periodId&&["signed","broadcast-attempted"].includes(r.phase)&&ccc.Transaction.fromBytes(r.transactionHex).hash()===r.transactionHash,"The saved claim receipt is invalid.");return r;
+}
+export async function signAndSubmitLeaderboardClaim(scope:ProfileReadScope,signer:ccc.Signer,prepared:PreparedLeaderboardClaim):Promise<LeaderboardClaimReceipt>{
+ const fresh=await personalTipScope(scope,signer),key=leaderboardClaimReceiptKey(scope,prepared.periodId,prepared.actor);assert(fresh.lockHash===prepared.actor&&!readLeaderboardClaimReceipt(scope,prepared.periodId,prepared.actor),"The wallet changed or a saved claim needs confirmation.");
+ const actual=await prepareLeaderboardClaim(scope,signer,prepared.periodId);assert(actual.pool.outPoint.eq(prepared.pool.outPoint)&&actual.claim.payout.amount===prepared.claim.payout.amount,"The allocation changed before signing.");
+ const fee=await validateClaimTransaction(fresh,prepared.transaction,actual.pool);assert(fee===prepared.fee,"The reviewed claim fee changed.");
+ const reviewed=ccc.Transaction.fromBytes(prepared.transaction.toBytes()),expectedHash=reviewed.hash();
+ const signed=await signer.signOnlyTransaction(reviewed.clone());assert(signed.hash()===expectedHash&&(await personalTipScope(scope,signer)).lockHash===prepared.actor,"The wallet changed the reviewed claim or account.");
+ let receipt:LeaderboardClaimReceipt={schema:"ckboost-leaderboard-claim-receipt/v1",protocolHash:scope.protocolHash,periodId:prepared.periodId,actor:prepared.actor,pool:{txHash:prepared.pool.outPoint.txHash,index:ccc.numToHex(prepared.pool.outPoint.index)},transactionHash:signed.hash(),transactionHex:ccc.hexFrom(signed.toBytes()),phase:"signed"};
+ localStorage.setItem(key,JSON.stringify(receipt));assert(localStorage.getItem(key)===JSON.stringify(receipt),"The signed claim receipt could not be saved. It was not broadcast.");
+ return submitLeaderboardClaim(scope,signer,receipt);
+}
+export async function submitLeaderboardClaim(scope:ProfileReadScope,signer:ccc.Signer,receipt:LeaderboardClaimReceipt):Promise<LeaderboardClaimReceipt>{
+ const fresh=await personalTipScope(scope,signer),saved=readLeaderboardClaimReceipt(scope,receipt.periodId,receipt.actor);assert(fresh.lockHash===receipt.actor&&saved?.transactionHex===receipt.transactionHex,"The saved claim or connected wallet changed.");
+ const tx=ccc.Transaction.fromBytes(receipt.transactionHex),existing=await scope.client.getTransactionNoCache(receipt.transactionHash);if(existing){assert(existing.transaction.hash()===receipt.transactionHash,"Unexpected claim acknowledgement.");return saved;}
+ assert(saved.phase==="signed","The previous broadcast outcome is unknown. Check confirmation before retrying.");
+ const settled=await readPublicLeaderboardSettlement(fresh,receipt.periodId),claim=settled?.claims.find(c=>c.recipient.eq(fresh.walletLock));assert(claim&&!claim.claimed&&claim.cell.outPoint.eq(receipt.pool),"The reward was already claimed or changed.");await validateClaimTransaction(fresh,tx,claim.cell);
+ const key=leaderboardClaimReceiptKey(scope,receipt.periodId,receipt.actor),attempted:LeaderboardClaimReceipt={...saved,phase:"broadcast-attempted"};localStorage.setItem(key,JSON.stringify(attempted));assert(localStorage.getItem(key)===JSON.stringify(attempted),"The broadcast receipt could not be saved.");const ack=await signer.client.sendTransaction(tx);assert(ack===receipt.transactionHash,"Unexpected claim acknowledgement. Check the saved transaction.");return attempted;
+}
+export async function confirmLeaderboardClaim(scope:ProfileReadScope,receipt:LeaderboardClaimReceipt):Promise<boolean>{
+ const response=await scope.client.getTransactionNoCache(receipt.transactionHash);if(response?.status!=="committed"||response.blockNumber==null)return false;assert(response.transaction.hash()===receipt.transactionHash&&ccc.hexFrom(response.transaction.toBytes())===receipt.transactionHex,"The committed claim differs from its saved public body.");const [header,tip]=await Promise.all([scope.client.getHeaderByNumberNoCache(response.blockNumber),scope.client.getTipHeader()]);assert(header?.hash===response.blockHash,"The claim is not on the canonical chain.");if(tip.number-response.blockNumber+1n<6n)return false;const key=leaderboardClaimReceiptKey(scope,receipt.periodId,receipt.actor),saved=readLeaderboardClaimReceipt(scope,receipt.periodId,receipt.actor);assert(saved?.transactionHex===receipt.transactionHex,"The saved claim receipt changed.");localStorage.removeItem(key);return true;
+}

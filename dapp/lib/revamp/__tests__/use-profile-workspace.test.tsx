@@ -1,9 +1,10 @@
 import React from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, hashKey } from "@tanstack/react-query";
 import { useProfileWorkspace } from "../use-profile-workspace";
 import { makeProfileReadScope, readProfileCampaigns, readProfileIdentity, readProfilePoints, readProfileRewards, type ProfileIdentity, type ProfileReadScope } from "../profile-model";
-import type { ccc } from "@ckb-ccc/connector-react";
+import { ccc } from "@ckb-ccc/connector-react";
+import { ConnectedTypeID, UserData } from "ssri-ckboost/types";
 
 let mockSigner: ccc.Signer | undefined;
 let mockSignerInfo: object | undefined;
@@ -31,6 +32,15 @@ function identity(scope: ProfileReadScope, name = "Old name"): ProfileIdentity {
   return {address: scope.address, lockHash: scope.lockHash, userTypeId: h("d"), displayName: name, lastActiveAt: 1700000000000, verifiedTelegram: false,
     userCell: {outPoint: {txHash: h("e"), index: 0}} as unknown as ccc.Cell, user: {submission_records: []} as unknown as ProfileIdentity["user"]};
 }
+function actualCellIdentity(scope:ProfileReadScope,index:bigint):ProfileIdentity {
+  const user=UserData.decode(UserData.encode({verification_data:{telegram_personal_chat_id:0,identity_verification_data:[]},total_points_earned:0,last_activity_timestamp:1700000000,submission_records:[],profile_data:[],last_bonus_streak_at:0}));
+  const userCell=ccc.Cell.from({outPoint:{txHash:h("e"),index},cellOutput:{capacity:100000000000n,lock:scope.walletLock,type:{codeHash:h("6"),hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:h("d"),connected_key:scope.protocolHash}))}},outputData:ccc.hexFrom(UserData.encode(user))});
+  return {...identity(scope),user,userCell};
+}
+function actualAddressSigner(){
+  const address=ccc.Address.fromScript({codeHash:h("9"),hashType:"type",args:`0x${"11".repeat(22)}`},{addressPrefix:"ckt"} as ccc.Client),base=signer("a"),sign=jest.fn(),send=jest.fn(),broadcast=jest.fn();
+  mockSigner={...base,getRecommendedAddressObj:jest.fn().mockResolvedValue(address),signTransaction:sign,sendTransaction:send,client:{...base.client,sendTransaction:broadcast}} as unknown as ccc.Signer;mockSignerInfo={signer:mockSigner};return {address,sign,send,broadcast};
+}
 function setup() {
   const client = new QueryClient({defaultOptions: {queries: {retry: false, retryDelay: 0, gcTime: 0}}});
   const wrapper = ({children}: {children: React.ReactNode}) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
@@ -51,6 +61,26 @@ beforeEach(() => {
 afterEach(() => {jest.restoreAllMocks();});
 
 describe("scoped profile workspace queries", () => {
+  it.each([0n,1n])("loads campaign data with a canonical BigInt CCC outpoint index %s without losing wallet scope",async index=>{
+    const wallet=actualAddressSigner(),row={id:h("c"),title:"Existing approved QA campaign",questsSubmitted:1,pointsEarned:1n};
+    jest.mocked(readProfileIdentity).mockImplementation(async scope=>actualCellIdentity(scope,index));
+    jest.mocked(readProfileCampaigns).mockResolvedValue({participated:[row],created:[],activities:[],reviewerAssigned:false,approvedPoints:1n});
+    // This is the exact failure in the old query key: real CCC OutPoint.index
+    // is bigint and TanStack's default hash delegates to JSON.stringify.
+    expect(()=>hashKey(["campaigns",h("e"),index])).toThrow(/BigInt/);
+    const{result,client}=setup();await waitFor(()=>expect(result.current.campaigns.data?.participated).toEqual([row]));
+    expect(result.current.status).toBe("ready");expect(result.current.identity?.userCell?.outPoint.index).toBe(index);expect(result.current.identity?.address).toBe(wallet.address.toString());expect(result.current.points.data).toBe(3n);
+    const query=client.getQueryCache().getAll().find(query=>query.queryKey.at(-3)==="campaigns"&&query.queryKey.at(-2)===h("e"));expect(query).toBeDefined();expect(query!.queryKey.at(-1)).toBe(ccc.numToHex(index));expect(()=>hashKey(query!.queryKey)).not.toThrow();expect(query!.queryHash).toBe(hashKey(query!.queryKey));
+    const [scope,subject]=jest.mocked(readProfileCampaigns).mock.calls[0];expect(scope.protocolHash).toBe(h("2"));expect(scope.network).toBe("testnet");expect(scope.lockHash).toBe(wallet.address.script.hash());expect(subject.userTypeId).toBe(h("d"));expect(subject.userCell).toBeInstanceOf(ccc.Cell);
+    expect(wallet.sign).not.toHaveBeenCalled();expect(wallet.send).not.toHaveBeenCalled();expect(wallet.broadcast).not.toHaveBeenCalled();expect(mockUpdateName).not.toHaveBeenCalled();
+  });
+  it("uses a new campaign query for a changed CCC output index while retaining the same protocol and wallet",async()=>{
+    const wallet=actualAddressSigner();jest.mocked(readProfileIdentity).mockImplementation(async scope=>actualCellIdentity(scope,0n));
+    jest.mocked(readProfileCampaigns).mockImplementation(async(_scope,subject)=>({participated:[{id:h("c"),title:`Output ${subject.userCell!.outPoint.index}`,questsSubmitted:1,pointsEarned:1n}],created:[],activities:[],reviewerAssigned:false,approvedPoints:1n}));
+    const{result,client}=setup();await waitFor(()=>expect(result.current.campaigns.data?.participated[0].title).toBe("Output 0"));const identityQuery=client.getQueryCache().getAll().find(query=>query.queryKey.at(-1)==="identity")!,first=client.getQueryCache().getAll().find(query=>query.queryKey.at(-3)==="campaigns"&&query.queryKey.at(-2)===h("e"))!,scope=jest.mocked(makeProfileReadScope).mock.results[0].value as ProfileReadScope;
+    act(()=>{client.setQueryData(identityQuery.queryKey,actualCellIdentity(scope,1n));});await waitFor(()=>expect(result.current.campaigns.data?.participated[0].title).toBe("Output 1"));
+    const second=client.getQueryCache().getAll().find(query=>query.queryKey.at(-3)==="campaigns"&&query.queryKey.at(-2)===h("e")&&query.queryKey.at(-1)==="0x1")!;expect(first.queryKey.at(-1)).toBe("0x0");expect(second.queryKey.at(-1)).toBe("0x1");expect(first.queryHash).not.toBe(second.queryHash);expect(first.queryKey.slice(0,-1)).toEqual(second.queryKey.slice(0,-1));expect(readProfileCampaigns).toHaveBeenCalledTimes(2);expect(result.current.identity?.lockHash).toBe(wallet.address.script.hash());expect(result.current.identity?.userTypeId).toBe(h("d"));expect(wallet.sign).not.toHaveBeenCalled();expect(wallet.send).not.toHaveBeenCalled();expect(wallet.broadcast).not.toHaveBeenCalled();
+  });
   it("does not query profile or history while disconnected", () => {
     mockSigner = undefined; mockSignerInfo = undefined;
     const {result} = setup();
@@ -100,12 +130,13 @@ describe("scoped profile workspace queries", () => {
   it("separates a real no-user empty state from an unavailable Points balance", async () => {
     jest.mocked(readProfileIdentity).mockImplementation(async scope => ({...identity(scope), userCell: null, userTypeId: null, user: null, displayName: null}));
     jest.mocked(readProfilePoints).mockRejectedValue(new Error("Points indexer unavailable"));
-    const {result} = setup();
+    const {result,client} = setup();
     await waitFor(() => expect(result.current.status).toBe("no-user"));
     await waitFor(() => expect(result.current.points.error).toContain("Points indexer unavailable"));
     expect(result.current.points.data).toBeNull();
     await waitFor(() => expect(result.current.campaigns.data).toEqual({created: [], participated: []}));
     expect(result.current.identity?.userTypeId).toBeNull();
+    const query=client.getQueryCache().getAll().find(query=>query.queryKey.at(-3)==="campaigns"&&query.queryKey.at(-2)==="no-user");expect(query!.queryKey.at(-1)).toBeNull();expect(()=>hashKey(query!.queryKey)).not.toThrow();
   });
 });
 
