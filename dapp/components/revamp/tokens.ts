@@ -107,5 +107,6 @@ export const typography = {
   subheader1: [16, 24, 700], subheader2: [14, 20, 700],
   body1: [16, 24, 400], body2: [14, 20, 400],
   caption: [12, 16, 400], label: [12, 16, 500], code: [14, 20, 400],
+  pixelH2: [32, 40, 700],
 } as const;
 export type TypographyVariant = keyof typeof typography;

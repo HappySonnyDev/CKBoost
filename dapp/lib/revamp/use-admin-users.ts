@@ -15,7 +15,7 @@ import {readProfileBadges} from "./profile-badges";
 import {createContributorSigner} from "./contributor-transaction";
 import {observeAdminTransactionAttempt} from "./admin-pending-transaction";
 import {assertCreationEditDeployment} from "./creation-deployment";
-import {ADMIN_USERS_PAGE_SIZE, adminTargetProfile, applyAdminManualVerifications, filterAdminUsers, makeAdminAccessPlan, makeAdminVerificationPayload, readAdminUser, readAdminUserJoinDates, readAdminUsers,
+import {ADMIN_USERS_PAGE_SIZE, DEFAULT_USER_SORT, sortAdminUsers, type AdminUserSort, adminTargetProfile, applyAdminManualVerifications, filterAdminUsers, makeAdminAccessPlan, makeAdminVerificationPayload, readAdminUser, readAdminUserJoinDates, readAdminUsers,
   type AdminAccessPlan, type AdminUserRecord, type AdminUserRole, type AdminUsersRegistryAdapter, type AdminUserVerification} from "./admin-users-model";
 
 const objectIds = new WeakMap<object, number>(); let nextId = 0;
@@ -31,6 +31,13 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
   const signer = ccc.useSigner(), {client: walletClient, signerInfo, open} = ccc.useCcc();
   const protocol = useProtocol(), {confirmationTarget} = usePendingTransactions(), queryClient = useQueryClient();
   const [revision, setRevision] = useState(0), [search, setSearch] = useState(""), [role, setRole] = useState<AdminUserRole | "all">("all"), [verification, setVerification] = useState<AdminUserVerification>("all"), [page, setPage] = useState(0), [rewardsRequested, setRewardsRequested] = useState<string | null>(null);
+  const [sort, setSort] = useState(DEFAULT_USER_SORT);
+  function onSort(field: AdminUserSort["field"]) {
+    setSort(current => ({field, direction: current.field === field
+      ? current.direction === "ascending" ? "descending" : "ascending"
+      : field === "user" ? "ascending" : "descending"}));
+    setPage(0);
+  }
   const [operation, setOperation] = useState<{key: string; phase: "signing" | "confirming" | "confirmed" | "error"; transactionHash?: string; error?: string} | null>(null);
   const busy = useRef(busyAccess), pending = useRef(pendingAccess);
   const configuration = useMemo(() => {try {const network = currentDeployment.getCurrentNetwork(); return {network, client: getDiscoveryReadClient(network), error: null};} catch (error) {return {network: null, client: null, error: message(error)};}}, [walletClient]);
@@ -59,10 +66,25 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
   let rows: AdminUserRecord[] | null = null, recordsError = recordsQuery.error ? message(recordsQuery.error) : null;
   try {if (allowed && scope && recordsQuery.data && !recordsError) rows = applyAdminManualVerifications(scope, recordsQuery.data, registryQuery.error ? null : registryQuery.data ?? null);} catch (error) {recordsError = message(error);}
   const filtered = rows ? filterAdminUsers(rows, search, role, verification) : null, actualPage = Math.min(page, Math.max(0, Math.ceil((filtered?.length ?? 0) / ADMIN_USERS_PAGE_SIZE) - 1));
-  const visible = filtered?.slice(actualPage * ADMIN_USERS_PAGE_SIZE, (actualPage + 1) * ADMIN_USERS_PAGE_SIZE) ?? [], target = userId ? rows?.[0] ?? null : null;
-  const datesKey = visible.map(record => `${record.id}:${record.cell.outPoint.txHash}:${record.cell.outPoint.index}`).join(",");
-  const datesQuery = useQuery({queryKey: [...key, "births", datesKey], enabled: Boolean(allowed && visible.length), retry: false, staleTime: 120_000, refetchOnWindowFocus: false,
-    queryFn: ({signal}) => guarded(active => readAdminUserJoinDates(scope!, visible, active), signal)});
+  const start = actualPage * ADMIN_USERS_PAGE_SIZE;
+  const byJoinDate = sort.field === "joined";
+  // Only an explicit join-date sort needs verified dates beyond the visible page.
+  const dateRows = byJoinDate ? filtered ?? [] : sortAdminUsers(filtered ?? [], sort).slice(start, start + ADMIN_USERS_PAGE_SIZE);
+  const datesKey = dateRows.map(record => `${record.id}:${record.cell.outPoint.txHash}:${record.cell.outPoint.index}`).sort().join(",");
+  const datesEnabled = Boolean(allowed && dateRows.length);
+  const datesQuery = useQuery({queryKey: [...key, "births", datesKey], enabled: datesEnabled, retry: false, staleTime: 120_000, refetchOnWindowFocus: false,
+    queryFn: async ({signal}) => {
+      const result: Awaited<ReturnType<typeof readAdminUserJoinDates>> = {};
+      for (let i = 0; i < dateRows.length; i += ADMIN_USERS_PAGE_SIZE) {
+        if (signal.aborted) throw new DOMException("The user date query was cancelled.", "AbortError");
+        const batch = dateRows.slice(i, i + ADMIN_USERS_PAGE_SIZE);
+        Object.assign(result, await guarded(active => readAdminUserJoinDates(scope!, batch, active), signal));
+      }
+      return result;
+    }});
+  const joined = resource(datesQuery, datesEnabled);
+  const visible = !byJoinDate ? dateRows : joined.data ? sortAdminUsers(dateRows, sort, joined.data).slice(start, start + ADMIN_USERS_PAGE_SIZE) : [];
+  const target = userId ? rows?.[0] ?? null : null;
   const targetKey = target ? `${target.typeHash}:${target.cell.outPoint.txHash}:${ccc.hashCkb(target.cell.outputData)}` : null;
   const rewardsKey = `${session}:${targetKey}`;
   const campaignsQuery = useQuery({queryKey: [...key, "campaigns", targetKey], enabled: Boolean(allowed && target), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
@@ -127,7 +149,7 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     users: {data: rows, loading: allowed && (recordsQuery.isPending || recordsQuery.isFetching), error: allowed ? recordsError : null} as AdminResource<AdminUserRecord[]>,
     visible, filteredCount: filtered?.length ?? null, page: actualPage, pageSize: ADMIN_USERS_PAGE_SIZE,
     search, role, verification, onSearch: (value: string) => {setSearch(value); setPage(0);}, onRole: (value: AdminUserRole | "all") => {setRole(value); setPage(0);}, onVerification: (value: AdminUserVerification) => {setVerification(value); setPage(0);}, onPage: setPage,
-    joined: resource(datesQuery, Boolean(allowed && visible.length)), target,
+    joined, target, sort, onSort,
     campaigns: resource(campaignsQuery, Boolean(allowed && target)), points: resource(pointsQuery, Boolean(allowed && target)), badges: resource(badgesQuery, Boolean(allowed && target)), rewards: resource(rewardsQuery, Boolean(allowed && target && rewardsRequested === rewardsKey)),
     manualAvailable: Boolean(allowed && registryQuery.data?.available), manualLoading: allowed && Boolean(registry) && (registryQuery.isPending || registryQuery.isFetching),
     manualUnavailableReason: registryQuery.error ? message(registryQuery.error) : registryQuery.data?.unavailableReason ?? "Manual verification requires the scoped Admin registry capability. It is not deployed for this protocol yet.",

@@ -1,6 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ProtocolData} from "ssri-ckboost/types";
-import {adminUserFromCell, adminTargetProfile, applyAdminManualVerifications, filterAdminUsers, makeAdminAccessPlan, makeAdminVerificationPayload, readAdminUser, readAdminUserJoinDates, readAdminUsers, sortAdminUsers} from "../admin-users-model";
+import {adminUserFromCell, adminTargetProfile, applyAdminManualVerifications, filterAdminUsers, makeAdminAccessPlan, makeAdminVerificationPayload, readAdminUser, readAdminUserJoinDates, readAdminUsers, sortAdminUsers, type AdminUserSort} from "../admin-users-model";
 import {readAdminUserBirth} from "../admin-overview-model";
 import {adminUsersFixture, userHash as h} from "./admin-users-fixtures";
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
@@ -30,6 +30,24 @@ describe("Admin Users exact identities and facts", () => {
     const f = adminUsersFixture(), row = adminUserFromCell(f.scope, f.userCell());
     const records = [{...row, id: h("1"), role: "member" as const}, {...row, id: h("2"), role: "organizer" as const}, {...row, id: h("3"), role: "platform-admin" as const}, {...row, id: h("4"), lastActiveAt: row.lastActiveAt! + 1, role: "member" as const}];
     expect(sortAdminUsers(records).map(value => value.id)).toEqual([h("4"), h("3"), h("2"), h("1")]);
+  });
+  it("orders exact points above the safe integer range, names and dates without moving unknown dates to the front", () => {
+    const f = adminUsersFixture(), row = adminUserFromCell(f.scope, f.userCell());
+    const a = {...row, id: h("a"), displayName: "User 10", recordedPoints: 9007199254740992n, lastActiveAt: null};
+    const b = {...row, id: h("b"), displayName: "user 2", recordedPoints: 9007199254740993n, lastActiveAt: 15};
+    const c = {...row, id: h("c"), displayName: "Alice", recordedPoints: 1n, lastActiveAt: 40};
+    const rows = [a, b, c], joined = {[a.id]: {at: 100, error: null}, [b.id]: {at: null, error: "unknown"}, [c.id]: {at: 70, error: null}};
+    const order = (field: AdminUserSort["field"], direction: "ascending" | "descending") =>
+      sortAdminUsers(rows, {field, direction}, joined).map(record => record.id);
+    expect(order("user", "ascending")).toEqual([c.id, b.id, a.id]);
+    expect(order("user", "descending")).toEqual([a.id, b.id, c.id]);
+    expect(order("points", "descending")).toEqual([b.id, a.id, c.id]);
+    expect(order("points", "ascending")).toEqual([c.id, a.id, b.id]);
+    expect(order("lastActive", "ascending")).toEqual([b.id, c.id, a.id]);
+    expect(order("lastActive", "descending")).toEqual([c.id, b.id, a.id]);
+    expect(order("joined", "ascending")).toEqual([c.id, a.id, b.id]);
+    expect(order("joined", "descending")).toEqual([a.id, c.id, b.id]);
+    expect(rows).toEqual([a, b, c]);
   });
   it("supports name/wallet search and independent Telegram plus Manual filters, without treating unknown as unverified", () => {
     const f = adminUsersFixture(), row = {...adminUserFromCell(f.scope, f.userCell()), displayName: "Cell Explorer"};

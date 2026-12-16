@@ -24,6 +24,29 @@ jest.mock("@/lib/pending-transactions", () => ({
 }));
 
 import { sendTransactionWithFeeRetry } from "./transaction-wrapper";
+import { registerPendingTransaction } from "@/lib/pending-transactions";
+
+it("prepares a normalized unsigned preview without sending or recording a pending transaction", async () => {
+  const tx = {
+    outputs: [], outputsData: [], inputs: [{}], witnesses: [],
+    addCellDepsOfKnownScripts: jest.fn(), completeInputsByCapacity: jest.fn(),
+    completeFeeBy: jest.fn(), clone: jest.fn(), hash: jest.fn(() => "0xabc"),
+  };
+  tx.clone.mockReturnValue(tx);
+  const signer = {
+    client: {getFeeRate: jest.fn().mockResolvedValue(1000)},
+    prepareTransaction: jest.fn(async value => value),
+    sendTransaction: jest.fn(),
+  };
+  const captureUnsigned = jest.fn();
+  jest.mocked(registerPendingTransaction).mockClear();
+  await expect(sendTransactionWithFeeRetry(signer as never, tx as never, {captureUnsigned})).resolves.toBe("0xabc");
+  expect(captureUnsigned).toHaveBeenCalledTimes(1);
+  expect(captureUnsigned).toHaveBeenCalledWith(expect.objectContaining({witnesses: ["0x"]}));
+  expect(tx.completeFeeBy).toHaveBeenCalledTimes(1);
+  expect(signer.sendTransaction).not.toHaveBeenCalled();
+  expect(registerPendingTransaction).not.toHaveBeenCalled();
+});
 
 it("blocks a preserved output whose final 76-byte lock needs more capacity before requesting a wallet signature",async()=>{
   const real=jest.requireActual("@ckb-ccc/core"),{ccc}=jest.requireMock("@ckb-ccc/connector-react");
@@ -90,6 +113,7 @@ it("keeps an exact corrected fee rate across the 2 KB boundary", async () => {
     1456,
   ]);
   expect(signer.sendTransaction).toHaveBeenCalledTimes(2);
+  expect(registerPendingTransaction).toHaveBeenCalledWith("0xabc", undefined);
 });
 
 it("reports the last required fee without rebuilding after the final attempt", async () => {

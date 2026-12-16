@@ -3,23 +3,51 @@ import {useMemo,useState} from "react";
 import {useQuery} from "@tanstack/react-query";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
-import {usePublicLeaderboard} from "@/lib/revamp/use-public-leaderboard";
+import {usePublicProtocol} from "@/lib/revamp/use-public-protocol";
+import {readPublicContributors, type PublicContributor} from "@/lib/revamp/public-leaderboard-model";
+import {useProfileMintHistory} from "@/lib/revamp/use-profile-mint-history";
 import {resolvePublicWallet} from "@/lib/revamp/public-wallet";
 import {useHeaderAccount} from "@/lib/revamp/use-header-account";
 import {makeProfileReadScope,readProfileIdentity,readProfileCampaigns,readProfilePoints,readProfileRewards,profileRoleLabel,withProfileDeadline} from "@/lib/revamp/profile-model";
 import {readProfileBadges} from "@/lib/revamp/profile-badges";
 import {RevampSiteShell} from "./site-shell";
 import {ProfileWorkspace,type ProfileResource} from "./profile-workspace";
+import {useProfileTipGrants} from "@/lib/revamp/use-profile-tip-grants";
 import {ProfileActivity} from "./profile-activity";
 import {RevampButton} from "./ui";
 import {DirectTipModal} from "./personal-tip";
 import tipping from "./public-tipping.module.css";
 
 export function PublicContributorPage({lockHash}:{lockHash:string}){
- const board=usePublicLeaderboard("all"),known=board.allRows?.find(r=>r.lockHash===lockHash)??board.evidence?.people.get(lockHash)??null;
- const resolved=useQuery({queryKey:["public-wallet",board.scope?.protocolHash,lockHash],enabled:Boolean(board.scope&&board.evidence&&!known),retry:false,staleTime:300_000,queryFn:({signal})=>resolvePublicWallet(board.scope!,lockHash as ccc.Hex,signal)});
- const person=known??resolved.data??null,viewer=useHeaderAccount({protocolCell:board.scope?.protocolCell??null}),{open}=ccc.useCcc(),[tip,setTip]=useState(false);
- const scope=useMemo(()=>board.scope&&person?makeProfileReadScope(board.scope.client,board.scope.protocolCell,ccc.Address.fromScript(person.lock,board.scope.client),board.scope.network):null,[board.scope,person]);
+ const protocol = usePublicProtocol(), base = protocol.scope;
+ // A registered contributor's User cell already proves the wallet. Don't
+ // make their entire profile wait for every Points transaction on the network.
+ const people = useQuery({
+  queryKey: ["revamp-public-tipping", base?.network, base?.protocolHash, base?.protocolCell.outPoint.txHash, "people"],
+  enabled: Boolean(base), retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
+  queryFn: ({signal}) => readPublicContributors(base!, signal),
+ });
+ const registered = people.data?.get(lockHash);
+ // An unregistered recipient may only have a known Script in the mint history.
+ const history = useProfileMintHistory(base, Boolean(people.data && !registered));
+ const known = useMemo((): PublicContributor | undefined => {
+  if (registered || !base) return registered;
+  const lock = history.data?.mints.find(m => m.lockHash === lockHash && m.lock)?.lock;
+  if (!lock || lock.hash() !== lockHash) return undefined;
+  return {lockHash: lock.hash(), lock, address: ccc.Address.fromScript(lock, base.client).toString(),
+   name: null, userTypeId: null, telegram: false, submissions: []};
+ }, [registered, base, history.data, lockHash]);
+ const resolved = useQuery({
+  queryKey: ["public-wallet", base?.network, base?.protocolHash, lockHash],
+  enabled: Boolean(base && people.data && !known && (history.data || history.error)), retry: false, staleTime: 300_000,
+  queryFn: ({signal}) => resolvePublicWallet(base!, lockHash as ccc.Hex, signal),
+ });
+ const person = known ?? resolved.data ?? null;
+ const viewer = useHeaderAccount({protocolCell: base?.protocolCell ?? null}), {open} = ccc.useCcc(), [tip,setTip] = useState(false);
+ const scope = useMemo(() => base && person
+  ? makeProfileReadScope(base.client, base.protocolCell, ccc.Address.fromScript(person.lock, base.client), base.network)
+  : null, [base, person]);
+ const tips=useProfileTipGrants(scope);
  const key=["public-contributor",scope?.network,scope?.protocolHash,scope?.lockHash,scope?.protocolCell.outPoint.txHash];
  const identity=useQuery({queryKey:[...key,"identity"],enabled:Boolean(scope),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileIdentity(scope!,signal)});
  const points=useQuery({queryKey:[...key,"points"],enabled:Boolean(scope),retry:false,staleTime:30_000,queryFn:({signal})=>readProfilePoints(scope!,signal)});
@@ -27,11 +55,20 @@ export function PublicContributorPage({lockHash}:{lockHash:string}){
  const rewards=useQuery({queryKey:[...key,"rewards"],enabled:Boolean(scope),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileRewards(scope!,signal)});
  const badges=useQuery({queryKey:[...key,"badges"],enabled:Boolean(scope&&identity.data),retry:false,staleTime:30_000,queryFn:({signal})=>withProfileDeadline(()=>readProfileBadges({client:scope!.client,protocolCell:scope!.protocolCell,identity:identity.data!,isCurrent:()=>!signal.aborted}),signal,30_000)});
  const resource=<T,>(data:T|undefined,loading:boolean,error:Error|null):ProfileResource<T>=>({data:data??null,loading,error:error?.message??null});
+ const error = protocol.error ?? people.error ?? (!known ? resolved.error : null) ?? identity.error;
+ const loading = protocol.loading || Boolean(base && (people.isPending || (!person && resolved.isPending) || (scope && identity.isPending)));
+ const retry = () => {
+  if (protocol.error) void protocol.refresh();
+  else if (people.error) void people.refetch();
+  else if (!known && resolved.error) void resolved.refetch();
+  else if (scope) void identity.refetch();
+ };
  const profileIdentity=(identity.data?{...identity.data,displayName:identity.data.displayName||"Anonymous"}:null)??(person?{address:person.address,lockHash:person.lockHash,displayName:person.name||"Anonymous",userTypeId:person.userTypeId,lastActiveAt:null,verifiedTelegram:person.telegram}:null);
  return <RevampSiteShell><ProfileWorkspace publicView breadcrumb={<nav className={tipping.breadcrumb} style={{padding:0,marginBottom:24}} aria-label="Breadcrumb"><Link href="/revamp/leaderboard" prefetch={false}>Leaderboard</Link><span>›</span><span>{person?.name??"Contributor"}</span></nav>}
- status={board.error||identity.error?"error":board.loading||Boolean(!known&&board.scope&&resolved.isPending)||scope&&identity.isPending?"loading":person?"ready":"error"} identity={profileIdentity} error={board.error?.message??identity.error?.message??(!board.loading&&!person?"No public contributor profile was found for this wallet.":null)} roleLabel={scope?profileRoleLabel(scope,campaigns.data?.reviewerAssigned):null}
+ status={error?"error":loading?"loading":person?"ready":"error"} identity={profileIdentity} error={error?.message??(!loading&&!person?"No public contributor profile was found for this wallet.":null)} roleLabel={scope?profileRoleLabel(scope,campaigns.data?.reviewerAssigned):null}
  points={resource(points.data,Boolean(scope&&points.isPending),points.error)} campaigns={resource(campaigns.data,Boolean(scope&&campaigns.isPending),campaigns.error)} activities={resource(campaigns.data?.activities,Boolean(scope&&campaigns.isPending),campaigns.error)} rewards={resource(rewards.data,Boolean(scope&&rewards.isPending),rewards.error)} achievements={resource(badges.data?.badges.filter(b=>b.claimed).map(b=>({id:b.id,name:b.title,kind:b.classification==="telegram-verification"?"telegram" as const:b.classification==="first-submission"?"first-submission" as const:undefined})),Boolean(scope&&badges.isPending),badges.error)} achievementDefinitionsStatus={badges.data?.definitionsStatus}
  sidebarAction={person&&viewer.lockHash!==person.lockHash?<RevampButton onClick={()=>viewer.isConnected?setTip(true):open()}>Send tip</RevampButton>:null}
- activitiesContent={scope?<ProfileActivity scope={scope} submissions={campaigns.data?.activities??[]} badges={badges.data?.badges??[]} mints={board.evidence?.mints??[]} people={board.evidence?.people}/>:undefined}
- onRetry={()=>void board.refresh()} onRetryPoints={()=>void points.refetch()} onRetryCampaigns={()=>void campaigns.refetch()} onRetryRewards={()=>void rewards.refetch()} onRetryAchievements={()=>void badges.refetch()}/>{tip&&person&&scope&&<DirectTipModal scope={scope} recipient={person} onClose={()=>setTip(false)}/>}</RevampSiteShell>;
+ tipHistory={tips.history} onTabChange={tips.onTabChange}
+ activitiesContent={scope?<ProfileActivity key={scope.lockHash} scope={scope} tipHistory={tips.history} submissions={campaigns.data?.activities??[]} badges={badges.data?.badges??[]} people={people.data}/>:undefined}
+ onRetry={retry} onRetryPoints={()=>void points.refetch()} onRetryCampaigns={()=>void campaigns.refetch()} onRetryRewards={()=>void rewards.refetch()} onRetryAchievements={()=>void badges.refetch()}/>{tip&&person&&scope&&<DirectTipModal scope={scope} recipient={person} onClose={()=>setTip(false)}/>}</RevampSiteShell>;
 }

@@ -32,6 +32,48 @@ function fixture(){
 beforeEach(()=>{mockCatalogue={schema:"ckboost-reward-settlement-bindings/v1",bindings:[]};mockRuntime=null;});
 afterEach(()=>jest.restoreAllMocks());
 
+function assetUpdateFixture(fault=""){
+ const f=fixture(),original=f.assetCode,genesis=original.cell.outPoint;
+ const data=ccc.hexFrom(new Uint8Array(100).fill(3));
+ const update=ccc.Transaction.from({
+  inputs:[{previousOutput:fault==="unrelated"?f.executable.cell.outPoint:genesis}],
+  outputs:[original.cell.cellOutput],outputsData:[data],
+ });
+ const outPoint={txHash:update.hash(),index:"0x0"};
+ Object.assign(original.pin,{genesisOutPoint:original.pin.outPoint,outPoint,byteLength:100,dataHash:ccc.hashCkb(data)});
+ const live=ccc.Cell.from({outPoint,cellOutput:update.outputs[0],outputData:data});
+ f.client.getCellLiveNoCache=jest.fn(async()=>live);
+ f.client.getTransactionNoCache=jest.fn(async hash=>{
+  if(hash===outPoint.txHash)return {transaction:update,status:"committed",blockHash:h("a"),blockNumber:20n} as ccc.ClientTransactionResponse;
+  if(hash!==genesis.txHash||fault==="missing")return undefined;
+  const transaction=fault==="wrong-body"?f.executable.transaction:original.transaction;
+  return {transaction,status:"committed",blockHash:h("b"),blockNumber:10n} as ccc.ClientTransactionResponse;
+ });
+ f.client.getHeaderByNumberNoCache=jest.fn(async n=>({hash:ccc.numFrom(n)===20n?h("a"):fault==="orphan"?h("c"):h("b")} as ccc.ClientBlockHeader));
+ f.client.getTipHeader=jest.fn(async()=>({number:fault==="shallow"?24n:25n} as ccc.ClientBlockHeader));
+ return {...f,live,genesis};
+}
+it("proves an exact asset update from its pinned genesis even when the output index changes",async()=>{
+ const f=assetUpdateFixture(),binding=assertRewardSettlementBinding(f.scope);
+ expect(Object.isFrozen(binding.assetCodes![0].code.genesisOutPoint)).toBe(true);
+ const verified=await verifyRewardSettlementAssetCode(f.scope,binding,f.assetScript);
+ expect(verified.outPoint.eq(f.live.outPoint)).toBe(true);
+ expect(verified.outputData).toBe(f.live.outputData);
+ expect(f.client.getTransactionNoCache).toHaveBeenCalledWith(f.genesis.txHash);
+});
+it.each(["unrelated","missing","wrong-body","orphan","shallow"])("rejects %s evidence for a pinned asset code update",async fault=>{
+ const f=assetUpdateFixture(fault);
+ await expect(verifyRewardSettlementAssetCode(f.scope,assertRewardSettlementBinding(f.scope),f.assetScript)).rejects.toThrow(/asset/i);
+});
+it("keeps the Ledger genesis-only and binds the entire asset lineage to the local catalogue",async()=>{
+ const f=assetUpdateFixture(),binding=assertRewardSettlementBinding(f.scope);
+ const forged={...binding,assetCodes:[{assetScript:f.assetScript,code:{...binding.assetCodes![0].code,genesisOutPoint:f.executable.cell.outPoint}}]};
+ await expect(verifyRewardSettlementAssetCode(f.scope,forged,f.assetScript)).rejects.toThrow(/binding changed/);
+ Object.assign(f.binding.code,{genesisOutPoint:f.assetCode.pin.outPoint});
+ expect(()=>assertRewardSettlementBinding(f.scope)).toThrow(/separate asset/);
+ expect(f.client.getCellLiveNoCache).not.toHaveBeenCalled();
+});
+
 it("declares the checked-in empty catalogue unavailable without wallet/network work or a historical fallback",()=>{
  const f=fixture();mockCatalogue.bindings=[];mockRuntime=null;
  expect(getRewardSettlementBinding(f.scope)).toBeNull();expect(readRewardSettlementBinding(f.scope)).toMatchObject({available:false,binding:null,unavailableReason:expect.stringMatching(/No reviewed.*no shared or historical/i)});

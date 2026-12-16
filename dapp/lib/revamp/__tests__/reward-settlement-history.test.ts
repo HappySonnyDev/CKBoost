@@ -165,3 +165,61 @@ test("ignores a different full Points protocol type and excludes exact-ledger po
   const f=poolFixture();f.changePool(tx=>{tx.outputs[0].type=ccc.Script.from({...f.pointsType,args:h("a")});tx.outputs.push(ccc.CellOutput.from({lock:f.targetLock,type:f.pointsType},ccc.numLeToBytes(1n,16)));tx.outputsData.push(ccc.hexFrom(ccc.numLeToBytes(1n,16)));});expect((await readRewardSettlementSnapshot(f.options)).participants[0].points).toBe("1");
   const own=poolFixture(),ledgerType=ccc.Script.from({codeHash:h("e"),hashType:"type",args:own.scope.protocolHash}),ledger=own.state({lock:own.lock,type:ledgerType},"0x",2n);own.changePool(tx=>{tx.inputs.push(ccc.CellInput.from({previousOutput:ledger.outPoint}));});const s=await readRewardSettlementSnapshot({...own.options,ledgerType});expect(s.participants).toEqual([]);expect(s.coverage.excludedSettlementTransactions).toBe(1);
 });
+
+function indexedMints() {
+  const f = fixture(), hashes = [f.mint.hash()], wallets = [f.targetLock.hash()];
+  for (let i = 1; i <= 4; i++) {
+    const tx = f.mint.clone();
+    tx.inputs[0].previousOutput = f.state({capacity: 100000000000n, lock: f.lock}, "0x", 1n).outPoint;
+    tx.outputs[0].lock = ccc.Script.from({codeHash: f.targetLock.codeHash, hashType: f.targetLock.hashType, args: ccc.hexFrom([i, 0, 1])});
+    f.addIndexed(tx, BigInt(5 + i));
+    hashes.push(tx.hash());
+    wallets.push(tx.outputs[0].lock.hash());
+  }
+  return {f, hashes, wallets};
+}
+
+test.each([
+  {network: "testnet" as const, rankAllWallets: true, concurrency: 4},
+  {network: "testnet" as const, rankAllWallets: false, concurrency: 1},
+  {network: "mainnet" as const, rankAllWallets: true, concurrency: 1},
+])("preserves indexed mint order on $network with rankAllWallets=$rankAllWallets", async ({network, rankAllWallets, concurrency}) => {
+  const {f, hashes, wallets} = indexedMints();
+  Object.defineProperty(f.client, "addressPrefix", {value: network === "mainnet" ? "ckb" : "ckt"});
+  let active = 0, peak = 0;
+  const finished: ccc.Hex[] = [];
+  jest.mocked(f.client.getTransactionNoCache).mockImplementation(async hash => {
+    const id = ccc.hexFrom(hash);
+    if (!hashes.includes(id)) return f.parents.get(id);
+    active++;
+    peak = Math.max(active, peak);
+    try {
+      await new Promise(resolve => setTimeout(resolve, id === hashes[0] ? 15 : 1));
+      finished.push(id);
+      return f.parents.get(id);
+    } finally { active--; }
+  });
+  const snapshot = await readRewardSettlementSnapshot({...f.options, scope: {...f.scope, network}, rankAllWallets});
+  expect(peak).toBe(concurrency);
+  expect(finished[0] === hashes[0]).toBe(concurrency === 1);
+  expect(snapshot.participants.map(item => item.lockHash)).toEqual(wallets);
+  expect(snapshot.coverage).toMatchObject({transactionsScanned: 5, mintTransactions: 5});
+});
+
+test("rejects a noncanonical mint in a parallel batch before fetching the next batch", async () => {
+  const {f, hashes} = indexedMints();
+  f.parents.get(hashes[2])!.blockHash = h("f");
+  await expect(readRewardSettlementSnapshot({...f.options, rankAllWallets: true})).rejects.toThrow(/canonical/);
+  expect(f.client.getTransactionNoCache).not.toHaveBeenCalledWith(hashes[4]);
+});
+
+test("cancelling a QA leaderboard batch prevents further mint proofs", async () => {
+  const {f, hashes} = indexedMints(), control = new AbortController();
+  jest.mocked(f.client.getTransactionNoCache).mockImplementation(async hash => {
+    const id = ccc.hexFrom(hash);
+    if (id === hashes[1]) control.abort();
+    return f.parents.get(id);
+  });
+  await expect(readRewardSettlementSnapshot({...f.options, rankAllWallets: true, signal: control.signal})).rejects.toThrow(/cancel|abort/i);
+  expect(f.client.getTransactionNoCache).not.toHaveBeenCalledWith(hashes[4]);
+});

@@ -25,6 +25,34 @@
         "byteLength": 61720,
         "creationInput": "0x0000000000000000bbff22b6e42e8031e62c23aed4a877552fe1e62d8e1f9b24a7315a8d934e7ea001000000"
       },
+      "assetCodes": [
+        {
+          "assetScript": {
+            "codeHash": "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb",
+            "hashType": "type",
+            "args": "0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192"
+          },
+          "code": {
+            "outPoint": {
+              "txHash": "0xbf6fb538763efec2a70a6a3dcb7242787087e1030c4e7d86585bc63a9d337f5f",
+              "index": "0x0"
+            },
+            "genesisOutPoint": {
+              "txHash": "0xd99fd4cc59477273e1cf01df14b80bf5fd83b2e68af3807aa5dece284a74fd12",
+              "index": "0x0"
+            },
+            "typeScript": {
+              "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+              "hashType": "type",
+              "args": "0x44ec8b96663e06cc94c8c468a4d46d7d9af69eaf418f6390c9f11bb763dda0ae"
+            },
+            "typeHash": "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb",
+            "dataHash": "0x50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95",
+            "byteLength": 33696,
+            "creationInput": "0x000000000000000094a93f88d8f085858bd557300edc879615621f8337a18ad32f9d21e60cab337600000000"
+          }
+        }
+      ],
       "seed": {
         "outPoint": {
           "txHash": "0xbbff22b6e42e8031e62c23aed4a877552fe1e62d8e1f9b24a7315a8d934e7ea0",

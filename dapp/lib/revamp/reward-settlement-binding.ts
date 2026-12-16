@@ -6,7 +6,7 @@ import type {ProfileReadScope} from "./profile-model";
 
 const TYPE_ID="0x00000000000000000000000000000000000000000000000000545950455f4944";
 export const REWARD_SETTLEMENT_BINDING_UNAVAILABLE="No reviewed Settlement Ledger deployment is configured for this exact isolated QA profile. Settlement is unavailable; no shared or historical deployment fallback is allowed.";
-export interface RewardSettlementCodePin {outPoint:ccc.OutPoint;typeScript:ccc.Script;typeHash:ccc.Hex;dataHash:ccc.Hex;byteLength:number;creationInput:ccc.Hex}
+export interface RewardSettlementCodePin {outPoint:ccc.OutPoint;typeScript:ccc.Script;typeHash:ccc.Hex;dataHash:ccc.Hex;byteLength:number;creationInput:ccc.Hex;genesisOutPoint?:ccc.OutPoint}
 /** Both creation seeds are public metadata. Code creationInput proves the
  * executable's TypeID; seed is a different plain input reserved for the state. */
 export interface RewardSettlementBinding {
@@ -30,13 +30,16 @@ function point(value:unknown,label:string):ccc.OutPoint{
   return ccc.OutPoint.from({txHash,index:raw.index});
 }
 function inputBytes(value:unknown):ccc.Hex{if(typeof value!=="string"||!/^0x[0-9a-f]{88}$/i.test(value))throw new Error("The code creation input must contain exact 44-byte Molecule CellInput bytes.");const bytes=ccc.CellInput.fromBytes(value);if(ccc.hexFrom(bytes.toBytes())!==value.toLowerCase())throw new Error("The code creation input is noncanonical.");return value.toLowerCase() as ccc.Hex;}
-function codePin(value:unknown):RewardSettlementCodePin{
+function codePin(value:unknown,asset=false):RewardSettlementCodePin{
   const raw=object(value,"settlement executable pin"),outPoint=point(raw.outPoint,"code"),typeScript=script(raw.typeScript,"settlement executable type"),typeHash=hash(raw.typeHash,"settlement code type hash"),dataHash=hash(raw.dataHash,"settlement executable data hash"),creationInput=inputBytes(raw.creationInput);
-  if(typeScript.codeHash!==TYPE_ID||typeScript.hashType!=="type"||ccc.bytesFrom(typeScript.args).length!==32||typeScript.hash()!==typeHash||ccc.hashTypeId(ccc.CellInput.fromBytes(creationInput),outPoint.index)!==typeScript.args)throw new Error("The executable's canonical TypeID creation proof does not match its exact code type.");
+  // Only an asset may pin a direct update of its original TypeID output.
+  const genesisOutPoint=raw.genesisOutPoint===undefined?undefined:point(raw.genesisOutPoint,"asset code genesis");
+  if(genesisOutPoint&&(!asset||genesisOutPoint.txHash===outPoint.txHash))throw new Error("Only a separate asset code update can reference a genesis output.");
+  if(typeScript.codeHash!==TYPE_ID||typeScript.hashType!=="type"||ccc.bytesFrom(typeScript.args).length!==32||typeScript.hash()!==typeHash||ccc.hashTypeId(ccc.CellInput.fromBytes(creationInput),(genesisOutPoint??outPoint).index)!==typeScript.args)throw new Error("The executable's canonical TypeID creation proof does not match its exact code type.");
   if(!Number.isSafeInteger(raw.byteLength)||Number(raw.byteLength)<64||Number(raw.byteLength)>2_097_152)throw new Error("Invalid settlement executable byte length.");
-  return{outPoint,typeScript,typeHash,dataHash,byteLength:Number(raw.byteLength),creationInput};
+  return{outPoint,typeScript,typeHash,dataHash,byteLength:Number(raw.byteLength),creationInput,...(genesisOutPoint?{genesisOutPoint}:{})};
 }
-function freezeCode(code:RewardSettlementCodePin){Object.freeze(code.outPoint);Object.freeze(code.typeScript);Object.freeze(code);}
+function freezeCode(code:RewardSettlementCodePin){Object.freeze(code.outPoint);if(code.genesisOutPoint)Object.freeze(code.genesisOutPoint);Object.freeze(code.typeScript);Object.freeze(code);}
 function freeze(binding:RewardSettlementBinding):RewardSettlementBinding{
   Object.freeze(binding.registryTypeScript);Object.freeze(binding.ledgerTypeScript);freezeCode(binding.code);Object.freeze(binding.seed.outPoint);Object.freeze(binding.seed);for(const item of binding.assetCodes??[]){Object.freeze(item.assetScript);freezeCode(item.code);Object.freeze(item);}if(binding.assetCodes)Object.freeze(binding.assetCodes);return Object.freeze(binding);
 }
@@ -72,17 +75,30 @@ export function getRewardSettlementBinding(scope:ProfileReadScope):RewardSettlem
   const ledgerTypeScript=script(entry.ledgerTypeScript,"Ledger state type"),expected=ccc.Script.from({codeHash:code.typeHash,hashType:"type",args:ccc.hexFrom(ccc.bytesConcat(expectedTypeId,context.protocolHash,registryTypeScript.hash()))});
   if(!ledgerTypeScript.eq(expected))throw new Error("The complete Ledger Script does not match its code, pinned seed, protocol and Registry.");
   if(entry.assetCodes!==undefined&&(!Array.isArray(entry.assetCodes)||entry.assetCodes.length>32))throw new Error("Invalid settlement asset executable catalogue.");
-  const seen=new Set<string>(),assetCodes=(entry.assetCodes as unknown[]|undefined??[]).map(value=>{const item=object(value,"settlement asset code binding"),assetScript=script(item.assetScript,"settlement asset"),code=codePin(item.code),key=ccc.hexFrom(assetScript.toBytes());if(assetScript.hashType!=="type"||assetScript.codeHash!==code.typeHash||seen.has(key))throw new Error("Settlement asset executable bindings must be unique full type Scripts matching their pinned code.");seen.add(key);return{assetScript,code};});
+  const seen=new Set<string>(),assetCodes=(entry.assetCodes as unknown[]|undefined??[]).map(value=>{const item=object(value,"settlement asset code binding"),assetScript=script(item.assetScript,"settlement asset"),code=codePin(item.code,true),key=ccc.hexFrom(assetScript.toBytes());if(assetScript.hashType!=="type"||assetScript.codeHash!==code.typeHash||seen.has(key))throw new Error("Settlement asset executable bindings must be unique full type Scripts matching their pinned code.");seen.add(key);return{assetScript,code};});
   return freeze({profileHash:context.profileHash,network:"testnet",protocolHash:context.protocolHash,registryTypeScript,code,seed:{outPoint:seedPoint,cellInputSince:"0",stateOutputIndex:0,expectedTypeId},ledgerTypeScript,assetCodes});
 }
 export function readRewardSettlementBinding(scope:ProfileReadScope):RewardSettlementBindingSnapshot{
   const binding=getRewardSettlementBinding(scope);return{available:binding!==null,binding,unavailableReason:binding?null:REWARD_SETTLEMENT_BINDING_UNAVAILABLE};
 }
 export function assertRewardSettlementBinding(scope:ProfileReadScope):RewardSettlementBinding{const binding=getRewardSettlementBinding(scope);if(!binding)throw new Error(REWARD_SETTLEMENT_BINDING_UNAVAILABLE);return binding;}
-function codeKey(code:RewardSettlementCodePin):string{return[code.outPoint.txHash,code.outPoint.index.toString(),ccc.hexFrom(code.typeScript.toBytes()),code.typeHash,code.dataHash,code.byteLength,code.creationInput].join(":");}
+function codeKey(code:RewardSettlementCodePin):string{return[code.outPoint.txHash,code.outPoint.index.toString(),ccc.hexFrom(code.typeScript.toBytes()),code.typeHash,code.dataHash,code.byteLength,code.creationInput,code.genesisOutPoint?.txHash,code.genesisOutPoint?.index].join(":");}
 function bindingKey(binding:RewardSettlementBinding):string{return[binding.profileHash,binding.network,binding.protocolHash,ccc.hexFrom(binding.registryTypeScript.toBytes()),codeKey(binding.code),binding.seed.outPoint.txHash,binding.seed.outPoint.index.toString(),binding.seed.cellInputSince,binding.seed.stateOutputIndex,binding.seed.expectedTypeId,ccc.hexFrom(binding.ledgerTypeScript.toBytes()),...(binding.assetCodes??[]).map(item=>ccc.hexFrom(item.assetScript.toBytes())+":"+codeKey(item.code))].join(":");}
 function abort(signal?:AbortSignal){if(signal?.aborted)throw new Error("Settlement Ledger code verification was cancelled.");}
 function current(scope:ProfileReadScope,binding:RewardSettlementBinding){if(bindingKey(assertRewardSettlementBinding(scope))!==bindingKey(binding))throw new Error("The Settlement Ledger profile or binding changed during verification.");}
+/** A pinned asset update must spend the original TypeID cell directly.
+ * The current transaction's first input is not the creation seed. */
+async function proveAssetUpdate(client:ccc.Client,code:RewardSettlementCodePin,update:ccc.ClientTransactionResponse,transaction:ccc.Transaction){
+  const genesis=code.genesisOutPoint!;
+  if(transaction.inputs.filter(input=>input.previousOutput.eq(genesis)).length!==1||!update.blockHash||update.blockNumber==null)throw new Error("The asset update does not spend the pinned genesis output.");
+  const [parent,header,tip]=await Promise.all([client.getTransactionNoCache(genesis.txHash),client.getHeaderByNumberNoCache(update.blockNumber),client.getTipHeader()]);
+  if(header?.hash!==update.blockHash||tip.number-update.blockNumber+1n<6n)throw new Error("The asset code update needs six canonical confirmations.");
+  if(parent?.status!=="committed"||!parent.blockHash||parent.blockNumber==null||parent.blockNumber>update.blockNumber||(await client.getHeaderByNumberNoCache(parent.blockNumber))?.hash!==parent.blockHash)throw new Error("The asset code genesis is not independently committed.");
+  const body=ccc.Transaction.fromBytes(parent.transaction.toBytes());
+  if(body.hash()!==genesis.txHash||!body.outputs[Number(genesis.index)]?.type?.eq(code.typeScript)||body.outputs.filter(output=>output.type?.eq(code.typeScript)).length!==1)throw new Error("The pinned asset genesis output does not match the live TypeID.");
+  return body;
+}
+
 /** Re-prove the pinned executable on every call. Never read cached cells,
  * indexer prefixes or a caller-supplied transaction as deployment evidence. */
 async function verifyCode(scope:ProfileReadScope,binding:RewardSettlementBinding,code:RewardSettlementCodePin,signal?:AbortSignal):Promise<ccc.Cell>{
@@ -96,7 +112,10 @@ async function verifyCode(scope:ProfileReadScope,binding:RewardSettlementBinding
     if(!live||!live.outPoint.eq(code.outPoint)||!live.cellOutput.type?.eq(code.typeScript)||ccc.bytesFrom(live.outputData).length!==code.byteLength||ccc.hashCkb(live.outputData)!==code.dataHash)throw new Error("The pinned settlement executable is not the exact reviewed live code cell.");
     if(!response||response.status!=="committed"||response.blockNumber==null)throw new Error("The Settlement Ledger code deployment is not independently committed.");
     const transaction=ccc.Transaction.fromBytes(response.transaction.toBytes());
-    if(transaction.hash()!==code.outPoint.txHash||!transaction.inputs.length||ccc.hexFrom(transaction.inputs[0].toBytes())!==code.creationInput||ccc.hashTypeId(transaction.inputs[0],code.outPoint.index)!==code.typeScript.args)throw new Error("The actual code deployment body does not prove the pinned TypeID genesis.");
+    if(transaction.hash()!==code.outPoint.txHash)throw new Error("The deployment transaction hash differs from the code pin.");
+    const creation=code.genesisOutPoint?await Promise.race([proveAssetUpdate(client,code,response,transaction),stopped]):transaction;
+    if(scope.client!==client)throw new Error("The settlement read client changed during the TypeID proof.");
+    if(!creation.inputs.length||ccc.hexFrom(creation.inputs[0].toBytes())!==code.creationInput||ccc.hashTypeId(creation.inputs[0],(code.genesisOutPoint??code.outPoint).index)!==code.typeScript.args)throw new Error("The actual code deployment body does not prove the pinned TypeID genesis.");
     const index=Number(code.outPoint.index),output=transaction.outputs[index],data=transaction.outputsData[index];
     if(!output||!output.eq(live.cellOutput)||data!==live.outputData||transaction.outputs.filter(value=>value.type?.eq(code.typeScript)).length!==1)throw new Error("The live executable does not match the unique pinned output of its canonical parent.");
     abort(signal);current(scope,binding);return ccc.Cell.from({outPoint:ccc.OutPoint.fromBytes(live.outPoint.toBytes()),cellOutput:ccc.CellOutput.fromBytes(live.cellOutput.toBytes()),outputData:live.outputData});

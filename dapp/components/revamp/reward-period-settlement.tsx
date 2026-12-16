@@ -7,7 +7,7 @@ import {rewardSettlementConfigDigest, type RewardSettlementPreview, type RewardS
 import {RevampButton} from "./ui";
 import styles from "./reward-period-settlement.module.css";
 
-export type RewardPeriodSettlementPhase = "idle"|"preparing"|"review"|"signing"|"broadcasting"|"confirming"|"confirmed"|"error";
+export type RewardPeriodSettlementPhase = "idle"|"preparing"|"review"|"validating"|"signing"|"signed"|"broadcasting"|"confirming"|"awaiting"|"confirmed"|"error";
 export interface RewardPeriodSettlementProps {
   period: AdminRewardPeriod|null;
   network?: "mainnet"|"testnet";
@@ -17,6 +17,7 @@ export interface RewardPeriodSettlementProps {
   phase: RewardPeriodSettlementPhase;
   error: string|null;
   transactionHash: string|null;
+  confirmationNotice?: string|null;
   settledRecord?: {periodId:string;awardedAmount:string;remainderAmount:string;txHash?:string}|null;
   storageCkbShannons: string|null;
   ledgerIncreaseShannons: string|null;
@@ -49,8 +50,9 @@ export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
   const [localBusy,setLocalBusy]=useState(false),[localError,setLocalError]=useState<string|null>(null),[confirmAttempted,setConfirmAttempted]=useState(false),[rankPage,setRankPage]=useState(0);
   currentScope.current=scopeKey;
   useEffect(()=>{busyRef.current=false;attempted.current=false;setLocalBusy(false);setLocalError(null);setConfirmAttempted(false);setRankPage(0);},[scopeKey]);
-  const inProgress=["preparing","signing","broadcasting","confirming"].includes(phase),busy=inProgress||localBusy;
+  const inProgress=["preparing","validating","signing","signed","broadcasting","confirming"].includes(phase),busy=inProgress||localBusy;
   const settled=period&&props.settledRecord?.periodId===period.id?props.settledRecord:null;
+  const prepareLabel = phase === "preparing" ? "Preparing review…" : "Prepare read-only review";
   const matching=!!(period&&preview&&preview.period.id===period.id&&preview.configDigest===rewardSettlementConfigDigest(period));
   const completed=!!settled||(phase==="confirmed"&&matching);
   const hash=props.transactionHash??settled?.txHash??null;
@@ -98,14 +100,19 @@ export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
         <div className={styles.costs}><h4>Transaction costs</h4><dl className={styles.snapshot}><div><dt>Recipient storage capacity</dt><dd>{amount(props.storageCkbShannons,8)} CKB</dd></div><div><dt>Settlement record capacity increase</dt><dd>{amount(props.ledgerIncreaseShannons,8)} CKB</dd></div><div><dt>Prepared network fee</dt><dd>{props.feeShannons==null?"Calculated in wallet":`${amount(props.feeShannons,8)} CKB`}</dd></div></dl><p>Storage and record capacity are separate from reward amounts. The connected Admin wallet funds this transaction; review its final fee in your wallet.</p></div>
       </>}
       {error&&<p className={styles.error} role="alert">{error}</p>}
-      {hash&&<div className={styles.transaction}><span>Settlement transaction</span><code>{hash}</code>{!completed&&<p role="status">A transaction is already recorded. Check its status before taking any further action; do not sign a replacement.</p>}</div>}
+      {hash&&<div className={styles.transaction}><span>Settlement transaction</span><code>{hash}</code>{!completed&&!inProgress&&
+        <p role="status" className={styles.notice}>{phase==="awaiting"&&props.confirmationNotice
+          ? props.confirmationNotice
+          : "A transaction is already recorded. Check its status before taking any further action. Do not sign a replacement."}</p>}</div>}
       {phase==="preparing"&&<p role="status" className={styles.caption}>Reading confirmed history, current eligibility and available funds. No wallet signature is requested.</p>}
-      {phase==="signing"&&<p role="status" className={styles.caption}>Review the settlement in your wallet.</p>}
+      {phase==="validating"&&<p role="status" className={styles.caption}>Checking rankings and available funds before requesting a signature…</p>}
+      {phase==="signing"&&<p role="status" className={styles.caption}>Waiting for your wallet to return the signature. If you already signed, keep this page open and do not sign again.</p>}
+      {phase==="signed"&&<p role="status" className={styles.caption}>Signature saved. Checking the settlement before submission. No further signature is needed.</p>}
       {phase==="broadcasting"&&<p role="status" className={styles.caption}>Submitting the signed transaction once.</p>}
       {phase==="confirming"&&<p role="status" className={styles.caption}>Checking the recorded transaction. No new signature or broadcast.</p>}
       {!completed&&<div className={styles.actions}>{hash?<RevampButton variant="secondary" disabled={busy} onClick={()=>void act("check")}>Check confirmation</RevampButton>:<>
         {displayed&&<RevampButton variant="secondary" disabled={busy} onClick={reset}>Review again</RevampButton>}
-        {displayed?<RevampButton disabled={!canConfirm} onClick={()=>void act("confirm")}>{zeroAwards?"Record zero awards & sign":"Confirm & sign"}</RevampButton>:<RevampButton disabled={busy} onClick={()=>void act("prepare")}>{phase==="preparing"?"Preparing review…":"Prepare read-only review"}</RevampButton>}
+        {displayed?<RevampButton disabled={!canConfirm} onClick={()=>void act("confirm")}>{zeroAwards?"Record zero awards & sign":"Confirm & sign"}</RevampButton>:<RevampButton disabled={busy} aria-label={prepareLabel} onClick={()=>void act("prepare")}>{prepareLabel}</RevampButton>}
       </>}</div>}
     </>}
   </section>;

@@ -14,6 +14,25 @@ describe("Admin Users working presentation", () => {
     const route = within(table).getAllByRole("row")[4]; expect(within(route).getByText("Telegram")).toBeInTheDocument(); expect(within(route).getByText("Manual")).toBeInTheDocument();
     expect(screen.getByText("Unavailable")).toHaveAttribute("title", "Creation time unavailable"); expect(screen.getByText(/Points are the recorded earned total/)).toBeInTheDocument();
   });
+  it("exposes four focusable sort buttons and announces just the active column", () => {
+    const workspace = adminUsersPresentationFixture(); workspace.onSort = jest.fn();
+    const view = mount(<AdminUsersWorkspace workspace={workspace} />);
+    const table = screen.getByRole("table", {name: "Users"});
+    expect(within(table).getByRole("columnheader", {name: "Last active"})).toHaveAttribute("aria-sort", "descending");
+    for (const [name, field] of [["User", "user"], ["Points", "points"], ["Last active", "lastActive"], ["Time joined", "joined"]]) {
+      const button = within(table).getByRole("button", {name});
+      expect(button).toHaveAttribute("type", "button");
+      button.focus(); expect(button).toHaveFocus();
+      fireEvent.click(button); expect(workspace.onSort).toHaveBeenLastCalledWith(field);
+    }
+    workspace.sort = {field: "joined", direction: "ascending"};
+    workspace.joined = {data: null, loading: true, error: null}; workspace.visible = [];
+    view.rerender(<RevampThemeProvider><AdminUsersWorkspace workspace={workspace} /></RevampThemeProvider>);
+    expect(table.querySelectorAll("th[aria-sort]")).toHaveLength(1);
+    expect(within(table).getByRole("columnheader", {name: "Time joined"})).toHaveAttribute("aria-sort", "ascending");
+    expect(screen.getByText("Loading verified join dates…")).toBeInTheDocument();
+    expect(screen.queryByText("No users match these filters.")).not.toBeInTheDocument();
+  });
   it("wires wallet search and exposes explicit, accessible filter controls", () => {
     const workspace = adminUsersPresentationFixture(); workspace.onSearch = jest.fn(); mount(<AdminUsersWorkspace workspace={workspace} />);
     fireEvent.change(screen.getByRole("textbox", {name: "Search users by name or wallet"}), {target: {value: "ckt1fullwallet"}}); expect(workspace.onSearch).toHaveBeenCalledWith("ckt1fullwallet");

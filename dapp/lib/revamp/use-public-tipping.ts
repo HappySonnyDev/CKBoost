@@ -11,6 +11,7 @@ import {readPersonalTipHistory,personalTipAssets} from "./personal-tip-transacti
 import {resolvePublicWallet} from "./public-wallet";
 import {withProfileDeadline} from "./profile-model";
 import {useTippingDescription} from "./use-tipping-description";
+import {isLocalQa, MEMBER_LOCK, QA_TELEGRAM_PAGE} from "./qa-telegram";
 
 export function usePublicTipping(tipId?:string){
  const protocol=usePublicProtocol(),scope=protocol.scope,account=useHeaderAccount({protocolCell:scope?.protocolCell??null}),[now,setNow]=useState(Date.now());
@@ -30,7 +31,10 @@ export function usePublicTipping(tipId?:string){
  const history=useQuery({queryKey:[...key,"history",selected?.id,selected?.cell.outPoint.txHash],enabled:Boolean(scope&&selected),retry:false,staleTime:60_000,refetchOnWindowFocus:false,queryFn:({signal})=>withProfileDeadline(active=>readProtocolTipHistory(scope!,selected!,active),signal,60_000)});
  const personal=useQuery({queryKey:[...key,"personal",recipient?.lockHash,tipId],enabled:Boolean(scope&&recipient&&tipId),retry:false,staleTime:30_000,refetchOnWindowFocus:false,queryFn:({signal})=>withProfileDeadline(active=>readPersonalTipHistory(scope!,recipient!.lock,active),signal,120_000)});
  const isAdmin=Boolean(scope&&account.lockHash&&scope.protocol.protocol_config.admin_lock_hash_vec.some(h=>ccc.hexFrom(h)===account.lockHash));
+ const verificationHref=useMemo(()=>account.lockHash===MEMBER_LOCK && scope?.network==="testnet" && isLocalQa()
+   ? QA_TELEGRAM_PAGE : "/revamp/profile/badges", [account.lockHash,scope?.network]);
  return {scope,account,rows:built.rows,selected,people:contributors,pool:pool.data??null,poolLoading:pool.isPending,poolError:pool.error,registry:registry.data??null,
+  verificationHref,
   isAdmin,verifiedTelegram:Boolean(account.lockHash&&people.data?.get(account.lockHash)?.telegram),assets:scope?personalTipAssets(scope):[],
   loading:protocol.loading||enabled&&records.isPending,error:protocol.error??records.error??built.error,peopleError:people.error??resolved.error,settingsError:registry.error,
   history:history.data??null,historyLoading:Boolean(selected&&history.isPending),historyError:history.error,

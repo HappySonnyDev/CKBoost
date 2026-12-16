@@ -53,6 +53,30 @@ function fixture(kind:"ckb"|"points"|"udt"="points",eligible=true){
 beforeEach(()=>{jest.clearAllMocks();mockBinding=null;mockRuntime=null;});
 afterEach(()=>jest.restoreAllMocks());
 
+test("UDT settlement reports wallet and saved-signature stages only at the actual boundaries",async()=>{
+ const f=fixture("udt"),prepared=await prepareRewardSettlementTransaction(f.options);
+ const stages:string[]=[];
+ const saved=()=>readRewardSettlementReceipt(f.scope,f.binding,f.preview.period.id,f.storage);
+ const receipt=await sendPreparedRewardSettlement({
+  ...f.options,prepared,storage:f.storage,
+  revalidate:async()=>{stages.push("check");},
+  onSigning:()=>{
+   expect(f.sign).not.toHaveBeenCalled();expect(saved()).toBeNull();
+   stages.push("wallet");
+  },
+  onSigned:transactionHash=>{
+   expect(f.sign).toHaveBeenCalledTimes(1);
+   expect(saved()).toMatchObject({phase:"signed",transactionHash});
+   expect(f.client.sendTransactionNoCache).not.toHaveBeenCalled();
+   stages.push("saved");
+  },
+  onBroadcast:()=>{stages.push("submit");}
+ });
+ expect(stages).toEqual(["check","wallet","saved","check","submit"]);
+ expect(receipt.transactionHash).toBe(prepared.transaction.hash());
+ expect(f.client.sendTransactionNoCache).toHaveBeenCalledTimes(1);
+});
+
 test.each(["ckb","points","udt"]as const)("prepares %s from actual canonical cells, signs/sends once, then confirms exact committed payout",async kind=>{
  const f=fixture(kind),prepared=await prepareRewardSettlementTransaction(f.options);
  expect(f.sign).not.toHaveBeenCalled();expect(f.client.sendTransactionNoCache).not.toHaveBeenCalled();expect(prepared.record.awardedAmount).toBe(kind==="ckb"?40n*CKB:40n);expect(prepared.transaction.outputs[1].lock.eq(f.recipient)).toBe(true);expect(prepared.feeShannons).toBeGreaterThan(0n);
@@ -94,7 +118,7 @@ test("a lost broadcast acknowledgement keeps a durable actual hash; pending, unk
  await expect(sendPreparedRewardSettlement({...f.options,prepared,storage:f.storage})).rejects.toThrow(/acknowledgement lost/);
  const saved=readRewardSettlementReceipt(f.scope,f.binding,f.preview.period.id,f.storage)!;expect(saved.phase).toBe("broadcast-attempted");expect(f.values.get(rewardSettlementReceiptKey(f.scope,f.binding,f.preview.period.id))).toContain(saved.transactionHash);
  await expect(sendPreparedRewardSettlement({...f.options,prepared,storage:f.storage})).rejects.toThrow(/saved settlement/);
- for(const status of ["pending","unknown","rejected"]as const){if(status==="unknown")f.parents.delete(saved.transactionHash);else f.parents.set(saved.transactionHash,{transaction:ccc.Transaction.fromBytes(saved.signedTransaction),status} as ccc.ClientTransactionResponse);const checked=await confirmRewardSettlement({...f.options,receipt:saved,storage:f.storage});expect(checked.status).toBe(status);expect(readRewardSettlementReceipt(f.scope,f.binding,f.preview.period.id,f.storage)?.transactionHash).toBe(saved.transactionHash);}
+ for(const status of ["pending","unknown","rejected"]as const){if(status==="unknown")f.parents.delete(saved.transactionHash);else f.parents.set(saved.transactionHash,{transaction:ccc.Transaction.fromBytes(saved.signedTransaction),status} as ccc.ClientTransactionResponse);const checked=await confirmRewardSettlement({...f.options,receipt:saved,storage:f.storage});expect(checked.status).toBe(status);expect(checked.message).toMatch({pending:/included in a block/i,unknown:/cannot find/i,rejected:/rejected/i}[status]);expect(readRewardSettlementReceipt(f.scope,f.binding,f.preview.period.id,f.storage)?.transactionHash).toBe(saved.transactionHash);}
  expect(f.sign).toHaveBeenCalledTimes(1);expect(f.client.sendTransactionNoCache).toHaveBeenCalledTimes(1);expect(f.markTransactions).not.toHaveBeenCalled();
 });
 function actualConnectorCcc(){const connector=createRequire(require.resolve("@ckb-ccc/connector-react")).resolve("@ckb-ccc/connector");return jest.requireActual<typeof ccc>(createRequire(connector).resolve("@ckb-ccc/core"));}
@@ -232,4 +256,20 @@ test.each(["past-proof","replaced-input-branch","reset","released-capacity","cha
  if(change==="wrong-history-header")f.headers.set(202n,{...f.headers.get(202n)!,hash:h(9999)});
  if(change==="forged-parent-body"){const bad=second.tx.clone();bad.outputs[2].capacity++;Object.defineProperty(bad,"hash",{value:()=>second.tx.hash()});f.parents.set(second.tx.hash(),{...f.parents.get(second.tx.hash())!,transaction:bad} as ccc.ClientTransactionResponse);}
  await expect(confirmRewardSettlement({...f.options,receipt:first,storage:f.storage})).rejects.toThrow();expect(readRewardSettlementReceipt(f.scope,f.binding,first.periodId,f.storage)?.transactionHash).toBe(first.transactionHash);expect(readRewardSettlementReceipt(f.scope,f.binding,second.receipt.periodId,f.storage)?.transactionHash).toBe(second.receipt.transactionHash);expect(f.sign).toHaveBeenCalledTimes(expectedSigns);expect(f.client.sendTransactionNoCache).toHaveBeenCalledTimes(expectedSigns);
+});
+
+test("a mined settlement reports progress until six confirmations without consuming the receipt early",async()=>{
+ const f=fixture(),prepared=await prepareRewardSettlementTransaction(f.options);
+ const receipt=await sendPreparedRewardSettlement({...f.options,prepared,storage:f.storage});
+ f.commit(receipt);
+ const confirm=()=>confirmRewardSettlement({...f.options,receipt,storage:f.storage});
+ const tip=await f.client.getTipHeader();
+ jest.mocked(f.client.getTipHeader).mockResolvedValueOnce({...tip,number:204n} as ccc.ClientBlockHeader);
+ expect(await confirm()).toMatchObject({status:"pending",message:expect.stringContaining("5 of 6")});
+ expect(readRewardSettlementReceipt(f.scope,f.binding,f.preview.period.id,f.storage)?.transactionHash).toBe(receipt.transactionHash);
+ jest.mocked(f.client.getTipHeader).mockResolvedValueOnce({...tip,number:205n} as ccc.ClientBlockHeader);
+ expect((await confirm()).status).toBe("confirmed");
+ expect(readRewardSettlementReceipt(f.scope,f.binding,f.preview.period.id,f.storage)).toBeNull();
+ expect(f.sign).toHaveBeenCalledTimes(1);
+ expect(f.client.sendTransactionNoCache).toHaveBeenCalledTimes(1);
 });

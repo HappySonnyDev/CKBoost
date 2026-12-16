@@ -46,6 +46,37 @@ describe("Admin Users access and query scope", () => {
     const {result} = setup(); await waitFor(() => expect(result.current.visible).toHaveLength(1)); expect(result.current.joined.loading).toBe(true);
     expect(readProfileCampaigns).not.toHaveBeenCalled(); expect(readProfileRewards).not.toHaveBeenCalled(); expect(readProfilePoints).not.toHaveBeenCalled();
   });
+  it("sorts the entire filtered directory before pagination, batching proofs only on explicit join sorting", async () => {
+    const rows = Array.from({length: 23}, (_, i) => ({...mockRow, id: (`0x${i.toString(16).padStart(64, "0")}` as ccc.Hex), displayName: i === 22 ? "Excluded" : "Team " + i,
+      recordedPoints: BigInt(i), lastActiveAt: 100 - i}));
+    jest.mocked(readAdminUsers).mockResolvedValue(rows);
+    const dates = jest.mocked(readAdminUserJoinDates).mockImplementation(async (_, records) =>
+      Object.fromEntries(records.map(row => [row.id, {at: Number(row.recordedPoints), error: null}])));
+    const {result} = setup();
+    await waitFor(() => expect(result.current.joined.data).not.toBeNull());
+    expect(dates.mock.calls[0][1]).toHaveLength(20);
+    act(() => result.current.onSearch("team"));
+    act(() => result.current.onPage(1));
+    expect(result.current.page).toBe(1);
+    act(() => result.current.onSort("points"));
+    expect(result.current.page).toBe(0);
+    expect(result.current.visible[0].id).toBe(rows[21].id);
+    act(() => result.current.onSort("points"));
+    expect(result.current.visible[0].id).toBe(rows[0].id);
+    await waitFor(() => expect(result.current.joined.data).not.toBeNull());
+    dates.mockClear();
+    act(() => result.current.onSort("joined"));
+    await waitFor(() => expect(result.current.visible[0]?.id).toBe(rows[21].id));
+    expect(dates.mock.calls.map(call => call[1].length)).toEqual([20, 2]);
+    expect(dates.mock.calls.flatMap(call => call[1].map(row => row.id))).toEqual(rows.slice(0, 22).map(row => row.id));
+    act(() => result.current.onPage(1));
+    expect(result.current.visible.map(row => row.id)).toEqual([rows[1].id, rows[0].id]);
+    act(() => result.current.onSort("joined"));
+    expect(result.current.page).toBe(0);
+    expect(result.current.visible[0].id).toBe(rows[0].id);
+    expect(dates).toHaveBeenCalledTimes(2);
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
   it("reads the exact target once and loads Rewards only on demand for that target", async () => {
     const {result} = setup({userId: mockRow.id}); await waitFor(() => expect(result.current.points.data).toBe(3n)); expect(readAdminUser).toHaveBeenCalledTimes(1); expect(readAdminUsers).not.toHaveBeenCalled(); expect(readProfileRewards).not.toHaveBeenCalled();
     expect(jest.mocked(readProfilePoints).mock.calls[0][0].lockHash).toBe(mockRow.lockHash);

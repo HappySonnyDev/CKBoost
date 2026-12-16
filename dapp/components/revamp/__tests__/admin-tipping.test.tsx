@@ -14,7 +14,7 @@ jest.mock("next/link",()=>({__esModule:true,default:({children,prefetch,...props
 const hash=(n:number):`0x${string}`=>`0x${n.toString(16).padStart(64,"0")}`;
 function state(overrides:Partial<AdminTippingState>={}):AdminTippingState {
   return {scopeKey:"offline-ui-scope",access:"allowed",error:null,isAdmin:true,canManage:true,canApprove:true,detailMode:false,supportUnavailableReason:null,rows:[],recordsLoading:false,recordsError:null,selected:null,pool:{ckb:10000000000n,udts:[],cells:[]},poolLoading:false,poolError:null,
-    assets:[{id:"points",kind:"points",symbol:"Points",decimals:0},{id:"ckb",kind:"ckb",symbol:"CKB",decimals:8}],settings:{expirationSeconds:"2592000",approverLockHashes:[],thresholdsShannons:[]},
+    adminLockHashes:[hash(1)],assets:[{id:"points",kind:"points",symbol:"Points",decimals:0},{id:"ckb",kind:"ckb",symbol:"CKB",decimals:8}],settings:{expirationSeconds:"2592000",approverLockHashes:[],thresholdsShannons:[]},
     settingsAvailable:false,settingsUnavailableReason:"Final reviewed QA upgrade required.",pendingReceipt:null,pendingReceiptError:null,archivedCapacityDiagnostic:null,checkPendingConfirmation:jest.fn().mockResolvedValue(hash(3)),archiveInvalidPending:jest.fn(),history:null,historyLoading:false,historyError:null,viewerLockHash:hash(1),people:new Map(),operation:null,
     approve:jest.fn(),createProposal:jest.fn().mockResolvedValue(hash(2)),fund:jest.fn().mockResolvedValue(hash(3)),saveSettings:jest.fn(),walletBalance:jest.fn().mockResolvedValue(100000000000n),resolveApprover:jest.fn(),
     onConnect:jest.fn(),onRetry:jest.fn(),onRefresh:jest.fn(),onRefreshHistory:jest.fn(),...overrides} as unknown as AdminTippingState;
@@ -76,10 +76,58 @@ test("a deposit is submitted once and only closes after confirmation resolves",a
 test("an undeployed independent settings capability cannot save changes or alter Organizer roles",()=>{
   const model=state();mount(<TipSettingsForm state={model}/>);
   expect(screen.getByText(/Final reviewed QA upgrade required/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button",{name:"Add rule"}));
-  expect(screen.getByRole("button",{name:"Save changes"})).toBeDisabled();expect(model.saveSettings).not.toHaveBeenCalled();
+  expect(screen.getByRole("button",{name:"Add rule"})).toBeDisabled();
+  expect(screen.queryByRole("button",{name:"Save changes"})).not.toBeInTheDocument();
+  expect(model.saveSettings).not.toHaveBeenCalled();
+});
+test("loading the registry does not temporarily show an Organizer as a tip approver",()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:[],approverLockHashes:[hash(3)]};
+  mount(<TipSettingsForm state={state({settings,settingsChecking:true})}/>);
+  expect(screen.getByText("Checking tip settings…")).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:/Remove approver/})).not.toBeInTheDocument();
+});
+test("removing the final approver names the wallet, warns about unavailable approvals and preserves other fields",async()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000","500000000000","1000000000000"],approverLockHashes:[hash(3)]};
+  const saveSettings=jest.fn().mockResolvedValue(undefined);
+  mount(<TipSettingsForm state={state({settingsAvailable:true,settings,saveSettings})}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Remove approver "+hash(3)}));
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  const preview=within(await screen.findByRole("dialog"));
+  expect(preview.getByText("Removing")).toBeInTheDocument();
+  expect(preview.getByText(hash(3))).toBeInTheDocument();
+  expect(preview.getByText("None")).toBeInTheDocument();
+  expect(preview.getByText(/1000 CKB or more need at least 2 approvals/)).toBeInTheDocument();
+  expect(saveSettings).not.toHaveBeenCalled();
+  fireEvent.click(preview.getByRole("button",{name:"Confirm & sign"}));
+  await waitFor(()=>expect(saveSettings).toHaveBeenCalledWith({expirationDays:"30",thresholdsCkb:["1000","5000","10000"],approverLockHashes:[]},settings));
+});
+test("editing one threshold previews the unchanged approvers, expiry and other rules before signing",async()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000","500000000000","1000000000000"],approverLockHashes:[hash(3)]};
+  const saveSettings=jest.fn().mockResolvedValue(undefined);
+  mount(<TipSettingsForm state={state({settingsAvailable:true,settings,saveSettings})}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Edit rule 1"}));
+  expect(screen.getByRole("button",{name:"Remove rule 2"})).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Rule 1 threshold"),{target:{value:"100"}});
+  fireEvent.click(screen.getByRole("button",{name:"Save rule"}));
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  const preview=within(await screen.findByRole("dialog"));
+  expect(preview.getByText("100, 5000, 10000")).toBeInTheDocument();
+  expect(preview.getByText("30 days")).toBeInTheDocument();
+  expect(preview.getByText(hash(3))).toBeInTheDocument();
+  expect(saveSettings).not.toHaveBeenCalled();
+  fireEvent.click(preview.getByRole("button",{name:"Confirm & sign"}));
+  await waitFor(()=>expect(saveSettings).toHaveBeenCalledWith({expirationDays:"30",thresholdsCkb:["100","5000","10000"],approverLockHashes:[hash(3)]},settings));
+});
+test("completed proposals show recorded votes without implying a historical threshold",()=>{
+  mount(<TipProposalDetail state={state({detailMode:true,selected:{...detailRow(),status:"granted",requiredApprovals:1}})}/>);
+  expect(screen.getByText("1 approval recorded")).toBeInTheDocument();
 });
 function detailRow():AdminTipRow{return {id:hash(3),title:"Offline proposal detail",summary:"A contributor reward",createdAt:1795600000000,expiresAt:null,status:"endorsing",supporters:[hash(1)],requiredApprovals:2,proposer:{lockHash:hash(1),name:null,address:null},recipient:{lockHash:hash(2),name:null,address:null},rewards:[{asset:{id:"ckb",kind:"ckb",symbol:"CKB",decimals:8},amount:10000000000n,precisionKnown:true}],data:{metadata:{long_description:""}}} as AdminTipRow;}
+test.each([[1, "1 / 1 approval"], [2, "1 / 2 approvals"]] as const)("uses the correct approval unit for a threshold of %i", (requiredApprovals, label) => {
+  const selected = {...detailRow(), requiredApprovals};
+  mount(<TipProposalDetail state={state({detailMode:true, selected})}/>);
+  expect(screen.getByText(label)).toBeInTheDocument();
+});
 test("a configured standalone Approver endorses only after explicit review and wallet confirmation",async()=>{
   const approve=jest.fn().mockResolvedValue(hash(4)),model=state({detailMode:true,isAdmin:false,canManage:false,canApprove:true,viewerLockHash:hash(9),selected:detailRow(),approve});
   mount(<TipProposalDetail state={model}/>);expect(approve).not.toHaveBeenCalled();fireEvent.click(screen.getByRole("button",{name:"Endorse"}));

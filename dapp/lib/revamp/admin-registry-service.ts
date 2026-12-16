@@ -244,6 +244,10 @@ export async function saveAdminRewardPeriod(scope:ProfileReadScope,signer:ccc.Si
   };
   return saveRegistry(scope,signer,{kind:"reward-period",period},async(data,fresh) => {await validateAsset(fresh);if (data.periods.some(existing => existing.id === period.id)) throw new Error("This reward period already exists."); data.periods.push(period);},isCurrent,data => data.periods.some(existing => registryCanonical(existing) === registryCanonical(period)),validateAsset);
 }
-export async function saveAdminTipSettings(scope:ProfileReadScope,signer:ccc.Signer,settings:AdminTipSettings,isCurrent:()=>Promise<void>) {
-  return saveRegistry(scope,signer,{kind:"tip-settings",settings},data => {data.tipping = settings;},isCurrent,data => registryCanonical(data.tipping) === registryCanonical(settings));
+export async function saveAdminTipSettings(scope:ProfileReadScope,signer:ccc.Signer,settings:AdminTipSettings,isCurrent:()=>Promise<void>,reviewed:AdminTipSettings) {
+  return saveRegistry(scope,signer,{kind:"tip-settings",settings},data => {
+    // Compare at the final registry read, after handling any existing receipt.
+    if(registryCanonical(data.tipping)!==registryCanonical(reviewed))throw new Error("Tip settings changed while editing. Reload and review the current settings before signing.");
+    data.tipping = settings;
+  },isCurrent,data => registryCanonical(data.tipping) === registryCanonical(settings));
 }

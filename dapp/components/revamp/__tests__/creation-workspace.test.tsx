@@ -2,7 +2,7 @@ import "@testing-library/jest-dom";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { CreationWorkspace } from "../creation-workspace";
 import { publishCreation } from "@/lib/revamp/creation-publish";
-import { creationStorageKey, readCreationStore, saveCreationDraft } from "@/lib/revamp/creation-store";
+import { creationStorageKey, readCreationStore, saveCreationDraft, saveCreationTemplate } from "@/lib/revamp/creation-store";
 import { newCreationModel } from "@/lib/revamp/creation-model";
 
 const hash=(value:string)=>`0x${value.repeat(64)}`;
@@ -38,6 +38,55 @@ jest.mock("../theme",()=>({useRevampTheme:()=>({portalContainer:document.body,th
 
 describe("organizer workspace account and draft behavior",()=>{
   beforeAll(()=>Object.defineProperty(crypto,"randomUUID",{configurable:true,value:()=>"new-draft-id"}));
+  describe("homepage campaign creation", () => {
+    const key = creationStorageKey({network:"testnet", protocol:mockProtocolHash, wallet:mockAdmin});
+    afterEach(() => {window.history.replaceState({}, "", "/");});
+
+    it("applies the selected local template to a new draft and keeps existing drafts, dates and staff separate", async () => {
+      saveCreationDraft(key, "prior", {...newCreationModel(),title:"My saved draft"}, true);
+      const template = saveCreationTemplate(key, "Build", {...newCreationModel(),title:"New campaign", rules:["No spam"]});
+      const store = readCreationStore(key);
+      // Legacy local templates may contain authority and schedule data.
+      Object.assign(store.templates[0].model, {start:"2025-01-01",end:"2025-02-01",staff:[mockOutsider]});
+      localStorage.setItem(key, JSON.stringify(store));
+      window.history.replaceState({}, "", "/revamp/campaigns/new#template=" + template.id);
+      mockSigner=mockAdminSigner;
+      render(<CreationWorkspace/>);
+      await waitFor(() => expect(screen.getByLabelText("Campaign title")).toHaveValue("New campaign"));
+      expect(screen.getByText("Template applied")).toBeInTheDocument();
+      expect(screen.queryByText("Campaign drafts")).not.toBeInTheDocument();
+      expect(window.location.hash).toBe("");
+      expect(readCreationStore(key).drafts).toEqual(store.drafts);
+      fireEvent.click(screen.getByRole("button",{name:"Save draft"}));
+      const [saved, prior] = readCreationStore(key).drafts;
+      expect(saved.id).not.toBe("prior");
+      expect(saved.saved).toMatchObject({title:"New campaign", rules:["No spam"], start:"",end:"",staff:[]});
+      expect(prior).toEqual(store.drafts[0]);
+      expect(publishCreation).not.toHaveBeenCalled();
+    });
+
+    it("starts blank even with an existing draft", async () => {
+      saveCreationDraft(key, "prior", {...newCreationModel(), title:"Prior campaign"}, true);
+      window.history.replaceState({}, "", "/revamp/campaigns/new#blank");
+      mockSigner=mockAdminSigner;
+      render(<CreationWorkspace/>);
+      await waitFor(() => expect(screen.getByLabelText("Campaign title")).toBeEnabled());
+      expect(screen.getByLabelText("Campaign title")).toHaveValue("");
+      expect(screen.queryByText("Campaign drafts")).not.toBeInTheDocument();
+      expect(readCreationStore(key).drafts[0].title).toBe("Prior campaign");
+    });
+
+    it("does not apply a choice from another wallet", async () => {
+      const other = creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockOutsider});
+      const template = saveCreationTemplate(other, "Private", {...newCreationModel(),title:"Private campaign"});
+      window.history.replaceState({}, "", "/revamp/campaigns/new#template=" + template.id);
+      mockSigner=mockAdminSigner;
+      render(<CreationWorkspace/>);
+      expect(await screen.findByText(/template is unavailable/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Campaign title")).toHaveValue("");
+      expect(readCreationStore(key).drafts).toHaveLength(0);
+    });
+  });
   beforeEach(()=>{localStorage.clear();jest.clearAllMocks();mockSigner=undefined;mockRewardsEnabled=false;mockPending.pendingTransactions=[];});
   it("shows a read-only Figma form and connect action to visitors",()=>{
     render(<CreationWorkspace/>);

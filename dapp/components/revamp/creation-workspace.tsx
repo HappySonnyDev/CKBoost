@@ -144,6 +144,7 @@ export function CreationWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
 
   useEffect(()=>{
     let cancelled=false;operationRef.current++;editorRef.current++;autosaveEnabled.current=false;setDirty(false);setAutosaved(false);setLoadedScope(null);setLaunch(null);setModal(null);setLoadError(null);setErrors({});setStaffAdding(false);setStaffInput("");
+    setNotice(null);setError(null);setReplacement(null);setTemplateName("");setSelection("");
     const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
     const requestedAcceptance=scope&&allowed&&rewardCreation?new URLSearchParams(window.location.search).get("acceptance"):null;
     const acceptance=requestedAcceptance==="section1"||requestedAcceptance==="section3"||requestedAcceptance==="section4",acceptanceDraftId=requestedAcceptance==="section4"?"acceptance:reward-section4":requestedAcceptance==="section3"?"acceptance:reward-section3":"acceptance:reward-section1";
@@ -152,6 +153,21 @@ export function CreationWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
     const store=readCreationStore(scope);setTemplates(store.templates);setDrafts(store.drafts.filter(record=>campaignTypeId?record.id===`edit:${campaignTypeId}`:!record.id.startsWith("edit:")));
     const initialize=async()=>{
       let initial=blank;
+      // Home starts a new editor. Resolve only in this authorized wallet's
+      // store, never resume/overwrite an existing draft or an edit operation.
+      const entry = allowed && !campaignTypeId && !acceptance ? window.location.hash : "";
+      const fromTemplate = entry.startsWith("#template=");
+      const fresh = entry === "#blank" || fromTemplate;
+      if (fromTemplate) {
+        const requested = new URLSearchParams(entry.slice(1)).get("template");
+        const template = store.templates.find(item => item?.id === requested);
+        if (template) {
+          initial = applyCreationTemplate(blank, template.model);
+          setNotice(`Applied template “${template.name}”. Set the schedule and reviewers separately.`);
+        } else {
+          setNotice("This template is unavailable for this account. A blank campaign was opened.");
+        }
+      }
       if(requestedAcceptance==="section4"){
         setLoading(true);
         if(!protocol.protocolData)throw Error("The QA Protocol is not ready. Retry after it loads.");
@@ -178,7 +194,10 @@ export function CreationWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
       if(cancelled)return;
       setModel(initial);setBase(cloneCreation(initial));setLoadedScope(scope);setLoading(false);autosaveEnabled.current=true;
       const candidates=readCreationStore(scope).drafts.filter(record=>campaignTypeId?record.id===`edit:${campaignTypeId}`:acceptance?record.id===acceptanceDraftId:!record.id.startsWith("edit:"));setDrafts(candidates);
-      if(candidates.length){setSelection(candidates[0].id);setModal("drafts");}
+      if (fresh) {
+        // Consume once so reloading can offer recovery of any subsequent edits.
+        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      } else if(candidates.length){setSelection(candidates[0].id);setModal("drafts");}
     };
     initialize().catch(failure=>{if(!cancelled){setLoading(false);setLoadError(message(failure));}});
     return()=>{cancelled=true;operationRef.current++;editorRef.current++;};

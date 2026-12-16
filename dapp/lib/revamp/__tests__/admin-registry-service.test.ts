@@ -105,7 +105,14 @@ describe("Admin registry deployment and manual proof", () => {
   });
   it("applies the same exact action readback rule to tip settings", async () => {
     const f = fixture(), settings = {...f.data.tipping, expirationSeconds: "43200"};
-    await expect(saveAdminTipSettings(f.scope, f.signer, settings, async () => {})).resolves.toMatchObject({transactionHash: expect.any(String)}); expect(decodeAdminRegistry(f.current().outputData).tipping).toEqual(settings);
+    await expect(saveAdminTipSettings(f.scope, f.signer, settings, async () => {}, f.data.tipping)).resolves.toMatchObject({transactionHash: expect.any(String)}); expect(decodeAdminRegistry(f.current().outputData).tipping).toEqual(settings);
+  });
+  it("keeps a stale threshold draft from overwriting a concurrent approver change",async()=>{
+    const f=fixture(),reviewed={...f.data.tipping,approverLockHashes:[h("f")]};
+    const next={...reviewed,thresholdsShannons:["10000000000"]};
+    await expect(saveAdminTipSettings(f.scope,f.signer,next,async()=>{},reviewed)).rejects.toThrow(/settings changed while editing/i);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(decodeAdminRegistry(f.current().outputData).tipping).toEqual(f.data.tipping);
   });
   const period=(asset:import("../admin-rewards-model").AdminRewardsAsset):import("../admin-rewards-model").AdminRewardPeriod=>({id:"actual-period",name:"Actual period",startAtMs:1700000000000,endAtMs:1700100000000,timeZone:"UTC",asset,totalAmount:"10000",tiers:[{fromRank:1,toRank:1,shareBps:2500},{fromRank:2,toRank:2,shareBps:2500},{fromRank:3,toRank:3,shareBps:2500},{fromRank:4,toRank:10,shareBps:2500}],eligibility:{minimumPoints:"0",minimumApprovedQuests:0,verification:"none"}});
   it("saves a current accepted asset period and independently confirms its exact registry action",async()=>{

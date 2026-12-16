@@ -1,9 +1,56 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {AchievementDataVec, ConnectedTypeID} from "ssri-ckboost/types";
-import {newAdminRewardPeriodDraft,parseRewardAmount,formatRewardAmount,periodStatus,readAdminAchievements,readAdminAchievementUsers,validateActivityBonus,validateAdminRewardPeriod} from "../admin-rewards-model";
+import {newAdminRewardPeriodDraft,parseRewardAmount,formatRewardAmount,periodStatus,readAdminAchievements,readAdminAchievementUsers,readAdminRewardsAssets,validateActivityBonus,validateAdminRewardPeriod} from "../admin-rewards-model";
+import config from "@/config/qa/ckboost-testnet-admin-v4.json";
+import {QA_UDT_TYPE_SCRIPT,QA_UDT_TOKEN_TYPE_HASH} from "../qa-udt-setup";
 import {rewardsFixture} from "@/test/fixtures/admin-rewards";
 import {userHash as h} from "./admin-users-fixtures";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
+let mockRuntime:typeof config|null=null;
+jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime}));
+const publicScript=ccc.Script.from({...QA_UDT_TYPE_SCRIPT,args:h("b")});
+jest.mock("@/lib/services/udt-registry",()=>({udtRegistry:{getTokenByScriptHash:(id:string)=>
+  id===publicScript.hash()?{network:"testnet",symbol:"STANDARD",decimals:8}:undefined}}));
+
+describe("Leaderboard reward assets",()=>{
+  function fixture(){
+    const {scope}=rewardsFixture();
+    mockRuntime=config;
+    scope.protocolCell.cellOutput.type=ccc.Script.from(config.protocol.typeScript as ccc.ScriptLike);
+    scope.protocolHash=scope.protocolCell.cellOutput.type.hash();
+    const codes=scope.protocol.protocol_config.script_code_hashes;
+    codes.accepted_udt_type_scripts=[publicScript,ccc.Script.from(QA_UDT_TYPE_SCRIPT),ccc.Script.from(QA_UDT_TYPE_SCRIPT)];
+    return {scope,codes};
+  }
+  afterEach(()=>{mockRuntime=null;});
+  it("lists the accepted QA token once alongside existing assets and allocates whole units",async()=>{
+    const {scope}=fixture();
+    const assets=await readAdminRewardsAssets(scope);
+    expect(assets.map(asset=>asset.symbol)).toEqual(["CKB","Points","STANDARD","QAUDT"]);
+    expect(assets[3]).toEqual({id:QA_UDT_TOKEN_TYPE_HASH,kind:"udt",symbol:"QAUDT",decimals:0,typeScript:QA_UDT_TYPE_SCRIPT});
+    const draft={...newAdminRewardPeriodDraft(),name:"QA",start:"2026-12-15T09:30",end:"2026-12-15T09:45",timeZone:"Asia/Shanghai",assetId:QA_UDT_TOKEN_TYPE_HASH,totalAmount:"20"};
+    expect((await validateAdminRewardPeriod(draft,assets,"qa")).period?.totalAmount).toBe("20");
+    expect((await validateAdminRewardPeriod({...draft,totalAmount:"20.5"},assets,"qa")).errors.totalAmount).toBeTruthy();
+  });
+  it.each(["disabled","network","mainnet","profile","runtime protocol","scope protocol","unlisted","other args","other hash type"])("excludes QAUDT for %s",async mode=>{
+    const {scope,codes}=fixture();
+    if(mode==="disabled")mockRuntime=null;
+    if(mode==="network")mockRuntime={...config,network:"mainnet"};
+    if(mode==="mainnet")scope.network="mainnet";
+    if(mode==="profile")mockRuntime={...config,profileHash:h("e")};
+    if(mode==="runtime protocol")mockRuntime={...config,protocol:{...config.protocol,typeHash:h("e")}};
+    if(mode==="scope protocol"){
+      scope.protocolCell.cellOutput.type!.args=h("e");
+      scope.protocolHash=scope.protocolCell.cellOutput.type!.hash();
+    }
+    if(mode==="unlisted")codes.accepted_udt_type_scripts=[];
+    if(mode==="other args")codes.accepted_udt_type_scripts=[ccc.Script.from({...QA_UDT_TYPE_SCRIPT,args:h("e")})];
+    if(mode==="other hash type")codes.accepted_udt_type_scripts=[ccc.Script.from({...QA_UDT_TYPE_SCRIPT,hashType:"data2"})];
+    const assets=await readAdminRewardsAssets(scope);
+    expect(assets.some(asset=>asset.symbol==="QAUDT")).toBe(false);
+    if(mode==="disabled")expect(assets.map(asset=>asset.symbol)).toEqual(["CKB","Points","STANDARD"]);
+  });
+});
 describe("Rewards exact protocol records and amounts",()=>{
  it("does not scan or invent a definition when the registered vector is empty",async()=>{const f=rewardsFixture();f.scope.protocol.protocol_config.achievement_type_hashes=[];f.client.findCellsPaged=jest.fn();expect(await readAdminAchievements(f.scope)).toEqual([]);expect(f.client.findCellsPaged).not.toHaveBeenCalled();});
  it("requires a current Admin and canonical registered full type rather than shared bytecode",async()=>{const f=rewardsFixture();const foreign=ccc.Cell.from({...f.cell,outPoint:{txHash:h("e"),index:0},cellOutput:{...f.cell.cellOutput,type:{...f.type,args:ccc.hexFrom(ConnectedTypeID.encode({type_id:h("c"),connected_key:h("e")}))}}});f.client.findCellsPaged=jest.fn().mockResolvedValue({cells:[foreign,f.cell],lastCursor:"done"});const result=await readAdminAchievements(f.scope);expect(result).toHaveLength(1);expect(result[0].claims[0].receiverTypeHash).toBe(f.record.receiver_user_type_hash);expect(result[0].claims[0].grantedAt).toBe(Number(f.record.granted_at));f.scope.protocol.protocol_config.admin_lock_hash_vec=[];await expect(readAdminAchievements(f.scope)).rejects.toThrow(/current platform administrator/);});

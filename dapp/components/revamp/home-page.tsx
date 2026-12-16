@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
-import Link from "next/link";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { HomeCreateMenu } from "./home-create-menu";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useHomeCampaigns } from "@/lib/revamp/use-home-campaigns";
-import { useOrganizerAccess } from "@/lib/revamp/use-organizer-access";
+import { useOrganizerCreationScope } from "@/lib/revamp/use-organizer-access";
 import { filterCampaignsForDiscovery, sortCampaignsForDiscovery, getCampaignStableId, getNextDiscoveryUpdateAt, type CampaignDiscoveryStatus } from "@/lib/revamp/campaign-discovery";
 import { RevampButton, RevampIcon, RevampInput, RevampSelect } from "./ui";
 import { RevampCampaignCard } from "./campaign-card";
@@ -74,7 +74,7 @@ export function RevampHomePage() {
     return () => window.removeEventListener("popstate", sync);
   }, [params]);
   const { campaigns, isLoading, hasError, missingCount, pendingCount, retry } = useHomeCampaigns();
-  const canCreate = useOrganizerAccess();
+  const creationScope = useOrganizerCreationScope();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -96,17 +96,22 @@ export function RevampHomePage() {
   }, [campaigns]);
 
   const search = query.get("q") ?? "";
+  const searchRef = useRef<HTMLInputElement>(null);
+  function clearSearch() {
+    changeFilter("q", "");
+    searchRef.current?.focus();
+  }
   const rawStatus = query.get("status") ?? "all";
   const status = statusOptions.some(option => option.value === rawStatus)
     ? rawStatus as CampaignDiscoveryStatus | "all" : "all";
   const rawDifficulty = query.get("difficulty") ?? "all";
   const difficulty = difficultyOptions.some(option => option.value === rawDifficulty) ? rawDifficulty : "all";
-  const hasFilters = Boolean(search || status !== "all" || difficulty !== "all");
+  const hasFilters = status !== "all" || difficulty !== "all";
   const visible = sortCampaignsForDiscovery(filterCampaignsForDiscovery(campaigns, {search, status, difficulty}, now), now);
 
   function changeFilter(key: string, value: string) {
     const next = new URLSearchParams(window.location.search);
-    if (!value || value === "all") next.delete(key);
+    if (!value || (key !== "q" && value === "all")) next.delete(key);
     else next.set(key, value);
     setQuery(next);
     const query = next.toString();
@@ -123,13 +128,13 @@ export function RevampHomePage() {
     <main className={styles.main} id="campaign-discovery" aria-busy={isLoading}>
       <div className={styles.heading}>
         <h2>Explore Campaigns</h2>
-        <span role="status" aria-live="polite">{isLoading ? "Loading campaigns…" : `${visible.length} ${visible.length === 1 ? "campaign" : "campaigns"}${pendingCount ? ` · Loading ${pendingCount} more…` : ""}`}</span>
-        {canCreate && <RevampButton asChild className={styles.createButton}><Link href="/revamp/campaigns/new" prefetch={false}>Create campaign</Link></RevampButton>}
+        <span role="status" aria-live="polite">{isLoading ? "Loading campaigns…" : search && !visible.length && !pendingCount && !hasError ? "0 results" : `${visible.length} ${visible.length === 1 ? "campaign" : "campaigns"}${pendingCount ? ` · Loading ${pendingCount} more…` : ""}`}</span>
       </div>
       <div className={styles.toolbar} role="search" aria-label="Find campaigns">
         <div className={styles.search}>
           <RevampIcon name="search" />
-          <RevampInput className={styles.searchInput} type="search" value={search} onChange={event => changeFilter("q", event.target.value)} placeholder="Search campaigns…" aria-label="Search campaigns" />
+          <RevampInput ref={searchRef} className={styles.searchInput} type="search" value={search} onChange={event => changeFilter("q", event.target.value)} placeholder="Search campaigns…" aria-label="Search campaigns" />
+          {search && <button type="button" className={styles.resetSearch} aria-label="Clear search text" onClick={clearSearch}><span aria-hidden="true" /></button>}
         </div>
         <div className={styles.filters}>
           <RevampSelect label="Status" value={status} onValueChange={value => changeFilter("status", value)} options={statusOptions}
@@ -138,6 +143,7 @@ export function RevampHomePage() {
             leadingIcon="filter" triggerClassName={styles.filterTrigger} displayValue={difficulty === "all" ? "Difficulty" : undefined} />
         </div>
         {hasFilters && <RevampButton variant="secondary" size="small" onClick={clearFilters}>Clear filters</RevampButton>}
+        {creationScope && <HomeCreateMenu key={creationScope} scope={creationScope} />}
       </div>
 
       {isLoading ? <CampaignSkeletons /> : hasError ?
@@ -149,6 +155,12 @@ export function RevampHomePage() {
               {Array.from({length: Math.min(pendingCount, Math.max(0, 6 - visible.length))}, (_, index) => <CampaignSkeleton key={`pending-${index}`} />)}
             </div>
             : pendingCount > 0 ? <CampaignSkeletons />
+            : search ? <div className={`${styles.state} ${styles.noResults}`}>
+              <span aria-hidden="true" />
+              <h3>No campaigns found</h3>
+              <p>No campaigns match “{search}”. Try a different search.</p>
+              <RevampButton variant="secondary" onClick={clearSearch}>Clear search</RevampButton>
+            </div>
             : <div className={styles.state}><h3>{hasFilters ? "No matching campaigns" : "No campaigns yet"}</h3><p>{hasFilters ? "Try another search or clear the filters to explore all campaigns." : "Approved campaigns will appear here."}</p>{hasFilters && <RevampButton variant="secondary" onClick={clearFilters}>Clear filters</RevampButton>}</div>}
         </>}
     </main>

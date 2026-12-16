@@ -1,6 +1,6 @@
 import React from "react";
 import {act,renderHook,waitFor} from "@testing-library/react";
-import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
+import {focusManager,QueryClient,QueryClientProvider} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID,ProtocolData,TippingData} from "ssri-ckboost/types";
 import {useAdminTipping} from "../use-admin-tipping";
@@ -272,6 +272,14 @@ describe("Standalone Registry Approver detail",()=>{
     await expect(result.current.saveSettings({expirationDays:"3",approverLockHashes:[],thresholdsCkb:[]})).rejects.toThrow(/administrators/);
     expect(saveAdminTipSettings).not.toHaveBeenCalled();
   });
+  it("requires another review when a previously intermediate endorsement would now pay out",async()=>{
+    const f=reviewerFixture(),{result}=setup({tipId:f.id});
+    await waitFor(()=>expect(result.current.selected?.requiredApprovals).toBe(2));
+    const reviewed={...result.current.selected!,requiredApprovals:3};
+    await act(async()=>{await expect(result.current.approve(reviewed)).rejects.toThrow(/approval requirements changed/i);});
+    expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockFixture.client.sendTransaction).not.toHaveBeenCalled();
+  });
   it("stops a final endorsement before wallet publication when recipient chain evidence fails",async()=>{
     const f=reviewerFixture(),{result}=setup({tipId:f.id});await waitFor(()=>expect(result.current.canApprove).toBe(true));
     jest.mocked(resolveProtocolTipRecipient).mockRejectedValue(Error("The exact recipient User Cell is no longer live"));
@@ -298,10 +306,38 @@ describe("Standalone Registry Approver detail",()=>{
     expect(result.current.canApprove).toBe(false);expect(result.current.supportUnavailableReason).toMatch(/first approval.*Admin/);
     await act(async()=>{await expect(result.current.approve(result.current.selected!)).rejects.toThrow(/first approval.*Admin/);});expect(mockPublish).not.toHaveBeenCalled();
   });
+  it("removes cached endorsement controls on return to a tab and restores them only after a new registry check",async()=>{
+    const f=reviewerFixture(),{result}=setup({tipId:f.id});
+    await waitFor(()=>expect(result.current.canApprove).toBe(true));
+    const focus=()=>act(()=>{focusManager.setFocused(false);focusManager.setFocused(true);});
+    try{
+      jest.mocked(readProtocolAdminRegistry).mockResolvedValue(revokedSnapshot(f));
+      focus();
+      await waitFor(()=>expect(result.current.access).toBe("denied"));
+      expect(result.current.canApprove).toBe(false);
+      expect(result.current.selected).toBeNull();
+      jest.mocked(readProtocolAdminRegistry).mockResolvedValue(f.snapshot);
+      focus();
+      await waitFor(()=>expect(result.current.canApprove).toBe(true));
+      expect(mockPublish).not.toHaveBeenCalled();
+    }finally{act(()=>focusManager.setFocused(undefined));}
+  });
+  it("hides stale approval controls when a policy recheck fails",async()=>{
+    const f=reviewerFixture(),{result}=setup({tipId:f.id});
+    await waitFor(()=>expect(result.current.canApprove).toBe(true));
+    jest.mocked(readProtocolAdminRegistry).mockRejectedValue(new Error("Registry timed out"));
+    act(()=>result.current.onRefresh());
+    await waitFor(()=>expect(result.current.access).toBe("error"));
+    expect(result.current.canApprove).toBe(false);
+    expect(result.current.selected).toBeNull();
+    expect(mockPublish).not.toHaveBeenCalled();
+  });
   it("rechecks revoked Registry membership before constructing or requesting a wallet transaction",async()=>{
     const f=reviewerFixture(),{result}=setup({tipId:f.id});await waitFor(()=>expect(result.current.canApprove).toBe(true));
     jest.mocked(readProtocolAdminRegistry).mockResolvedValue(revokedSnapshot(f));
     await act(async()=>{await expect(result.current.approve(result.current.selected!)).rejects.toThrow(/not a current verified tip approver/);});expect(mockPublish).not.toHaveBeenCalled();
+    await waitFor(()=>expect(result.current.access).toBe("denied"));
+    expect(result.current.canApprove).toBe(false);
   });
   it("rechecks role revocation at the actual client send boundary and never records a broadcast attempt",async()=>{
     const f=reviewerFixture(),{result}=setup({tipId:f.id});await waitFor(()=>expect(result.current.canApprove).toBe(true));

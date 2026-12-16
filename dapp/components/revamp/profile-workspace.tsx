@@ -2,6 +2,7 @@
 
 import {useEffect, useId, useMemo, useRef, useState, type ReactNode} from "react";
 import Link from "next/link";
+import type {ProfileTipHistory} from "@/lib/revamp/use-profile-tip-grants";
 import {RevampButton, RevampInput, RevampTag} from "./ui";
 import {FigmaIcon} from "./figma-icon";
 import styles from "./profile-workspace.module.css";
@@ -39,6 +40,7 @@ export type ProfileWorkspaceProps = {
   /** Resolve only after the actual name transaction is confirmed. */
   onSaveName?: (name: string) => Promise<void>;
   onTabChange?: (tab: ProfileTab) => void;
+  tipHistory?: ProfileTipHistory;
   rewardsDescription?: string;
   rewardsActions?: ReactNode;
 };
@@ -79,8 +81,57 @@ function AssetIcon({kind}: {kind: "edit" | "copy" | "sort"}) {
   </svg>;
 }
 
+function RewardTransactions({props, mounted}: {props: ProfileWorkspaceProps; mounted: boolean}) {
+  const {rewards, tipHistory, rewardsActions, rewardsDescription, onRetryRewards} = props;
+  // A mixed payout is also returned by the Points endpoint. Replace that
+  // occurrence with the full verified payment, keeping one link per transaction.
+  const paid = new Map(tipHistory?.payments.map(payment => [payment.transactionHash, payment]));
+  const rows = (rewards.data ?? []).flatMap(row => {
+    if (row.transactionHash && paid.get(row.transactionHash)?.amounts.some(asset => asset.kind === "points")) return [];
+    const asset = row.assetLabel ?? "points";
+    const unit = row.amount === 1n && asset.toLowerCase() === "points" ? asset.slice(0, -1) : asset;
+    return [{
+      ...row,
+      amounts: [{id: "points", kind: "points" as const, label: `${number(row.amount)} ${unit}`}],
+    }];
+  });
+  const all = [...rows, ...Array.from(paid.values(), payment => ({
+    ...payment, id: payment.transactionHash, campaignTitle: payment.title, campaignId: null,
+  }))].sort((a, b) => (b.occurredAt ?? 0) - (a.occurredAt ?? 0));
+  const pending = rewards.loading || Boolean(tipHistory?.loading);
+  const empty = !pending && !rewards.error && !tipHistory?.error && !all.length;
+  return <div className={styles.panel} aria-busy={pending}>
+    <div className={styles.panelHeading}><h2>Reward transactions</h2>{rewardsActions}</div>
+    <p className={styles.panelDescription}>{tipHistory
+      ? "Community tips and recent Points · Times shown in your local time"
+      : rewardsDescription ?? "On-chain reward history · Times shown in your local time"}</p>
+    <ResourceNotice resource={rewards} label={tipHistory ? "Points" : "rewards"} retry={onRetryRewards} />
+    {tipHistory && <ResourceNotice resource={tipHistory} label="community tips" retry={tipHistory.retry} />}
+    {all.length > 0 && <ul className={styles.rewardRows}>{all.map(row => {
+      const url = safeExternal(row.explorerUrl);
+      return <li key={row.id}>
+        <div className={styles.rewardEvent}>
+          <strong>{row.campaignId ? <Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(row.campaignId)}`}>{row.campaignTitle}</Link> : row.campaignTitle}</strong>
+          <div className={styles.rewardAmounts}>{row.amounts.map(asset =>
+            <span className={styles.rewardAmount} key={asset.id}>
+              <span className={asset.kind === "points" ? styles.trophy : undefined}><FigmaIcon name={asset.kind === "points" ? "trophy" : asset.kind} size={20} /></span>
+              {asset.label.startsWith("-") ? "" : "+"}{asset.label}
+            </span>
+          )}</div>
+        </div>
+        <div className={styles.rewardDetails}>
+          <time>{dateLabel(row.occurredAt, mounted)}</time>
+          {url ? <a href={url} target="_blank" rel="noopener noreferrer">{row.transactionHash && `${shortHash(row.transactionHash)} · `}View on explorer</a>
+            : row.transactionHash ? <span title={row.transactionHash}>{shortHash(row.transactionHash)} · Explorer unavailable</span> : <span>Transaction reference unavailable</span>}
+        </div>
+      </li>;
+    })}</ul>}
+    {empty && (rewards.data ? <Empty>No reward transactions yet.</Empty> : <Empty retry={onRetryRewards}>Reward history has not been loaded.</Empty>)}
+  </div>;
+}
+
 export function ProfileWorkspace(props: ProfileWorkspaceProps) {
-  const {identity, status, campaigns, activities, rewards, achievements, points} = props;
+  const {identity, status, campaigns, activities, achievements, points} = props;
   const [tab, setTab] = useState<ProfileTab>("campaigns");
   const [campaignTab, setCampaignTab] = useState<"participated" | "created">("participated");
   const [sort, setSort] = useState<{key: "title" | "questsSubmitted" | "pointsEarned"; direction: "ascending" | "descending"} | null>(null);
@@ -189,9 +240,7 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
               {tab === "activities" && (props.activitiesContent ?? <div className={styles.panel} aria-busy={activities.loading}><h2>Contribution activity</h2><p className={styles.panelDescription}>Submission history with the current review status.</p><ResourceNotice resource={activities} label="activities" retry={props.onRetryActivities} />
                 {activityRows.length > 0 ? <div className={styles.tableScroll}><table className={styles.activityTable} aria-label="Contribution activity"><colgroup><col /><col className={styles.dateColumn} /><col className={styles.statusColumn} /></colgroup><thead><tr><th scope="col">Campaign / Quest</th><th scope="col" aria-sort={activityDirection ?? "none"}><button type="button" onClick={() => setActivityDirection(previous => previous === "ascending" ? "descending" : "ascending")} aria-label="Sort by submitted time">Submitted (local time)<AssetIcon kind="sort" /></button></th><th scope="col">Current status</th></tr></thead><tbody>{activityRows.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(row.campaignId)}?tab=quests`}>{row.campaignTitle} · {row.questTitle || `Quest ${row.questId}`}</Link></td><td>{dateLabel(row.submittedAt, mounted)}</td><td><RevampTag pill tone={row.status === "approved" ? "green" : "amber"}>{row.status === "approved" ? "Approved" : "Under review"}</RevampTag></td></tr>)}</tbody></table></div> : activities.data && !activities.loading && !activities.error ? <Empty>No submissions yet.</Empty> : !activities.loading && !activities.error && <Empty retry={props.onRetryActivities}>Submission activity unavailable.</Empty>}
               </div>)}
-              {tab === "rewards" && <div className={styles.panel} aria-busy={rewards.loading}><div className={styles.panelHeading}><h2>Reward transactions</h2>{props.rewardsActions}</div><p className={styles.panelDescription}>{props.rewardsDescription ?? "On-chain reward history · Times shown in your local time"}</p><ResourceNotice resource={rewards} label="rewards" retry={props.onRetryRewards} />
-                {rewards.data && rewards.data.length > 0 ? <ul className={styles.rewardRows}>{rewards.data.map(row => {const url = safeExternal(row.explorerUrl); return <li key={row.id}><div className={styles.rewardEvent}><strong>{row.campaignId ? <Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(row.campaignId)}`}>{row.campaignTitle}</Link> : row.campaignTitle}</strong><span className={styles.rewardAmount}><span className={styles.trophy}><FigmaIcon name="trophy" size={20} /></span>{row.amount >= 0n ? "+" : ""}{number(row.amount)} {row.assetLabel ?? "points"}</span></div><div className={styles.rewardDetails}><time>{dateLabel(row.occurredAt, mounted)}</time>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{row.transactionHash && `${shortHash(row.transactionHash)} · `}View on explorer</a> : row.transactionHash ? <span title={row.transactionHash}>{shortHash(row.transactionHash)} · Explorer unavailable</span> : <span>Transaction reference unavailable</span>}</div></li>;})}</ul> : rewards.data && !rewards.loading && !rewards.error ? <Empty>No reward transactions yet.</Empty> : !rewards.loading && !rewards.error && <Empty retry={props.onRetryRewards}>Reward history has not been loaded.</Empty>}
-              </div>}
+              {tab === "rewards" && <RewardTransactions props={props} mounted={mounted} />}
             </div>
           </section>
         </div>

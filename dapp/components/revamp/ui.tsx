@@ -42,7 +42,7 @@ export function RevampTag({ tone = "neutral", pill = false, style, className, ..
 
 export function RevampText({ variant = "body1", as: Component = "p", className, style, ...props }: ComponentProps<"p"> & { variant?: TypographyVariant; as?: ElementType }) {
   const [fontSize, lineHeight, fontWeight] = typography[variant];
-  return <Component className={cn(styles.text, variant === "code" && styles.mono, className)} style={{ fontSize, lineHeight: `${lineHeight}px`, fontWeight, ...style }} {...props} />;
+  return <Component className={cn(styles.text, variant === "code" && styles.mono, variant === "pixelH2" && styles.pixelHeading, className)} style={{ fontSize, lineHeight: `${lineHeight}px`, fontWeight, ...style }} {...props} />;
 }
 
 export type RevampIconName = "sun" | "moon" | "search" | "filter" | "caret-down";

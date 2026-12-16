@@ -1,0 +1,64 @@
+.create, .menuTrigger { flex: none; margin-inline-start: auto; width: 137px; }
+.menuTrigger { width: 163px; }
+.menuTrigger img { flex: none; }
+.menu, .modal {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  background: var(--ckb-background-raised);
+  color: var(--ckb-text-primary);
+  font-size: 14px;
+  line-height: 20px;
+}
+.menu {
+  z-index: 999;
+  width: min(256px, calc(100vw - 16px));
+  border: 1px solid var(--ckb-border-subtle);
+  padding: 8px;
+  gap: 4px;
+}
+.menu [role="menuitem"] { display: flex; align-items: center; padding: 0 8px 0 16px; height: 40px; cursor: pointer; }
+.menu [data-highlighted] { background: var(--ckb-background-subtle); outline: none; }
+.overlay { position: fixed; inset: 0; z-index: 1000; background: rgb(0 0 0 / 64%); }
+.modal {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1001;
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  gap: 24px;
+  padding: 24px;
+  border: 1px solid var(--ckb-border-strong);
+}
+.modal > * { flex: none; }
+.heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.heading h2 { font-size: 18px; font-weight: 700; line-height: 24px; }
+.heading button { flex: none; cursor: pointer; }
+.heading button span { display: block; width: 24px; height: 24px; background: currentColor; mask: url('/assets/revamp/home-template-close.svg') center / contain no-repeat; }
+.modal p, .templates small { color: var(--ckb-text-secondary); }
+.templates { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.templates label {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  border: 1px solid var(--ckb-border-subtle);
+  border-radius: 8px;
+  background: var(--ckb-background-subtle);
+  padding: 16px;
+  cursor: pointer;
+}
+.templates input {
+  flex: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  background: url('/assets/revamp/home-radio.svg') center / contain no-repeat;
+  cursor: pointer;
+}
+.templates input:checked { background-image: url('/assets/revamp/home-radio-selected.svg'); }
+.templates label strong { display: block; margin-bottom: 4px; font-size: 16px; line-height: 24px; }
+.templates small { display: block; font-size: 12px; line-height: 16px; }
+.modal > :last-child { align-self: flex-end; }

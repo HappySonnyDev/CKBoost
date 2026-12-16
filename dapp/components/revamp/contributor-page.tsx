@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { CheckCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {reviewerPermissionsEnabled} from "@/lib/revamp/reviewer-access-code";
-import { contributorCapabilities } from "@/lib/revamp/contributor-data";
+import { contributorCapabilities, contributorQuestState } from "@/lib/revamp/contributor-data";
 import { useContributorCampaign, useContributorSubmit } from "@/lib/revamp/contributor-hooks";
 import { buildCampaignRewards } from "@/lib/revamp/campaign-rewards";
 import { formatCampaignSchedule, getCampaignProgress } from "@/lib/revamp/campaign-discovery";
@@ -25,13 +25,37 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   const tab=params.get("tab")==="quests" ? "quests" : "overview";
   const [expanded,setExpanded]=useState<number|null>(null),[now,setNow]=useState(Date.now);
   useEffect(()=>{const interval=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(interval);},[]);
-  const firstQuest=data.quests[0] ? Number(data.quests[0].quest_id) : null;
-  useEffect(()=>{setExpanded(firstQuest);},[campaignTypeId,firstQuest]);
+  const {campaign, identity}=data;
+  const firstQuest=campaign?.quests[0] ? Number(campaign.quests[0].quest_id) : null;
+  useEffect(()=>{setExpanded(firstQuest);},[campaignTypeId,firstQuest,identity?.lockHash]);
+  // Count each current quest once, even if the user's response was revised
+  // or only the campaign's acceptance record is still available.
+  const {firstSubmitted,firstRemaining}=useMemo(()=>{
+    let firstSubmitted:number|null=null, firstRemaining:number|null=null;
+    if(campaign && identity) {
+      for(const quest of campaign.quests){
+        const id=Number(quest.quest_id);
+        const state=contributorQuestState(campaign,identity,id);
+        if(state.accepted || state.submission) firstSubmitted ??= id;
+        else firstRemaining ??= id;
+        if(firstSubmitted!==null && firstRemaining!==null) break;
+      }
+    }
+    return {firstSubmitted,firstRemaining};
+  },[campaign,identity]);
   function changeTab(next:string){const query=new URLSearchParams(params.toString());if(next==="overview")query.delete("tab");else query.set("tab","quests");const suffix=query.toString();router.push(`${pathname}${suffix?`?${suffix}`:""}`,{scroll:false});}
-  const campaign=data.campaign;
   if(!/^0x[0-9a-f]{64}$/i.test(campaignTypeId)) return <RevampSiteShell><main id="revamp-main" className={styles.empty}><h1>Invalid campaign link</h1><Link href="/revamp">Return to campaigns</Link></main></RevampSiteShell>;
   if(data.loading || !campaign || !data.protocol) return <RevampSiteShell><main id="revamp-main" className={styles.empty}>{data.error?<><h1>Campaign unavailable</h1><p role="alert">{data.error}</p><RevampButton onClick={data.reload}>Retry</RevampButton><Link href="/revamp">Return to campaigns</Link></>:<p role="status">Loading campaign…</p>}</main></RevampSiteShell>;
   const capabilities=contributorCapabilities(campaign,data.protocol,data.identity,data.eligible,undefined,data.protocolCell);
+  const accountReady=!data.accountLoading && !data.accountError && (!data.signer || identity!==null);
+  const canShowProgress=accountReady && capabilities.isApproved && capabilities.status!=="upcoming";
+  const showOwn=canShowProgress && firstSubmitted!==null && (capabilities.status==="completed" || firstRemaining===null);
+  const canStart=canShowProgress && capabilities.submissionsOpen && firstQuest!==null && !showOwn;
+  const action=showOwn ? "View my submissions" : !canStart ? "View quests" : firstSubmitted===null ? "Start quest" : "Continue on quest";
+  function openQuests(){
+    setExpanded(showOwn ? firstSubmitted : canStart ? firstRemaining ?? firstQuest : firstQuest);
+    changeTab("quests");
+  }
   const rewards=buildCampaignRewards(campaign);
   const points=rewards.find(reward=>reward.kind==="points");
   const progress=getCampaignProgress(campaign,now);
@@ -64,7 +88,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         <div><div className={`${styles.label} ${styles.progressLabels}`}><span>Campaign progress</span><span>{progress}%</span></div><div className={styles.track} role="progressbar" aria-label="Elapsed campaign time" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span className={styles.fill} style={{width:`${progress}%`}}/></div></div>
         <div className={styles.campaignMetadata}><div className={styles.dates}><div><span className={styles.label}>Start time</span><strong>{formatCampaignSchedule(campaign.startDate)}</strong></div><div><span className={styles.label}>End time</span><strong>{formatCampaignSchedule(campaign.endDate)}</strong></div></div>
         <div className={styles.createdBy}><span className={styles.label}>Created by</span><strong>{campaign.endorserName || "Unknown organizer"}</strong></div>
-        </div></div>{tab==="overview" && <RevampButton className={styles.continueButton} onClick={()=>changeTab("quests")}>Continue on quest</RevampButton>}
+        </div></div>{tab==="overview" && <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>}
       </aside>
     </div>
     <ContributorTransactionDock submission={submission}/>

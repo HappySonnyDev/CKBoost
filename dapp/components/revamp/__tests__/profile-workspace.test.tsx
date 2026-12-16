@@ -59,6 +59,25 @@ describe("pure profile workspace", () => {
     fireEvent.click(screen.getByRole("button", {name: "Created (0)"})); expect(screen.getByText("No created campaigns yet.")).toBeInTheDocument();
   });
 
+  it("keeps all public profile campaign headers sortable and long links intact on both lists", () => {
+    const props = fixture(), title = "Campaign".repeat(18);
+    const lists = props.campaigns.data!;
+    lists.created = [...lists.participated, {id: "long", title, questsSubmitted: 3, pointsEarned: 200n}];
+    render(<ProfileWorkspace {...props} publicView />);
+    fireEvent.click(screen.getByRole("button", {name: "Created (3)"}));
+    const table = within(screen.getByRole("table", {name: "Created campaigns"}));
+    expect(table.getAllByRole("columnheader")).toHaveLength(3);
+    expect(table.getAllByRole("button")).toHaveLength(3);
+    expect(table.getByRole("link", {name: title})).toHaveAttribute("href", "/revamp/campaign/long");
+    const sort = table.getByRole("button", {name: "Sort by quests submitted"});
+    fireEvent.click(sort);
+    fireEvent.click(sort);
+    expect(sort.closest("th")).toHaveAttribute("aria-sort", "descending");
+    expect(table.getAllByRole("row")[1]).toHaveTextContent(title);
+    fireEvent.click(screen.getByRole("button", {name: "Participated (2)"}));
+    expect(screen.getByRole("table", {name: "Participated campaigns"})).toBeInTheDocument();
+  });
+
   it("selects lazy Rewards only on user navigation, supports keyboard tabs and retains accurate status links", () => {
     const props = fixture(); render(<ProfileWorkspace {...props} />); expect(props.onTabChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("tab", {name: "Activities"})); expect(props.onTabChange).toHaveBeenCalledWith("activities");
@@ -116,8 +135,44 @@ describe("pure profile workspace", () => {
   it("renders supplied rewards and claim actions but never promotes unsafe explorer links", () => {
     const props = fixture(); props.rewards = resource([{id: "reward-one", campaignId: null, campaignTitle: "Points received", amount: 1n, transactionHash: id, explorerUrl: "javascript:alert(1)", occurredAt: Date.parse("2026-11-18T01:18:00Z")}]); props.rewardsActions = <button>Open actual claims</button>;
     const {rerender} = render(<ProfileWorkspace {...props} />); fireEvent.click(screen.getByRole("tab", {name: "Rewards"}));
-    expect(screen.getByText("+1 points")).toBeInTheDocument(); expect(screen.getByText("Points received")).toBeInTheDocument(); expect(screen.getByRole("button", {name: "Open actual claims"})).toBeInTheDocument(); expect(screen.queryByRole("link", {name: /View on explorer/})).not.toBeInTheDocument();
+    expect(screen.getByText("+1 point")).toBeInTheDocument(); expect(screen.getByText("Points received")).toBeInTheDocument(); expect(screen.getByRole("button", {name: "Open actual claims"})).toBeInTheDocument(); expect(screen.queryByRole("link", {name: /View on explorer/})).not.toBeInTheDocument();
     const safe = {...props, rewards: resource([{...props.rewards.data![0], explorerUrl: `https://pudge.explorer.nervos.org/transaction/${id}`}])}; rerender(<ProfileWorkspace {...safe} />);
     expect(screen.getByRole("link", {name: /View on explorer/})).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("keeps all assets on one explorer row per grant, independently of the Points history window", () => {
+    const props = fixture();
+    const url = (hash: string) => `https://testnet.explorer.nervos.org/transaction/${hash}`;
+    const other = `0x${"ef".repeat(32)}`;
+    props.rewards = resource([
+      {id, transactionHash: id, explorerUrl: url(id), occurredAt: 30, campaignId: null, campaignTitle: "Points received", amount: 1n},
+      {id: other, transactionHash: other, explorerUrl: url(other), occurredAt: 20, campaignId: null, campaignTitle: "Points received", amount: 9n},
+    ]);
+    const ckb = `0x${"aa".repeat(32)}`, token = `0x${"bb".repeat(32)}`;
+    props.tipHistory = {loading: false, error: null, retry: jest.fn(), payments: [
+      {transactionHash: ckb, occurredAt: 10, title: "Native payout", explorerUrl: url(ckb), amounts: [{kind: "ckb", id: "ckb", label: "100 CKB"}]},
+      {transactionHash: id, occurredAt: 30, title: "Mixed payout", explorerUrl: url(id), amounts: [
+        {kind: "points", id: "points", label: "1 Point"}, {kind: "udt", id: "token", label: "1 QAUDT"},
+      ]},
+      {transactionHash: token, occurredAt: 25, title: "Token payout", explorerUrl: url(token), amounts: [{kind: "udt", id: "token", label: "1 QAUDT"}]},
+    ]};
+    const {rerender} = render(<ProfileWorkspace {...props} />);
+    fireEvent.click(screen.getByRole("tab", {name: "Rewards"}));
+    const list = within(screen.getByRole("tabpanel")).getAllByRole("listitem");
+    expect(list).toHaveLength(4);
+    expect(list[0]).toHaveTextContent("Mixed payout");
+    expect(list[0]).toHaveTextContent("+1 Point");
+    expect(list[0]).toHaveTextContent("+1 QAUDT");
+    expect(within(list[0]).getByRole("link")).toHaveAttribute("href", url(id));
+    expect(list[1]).toHaveTextContent("Token payout");
+    expect(list[2]).toHaveTextContent("+9 points");
+    expect(list[3]).toHaveTextContent("+100 CKB");
+    rerender(<ProfileWorkspace {...props} rewards={{loading: false, data: null, error: "Points unavailable"}} />);
+    expect(screen.getByText("+1 Point")).toBeInTheDocument();
+    expect(screen.getByText("Points unavailable")).toBeInTheDocument();
+    rerender(<ProfileWorkspace {...props} tipHistory={{...props.tipHistory, payments: [], error: "Could not load tips"}} />);
+    expect(screen.getByText("+1 point")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name: "Retry community tips"}));
+    expect(props.tipHistory.retry).toHaveBeenCalledTimes(1);
   });
 });

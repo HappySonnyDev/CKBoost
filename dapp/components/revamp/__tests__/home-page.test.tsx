@@ -1,14 +1,14 @@
 import "@testing-library/jest-dom";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useHomeCampaigns } from "@/lib/revamp/use-home-campaigns";
-import { useOrganizerAccess } from "@/lib/revamp/use-organizer-access";
+import { useOrganizerCreationScope } from "@/lib/revamp/use-organizer-access";
 import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
 import { RevampHomePage } from "../home-page";
 
 const mockParams = new URLSearchParams();
 jest.mock("next/navigation", () => ({usePathname: () => "/revamp", useSearchParams: () => mockParams}));
 jest.mock("@/lib/revamp/use-home-campaigns", () => ({useHomeCampaigns: jest.fn()}));
-jest.mock("@/lib/revamp/use-organizer-access", () => ({useOrganizerAccess: jest.fn()}));
+jest.mock("@/lib/revamp/use-organizer-access", () => ({useOrganizerCreationScope: jest.fn()}));
 jest.mock("../site-shell", () => ({RevampSiteHeader: () => <header />, RevampSiteFooter: () => <footer />}));
 jest.mock("../campaign-card", () => ({RevampCampaignCard: ({campaign}: {campaign: CampaignDisplay}) => <article>{campaign.title}</article>}));
 // Radix keyboard/portal behavior is exercised by select.test.tsx; here retain
@@ -33,7 +33,7 @@ function snapshot(overrides: Partial<ReturnType<typeof useHomeCampaigns>> = {}) 
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/revamp");
-  jest.mocked(useOrganizerAccess).mockReturnValue(false);
+  jest.mocked(useOrganizerCreationScope).mockReturnValue(null);
   snapshot();
 });
 
@@ -53,6 +53,23 @@ it("filters immediately, restores back/forward query state, and clears all filte
   fireEvent.click(screen.getByRole("button", {name:"Clear filters"}));
   expect(window.location.search).toBe("");
   expect(screen.getByText("2 campaigns")).toBeInTheDocument();
+});
+
+it("clears just the search term in both locations, preserving the selected filters", () => {
+  render(<RevampHomePage />);
+  const input = screen.getByRole("searchbox");
+  fireEvent.change(screen.getByRole("combobox", {name: "Status"}), {target: {value: "active"}});
+  fireEvent.change(input, {target: {value: "Zebra"}});
+  expect(screen.getByText("0 results")).toBeInTheDocument();
+  expect(screen.getByText("No campaigns match “Zebra”. Try a different search.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: "Clear search"}));
+  expect(screen.getByText("Fiber tutorial")).toBeInTheDocument();
+  expect(window.location.search).toBe("?status=active");
+  fireEvent.change(input, {target: {value: "all"}});
+  expect(input).toHaveValue("all");
+  fireEvent.click(screen.getByRole("button", {name: "Clear search text"}));
+  expect(input).toHaveFocus();
+  expect(window.location.search).toBe("?status=active");
 });
 
 it("keeps delivered cards usable while other campaigns load or fail", () => {
@@ -80,7 +97,7 @@ it("distinguishes a settled empty list, a pending list, and a failed list", () =
 it("exposes the new creation route only when the fresh authorization hook permits it", () => {
   const view = render(<RevampHomePage />);
   expect(screen.queryByRole("link", {name:"Create campaign"})).not.toBeInTheDocument();
-  jest.mocked(useOrganizerAccess).mockReturnValue(true);
+  jest.mocked(useOrganizerCreationScope).mockReturnValue("current-organizer");
   view.rerender(<RevampHomePage />);
   expect(screen.getByRole("link", {name:"Create campaign"})).toHaveAttribute("href", "/revamp/campaigns/new");
 });

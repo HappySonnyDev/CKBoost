@@ -62,14 +62,29 @@ export async function readAdminUser(scope: ProfileReadScope, id: string, signal?
   if (cells.length > 1) throw new Error("This user has multiple current cells. Retry before managing access.");
   return cells[0] ? adminUserFromCell(scope, cells[0]) : null;
 }
-export function sortAdminUsers(records: readonly AdminUserRecord[]): AdminUserRecord[] {
+export interface AdminUserSort {
+  field: "user" | "points" | "lastActive" | "joined";
+  direction: "ascending" | "descending";
+}
+export const DEFAULT_USER_SORT: AdminUserSort = {field: "lastActive", direction: "descending"};
+type JoinDates = Record<string, {at: number | null; error: string | null}>;
+
+export function sortAdminUsers(records: readonly AdminUserRecord[], sort: AdminUserSort = DEFAULT_USER_SORT, joined?: JoinDates): AdminUserRecord[] {
   const priority = {"platform-admin": 0, organizer: 1, member: 2};
-  return [...records].sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0) || priority[a.role] - priority[b.role] || a.id.localeCompare(b.id));
+  const direction = sort.direction === "ascending" ? 1 : -1;
+  function compare(a: AdminUserRecord, b: AdminUserRecord) {
+    if (sort.field === "user") return direction * (a.displayName || "Unnamed member").localeCompare(b.displayName || "Unnamed member", "en", {sensitivity: "base", numeric: true});
+    const left = sort.field === "points" ? a.recordedPoints : sort.field === "joined" ? joined?.[a.id]?.at : a.lastActiveAt;
+    const right = sort.field === "points" ? b.recordedPoints : sort.field === "joined" ? joined?.[b.id]?.at : b.lastActiveAt;
+    if (left == null || right == null) return Number(left == null) - Number(right == null);
+    return left < right ? -direction : left > right ? direction : 0;
+  }
+  return [...records].sort((a, b) => compare(a, b) || priority[a.role] - priority[b.role] || a.id.localeCompare(b.id));
 }
 export function filterAdminUsers(records: readonly AdminUserRecord[], search: string, role: AdminUserRole | "all", verification: AdminUserVerification): AdminUserRecord[] {
   const query = search.trim().toLowerCase();
-  return sortAdminUsers(records.filter(record => (!query || [record.displayName ?? "", record.address, record.lockHash, record.id].some(value => value.toLowerCase().includes(query))) &&
-    (role === "all" || record.role === role) && (verification === "all" || verification === "telegram" && record.telegram || verification === "manual" && record.manual === true || verification === "unverified" && !record.telegram && record.manual === false)));
+  return records.filter(record => (!query || [record.displayName ?? "", record.address, record.lockHash, record.id].some(value => value.toLowerCase().includes(query))) &&
+    (role === "all" || record.role === role) && (verification === "all" || verification === "telegram" && record.telegram || verification === "manual" && record.manual === true || verification === "unverified" && !record.telegram && record.manual === false));
 }
 export function applyAdminManualVerifications(scope: ProfileReadScope, records: readonly AdminUserRecord[], registry: AdminUsersRegistrySnapshot | null): AdminUserRecord[] {
   assertUsersAdmin(scope); if (registry && registry.protocolTypeHash.toLowerCase() !== scope.protocolHash) throw new Error("The verification registry belongs to another protocol.");
@@ -80,9 +95,9 @@ export function adminTargetProfile(scope: ProfileReadScope, record: AdminUserRec
   return {scope: {...scope, walletLock: record.cell.cellOutput.lock, lockHash: record.lockHash, address: record.address}, identity: {address: record.address, lockHash: record.lockHash,
     userTypeId: record.id, userCell: record.cell, user: record.user, displayName: record.displayName, lastActiveAt: record.lastActiveAt, verifiedTelegram: record.telegram}};
 }
-export async function readAdminUserJoinDates(scope: ProfileReadScope, records: readonly AdminUserRecord[], signal?: AbortSignal): Promise<Record<string, {at: number | null; error: string | null}>> {
+export async function readAdminUserJoinDates(scope: ProfileReadScope, records: readonly AdminUserRecord[], signal?: AbortSignal): Promise<JoinDates> {
   assertUsersAdmin(scope); if (records.length > ADMIN_USERS_PAGE_SIZE) throw new Error("Registration dates must be requested one visible page at a time.");
-  const result: Record<string, {at: number | null; error: string | null}> = {}; let index = 0;
+  const result: JoinDates = {}; let index = 0;
   await Promise.all(Array.from({length: Math.min(4, records.length)}, async () => {while (index < records.length) {
     if (signal?.aborted) throw new DOMException("The user date query was cancelled.", "AbortError");
     const record = records[index++]; try {result[record.id] = {at: await readAdminUserBirth(scope, record.cell, signal), error: null};} catch (error) {result[record.id] = {at: null, error: error instanceof Error ? error.message : "Verified registration time is unavailable."};}

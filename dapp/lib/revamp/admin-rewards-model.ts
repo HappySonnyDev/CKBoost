@@ -1,8 +1,10 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import { AchievementDataVec, ConnectedTypeID, UserData } from "ssri-ckboost/types";
+import { getIsolatedRuntime } from "@/lib/ckb/isolated-runtime.mjs";
 import { getLatestDisplayName } from "@/lib/profile/profile-data";
 import { extractIdentityDisplayName } from "@/lib/utils/identity";
 import { profileTimestamp, readProfilePages, type ProfileReadScope } from "./profile-model";
+import { REWARD_QA_PROFILE, REWARD_QA_PROTOCOL } from "./reward-qa-scope";
 
 export interface AdminAchievementClaim {
   id: string; receiverTypeHash: ccc.Hex; grantedAt: number | null; grantedAtRaw: string;
@@ -132,11 +134,19 @@ export function periodStatus(period: Pick<AdminRewardPeriod,"startAtMs"|"endAtMs
 export async function readAdminRewardsAssets(scope:ProfileReadScope):Promise<AdminRewardsAsset[]>{
   assertRewardsAdmin(scope);
   const {udtRegistry}=await import("@/lib/services/udt-registry");
+  // Keep the private token out of the shared registry. Its full Script must
+  // still come from the current protocol's accepted assets below.
+  const runtime=scope.network==="testnet" ? getIsolatedRuntime() : null;
+  const qa=runtime?.network==="testnet" && runtime.profileHash===REWARD_QA_PROFILE &&
+    runtime.protocol.typeHash===REWARD_QA_PROTOCOL && scope.protocolHash===REWARD_QA_PROTOCOL
+    ? await import("./qa-udt-setup") : null;
   const points=ccc.Script.from({codeHash:rewardsHash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash),hashType:"type",args:scope.protocolHash});
   const result:AdminRewardsAsset[]=[{id:"ckb",kind:"ckb",symbol:"CKB",decimals:8},{id:points.hash(),kind:"points",symbol:"Points",decimals:0,typeScript:{codeHash:points.codeHash,hashType:points.hashType,args:points.args}}];
   const seen=new Set(result.map(asset=>asset.id));
   for(const raw of scope.protocol.protocol_config.script_code_hashes.accepted_udt_type_scripts){
-    const script=ccc.Script.from(raw),id=script.hash(),token=udtRegistry.getTokenByScriptHash(id);
+    const script=ccc.Script.from(raw),id=script.hash();
+    const token=qa && script.eq(qa.QA_UDT_TYPE_SCRIPT)
+      ? {...qa.QA_UDT_METADATA,network:"testnet"} : udtRegistry.getTokenByScriptHash(id);
     if(seen.has(id)||!token||token.network!==scope.network||!Number.isInteger(token.decimals)||token.decimals<0||token.decimals>36)continue;
     seen.add(id);result.push({id,kind:"udt",symbol:token.symbol,decimals:token.decimals,typeScript:{codeHash:script.codeHash,hashType:script.hashType,args:script.args}});
   }

@@ -1,11 +1,12 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { ccc } from "@ckb-ccc/connector-react";
 import { useDiscovery } from "../discovery-provider";
-import { useOrganizerAccess } from "../use-organizer-access";
+import { useOrganizerAccess, useOrganizerCreationScope } from "../use-organizer-access";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {
   useSigner: jest.fn(), hexFrom: (value: string) => value,
 }}));
+jest.mock("@/lib/ckb/deployment-manager", () => ({deploymentManager:{getCurrentNetwork:() => "testnet"}}));
 jest.mock("../discovery-provider", () => ({useDiscovery: jest.fn()}));
 
 const admin = `0x${"a1".repeat(32)}`;
@@ -38,6 +39,21 @@ describe("homepage creation access", () => {
     jest.clearAllMocks();
     protocol();
     jest.mocked(ccc.useSigner).mockReturnValue(undefined);
+  });
+
+  it("scopes templates to the resolved organizer, network and current protocol and hides them while switching", async () => {
+    const state = protocol();
+    state.protocolCell = { cellOutput:{ type:{ hash:() => visitor } } } as unknown as ccc.Cell;
+    jest.mocked(ccc.useSigner).mockReturnValue(signer(Promise.resolve(address(admin))));
+    const {result, rerender} = renderHook(() => useOrganizerCreationScope());
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(result.current).toBe(`ckboost:revamp:creation:v1:testnet:${visitor}:${admin}`));
+    const pending = deferredAddress();
+    jest.mocked(ccc.useSigner).mockReturnValue(signer(pending.promise));
+    rerender();
+    expect(result.current).toBeNull();
+    await act(async () => pending.resolve(address(visitor)));
+    expect(result.current).toBeNull();
   });
 
   it("denies disconnected users and requires a resolved current admin address", async () => {

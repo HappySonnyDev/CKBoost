@@ -14,7 +14,7 @@ import {
   fetchTippingsConnectedToProtocol,
   extractTypeIdFromTippingCell,
 } from "../ckb/tipping-cells";
-import { sendTransactionWithFeeRetry } from "../ckb/transaction-wrapper";
+import { sendTransactionWithFeeRetry, type SendTransactionOptions } from "../ckb/transaction-wrapper";
 import { TippingInfo } from "../providers/tipping-provider";
 import { udtRegistry } from "./udt-registry";
 import { createScopedLogger } from "ssri-ckboost";
@@ -33,6 +33,8 @@ export interface AdminTippingExecutionPolicy {
 
 export interface TippingTransactionOptions {
   allowFeeRetry?: boolean;
+  /** Capture only proposal updates for review. Pool deposits are unaffected. */
+  captureUnsignedTipping?: SendTransactionOptions["captureUnsigned"];
   /** The isolated Admin flow resolves a recipient from its own protocol's
    * verified chain evidence instead of the legacy Explorer endpoint. */
   resolveRecipientLock?: (lockHash: ccc.Hex) => Promise<ccc.Script | null>;
@@ -47,6 +49,7 @@ export class TippingService {
   private protocolDataCache?: ReturnType<typeof ProtocolData.decode>;
   private adminPolicy?: AdminTippingExecutionPolicy;
   private transactionOptions:{allowFeeRetry?:boolean};
+  private readonly captureUnsignedTipping?: TippingTransactionOptions["captureUnsignedTipping"];
   private readonly recipientLockResolver?: TippingTransactionOptions["resolveRecipientLock"];
 
   constructor(
@@ -61,6 +64,7 @@ export class TippingService {
     this.protocolCell = protocolCell;
     this.adminPolicy = adminPolicy;
     this.transactionOptions={allowFeeRetry:transactionOptions.allowFeeRetry};
+    this.captureUnsignedTipping=transactionOptions.captureUnsignedTipping;
     this.recipientLockResolver=transactionOptions.resolveRecipientLock;
     if (adminPolicy && (adminPolicy.protocolTypeHash !== protocolCell.cellOutput.type?.hash() ||
       adminPolicy.registryCell.cellOutput.type?.hash() !== adminPolicy.registryTypeHash ||
@@ -209,7 +213,11 @@ export class TippingService {
       const txHash = await sendTransactionWithFeeRetry(
         this.signer,
         updateTippingTx.res,
-        {...this.transactionOptions,...(this.adminPolicy?{preserveOutputCapacityIndices:new Set(updateTippingTx.res.outputs.map((_output,index)=>index))}:{})}
+        {
+          ...this.transactionOptions,
+          ...(this.captureUnsignedTipping ? {captureUnsigned: this.captureUnsignedTipping} : {}),
+          ...(this.adminPolicy ? {preserveOutputCapacityIndices: new Set(updateTippingTx.res.outputs.map((_output,index)=>index))} : {}),
+        }
       );
       return txHash;
     } catch (error) {

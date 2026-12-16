@@ -57,8 +57,24 @@ export async function readRewardSettlementSnapshot(options:RewardSettlementReadO
   if([client.getTransactionNoCache,client.getHeaderByNumberNoCache,client.getCellLiveNoCache,client.findCellsPagedNoCache,client.findTransactionsPaged,client.getTipHeader].some(fn=>typeof fn!=="function"))throw new Error("Complete settlement evidence requires uncached node and complete indexer APIs.");
   return withProfileDeadline(async active=>{
     async function current(){if(active.aborted)throw new Error("Settlement snapshot cancelled.");if(await options.isCurrent?.()===false)throw new Error("The settlement wallet or protocol changed.");}
+    const maxConcurrentReads = 4;
     let slots=0,reads=0;const queue:Array<()=>void>=[];
-    async function read<T>(fn:()=>Promise<T>):Promise<T>{await current();if(slots>=4)await new Promise<void>(resolve=>queue.push(resolve));else slots++;try{await current();if(++reads>maxReads)throw new Error("Settlement read budget exceeded; no partial snapshot is allowed.");const result=await fn();await current();return result;}finally{const next=queue.shift();if(next)next();else slots--;}}
+    async function read<T>(fn:()=>Promise<T>):Promise<T>{await current();if(slots>=maxConcurrentReads)await new Promise<void>(resolve=>queue.push(resolve));else slots++;try{await current();if(++reads>maxReads)throw new Error("Settlement read budget exceeded; no partial snapshot is allowed.");const result=await fn();await current();return result;}finally{const next=queue.shift();if(next)next();else slots--;}}
+    // Only the new Testnet leaderboard batches independent proofs. Apply them
+    // in index order, even when a later RPC completes first. The shared read()
+    // queue still limits all parent, header and live-cell requests together.
+    const batchSize = options.rankAllWallets && scope.network === "testnet" ? maxConcurrentReads : 1;
+    async function* verifiedInOrder<T, R>(items: Iterable<T>, verify: (item: T) => Promise<R>) {
+      const batch: Promise<R>[] = [];
+      for (const item of items) {
+        batch.push(verify(item));
+        if (batch.length === batchSize) {
+          yield* await Promise.all(batch);
+          batch.length = 0;
+        }
+      }
+      if (batch.length) yield* await Promise.all(batch);
+    }
     const headers=new Map<string,Promise<ccc.ClientBlockHeader>>(),parents=new Map<string,Promise<Parent>>();
     function header(height:bigint):Promise<ccc.ClientBlockHeader>{const k=height.toString();let pending=headers.get(k);if(!pending){pending=read(async()=>{const h=await client.getHeaderByNumberNoCache(height);if(!h||h.number!==height||!/^0x[0-9a-f]{64}$/i.test(h.hash)||h.timestamp<0n||!Number.isSafeInteger(Number(h.timestamp)))throw new Error("A canonical settlement header is missing or inconsistent.");return h;});headers.set(k,pending);}return pending;}
     const tip=await read(()=>client.getTipHeader());if(!tip||tip.number<BigInt(depth))throw new Error("There are not enough blocks for a confirmed settlement anchor.");
@@ -103,9 +119,22 @@ export async function readRewardSettlementSnapshot(options:RewardSettlementReadO
       if(ccc.bytesFrom(data).length!==16)throw new Error("Points amounts must be canonical Uint128 data, or require a verified exact ClaimablePool identity.");
       return {amount:ccc.numLeFromBytes(data),pool:null};
     }
-    for(const [hash,height] of transactions){const p=await parent(hash);if(p.blockNumber!==height)throw new Error("An indexed Points transaction has a different canonical height.");const h=await header(height),tx=p.transaction;
-      if(h.timestamp<BigInt(period.startAtMs)||h.timestamp>=BigInt(period.endAtMs))continue;
-      const inputs=await Promise.all(tx.inputs.map(async reference=>{const p=await parent(reference.previousOutput.txHash),i=Number(reference.previousOutput.index);if(p.blockNumber!>height||!p.transaction.outputs[i]||p.transaction.outputsData[i]===undefined)throw new Error("A Points input parent output is unavailable or from the future.");return {output:p.transaction.outputs[i],data:p.transaction.outputsData[i]};}));
+    const events = verifiedInOrder(transactions, async ([hash, height]) => {
+      const p = await parent(hash);
+      if (p.blockNumber !== height) throw new Error("An indexed Points transaction has a different canonical height.");
+      const h = await header(height), tx = p.transaction;
+      if (h.timestamp < BigInt(period.startAtMs) || h.timestamp >= BigInt(period.endAtMs)) return null;
+      const inputs = await Promise.all(tx.inputs.map(async reference => {
+        const input = await parent(reference.previousOutput.txHash), i = Number(reference.previousOutput.index);
+        if (input.blockNumber! > height || !input.transaction.outputs[i] || input.transaction.outputsData[i] === undefined)
+          throw new Error("A Points input parent output is unavailable or from the future.");
+        return {output: input.transaction.outputs[i], data: input.transaction.outputsData[i]};
+      }));
+      return {tx, inputs};
+    });
+    for await (const event of events) {
+      if (!event) continue;
+      const {tx, inputs} = event;
       const wallets=new Map<ccc.Hex,{net:bigint;lock:ccc.Script}>(),poolOutputs:Array<NonNullable<ReturnType<typeof pointsValue>>["pool"]>=[];let total=0n,matched=false,pointsInputs=0;
       const add=(output:ccc.CellOutput,data:ccc.Hex,sign:bigint)=>{const value=pointsValue(output,data);if(!value)return;matched=true;total+=value.amount*sign;if(sign<0n)pointsInputs++;if(value.pool){if(sign>0n)poolOutputs.push(value.pool);return;}const recipient=leaderboardPin&&output.lock.codeHash===ccc.Script.from(leaderboardPin.typeScript).hash()?leaderboardClaimRecipient(leaderboardPin,output.lock,ccc.hexFrom(ccc.bytesFrom(output.lock.args).slice(40,72))):null,lock=recipient??output.lock,amount=value.amount*sign,k=lock.hash(),old=wallets.get(k);wallets.set(k,{net:(old?.net??0n)+amount,lock});};
       inputs.forEach(i=>add(i.output,i.data,-1n));tx.outputs.forEach((o,i)=>{if(tx.outputsData[i]===undefined)throw new Error("Missing Points transaction output data.");add(o,tx.outputsData[i],1n);});if(!matched)throw new Error("The index returned a transaction without this complete Points type.");
@@ -129,7 +158,18 @@ export async function readRewardSettlementSnapshot(options:RewardSettlementReadO
     await Promise.all(userCells.map(async cell=>{await proveCell(cell);const id=connected(cell,userCode,protocolHash)!,data=UserData.decode(cell.outputData),wallet=cell.cellOutput.lock.hash();if(ccc.hexFrom(UserData.encode(data))!==cell.outputData||users.has(wallet))throw new Error("Noncanonical or ambiguous current User identities for a settlement wallet.");users.set(wallet,{cell,id,data});}));
     const approved=protocol.campaigns_approved.map(registryHash);if(new Set(approved).size!==approved.length)throw new Error("Duplicate approved Campaign identities.");
     const campaigns=new Map<ccc.Hex,ReturnType<typeof CampaignData.decode>>();
-    for(const id of approved){const type=ccc.Script.from({codeHash:campaignCode,hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:protocolHash}))}),found=await cells({script:type,scriptType:"type",scriptSearchMode:"exact",withData:true});if(found.length!==1||!found[0].cellOutput.type?.eq(type))throw new Error("An approved Campaign is unavailable or ambiguous.");await proveCell(found[0]);const data=CampaignData.decode(found[0].outputData);if(ccc.hexFrom(CampaignData.encode(data))!==found[0].outputData)throw new Error("Noncanonical Campaign data.");campaigns.set(id,data);}
+    const approvedCampaigns = verifiedInOrder(approved, async id => {
+      const type = ccc.Script.from({codeHash: campaignCode, hashType: "type",
+        args: ccc.hexFrom(ConnectedTypeID.encode({type_id: id, connected_key: protocolHash}))});
+      const found = await cells({script: type, scriptType: "type", scriptSearchMode: "exact", withData: true});
+      if (found.length !== 1 || !found[0].cellOutput.type?.eq(type))
+        throw new Error("An approved Campaign is unavailable or ambiguous.");
+      await proveCell(found[0]);
+      const data = CampaignData.decode(found[0].outputData);
+      if (ccc.hexFrom(CampaignData.encode(data)) !== found[0].outputData) throw new Error("Noncanonical Campaign data.");
+      return {id, data};
+    });
+    for await (const {id, data} of approvedCampaigns) campaigns.set(id, data);
     const participants=[...scores].map(([lockHash,score])=>{const user=users.get(lockHash),lock=score.lock??user?.cell.cellOutput.lock;if(!lock||lock.hash()!==lockHash)throw new Error("A ClaimablePool recipient has no verified current User full lock script.");let quests=0;const joined=new Set<string>(),seen=new Set<string>();
       if(user)for(const r of user.data.submission_records){const campaign=registryHash(r.campaign_type_id),questId=ccc.numFrom(r.quest_id),k=`${campaign}:${questId}`;if(seen.has(k))throw new Error("Ambiguous duplicate retained quest submissions.");seen.add(k);const at=profileTimestamp(r.submission_timestamp);if(at===null)throw new Error("A submission timestamp cannot prove period eligibility.");const quest=campaigns.get(campaign)?.quests.filter(q=>ccc.numFrom(q.quest_id)===questId);if(quest&&quest.length>1)throw new Error("Ambiguous Campaign quest IDs.");if(at>=period.startAtMs&&at<period.endAtMs){joined.add(campaign);if(quest?.[0]?.accepted_submission_user_type_ids.some(id=>registryHash(id)===user.id))quests++;}}
       const manual=Boolean(user&&registry.attestations.some(a=>a.verified&&a.userTypeId===user.id&&a.userTypeHash===user.cell.cellOutput.type!.hash()&&a.walletLockHash===lockHash&&a.verifiedAt<=anchorTime));

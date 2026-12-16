@@ -68,7 +68,7 @@ export function DesignSystemPreview() {
 
       <Section id="typography" number="02" title="Typography" description="Cabinet Grotesk for the interface. Pixelify Sans for brand moments. JetBrains Mono for technical values.">
         <div className={styles.panel}>{(Object.keys(typography) as TypographyVariant[]).map(variant => <div key={variant} className={styles.typeRow}>
-          <div className={styles.typeMeta}><strong>{variant}</strong><code>{typography[variant][0]} / {typography[variant][1]} · {typography[variant][2]}</code></div>
+          <div className={styles.typeMeta}><strong>{variant === "pixelH2" ? "Pixelify Sans / h2" : variant}</strong><code>{typography[variant][0]} / {typography[variant][1]} · {typography[variant][2]}</code></div>
           <RevampText variant={variant}>{variant === 'code' ? '0x3aee953b010d5861 · 128 CKB' : 'Build. Learn. Earn on CKB.'}</RevampText>
         </div>)}</div>
       </Section>

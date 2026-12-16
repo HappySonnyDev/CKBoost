@@ -17,6 +17,21 @@ function fixture(count=5):RewardPeriodSettlementProps {
 }
 
 describe("Reward settlement explicit review and confirmation",()=>{
+  it("distinguishes validation, wallet response and a saved signature without enabling retries",()=>{
+    const p=fixture();
+    const view=render(<RewardPeriodSettlement {...p} phase="validating"/>);
+    expect(screen.getByRole("status")).toHaveTextContent(/before requesting a signature/);
+    expect(screen.getByRole("button",{name:"Confirm & sign"})).toBeDisabled();
+    view.rerender(<RewardPeriodSettlement {...p} phase="signing"/>);
+    expect(screen.getByRole("status")).toHaveTextContent(/waiting for your wallet.*do not sign again/i);
+    expect(screen.getByRole("button",{name:"Review again"})).toBeDisabled();
+    view.rerender(<RewardPeriodSettlement {...p} phase="signed" transactionHash={h(781)}/>);
+    expect(screen.getByRole("status")).toHaveTextContent(/signature saved.*before submission/i);
+    expect(screen.getByText(h(781))).toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Check confirmation"})).toBeDisabled();
+    expect(screen.queryByRole("button",{name:"Confirm & sign"})).not.toBeInTheDocument();
+    expect(p.onConfirm).not.toHaveBeenCalled();
+  });
   it("prepares read-only on explicit click and never signs from mounting or preparing",async()=>{
     const p=fixture();render(<RewardPeriodSettlement {...p} preview={null} phase="idle"/>);
     expect(p.onPrepare).not.toHaveBeenCalled();expect(p.onConfirm).not.toHaveBeenCalled();
@@ -64,7 +79,7 @@ describe("Reward settlement explicit review and confirmation",()=>{
     render(<RewardPeriodSettlement {...p} period={period} preview={preview}/>);
     expect(screen.getByText(/full 100 CKB remains in the Admin wallet/)).toBeInTheDocument();expect(screen.queryByText(/not minted/)).not.toBeInTheDocument();
   });
-  it.each(["error","review","idle"] as const)("permits only confirmation for an already recorded hash in phase %s",async phase=>{
+  it.each(["error","review","idle","awaiting"] as const)("permits only confirmation for an already recorded hash in phase %s",async phase=>{
     const p=fixture();render(<RewardPeriodSettlement {...p} phase={phase} error={phase==="error"?"RPC acknowledgement was lost.":null} transactionHash={h(777)}/>);
     expect(screen.getByText(h(777))).toBeInTheDocument();
     expect(screen.queryByRole("button",{name:"Confirm & sign"})).not.toBeInTheDocument();expect(screen.queryByRole("button",{name:"Review again"})).not.toBeInTheDocument();

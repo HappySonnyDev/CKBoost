@@ -154,16 +154,20 @@ export function buildProtocolTipRows(scope:ProfileReadScope,records:readonly Adm
     if(adminTipId(scope,record.cell)!==record.id)throw new Error("Proposal identity changed.");
     const supporters=record.data.supporter_lock_hashes.map(hash=>registryHash(ccc.hexFrom(hash)));
     if(new Set(supporters).size!==supporters.length)throw new Error("Duplicate supporters make this proposal's progress invalid.");
-    const requiredApprovals=1+settings.thresholdsShannons.filter(value=>record.data.rewards.ckb_amount>=BigInt(value)).length;
     const durations=record.data.metadata.contribution_type_tags.filter(t=>t.startsWith("ckboost:expiration-seconds:")).map(t=>t.slice("ckboost:expiration-seconds:".length));if(durations.length>1||durations.some(v=>!/^\d{1,10}$/.test(v)))throw new Error("Invalid recorded proposal expiration.");const createdAt=profileTimestamp(record.data.metadata.creation_timestamp),duration=BigInt(durations[0]??settings.expirationSeconds),expiration=createdAt===null||duration===0n?null:BigInt(createdAt)+duration*1000n;
     const expiresAt=expiration!==null&&expiration<=BigInt(Number.MAX_SAFE_INTEGER)?Number(expiration):null;
     const proposerHash=registryHash(ccc.hexFrom(record.data.proposer_lock_hash)),recipientHash=registryHash(ccc.hexFrom(record.data.target_lock_hash));
     const granted=record.data.status==="granted",rejectionReason=record.data.status.startsWith("rejected:")?record.data.status.slice(9):null;if(rejectionReason!==null&&(!rejectionReason.trim()||rejectionReason.length>1000||supporters.length))throw new Error("Invalid rejected proposal state.");
-    if(granted&&(supporters.length<requiredApprovals||!profileTimestamp(record.data.granted_at)))throw new Error("The granted proposal has incomplete approval evidence.");
+    if(granted&&(!supporters.length||!profileTimestamp(record.data.granted_at)))throw new Error("The granted proposal has incomplete approval evidence.");
+    const status=rejectionReason!==null?"rejected":granted?"granted":expiresAt!==null&&now>=expiresAt?"expired":supporters.length?"endorsing":"pending";
+    // Final cells record votes, not the policy in force at the time. An open
+    // proposal needs a new, distinct vote even if its minimum has fallen.
+    const requiredApprovals=status==="pending"||status==="endorsing"
+      ? Math.max(supporters.length+1,1+settings.thresholdsShannons.filter(value=>record.data.rewards.ckb_amount>=BigInt(value)).length)
+      : supporters.length;
     return {...record,title:record.data.metadata.contribution_title,summary:record.data.metadata.short_description,createdAt,
       proposer:people.get(proposerHash)??{lockHash:proposerHash,name:null,address:null},recipient:people.get(recipientHash)??{lockHash:recipientHash,name:null,address:null},
-      supporters,requiredApprovals,rejectionReason,rewards:tipRewards(scope,record.data.rewards),expiresAt,
-      status:rejectionReason!==null?"rejected":granted?"granted":expiresAt!==null&&now>=expiresAt?"expired":supporters.length?"endorsing":"pending"};
+      supporters,requiredApprovals,rejectionReason,rewards:tipRewards(scope,record.data.rewards),expiresAt,status};
   });
 }
 export async function readAdminTipPool(scope:ProfileReadScope,signal?:AbortSignal):Promise<AdminTipPool> {
@@ -188,7 +192,12 @@ export function tipShortfalls(row:AdminTipRow,pool:AdminTipPool):AdminTipReward[
     let required=reward.amount;if(reward.asset.kind==="ckb"&&available>required){const native=pool.cells.find(cell=>!cell.cellOutput.type&&cell.outputData==="0x");if(native){const reserve=ccc.CellOutput.from({lock:native.cellOutput.lock},"0x").capacity;if(available-required<reserve)required+=reserve;}}
     return required>available?[{...reward,amount:required-available}]:[];});
 }
-export function tipRewardLabel(reward:AdminTipReward):string {return `${formatRewardAmount(reward.amount,reward.asset.decimals)} ${reward.precisionKnown?reward.asset.symbol:"base units"}`;}
+export function tipRewardLabel(reward: AdminTipReward): string {
+  const {asset, amount, precisionKnown} = reward;
+  if (!precisionKnown) return `${amount} base units`;
+  const unit = asset.kind === "points" && amount === 1n ? "Point" : asset.symbol;
+  return `${formatRewardAmount(amount, asset.decimals)} ${unit}`;
+}
 export function validateAdminTipDraft(draft:AdminTipDraft,assets:readonly AdminRewardsAsset[]):Record<string,string> {
   const errors:Record<string,string>={};
   if(!draft.title.trim()||draft.title.length>200)errors.title="Enter a title of 1–200 characters.";

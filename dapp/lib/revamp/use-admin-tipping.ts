@@ -72,10 +72,16 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
   async function guarded<T>(read:(signal:AbortSignal)=>Promise<T>,signal?:AbortSignal,milliseconds=20_000){const captured=current.current;return withProfileDeadline(async active=>{await guard(captured);const result=await read(active);await guard(captured);return result;},signal,milliseconds);}
   const key=[...rootKey,scope?.protocolHash,scope?.lockHash] as const;
   const mayReadPolicy=Boolean(scope&&(isAdmin||detailMode));
-  const registryQuery=useQuery({queryKey:[...key,"settings"],enabled:mayReadPolicy,retry:false,staleTime:30_000,refetchOnWindowFocus:false,queryFn:({signal})=>guarded(active=>isAdmin?readAdminRegistry(scope!,active):readProtocolAdminRegistry(scope!,active),signal)});
+  const registryKey=[...key,"settings"] as const;
+  const checkApproverOnReturn=detailMode&&!isAdmin;
+  const registryQuery=useQuery({queryKey:registryKey,enabled:mayReadPolicy,retry:false,staleTime:30_000,
+    refetchOnWindowFocus:checkApproverOnReturn?"always":false,
+    refetchOnMount:checkApproverOnReturn?"always":true,
+    queryFn:({signal})=>guarded(active=>isAdmin?readAdminRegistry(scope!,active):readProtocolAdminRegistry(scope!,active),signal)});
   const capabilityQuery=useQuery({queryKey:[...key,"paired-capability",registryQuery.dataUpdatedAt],enabled:Boolean(mayReadPolicy&&registryQuery.isSuccess),retry:false,staleTime:30_000,refetchOnWindowFocus:false,queryFn:({signal})=>guarded(active=>readAdminTipCapability(scope!,registryQuery.data!,active),signal)});
   const tipCapability=mayReadPolicy?capabilityQuery.data??null:null;
-  const isApprover=Boolean(detailMode&&scope&&registryQuery.data&&tipCapability&&isProtocolTipApprover(scope,registryQuery.data,tipCapability));
+  const policyVerified=registryQuery.isSuccess&&capabilityQuery.isSuccess;
+  const isApprover=Boolean(detailMode&&scope&&policyVerified&&tipCapability&&isProtocolTipApprover(scope,registryQuery.data,tipCapability));
   const allowed=isAdmin||isApprover,canManage=isAdmin;
   const error=baseError??(!isAdmin&&detailMode?(registryQuery.error?message(registryQuery.error):capabilityQuery.error?message(capabilityQuery.error):null):null);
   const roleChecking=Boolean(detailMode&&!isAdmin&&scope&&(registryQuery.isPending||registryQuery.isSuccess&&capabilityQuery.isPending));
@@ -91,7 +97,14 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
   async function supportAuthorization(fresh:ProfileReadScope,step:TipWriteStep=directWriteStep):Promise<SupportAuthorization>{
     const registry=await step("Registry verification",()=>withProfileDeadline(signal=>isOverviewAdmin(fresh)?readAdminRegistry(fresh,signal):readProtocolAdminRegistry(fresh,signal)));
     const capability=await step("Contract code verification",()=>withProfileDeadline(signal=>readAdminTipCapability(fresh,registry,signal)));
-    if(!isOverviewAdmin(fresh)&&(!detailMode||!isProtocolTipApprover(fresh,registry,capability)))throw new Error("This wallet is not a current verified tip approver. Reload permissions before endorsing.");
+    if(!isOverviewAdmin(fresh)&&(!detailMode||!isProtocolTipApprover(fresh,registry,capability))){
+      // The write checks the live policy independently of the visible page.
+      // Discard the old approval controls too if access was withdrawn.
+      if(current.current.session===session&&current.current.scope?.lockHash===fresh.lockHash){
+        queryClient.setQueryData(registryKey,registry);
+      }
+      throw new Error("This wallet is not a current verified tip approver. Reload permissions before endorsing.");
+    }
     return {registry,capability};
   }
   async function write<T>(action:string,send:(fresh:ProfileReadScope,safe:ccc.Signer,authorization:SupportAuthorization|null,step:TipWriteStep)=>Promise<string>,verify:(fresh:ProfileReadScope,transaction:ccc.Transaction)=>Promise<T>,purpose:"manage"|"support"="manage"):Promise<T>{
@@ -173,6 +186,7 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
     const policy=await step("Contract code verification",()=>makeAdminTipExecutionPolicy(fresh,registry));if(registry.available&&!policy)throw new Error("This registry requires its paired, verified tipping contract and SDK upgrade before approvals can resume.");
     const settings=policy?registry.data!.tipping:legacyTipSettings(fresh),latest=buildProtocolTipRows(fresh,[actual],settings)[0];
     if(!["pending","endorsing"].includes(latest.status)||latest.supporters.includes(fresh.lockHash))throw new Error("This proposal can no longer receive this wallet's approval.");
+    if(latest.requiredApprovals!==row.requiredApprovals)throw new Error("Approval requirements changed. Refresh the proposal and review it again before signing.");
     if(!policy&&latest.rewards.some(reward=>reward.asset.kind==="udt"))throw new Error("UDT payouts require the reviewed tipping contract upgrade. Nothing was signed.");
     if(latest.supporters.length+1>=latest.requiredApprovals){const shortages=tipShortfalls(latest,await (isOverviewAdmin(fresh)?readAdminTipPool(fresh):readProtocolTipPool(fresh)));if(shortages.length)throw new Error(`Insufficient funding: ${shortages.map(tipRewardLabel).join(", ")}`);}
     const data=TippingData.decode(actual.cell.outputData);data.supporter_lock_hashes.push(fresh.lockHash);data.status=data.supporter_lock_hashes.length>=latest.requiredApprovals?"granted":"approved";if(data.status==="granted")data.granted_at=policy?.declaredAtMs??BigInt(Date.now());
@@ -203,14 +217,33 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
       return tx.hash();
     });
   }
-  async function saveSettings(draft:AdminTipSettingsDraft){const captured=current.current;await guard(captured,true);const fresh=await freshScope(captured);assertTippingAdmin(fresh);assertAdminQaScope(fresh);const registry=await readAdminRegistry(fresh),capability=await readAdminTipCapability(fresh,registry);if(!capability.available)throw new Error(capability.unavailableReason!);if(!registry.available)throw new Error(registry.unavailableReason!);const settings=validateTipSettingsDraft(draft,registry.data!.tipping);await saveAdminTipSettings(fresh,captured.signer!,settings,async()=>{await guard(captured,true);});await registryQuery.refetch();}
+  async function saveSettings(draft:AdminTipSettingsDraft,reviewed=settings){
+    const captured=current.current;
+    await guard(captured,true);
+    if(!reviewed)throw new Error("Reload tip settings before editing.");
+    const fresh=await freshScope(captured);
+    assertTippingAdmin(fresh);
+    assertAdminQaScope(fresh);
+    const registry=await readAdminRegistry(fresh),capability=await readAdminTipCapability(fresh,registry);
+    if(!capability.available)throw new Error(capability.unavailableReason!);
+    if(!registry.available)throw new Error(registry.unavailableReason!);
+    const next=validateTipSettingsDraft(draft,reviewed);
+    await saveAdminTipSettings(fresh,captured.signer!,next,async()=>{await guard(captured,true);},reviewed);
+    await Promise.all([
+      queryClient.invalidateQueries({queryKey:["revamp-admin-tipping"],predicate:query=>query.queryKey[2]===fresh.protocolHash&&query.queryKey.at(-1)==="settings"}),
+      queryClient.invalidateQueries({queryKey:["revamp-public-tipping",fresh.network,fresh.protocolHash],predicate:query=>query.queryKey.at(-1)==="registry"}),
+    ]);
+  }
   async function walletBalance(asset:AdminRewardsAsset){const captured=current.current;await guard(captured,true);if(!captured.scope)throw new Error("Connect your wallet.");asset=canonicalAdminTipAsset(captured.scope,asset);const fresh=captured.scope;
     const cells=(await readProfilePagesLocal(fresh,asset)).filter(cell=>cell.cellOutput.lock.eq(fresh.walletLock));await guard(captured);return cells.reduce((sum,cell)=>asset.kind==="ckb"?sum+(!cell.cellOutput.type&&cell.outputData==="0x"?cell.cellOutput.capacity:0n):sum+(cell.cellOutput.type?.eq(asset.typeScript!)&&ccc.bytesFrom(cell.outputData).length===16?ccc.numLeFromBytes(cell.outputData):0n),0n);}
   const supportUnavailableReason=selected&&!isAdmin&&!selected.supporters.length?"The first approval must be given by a current platform Admin.":!allowed?"This wallet is not a current platform Admin or verified tip approver.":null;
   const canApprove=Boolean(allowed&&selected&&!supportUnavailableReason&&["pending","endorsing"].includes(selected.status)&&!selected.supporters.includes(scope!.lockHash));
   return {access,error,isAdmin,canManage,canApprove,detailMode,scope:allowed?scope:null,supportUnavailableReason,pendingReceipt:pending.key===receiptKey?pending.receipt:null,pendingReceiptError:pending.key===receiptKey?pending.error:null,archivedCapacityDiagnostic:capacityArchive?.key===receiptKey?capacityArchive.proof:null,checkPendingConfirmation,archiveInvalidPending,rows:allowed?rows:null,recordsLoading:allowed&&(recordsQuery.isPending||recordsQuery.isFetching),recordsError:allowed?recordsError:null,selected,
     pool:allowed&&!poolQuery.error?poolQuery.data??null:null,poolLoading:allowed&&(poolQuery.isPending||poolQuery.isFetching),poolError:allowed&&poolQuery.error?message(poolQuery.error):null,
-    assets:scope?adminTipAssets(scope):[],settings,settingsAvailable:Boolean(canManage&&registryQuery.data?.available&&tipCapability?.available),settingsUnavailableReason:registryQuery.error?message(registryQuery.error):capabilityQuery.error?message(capabilityQuery.error):tipCapability?.unavailableReason??registryQuery.data?.unavailableReason??"Loading settings…",
+    adminLockHashes:scope&&isAdmin?scope.protocol.protocol_config.admin_lock_hash_vec.map(hash=>ccc.hexFrom(hash)):[],
+    settingsChecking:canManage&&(registryQuery.isPending||registryQuery.isSuccess&&capabilityQuery.isPending),
+    settingsReadError:registryQuery.error?message(registryQuery.error):capabilityQuery.error?message(capabilityQuery.error):null,
+    assets:scope?adminTipAssets(scope):[],settings,settingsAvailable:Boolean(canManage&&policyVerified&&registryQuery.data.available&&tipCapability?.available),settingsUnavailableReason:tipCapability?.unavailableReason??registryQuery.data?.unavailableReason??"Loading settings…",
     history:historyRequested&&!historyQuery.error?historyQuery.data??null:null,historyLoading:historyRequested&&(historyQuery.isPending||historyQuery.isFetching),historyError:historyQuery.error?message(historyQuery.error):null,
     scopeKey:`${scope?.network??"pending"}:${scope?.protocolHash??"pending"}:${scope?.lockHash??"disconnected"}:${tipId??"manage"}`,viewerLockHash:scope?.lockHash??null,people:allowed&&isAdmin?peopleQuery.data??new Map():new Map(),operation:operation?.key===session?operation:null,
     approve,createProposal,fund,saveSettings,walletBalance,resolveApprover:async(method:"address"|"hash",value:string)=>{const captured=current.current;await guard(captured,true);if(method==="hash"){if(!/^0x[0-9a-f]{64}$/i.test(value.trim())||/^0x0{64}$/i.test(value.trim()))throw new Error("Enter a complete nonzero 32-byte lock hash.");return {lockHash:value.trim().toLowerCase(),address:null as string|null};}const address=await ccc.Address.fromString(value.trim(),captured.scope!.client);await guard(captured,true);return {lockHash:address.script.hash(),address:address.toString() as string|null};},onConnect:open,onRetry:()=>{setRevision(value=>value+1);void protocol.refreshProtocolData().catch(()=>{});},onRefresh:()=>{if(allowed){void recordsQuery.refetch();void poolQuery.refetch();}if(mayReadPolicy)void registryQuery.refetch();},onRefreshHistory:()=>{if(allowed&&selected)void historyQuery.refetch();}};
