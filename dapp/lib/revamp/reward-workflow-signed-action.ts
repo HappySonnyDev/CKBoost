@@ -47,7 +47,7 @@ export function createWorkflowSignedAction<P extends WorkflowActionIdentity,R ex
     const raw=JSON.stringify(value);await commitStorage(storage,[[key,raw]]);check(storage.getItem(key)===raw,"The signature could not be saved durably. No broadcast is permitted.");
   }
   async function exclusive<T>(signer:ccc.Signer,fn:()=>Promise<T>){check(!busy.has(signer),"A QA reward action is already running.");busy.add(signer);try{return await fn();}finally{busy.delete(signer);}}
-  async function sign(signer:ccc.Signer,value:P,guard:Guard=()=>true,storage:WorkflowSignedStorage=localStorage){return exclusive(signer,async()=>{
+  async function sign(signer:ccc.Signer,value:P,guard:Guard=()=>true,storage:WorkflowSignedStorage=localStorage,onWalletRequest?:()=>void){return exclusive(signer,async()=>{
     check(!read(value.campaignTypeId,value.actorLockHash,storage),"A signature is already saved. Recover that transaction first.");
     const key=definition.key(value.campaignTypeId,value.actorLockHash)+":probe";
     const probe=definition.storageProbeChars??200_000;
@@ -55,6 +55,10 @@ export function createWorkflowSignedAction<P extends WorkflowActionIdentity,R ex
     try{check(storage.getItem(key)?.length===probe,"Durable receipt storage is unavailable.");}finally{await commitStorage(storage,[[key,null]]);}
     const tx=await definition.fresh(signer,value,guard),prepared=await signer.prepareTransaction(tx);
     check(prepared.hash()===value.transactionHash,"Wallet preparation changed the reviewed action. Nothing was signed.");await definition.fresh(signer,value,guard);
+    // Report dispatch only after the storage probe and both chain checks.
+    // The signer controls whether a wallet window actually appears.
+    current(guard);
+    onWalletRequest?.();
     const signed=ccc.Transaction.fromBytes((await signer.signTransaction(prepared)).toBytes());
     check(signed.hash()===value.transactionHash,"Wallet signing changed the reviewed transaction body. Nothing was submitted.");
     const receipt=definition.receipt(value,ccc.hexFrom(signed.toBytes()));await save(receipt,storage);current(guard);return receipt;

@@ -2,11 +2,12 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { HomeCreateMenu } from "./home-create-menu";
+import { HomeSearch } from "./home-search";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useHomeCampaigns } from "@/lib/revamp/use-home-campaigns";
-import { useOrganizerCreationScope } from "@/lib/revamp/use-organizer-access";
+import { useHomeScopes } from "@/lib/revamp/use-organizer-access";
 import { filterCampaignsForDiscovery, sortCampaignsForDiscovery, getCampaignStableId, getNextDiscoveryUpdateAt, type CampaignDiscoveryStatus } from "@/lib/revamp/campaign-discovery";
-import { RevampButton, RevampIcon, RevampInput, RevampSelect } from "./ui";
+import { RevampButton, RevampSelect } from "./ui";
 import { RevampCampaignCard } from "./campaign-card";
 import { RevampSiteHeader, RevampSiteFooter } from "./site-shell";
 import styles from "./home.module.css";
@@ -74,7 +75,7 @@ export function RevampHomePage() {
     return () => window.removeEventListener("popstate", sync);
   }, [params]);
   const { campaigns, isLoading, hasError, missingCount, pendingCount, retry } = useHomeCampaigns();
-  const creationScope = useOrganizerCreationScope();
+  const { creationScope, searchScope } = useHomeScopes();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -131,11 +132,8 @@ export function RevampHomePage() {
         <span role="status" aria-live="polite">{isLoading ? "Loading campaigns…" : search && !visible.length && !pendingCount && !hasError ? "0 results" : `${visible.length} ${visible.length === 1 ? "campaign" : "campaigns"}${pendingCount ? ` · Loading ${pendingCount} more…` : ""}`}</span>
       </div>
       <div className={styles.toolbar} role="search" aria-label="Find campaigns">
-        <div className={styles.search}>
-          <RevampIcon name="search" />
-          <RevampInput ref={searchRef} className={styles.searchInput} type="search" value={search} onChange={event => changeFilter("q", event.target.value)} placeholder="Search campaigns…" aria-label="Search campaigns" />
-          {search && <button type="button" className={styles.resetSearch} aria-label="Clear search text" onClick={clearSearch}><span aria-hidden="true" /></button>}
-        </div>
+        <HomeSearch inputRef={searchRef} scope={searchScope} search={search}
+          matches={isLoading || hasError ? [] : visible} onChange={text => changeFilter("q", text)} onClear={clearSearch} />
         <div className={styles.filters}>
           <RevampSelect label="Status" value={status} onValueChange={value => changeFilter("status", value)} options={statusOptions}
             leadingIcon="filter" triggerClassName={styles.filterTrigger} displayValue={status === "all" ? "Status" : undefined} />

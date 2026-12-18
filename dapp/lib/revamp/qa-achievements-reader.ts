@@ -4,7 +4,7 @@ import { getIsolatedRuntime } from "@/lib/ckb/isolated-runtime.mjs";
 import { withProfileDeadline, type ProfileReadScope } from "./profile-model";
 import {
   assertQaAchievementsScope, validateQaAchievementDefinition, qaFirstSubmissionEligibility,
-  FIRST_SUBMISSION_TITLE, QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL,
+  FIRST_SUBMISSION_TITLE, FIRST_QUEST_WIN_TITLE, QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL,
   type QaFirstSubmissionEligibility,
 } from "./qa-achievements-model";
 
@@ -13,6 +13,8 @@ export interface QaFirstSubmissionReadOptions {
   /** The connected contributor or an explicit preview target. This is never an
    * authority grant to the caller; the actual registered User must own it. */
   targetAddress: string;
+  /** A First Quest Win claim uses the reviewed extension of the same state. */
+  requireFirstWin?: boolean;
   assertCurrent?: () => boolean | void | Promise<boolean | void>;
   signal?: AbortSignal;
 }
@@ -170,6 +172,12 @@ export async function readQaFirstSubmissionEligibility(options: QaFirstSubmissio
       .some(entry => entry.achievement_title === FIRST_SUBMISSION_TITLE));
     assert(first.length === 1, first.length ? "First Submission is ambiguous across registered QA definitions." : "No registered QA definition publishes First Submission.");
     const definitionCell = first[0];
+    if (options.requireFirstWin) {
+      const winners = [...definitions.values()].filter(cell => validateQaAchievementDefinition(scope, cell).definitions
+        .some(entry => entry.achievement_title === FIRST_QUEST_WIN_TITLE));
+      assert(winners.length === 1 && winners[0] === definitionCell,
+        "First Quest Win must be published once in the registered First Submission state.");
+    }
     const userSearch: Parameters<ccc.Client["findCellsPagedNoCache"]>[0] = { script: walletLock, scriptType: "lock",
       scriptSearchMode: "exact", withData: true, filter: { script: { codeHash: checked.userCodeHash, hashType: "type", args: "0x" } } };
     function matchingUsers(rows: ccc.Cell[]) {

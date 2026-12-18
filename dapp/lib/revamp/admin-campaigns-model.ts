@@ -1,5 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData, ConnectedTypeID} from "ssri-ckboost/types";
+import {campaignOrganizerName} from "./campaign-labels";
 import {verifyCampaignOwnership} from "./campaign-permissions";
 import {getDiscoveryStatus, matchesDiscoveryStatus, type CampaignDiscoveryStatus} from "./campaign-discovery";
 import {profileTimestamp, readProfilePages, type ProfileReadScope} from "./profile-model";
@@ -37,11 +38,10 @@ export function adminCampaignRows(scope: ProfileReadScope, records: readonly Adm
     const data = CampaignData.decode(record.cell.outputData);
     const owner = verifyCampaignOwnership({campaignTypeId: record.id, protocolTypeHash: scope.protocolHash, campaignTypeCodeHash: hash(codes.ckb_boost_campaign_type_code_hash), protocolLockCodeHash: hash(codes.ckb_boost_protocol_lock_code_hash), protocolLockHashType: scope.protocolCell.cellOutput.lock.hashType, cell: record.cell});
     const ownerLockHash = owner?.ownerLockHash ?? null;
-    const organizer = scope.protocol.endorsers_whitelist.find(value => hash(value.endorser_lock_hash) === ownerLockHash);
     const startAt = profileTimestamp(data.starting_time), endAt = profileTimestamp(data.ending_time);
     if (startAt == null || endAt == null || endAt <= startAt) throw new Error(`Campaign ${data.metadata.title || record.id} has an invalid schedule.`);
     const status = !approved.has(record.id) ? "under-review" : getDiscoveryStatus({startDate: startAt, endDate: endAt}, now);
-    return {id: record.id, title: data.metadata.title || "Untitled campaign", questCount: data.quests.length, organizerName: organizer?.endorser_name || "Unknown organizer", ownerLockHash, createdAt: profileTimestamp(data.created_at), startAt, endAt, status, record: {...record, data}};
+    return {id: record.id, title: data.metadata.title || "Untitled campaign", questCount: data.quests.length, organizerName: campaignOrganizerName(scope.protocol, ownerLockHash), ownerLockHash, createdAt: profileTimestamp(data.created_at), startAt, endAt, status, record: {...record, data}};
   });
 }
 export function adminCampaignCounts(rows: readonly AdminCampaignRow[]) {return {total: rows.length, underReview: rows.filter(row => row.status === "under-review").length, active: rows.filter(row => row.status === "active" || row.status === "ending-soon").length, completed: rows.filter(row => row.status === "completed").length};}

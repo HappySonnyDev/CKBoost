@@ -1,19 +1,25 @@
 import React from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ccc } from "@ckb-ccc/connector-react";
+import { ccc } from "@ckb-ccc/connector-react";
+import { ConnectedTypeID, TippingData } from "ssri-ckboost/types";
+import { adminUsersFixture } from "./admin-users-fixtures";
+import { readAdminRegistry } from "../admin-registry-service";
+import { readAdminTipCapability } from "../admin-tipping-capability";
 import { useAdminOverview } from "../use-admin-overview";
 import { makeProfileReadScope, type ProfileReadScope } from "../profile-model";
 import { adminNeedActions, adminRecordedActivity, readAdminCurrentSnapshot, readAdminFunding, readAdminOverviewMetrics, type AdminCurrentSnapshot, type AdminOverviewMetrics } from "../admin-overview-model";
 
 let mockSigner: ccc.Signer | undefined, mockSignerInfo: object | undefined;
 let mockWalletClient: object = {}, mockProtocolCell: unknown;
-const mockClient = {}, mockOpen = jest.fn(), mockRefresh = jest.fn().mockResolvedValue(undefined);
+const mockClient = {addressPrefix: "ckt"}, mockOpen = jest.fn(), mockRefresh = jest.fn().mockResolvedValue(undefined);
 const h = (letter: string) => `0x${letter.repeat(64)}` as ccc.Hex;
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {...jest.requireActual("@ckb-ccc/core"), useSigner: () => mockSigner, useCcc: () => ({client: mockWalletClient, signerInfo: mockSignerInfo, open: mockOpen})}}));
 jest.mock("@/lib/providers/protocol-provider", () => ({useProtocol: () => ({protocolCell: mockProtocolCell, isLoading: false, error: null, isAdmin: true, refreshProtocolData: mockRefresh})}));
 jest.mock("@/lib/ckb/current-deployment", () => ({currentDeployment: {getCurrentNetwork: () => "testnet"}}));
 jest.mock("../discovery-read-client", () => ({getDiscoveryReadClient: () => mockClient}));
+jest.mock("../admin-registry-service", () => ({readAdminRegistry: jest.fn()}));
+jest.mock("../admin-tipping-capability", () => ({readAdminTipCapability: jest.fn()}));
 jest.mock("../profile-model", () => ({...jest.requireActual("../profile-model"), makeProfileReadScope: jest.fn()}));
 jest.mock("../admin-overview-model", () => ({...jest.requireActual("../admin-overview-model"), readAdminCurrentSnapshot: jest.fn(), readAdminFunding: jest.fn(), readAdminOverviewMetrics: jest.fn(), adminNeedActions: jest.fn(), adminRecordedActivity: jest.fn()}));
 const snapshot = {protocolTypeHash: h("2"), campaigns: [], tippings: []} satisfies AdminCurrentSnapshot;
@@ -30,10 +36,96 @@ beforeEach(() => {
   mockProtocolCell = {outPoint: {txHash: h("1"), index: 0}, cellOutput: {type: {hash: () => h("2")}}, outputData: "0x00"};
   jest.mocked(makeProfileReadScope).mockImplementation((_client, protocolCell, address) => ({client: mockClient, protocolCell, walletLock: address.script, lockHash: address.script.hash(), address: address.toString(), protocolHash: h("2"), network: "testnet", protocol: {protocol_config: {admin_lock_hash_vec: [h("a")]}}} as unknown as ProfileReadScope));
   jest.mocked(readAdminCurrentSnapshot).mockResolvedValue(snapshot);
+  jest.mocked(readAdminRegistry).mockResolvedValue({available: true, unavailableReason: null, cell: null, transactionHash: null,
+    data: {schema: "ckboost-admin-registry/v1", protocolTypeHash: h("2"), revision: "1", attestations: [], periods: [],
+      tipping: {expirationSeconds: "4", thresholdsShannons: [], approverLockHashes: []}}});
+  jest.mocked(readAdminTipCapability).mockResolvedValue({available: true, unavailableReason: null, manifest: null});
   jest.mocked(adminNeedActions).mockReturnValue([{id: "actual-campaign", type: "campaign", title: "Needs review", description: "Not approved", at: 1700000000000, actionLabel: "Review", href: "/campaign-admin/actual"}]);
   jest.mocked(adminRecordedActivity).mockReturnValue([{id: "actual-record", kind: "campaign", title: "Actual update", description: "Recorded timestamp", at: 1700000000000}]);
   jest.mocked(readAdminFunding).mockResolvedValue({campaignCkbShannons: 0n, tippingCkbShannons: 0n, assets: [], campaignHistory: null, tippingHistory: null, historyUnavailableReason: "History unavailable"});
   jest.mocked(readAdminOverviewMetrics).mockResolvedValue(metrics);
+});
+
+function tipSnapshot(start: number, durations: Array<number | null>) {
+  jest.mocked(makeProfileReadScope).mockImplementation(jest.requireActual("../profile-model").makeProfileReadScope);
+  const {scope, protocolCell, address, lock} = adminUsersFixture();
+  mockProtocolCell = protocolCell;
+  jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(address);
+  const tippings = durations.map((duration, index) => {
+    const id = h(String(index + 1));
+    const type = ccc.Script.from({codeHash: h("7"), hashType: "type",
+      args: ccc.hexFrom(ConnectedTypeID.encode({type_id: id, connected_key: scope.protocolHash}))});
+    const outputData = ccc.hexFrom(TippingData.encode({
+      target_lock_hash: h("1"), proposer_lock_hash: h("2"), supporter_lock_hashes: index ? [h("e")] : [],
+      metadata: {contribution_title: "Tip " + index, short_description: "", long_description: "",
+        contribution_type_tags: duration === null ? [] : ["ckboost:expiration-seconds:" + duration], creation_timestamp: start},
+      rewards: {ckb_amount: 10n, points_amount: 0n, udt_assets: [], nft_assets: []},
+      status: index ? "approved" : "created", granted_at: 0n,
+    }));
+    const cell = ccc.Cell.from({outPoint: {txHash: id, index: 0}, cellOutput: {capacity: 100000000000n, lock, type}, outputData});
+    return {id, cell, data: TippingData.decode(outputData)};
+  });
+  jest.mocked(readAdminCurrentSnapshot).mockResolvedValue({protocolTypeHash: scope.protocolHash, campaigns: [], tippings});
+  jest.mocked(adminNeedActions).mockImplementation(jest.requireActual("../admin-overview-model").adminNeedActions);
+  jest.mocked(adminRecordedActivity).mockImplementation(jest.requireActual("../admin-overview-model").adminRecordedActivity);
+}
+
+describe("Tipping in Need Action", () => {
+  it("expires consecutive local and verified policy deadlines without refetching or deleting history", async () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.now();
+      tipSnapshot(start, [2, null, 0]);
+      const {result, unmount} = setup();
+      const tips = () => result.current.actions.data?.map(item => item.title);
+      await waitFor(() => expect(tips()).toEqual(["Tip 0", "Tip 1", "Tip 2"]));
+      act(() => jest.advanceTimersByTime(start + 1999 - Date.now()));
+      expect(tips()).toHaveLength(3);
+      act(() => jest.advanceTimersByTime(1));
+      expect(tips()).toEqual(["Tip 1", "Tip 2"]);
+      act(() => jest.advanceTimersByTime(2000));
+      expect(tips()).toEqual(["Tip 2"]);
+      expect(result.current.activity.data).toHaveLength(3);
+      for (const read of [readAdminRegistry, readAdminTipCapability, readAdminCurrentSnapshot, readAdminFunding, readAdminOverviewMetrics])
+        expect(read).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {jest.useRealTimers();}
+  });
+  it("uses the protocol lifetime when the registry lacks a paired deployment", async () => {
+    tipSnapshot(Date.now() - 10_000, [null]);
+    jest.mocked(readAdminTipCapability).mockResolvedValue({available: false, unavailableReason: "No paired code", manifest: null});
+    const {result} = setup();
+    await waitFor(() => expect(result.current.actions.data).toHaveLength(1));
+    expect(readAdminTipCapability).toHaveBeenCalledTimes(1);
+  });
+  it("isolates failed expiry policy reads and retries without reporting an empty queue", async () => {
+    tipSnapshot(Date.now() - 10_000, [null]);
+    jest.mocked(readAdminTipCapability).mockRejectedValueOnce(new Error("Policy check failed"));
+    const {result} = setup();
+    await waitFor(() => expect(result.current.actions.error).toBe("Policy check failed"));
+    expect(result.current.actions.data).toBeNull();
+    expect(result.current.activity.data).toHaveLength(1);
+    expect(result.current.metrics.data).toEqual(metrics);
+    expect(result.current.funding.data).not.toBeNull();
+    act(() => result.current.onRetryActions());
+    await waitFor(() => expect(result.current.actions.data).toEqual([]));
+    expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1);
+  });
+  it("removes cached rows immediately on account replacement and avoids policy reads for tagged tips", async () => {
+    tipSnapshot(Date.now(), [3600]);
+    let replaced!: () => void;
+    mockSigner!.onReplaced = jest.fn(callback => {replaced = callback; return () => {};});
+    const {result} = setup();
+    await waitFor(() => expect(result.current.actions.data).toHaveLength(1));
+    expect(readAdminRegistry).not.toHaveBeenCalled();
+    const other = ccc.Address.fromScript({codeHash: h("8"), hashType: "type", args: "0xff"}, mockClient as ccc.Client);
+    jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(other);
+    act(() => replaced());
+    expect(result.current.actions.data).toBeNull();
+    await waitFor(() => expect(result.current.access).toBe("denied"));
+    expect(result.current.activity.data).toBeNull();
+    expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("Admin overview authorization and independent data", () => {

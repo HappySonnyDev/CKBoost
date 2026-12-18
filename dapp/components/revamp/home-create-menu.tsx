@@ -34,7 +34,7 @@ export function HomeCreateMenu({scope}: {scope: string}) {
   }, [scope]);
 
   if (!templates.length) return <RevampButton asChild className={styles.create}>
-    <Link href={createPath} prefetch={false}>Create campaign</Link>
+    <Link href={createPath + "#blank"} prefetch={false}>Create campaign</Link>
   </RevampButton>;
   return <TemplateMenu templates={templates} />;
 }

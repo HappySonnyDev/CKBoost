@@ -23,8 +23,8 @@ jest.mock("../leaderboard-claim", () => ({}));
 jest.mock("../personal-tip", () => ({}));
 jest.mock("../tipping-pool-chart", () => ({}));
 jest.mock("@/lib/revamp/use-public-leaderboard", () => ({
-  usePublicLeaderboard: () => ({
-    periods: [], claimAllocations: [],
+  usePublicLeaderboard: (periodId: string) => ({
+    missingPeriod: periodId !== "all", registry: {}, periods: [], claimAllocations: [],
     rows: [{name: "Ada", lockHash: "a", rank: 4, campaignsJoined: 2, questWins: 3, points: 456n}],
   }),
 }));
@@ -68,4 +68,14 @@ it("retains complete proposal links, rewards, actions and both native sort contr
   fireEvent.click(within(proposal).getByRole("button"));
   expect(proposal).toHaveAttribute("aria-sort", "descending");
   expect(first().getByRole("cell", {name: "Ada"})).toBeInTheDocument();
+});
+
+it("never substitutes all-time rows or claim controls for a missing period link", () => {
+  const onSelectPeriod = jest.fn();
+  render(<LeaderboardPage selectedPeriod="gone" onSelectPeriod={onSelectPeriod} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("This reward period is unavailable");
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.queryByRole("button", {name: "Claim reward"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "View all time"}));
+  expect(onSelectPeriod).toHaveBeenCalledWith("all");
 });

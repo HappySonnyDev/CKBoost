@@ -5,13 +5,21 @@ import { RevampTag } from "./ui";
 import styles from "./contributor.module.css";
 
 export function ContributorCopyButton({value, label}: {value: string; label: string}) {
-  const [result, setResult] = useState<string | null>(null);
+  const [result, setResult] = useState<{value: string; text: string} | null>(null);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setResult({value, text: "Copied."});
+    } catch {
+      setResult({value, text: "Unable to copy. Select the identifier."});
+    }
+  }
   return <span className={styles.copyControl}>
     <button type="button" className={styles.copyButton} aria-label={label} title={label}
-      onClick={() => void navigator.clipboard.writeText(value).then(() => setResult("Copied.")).catch(() => setResult("Unable to copy. Select the identifier."))}>
-      <img src="/assets/revamp/contributor-copy.svg" alt="" width="16" height="16" />
+      onClick={copy}>
+      <img src="/assets/revamp/admin-tip-copy.svg" alt="" width="16" height="16" />
     </button>
-    {result && <span className={styles.srOnly} role="status">{result}</span>}
+    {result?.value === value && <span className={styles.srOnly} role="status">{result.text}</span>}
   </span>;
 }
 
@@ -28,10 +36,10 @@ export function ContributorEvidencePanel({reference, verified}: {reference: stri
       <div className={styles.evidenceRow}>
         <input id={id} className={styles.evidenceId} readOnly value={reference} />
         <ContributorCopyButton value={reference} label="Copy event ID" />
-        <details className={styles.evidenceExplorer}>
-          <summary><span>View on njump.me</span><img src="/assets/revamp/caret-down.svg" alt="" width="24" height="24"/></summary>
-          <div><a href={`https://njump.me/${encodeURIComponent(reference)}`} target="_blank" rel="noopener noreferrer">Open on njump.me ↗</a></div>
-        </details>
+        <a className={styles.copyButton} href={`https://njump.me/${encodeURIComponent(reference)}`}
+          aria-label="Open on njump.me" title="Open on njump.me" target="_blank" rel="noopener noreferrer">
+          <img src="/assets/revamp/admin-rewards-external.svg" alt="" width="16" height="16" />
+        </a>
       </div>
     </div>
   </section>;

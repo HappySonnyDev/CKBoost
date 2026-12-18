@@ -29,12 +29,14 @@ function fixture() {
   f.client.getCell = jest.fn(async outPoint => ccc.OutPoint.from(outPoint).eq(actorCapacity.outPoint) ? actorCapacity : initial);
   f.client.sendTransaction = jest.fn(async tx => {captured = ccc.Transaction.from(tx); current = ccc.Cell.from({outPoint: {txHash: captured.hash(), index: 0}, cellOutput: captured.outputs[0], outputData: captured.outputsData[0]}); return captured.hash();});
   f.client.waitTransaction = jest.fn().mockResolvedValue({});
-  f.client.getTransaction = jest.fn(async () => captured ? ({transaction: captured, status: "committed", blockNumber: 10n} as Awaited<ReturnType<ccc.Client["getTransaction"]>>) : undefined);
+  f.client.getHeaderByNumberNoCache = jest.fn().mockResolvedValue({number: 10n, hash: h("b")});
+  f.client.getTipHeader = jest.fn().mockResolvedValue({number: 16n, hash: h("c")});
+  f.client.getTransactionNoCache = jest.fn(async () => captured ? ({transaction: captured, status: "committed", blockNumber: 10n, blockHash: h("b")} as Awaited<ReturnType<ccc.Client["getTransaction"]>>) : undefined);
   const signer = {client: f.client, getRecommendedAddressObj: jest.fn().mockResolvedValue(f.address), sendTransaction: jest.fn(async function(this: ccc.Signer, tx: ccc.TransactionLike) {return this.client.sendTransaction(tx);})} as unknown as ccc.Signer;
   jest.mocked(readDiscoveryProtocol).mockResolvedValue(f.protocolCell); jest.mocked(readAdminUser).mockResolvedValue(row);
   mockSend.mockImplementation(async (guarded: ccc.Signer, tx: ccc.Transaction) => {tx.inputs.push(ccc.CellInput.from({previousOutput:actorCapacity.outPoint})); tx.outputs.push(ccc.CellOutput.from({capacity:9900000000n,lock:f.lock})); tx.outputsData.push("0x"); mockBeforeSend?.(); return guarded.sendTransaction(tx);});
   const receiptKey = `ckboost:admin-registry-pending:testnet:${f.scope.protocolHash}:${script.hash()}:${f.scope.lockHash}`;
-  const seedReceipt = (tx: ccc.Transaction, txHash = tx.hash(), resultHash = ccc.hashCkb(tx.outputsData[0]), action: unknown = payload) => {localStorage.setItem(receiptKey, JSON.stringify({schema: "ckboost-admin-registry-pending/v1", transactionHash: txHash, resultHash, actionHash: ccc.hashCkb(ccc.bytesFrom(registryCanonical(action), "utf8"))})); f.client.getTransaction = jest.fn().mockResolvedValue({transaction: tx, status: "committed", blockNumber: 10n});};
+  const seedReceipt = (tx: ccc.Transaction, txHash = tx.hash(), resultHash = ccc.hashCkb(tx.outputsData[0]), action: unknown = payload) => {localStorage.setItem(receiptKey, JSON.stringify({schema: "ckboost-admin-registry-pending/v1", transactionHash: txHash, resultHash, actionHash: ccc.hashCkb(ccc.bytesFrom(registryCanonical(action), "utf8"))})); f.client.getTransactionNoCache = jest.fn().mockResolvedValue({transaction: tx, status: "committed", blockNumber: 10n, blockHash: h("b")});};
   return {...f, signer, row, payload, script, code, codeType, data, receiptKey, seedReceipt, current: () => current, captured: () => captured, setCurrent: (cell: ccc.Cell) => {current = cell;}};
 }
 beforeEach(() => {jest.clearAllMocks(); localStorage.clear();});
@@ -136,9 +138,28 @@ describe("Admin registry deployment and manual proof", () => {
     return {transaction,saved};
   }
   const ckbPeriod=()=>period({id:"ckb",kind:"ckb",symbol:"CKB",decimals:8});
+  it("reports the period hash before waiting and only rechecks the exact stored action",async()=>{
+    const f=fixture(),value=ckbPeriod(),onPending=jest.fn();
+    jest.mocked(f.client.waitTransaction).mockImplementationOnce(async()=>{
+      expect(onPending).toHaveBeenCalledWith(f.captured()!.hash());
+      return undefined;
+    });
+    await expect(saveAdminRewardPeriod(f.scope,f.signer,value,async()=>{},{onPending})).rejects.toThrow(/awaiting confirmation/);
+    const hash=f.captured()!.hash();
+    expect(onPending).toHaveBeenCalledTimes(1);
+    const check=(period=value,confirmOnly=hash)=>saveAdminRewardPeriod(f.scope,f.signer,period,async()=>{},{confirmOnly});
+    await expect(check({...value,name:"Other period"})).rejects.toThrow(/missing or changed/);
+    await expect(check(value,h("9"))).rejects.toThrow(/missing or changed/);
+    expect(localStorage.getItem(f.receiptKey)).toContain(hash);
+    await expect(check()).resolves.toEqual({transactionHash:hash});
+    expect(localStorage.getItem(f.receiptKey)).toBeNull();
+    await expect(check()).rejects.toThrow(/missing or changed/);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(f.client.sendTransaction).toHaveBeenCalledTimes(1);
+  });
   it("a normal new send can start pending, wait for six confirmations, then prove its committed action in the same call",async()=>{
-    const f=fixture(),read=f.client.getTransaction,events:string[]=[];let committed=false;
-    f.client.getTransaction=jest.fn(async(...args)=>{events.push("get-transaction");if(!committed)return {status:"pending",transaction:f.captured()!} as Awaited<ReturnType<ccc.Client["getTransaction"]>>;return read(...args);});
+    const f=fixture(),read=f.client.getTransactionNoCache,events:string[]=[];let committed=false;
+    f.client.getTransactionNoCache=jest.fn(async(...args)=>{events.push("get-transaction");if(!committed)return {status:"pending",transaction:f.captured()!} as Awaited<ReturnType<ccc.Client["getTransaction"]>>;return read(...args);});
     jest.mocked(f.client.waitTransaction).mockImplementation(async()=>{events.push("wait-six");committed=true;return {} as Awaited<ReturnType<ccc.Client["waitTransaction"]>>;});
     await expect(saveAdminRewardPeriod(f.scope,f.signer,ckbPeriod(),async()=>{})).resolves.toMatchObject({transactionHash:expect.any(String)});
     expect(events).toEqual(["wait-six","get-transaction"]);expect(mockSend).toHaveBeenCalledTimes(1);expect(localStorage.getItem(f.receiptKey)).toBeNull();
@@ -157,12 +178,63 @@ describe("Admin registry deployment and manual proof", () => {
     const f=fixture(),old=ckbPeriod();jest.mocked(f.client.waitTransaction).mockResolvedValueOnce(undefined);
     await expect(saveAdminRewardPeriod(f.scope,f.signer,old,async()=>{})).rejects.toThrow(/awaiting confirmation/);
     mockSend.mockClear();jest.mocked(f.client.sendTransaction).mockClear();const refreshed={...old,id:"another-random-period-id"};
-    await expect(saveAdminRewardPeriod(f.scope,f.signer,refreshed,async()=>{})).rejects.toBeInstanceOf(AdminRegistryPreviousUpdateConfirmedError);
-    expect(mockSend).not.toHaveBeenCalled();expect(f.client.sendTransaction).not.toHaveBeenCalled();expect(decodeAdminRegistry(f.current().outputData).periods).toEqual([old]);expect(localStorage.getItem(f.receiptKey)).toBeNull();
+    const original = f.captured()!.hash();
+    await expect(saveAdminRewardPeriod(f.scope,f.signer,refreshed,async()=>{},{confirmOnly:original})).rejects.toThrow(/missing or changed/);
+    expect(localStorage.getItem(f.receiptKey)).toContain(original);
+    const onPending = jest.fn();
+    const result = await saveAdminRewardPeriod(f.scope,f.signer,refreshed,async()=>{},{onPending}).catch(error=>error);
+    expect(result).toBeInstanceOf(AdminRegistryPreviousUpdateConfirmedError);
+    expect(result).toMatchObject({existingPeriodId:old.id,transactionHash:original,newChangeNotSubmitted:true});
+    expect(result.message).toMatch(/View the existing period/);
+    expect(onPending).not.toHaveBeenCalled();
+    expect(localStorage.getItem(f.receiptKey)).toBeNull();
+    // Even another explicit attempt with an empty receipt store cannot register
+    // the same content under the refreshed ID.
+    await expect(saveAdminRewardPeriod(f.scope,f.signer,refreshed,async()=>{})).rejects.toThrow(/View the existing period .*actual-period/);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(f.client.sendTransaction).not.toHaveBeenCalled();
+    expect(decodeAdminRegistry(f.current().outputData).periods).toEqual([old]);
+  });
+  it("allows a different eligibility rule even when the period name and schedule match",async()=>{
+    const f=fixture(),original=ckbPeriod();
+    const next={...original,id:"different-eligibility",eligibility:{...original.eligibility,minimumPoints:"2"}};
+    await saveAdminRewardPeriod(f.scope,f.signer,original,async()=>{});
+    await saveAdminRewardPeriod(f.scope,f.signer,next,async()=>{});
+    expect(decodeAdminRegistry(f.current().outputData).periods).toEqual([original,next]);
+    expect(mockSend).toHaveBeenCalledTimes(2);
+  });
+  it("retains another action's receipt at five confirmations and only reconciles it at six",async()=>{
+    const f=fixture(),{saved}=await pendingManual(f);
+    f.client.getTipHeader=jest.fn().mockResolvedValueOnce({number:15n}).mockResolvedValue({number:16n});
+    const save=()=>saveAdminRewardPeriod(f.scope,f.signer,ckbPeriod(),async()=>{});
+    await expect(save()).rejects.toThrow(/awaiting six confirmations/);
+    expect(JSON.parse(localStorage.getItem(f.receiptKey)!)).toEqual(saved);
+    await expect(save()).rejects.toBeInstanceOf(AdminRegistryPreviousUpdateConfirmedError);
+    expect(localStorage.getItem(f.receiptKey)).toBeNull();
+    expect(f.client.waitTransaction).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+  it.each([undefined,{number:10n,hash:h("c")},{number:11n,hash:h("b")}])("retains an old receipt when the canonical header is missing or different (%p)",async header=>{
+    const f=fixture(),{saved}=await pendingManual(f);
+    f.client.getHeaderByNumberNoCache=jest.fn().mockResolvedValue(header);
+    await expect(saveAdminRewardPeriod(f.scope,f.signer,ckbPeriod(),async()=>{})).rejects.toThrow(/canonical block/);
+    expect(f.client.getHeaderByNumberNoCache).toHaveBeenCalledWith(10n);
+    expect(JSON.parse(localStorage.getItem(f.receiptKey)!)).toEqual(saved);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+  it("does not trust a successful wallet wait if the original period lacks independent confirmation depth",async()=>{
+    const f=fixture(),original=ckbPeriod();
+    f.client.getTipHeader=jest.fn().mockResolvedValueOnce({number:15n}).mockResolvedValue({number:16n});
+    await expect(saveAdminRewardPeriod(f.scope,f.signer,original,async()=>{})).rejects.toThrow(/awaiting six confirmations/);
+    const hash=f.captured()!.hash();
+    expect(localStorage.getItem(f.receiptKey)).toContain(hash);
+    await expect(saveAdminRewardPeriod(f.scope,f.signer,original,async()=>{},{confirmOnly:hash})).resolves.toEqual({transactionHash:hash});
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(f.receiptKey)).toBeNull();
   });
   it.each(["pending","unknown","rejected","read-error"])("an old %s receipt is retained and a new period never signs or broadcasts",async status=>{
     const f=fixture(),{transaction,saved}=await pendingManual(f);
-    f.client.getTransaction=jest.fn(async()=>{if(status==="read-error")throw Error("Public read unavailable");return status==="unknown"?undefined:{status,transaction} as Awaited<ReturnType<ccc.Client["getTransaction"]>>;});
+    f.client.getTransactionNoCache=jest.fn(async()=>{if(status==="read-error")throw Error("Public read unavailable");return status==="unknown"?undefined:{status,transaction} as Awaited<ReturnType<ccc.Client["getTransaction"]>>;});
     await expect(saveAdminRewardPeriod(f.scope,f.signer,ckbPeriod(),async()=>{})).rejects.toThrow(/confirmed|unavailable/);
     expect(mockSend).not.toHaveBeenCalled();expect(f.client.sendTransaction).not.toHaveBeenCalled();expect(f.client.waitTransaction).not.toHaveBeenCalled();expect(JSON.parse(localStorage.getItem(f.receiptKey)!)).toEqual(saved);
   });
@@ -190,8 +262,8 @@ describe("Admin registry deployment and manual proof", () => {
     expect(mockSend).not.toHaveBeenCalled();expect(f.client.sendTransaction).not.toHaveBeenCalled();expect(localStorage.getItem(f.receiptKey)).not.toBeNull();
   });
   it("a changed account during the old transaction read does not clear that account's receipt",async()=>{
-    const f=fixture(),{saved}=await pendingManual(f),read=f.client.getTransaction;
-    f.client.getTransaction=jest.fn(async(...args)=>{const value=await read(...args);jest.mocked(f.signer.getRecommendedAddressObj).mockResolvedValue(f.targetAddress);return value;});
+    const f=fixture(),{saved}=await pendingManual(f),read=f.client.getTransactionNoCache;
+    f.client.getTransactionNoCache=jest.fn(async(...args)=>{const value=await read(...args);jest.mocked(f.signer.getRecommendedAddressObj).mockResolvedValue(f.targetAddress);return value;});
     await expect(saveAdminRewardPeriod(f.scope,f.signer,ckbPeriod(),async()=>{})).rejects.toThrow(/wallet or network changed/);
     expect(mockSend).not.toHaveBeenCalled();expect(JSON.parse(localStorage.getItem(f.receiptKey)!)).toEqual(saved);
   });
@@ -208,8 +280,8 @@ describe("Admin registry deployment and manual proof", () => {
     remove.mockRestore();await expect(saveAdminRewardPeriod(f.scope,f.signer,ckbPeriod(),async()=>{})).rejects.toBeInstanceOf(AdminRegistryPreviousUpdateConfirmedError);expect(mockSend).not.toHaveBeenCalled();
   });
   it("a receipt replaced during asynchronous proof is never cleared or overwritten",async()=>{
-    const f=fixture(),{saved}=await pendingManual(f),read=f.client.getTransaction,other={...saved,transactionHash:h("f")};
-    f.client.getTransaction=jest.fn(async(...args)=>{const value=await read(...args);localStorage.setItem(f.receiptKey,JSON.stringify(other));return value;});
+    const f=fixture(),{saved}=await pendingManual(f),read=f.client.getTransactionNoCache,other={...saved,transactionHash:h("f")};
+    f.client.getTransactionNoCache=jest.fn(async(...args)=>{const value=await read(...args);localStorage.setItem(f.receiptKey,JSON.stringify(other));return value;});
     await expect(saveAdminRewardPeriod(f.scope,f.signer,ckbPeriod(),async()=>{})).rejects.toThrow(/Conflicting registry receipts/);
     expect(mockSend).not.toHaveBeenCalled();expect(JSON.parse(localStorage.getItem(f.receiptKey)!)).toEqual(other);
   });

@@ -1,25 +1,316 @@
 "use client";
-import {useEffect,useState} from "react";
+import {useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore} from "react";
 import {useQuery} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import type {ProfileReadScope} from "@/lib/revamp/profile-model";
 import type {AdminTipRow} from "@/lib/revamp/admin-tipping-model";
-import {readCommunityTipCapability,prepareCommunityTipAction,communityTipTransport,confirmCommunityTipAction,type CommunityTipPrepared,type CommunityTipReceipt} from "@/lib/revamp/community-tipping-transactions";
+import {useTipDeadline} from "@/lib/revamp/use-tip-deadline";
+import {
+  readCommunityTipCapability,
+  prepareCommunityTipAction,
+  communityTipTransport,
+  confirmCommunityTipAction,
+  type CommunityTipPrepared,
+  type CommunityTipReceipt,
+} from "@/lib/revamp/community-tipping-transactions";
 import {formatRewardAmount} from "@/lib/revamp/admin-rewards-model";
 import {CommunityModal} from "./community-shared";
-import {RevampButton,RevampTextarea} from "./ui";
+import {RevampButton, RevampTextarea} from "./ui";
 import common from "./public-community.module.css";
 
-export function TipRejectionModal({scope,row,onClose,onConfirmed}:{scope:ProfileReadScope;row:AdminTipRow;onClose:()=>void;onConfirmed:()=>void}){
- const signer=ccc.useSigner(),[reason,setReason]=useState(""),[prepared,setPrepared]=useState<CommunityTipPrepared|null>(null),[receipt,setReceipt]=useState<CommunityTipReceipt|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),[notice,setNotice]=useState<string|null>(null);
- const capability=useQuery({queryKey:["community-tip-capability",scope.protocolHash,scope.protocolCell.outPoint.txHash],retry:false,queryFn:()=>readCommunityTipCapability(scope)});
- useEffect(()=>{let active=true;if(signer)void signer.getRecommendedAddressObj().then(a=>{if(active)setReceipt(communityTipTransport.read(row.id,a.script.hash()));}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[row.id,signer]);
- async function run(action:()=>Promise<void>){if(busy)return;setBusy(true);setError(null);try{await action();}catch(e){setError(e instanceof Error?e.message:"The rejection could not be completed.");if(signer)try{const a=await signer.getRecommendedAddressObj();setReceipt(communityTipTransport.read(row.id,a.script.hash()));}catch{}}finally{setBusy(false);}}
- return <CommunityModal title="Reject proposal?" busy={busy} onClose={onClose}>{receipt?<p className={common.note}>The signed rejection is saved. Check confirmation before another action.</p>:<label className={common.formField}>Reason for rejection <span style={{color:"var(--ckb-status-error-text)"}}>*</span><RevampTextarea aria-label="Reason for rejection" required maxLength={1000} value={reason} disabled={busy} onChange={e=>{setReason(e.target.value);setPrepared(null);setError(null);}} style={{minHeight:80}}/></label>}{prepared&&!receipt&&(
-   <div className={common.modalText}>
-    <p>Additional proposal storage: {formatRewardAmount(prepared.storageShannons,8)} tCKB</p>
-    <p>Network fee: {formatRewardAmount(prepared.feeShannons,8)} tCKB</p>
-    <p>Paid by: Signing admin wallet</p>
-   </div>
- )}{error&&<p role="alert" className={common.error}>{error}</p>}{notice&&<p role="status" className={common.note}>{notice}</p>}{!capability.data?.available&&<p className={common.note}>{capability.data?.reason??"Checking QA contract…"}</p>}<div className={common.modalActions}>{receipt?<>{receipt.phase==="signed"&&<RevampButton disabled={busy} onClick={()=>void run(async()=>{setReceipt(await communityTipTransport.broadcast(signer!,receipt.campaignTypeId,receipt.actorLockHash));})}>Submit saved signature</RevampButton>}<RevampButton loading={busy} onClick={()=>void run(async()=>{if(await confirmCommunityTipAction(scope,receipt)){await communityTipTransport.archiveConfirmed(scope.client,receipt);onConfirmed();onClose();}else setNotice("Awaiting six canonical confirmations. No further signature is needed.");})}>Check confirmation</RevampButton></>:<RevampButton loading={busy} disabled={!signer||!reason.trim()||!capability.data?.available} style={{background:"#b91c1c",borderColor:"#b91c1c"}} onClick={()=>void run(async()=>{if(!prepared){setPrepared(await prepareCommunityTipAction(scope,signer!,"reject",{row,reason}));return;}const saved=await communityTipTransport.sign(signer!,prepared);setReceipt(saved);setReceipt(await communityTipTransport.broadcast(signer!,saved.campaignTypeId,saved.actorLockHash));setNotice("Submitted. Check confirmation to continue.");})}>{prepared?"Continue to wallet":"Reject proposal"}</RevampButton>}</div></CommunityModal>;
+type RejectionProps = {scope: ProfileReadScope; row: AdminTipRow; onClose: () => void; onConfirmed: () => void};
+type Rejection = CommunityTipPrepared | CommunityTipReceipt;
+
+function matches(value: Rejection, id: ccc.Hex, actor: ccc.Hex) {
+  return value.action === "reject" && value.campaignTypeId === id && value.actorLockHash === actor;
+}
+
+function targetsCurrentProposal(value: Rejection, row: AdminTipRow) {
+  const previous = value.previous;
+  return previous?.outPoint.txHash === row.cell.outPoint.txHash &&
+    previous.outPoint.index === row.cell.outPoint.index.toString() && previous.outputData === row.cell.outputData;
+}
+
+function sameSignature(a: CommunityTipReceipt, b: CommunityTipReceipt) {
+  return a.transactionHash === b.transactionHash && a.transactionHex === b.transactionHex;
+}
+
+function watchStorage(notify: () => void) {
+  window.addEventListener("storage", notify);
+  return () => window.removeEventListener("storage", notify);
+}
+
+// Reopen an existing receipt after a reload without exposing a new reject action.
+export function CheckSavedRejection({id, actor, onOpen}: {id: ccc.Hex; actor: ccc.Hex; onOpen: () => void}) {
+  const available = useSyncExternalStore(watchStorage, () => {
+    try {
+      const saved = communityTipTransport.read(id, actor);
+      return !!saved && matches(saved, id, actor);
+    } catch {return false;}
+  }, () => false);
+  return available ? <RevampButton variant="secondary" onClick={onOpen}>Check saved rejection</RevampButton> : null;
+}
+
+export function TipRejectionModal(props: RejectionProps) {
+  const {scope, row} = props;
+  const protocol = scope.protocolCell.outPoint, proposal = row.cell.outPoint;
+  // A resubmission retains the proposal ID but spends the reviewed cell.
+  const key = [scope.network, scope.protocolHash, protocol.txHash, protocol.index, scope.lockHash,
+    row.id, proposal.txHash, proposal.index, row.expiresAt].join(":");
+  return <RejectionSession key={key} {...props} />;
+}
+
+function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
+  const signer = ccc.useSigner();
+  const [actor, setActor] = useState<ccc.Hex | null>(null);
+  const [reason, setReason] = useState("");
+  const [prepared, setPrepared] = useState<CommunityTipPrepared | null>(null);
+  const [receipt, setReceipt] = useState<CommunityTipReceipt | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  useTipDeadline([row], setNow);
+  const expired = row.status === "expired" || (row.expiresAt != null && now >= row.expiresAt);
+  const closed = expired || row.status !== "pending";
+  const session = useRef<{operation: symbol | null} | null>(null);
+  const knownReceipt = useRef<CommunityTipReceipt | null>(null);
+  const qa = scope.network === "testnet" && scope.client.addressPrefix === "ckt";
+  const capability = useQuery({
+    queryKey: ["community-tip-capability", scope.protocolHash, scope.protocolCell.outPoint.txHash],
+    enabled: qa,
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: ({signal}) => readCommunityTipCapability(scope, signal),
+  });
+
+  function refreshWallet() {
+    session.current = null;
+    setRevision((n) => n + 1);
+  }
+
+  const recover = useCallback((hash: ccc.Hex) => {
+    // All three actions share a storage key. An admin may also be the original proposer.
+    const saved = communityTipTransport.read(row.id, hash);
+    if (saved && !matches(saved, row.id, hash))
+      throw new Error("A different proposal action is saved. Check it in its original workflow before rejecting this proposal.");
+    // A retry must not turn a missing or rolled-back receipt into permission to sign or send again.
+    const previous = knownReceipt.current;
+    if (previous?.actorLockHash === hash && (!saved || !sameSignature(saved, previous) ||
+        (previous.phase === "broadcast-attempted" && saved.phase !== previous.phase)))
+      throw new Error("The saved rejection is missing or changed. Keep its original receipt.");
+    if (saved) knownReceipt.current = saved;
+    return saved;
+  }, [row.id]);
+
+  useLayoutEffect(() => {
+    const current: {operation: symbol | null} = {operation: null};
+    session.current = current;
+    setActor(null);
+    setReason("");
+    setPrepared(null);
+    setReceipt(null);
+    setError(null);
+    setNotice(null);
+    setRecoveryError(null);
+    setBusy(false);
+    // Some wallets switch accounts without replacing the connector object.
+    const unsubscribe = signer?.onReplaced?.(() => {
+      if (session.current === current) refreshWallet();
+    });
+    if (qa && signer) {
+      void signer.getRecommendedAddressObj().then((address) => {
+        if (session.current !== current) return;
+        const hash = address.script.hash();
+        const saved = recover(hash);
+        setActor(hash);
+        setReceipt(saved);
+      }).catch((e) => {
+        if (session.current === current)
+          setRecoveryError(e instanceof Error ? e.message : "The wallet or saved rejection could not be checked.");
+      });
+    }
+    return () => {
+      if (session.current === current) session.current = null;
+      unsubscribe?.();
+    };
+  }, [qa, signer, scope.client, revision, recover]);
+
+  const available = qa && !capability.isError && capability.data?.available;
+  // Public detail pages use the protocol lock as an inert read identity.
+  const walletMatches = actor && (scope.lockHash === actor || scope.walletLock.eq(scope.protocolCell.cellOutput.lock));
+  const isAdmin = actor && scope.protocol.protocol_config.admin_lock_hash_vec.some((h) => ccc.hexFrom(h) === actor);
+  const canWrite = available && walletMatches && isAdmin && !closed && !recoveryError &&
+    (!receipt || (receipt.phase === "signed" && targetsCurrentProposal(receipt, row)));
+
+  function close() {
+    session.current = null;
+    onClose();
+  }
+
+  async function run(checkOnly = false) {
+    const current = session.current;
+    if (!current || current.operation || !actor || !signer || !qa || recoveryError) return;
+    if (checkOnly ? !receipt : !canWrite || (!receipt && !reason.trim())) return;
+    const operation = Symbol("rejection");
+    const guard = () => session.current === current && current.operation === operation;
+    // Background tabs can defer timers. Check the clock at each handoff,
+    // while still allowing recovery of a signature that returned too late.
+    const writeGuard = () => guard() && (row.expiresAt == null || Date.now() < row.expiresAt);
+    const sameWallet = async () => {
+      const connected = (await signer.getRecommendedAddressObj()).script.hash();
+      if (!guard()) return false;
+      if (connected === actor) return true;
+      refreshWallet();
+      return false;
+    };
+    current.operation = operation;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    let signed = receipt;
+    try {
+      if (!(await sameWallet()) || !guard()) return;
+      const saved = recover(actor);
+      // A receipt may appear in another tab while the reason or fee is being reviewed.
+      if (saved && saved.phase !== signed?.phase) {
+        setPrepared(null);
+        setReceipt(saved);
+        return;
+      }
+      if (checkOnly && signed) {
+        const confirmed = await confirmCommunityTipAction(scope, signed);
+        if (!guard()) return;
+        if (!confirmed) {
+          setNotice("Awaiting six canonical confirmations. No further signature is needed.");
+          return;
+        }
+        if (!(await sameWallet()) || !guard()) return;
+        recover(actor);
+        await communityTipTransport.archiveConfirmed(scope.client, signed, guard);
+        if (guard()) {
+          onConfirmed();
+          close();
+        }
+        return;
+      }
+      if (!writeGuard()) {setNow(Date.now()); return;}
+      if (!signed) {
+        if (!prepared) {
+          const preview = await prepareCommunityTipAction(scope, signer, "reject", {row, reason, expectedActor: actor});
+          if (!guard() || !(await sameWallet()) || !guard()) return;
+          if (!writeGuard()) {setNow(Date.now()); return;}
+          if (!matches(preview, row.id, actor) || !targetsCurrentProposal(preview, row) || preview.expiresAt !== row.expiresAt)
+            throw new Error("The wallet or proposal changed. Review it again.");
+          setPrepared(preview);
+          return;
+        }
+        signed = await communityTipTransport.sign(signer, prepared, writeGuard);
+        if (!guard()) return;
+        if (!matches(signed, row.id, actor) || signed.transactionHash !== prepared.transactionHash)
+          throw new Error("The saved signature differs from the reviewed rejection. Check its receipt.");
+        knownReceipt.current = signed;
+        setReceipt(signed);
+        setPrepared(null);
+        if (!(await sameWallet()) || !guard()) return;
+      }
+      // broadcast() looks up the active signature by ID and actor. Verify the exact
+      // stored action and signed bytes again immediately before handing it that key.
+      const active = recover(actor);
+      if (!active || active.phase !== "signed" || !sameSignature(active, signed) || !targetsCurrentProposal(active, row))
+        throw new Error("The saved rejection changed. Check its receipt before continuing.");
+      if (!writeGuard()) {setNow(Date.now()); return;}
+      const submitted = await communityTipTransport.broadcast(signer, row.id, actor, writeGuard);
+      if (!guard()) return;
+      if (!matches(submitted, row.id, actor) || !sameSignature(submitted, signed) || submitted.phase !== "broadcast-attempted")
+        throw new Error("The submission could not be verified. Check the saved receipt.");
+      knownReceipt.current = submitted;
+      setReceipt(submitted);
+      setNotice("Submitted. Check confirmation to continue.");
+    } catch (e) {
+      if (!guard()) return;
+      if (!checkOnly && !writeGuard()) setNow(Date.now());
+      else setError(e instanceof Error ? e.message : "The rejection could not be completed.");
+      try {
+        // A timeout may follow a durable broadcast attempt. Never offer to sign again.
+        const recovered = recover(actor);
+        if (recovered) {
+          setReceipt(recovered);
+          setPrepared(null);
+        }
+      } catch (readError) {
+        setRecoveryError(readError instanceof Error ? readError.message : "The saved rejection could not be checked.");
+      }
+    } finally {
+      if (guard()) {
+        current.operation = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  return (
+    <CommunityModal title={closed ? (receipt ? "Saved rejection" : "Proposal closed") : "Reject proposal?"} busy={busy} onClose={close}>
+      {expired && <p className={common.note}>This proposal has expired. No rejection can be submitted.</p>}
+      {recoveryError ? (
+        <p role="alert" className={common.error}>{recoveryError}</p>
+      ) : receipt ? (
+        <p className={common.note}>The signed rejection is saved. Check confirmation before another action.</p>
+      ) : closed ? (!expired && <p className={common.note}>This proposal is no longer pending.</p>) : (
+        <label className={common.formField}>
+          <span style={{fontWeight:500, color:"var(--ckb-text-primary)"}}>Reason for rejection <span aria-hidden="true" style={{color:"var(--ckb-status-error-text)"}}>*</span></span>
+          <RevampTextarea
+            aria-label="Reason for rejection" required maxLength={1000} value={reason} disabled={busy}
+            onChange={(e) => {setReason(e.target.value); setPrepared(null); setError(null);}}
+            style={{height:78, resize:"none", paddingInline:16, fontSize:14, fontWeight:400, lineHeight:"20px"}}
+          />
+        </label>
+      )}
+      {prepared && !receipt && !recoveryError && !closed && (
+        <div className={common.modalText}>
+          <p>Additional proposal storage: {formatRewardAmount(prepared.storageShannons,8)} tCKB</p>
+          <p>Network fee: {formatRewardAmount(prepared.feeShannons,8)} tCKB</p>
+          <p>Paid by: Signing admin wallet</p>
+        </div>
+      )}
+      {error && !recoveryError && <p role="alert" className={common.error}>{error}</p>}
+      {notice && <p role="status" className={common.note}>{notice}</p>}
+      {!qa ? <p className={common.note}>Rejections require the independent QA Testnet deployment.</p>
+        : !signer ? <p className={common.note}>Connect the admin wallet to continue.</p>
+        : !available ? (
+          <div className={common.note}>
+            {capability.isError ? "The QA contract could not be checked." : capability.data?.reason ?? "Checking QA contract…"}
+            {capability.isError && (
+              <RevampButton variant="secondary" loading={capability.isFetching} onClick={() => void capability.refetch()}>
+                Retry contract check
+              </RevampButton>
+            )}
+          </div>
+        ) : actor && (!walletMatches || !isAdmin) && !receipt ? (
+          <p className={common.note}>Connect the current platform admin wallet to reject this proposal.</p>
+        ) : null}
+      <div className={common.modalActions}>
+        {recoveryError ? (
+          <RevampButton onClick={refreshWallet}>Retry recovery</RevampButton>
+        ) : receipt ? (
+          <>
+            {receipt.phase === "signed" && !closed && (
+              <RevampButton disabled={busy || !canWrite} onClick={() => void run()}>Submit saved signature</RevampButton>
+            )}
+            <RevampButton loading={busy} onClick={() => void run(true)}>Check confirmation</RevampButton>
+          </>
+        ) : !closed && (
+          <RevampButton
+            loading={busy} disabled={!reason.trim() || !canWrite}
+            intent="danger"
+            onClick={() => void run()}
+          >
+            {prepared ? "Continue to wallet" : "Reject proposal"}
+          </RevampButton>
+        )}
+      </div>
+    </CommunityModal>
+  );
 }

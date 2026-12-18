@@ -1,16 +1,149 @@
 "use client";
-import {useEffect,useState} from "react";
-import {ccc} from "@ckb-ccc/connector-react";
-import type {ProfileReadScope} from "@/lib/revamp/profile-model";
-import {formatRewardAmount,type AdminRewardPeriod} from "@/lib/revamp/admin-rewards-model";
-import {prepareLeaderboardClaim,signAndSubmitLeaderboardClaim,submitLeaderboardClaim,readLeaderboardClaimReceipt,confirmLeaderboardClaim,type PreparedLeaderboardClaim,type LeaderboardClaimReceipt} from "@/lib/revamp/leaderboard-claims";
-import {CommunityModal,shortWallet} from "./community-shared";
-import {RevampButton} from "./ui";
+import { useEffect, useRef, useState } from "react";
+import { ccc } from "@ckb-ccc/connector-react";
+import type { ProfileReadScope } from "@/lib/revamp/profile-model";
+import { formatRewardAmount, type AdminRewardPeriod } from "@/lib/revamp/admin-rewards-model";
+import {
+  prepareLeaderboardClaim, signAndSubmitLeaderboardClaim, submitLeaderboardClaim,
+  readLeaderboardClaimReceipt, confirmLeaderboardClaim,
+  type PreparedLeaderboardClaim, type LeaderboardClaimReceipt,
+} from "@/lib/revamp/leaderboard-claims";
+import { CommunityModal, shortWallet } from "./community-shared";
+import { RevampButton } from "./ui";
 import styles from "./public-community.module.css";
 
-export function LeaderboardClaimModal({scope,period,onClose,onConfirmed}:{scope:ProfileReadScope;period:AdminRewardPeriod;onClose:()=>void;onConfirmed:()=>void}){
- const signer=ccc.useSigner(),[prepared,setPrepared]=useState<PreparedLeaderboardClaim|null>(null),[receipt,setReceipt]=useState<LeaderboardClaimReceipt|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),[notice,setNotice]=useState<string|null>(null),[confirmed,setConfirmed]=useState(false);
- useEffect(()=>{let active=true;if(signer)void signer.getRecommendedAddressObj().then(a=>{if(active)setReceipt(readLeaderboardClaimReceipt(scope,period.id,a.script.hash()));}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[scope,period.id,signer]);
- async function run(action:()=>Promise<void>){if(busy||!signer)return;setBusy(true);setError(null);setNotice(null);try{await action();}catch(e){setError(e instanceof Error?e.message:"The reward claim could not be completed.");try{const a=await signer.getRecommendedAddressObj();setReceipt(readLeaderboardClaimReceipt(scope,period.id,a.script.hash()));}catch{}}finally{setBusy(false);}}
- return <CommunityModal title={confirmed?"Reward claimed":"Claim reward"} busy={busy} onClose={onClose}><div className={styles.modalText}><h3>{period.name}</h3>{prepared&&<p>{formatRewardAmount(prepared.claim.payout.amount,period.asset.decimals)} {period.asset.symbol}</p>}<p>{confirmed?"Your reward is now in your wallet.":"Your published allocation will be sent to your connected wallet."}</p>{prepared&&!receipt&&<><p>Network: CKB Testnet</p><p>Network fee: {formatRewardAmount(prepared.fee,8)} tCKB</p></>}</div>{error&&<p className={styles.error} role="alert">{error}</p>}{notice&&<p className={styles.note} role="status">{notice}</p>}{receipt&&<a className={styles.textLink} href={`https://pudge.explorer.nervos.org/transaction/${receipt.transactionHash}`} target="_blank" rel="noopener noreferrer">Transaction {shortWallet(receipt.transactionHash)}</a>}<div className={styles.modalActions}>{confirmed?<RevampButton onClick={onClose}>Done</RevampButton>:receipt?<>{receipt.phase==="signed"&&<RevampButton loading={busy} onClick={()=>void run(async()=>{setReceipt(await submitLeaderboardClaim(scope,signer!,receipt));setNotice("Submitted. Check confirmation to continue.");})}>Submit saved signature</RevampButton>}<RevampButton loading={busy} onClick={()=>void run(async()=>{if(await confirmLeaderboardClaim(scope,receipt)){setConfirmed(true);onConfirmed();}else setNotice("Awaiting six canonical confirmations. No further signature is needed.");})}>Check confirmation</RevampButton></>:<RevampButton loading={busy} disabled={!signer} onClick={()=>void run(async()=>{if(!prepared){setPrepared(await prepareLeaderboardClaim(scope,signer!,period.id));return;}setReceipt(await signAndSubmitLeaderboardClaim(scope,signer!,prepared));setNotice("Submitted. Check confirmation to continue.");})}>{prepared?"Continue to wallet":"Review reward claim"}</RevampButton>}</div></CommunityModal>;
+type ClaimProps = {
+  scope: ProfileReadScope;
+  period: AdminRewardPeriod;
+  allocation: PreparedLeaderboardClaim["claim"];
+  address: string | null;
+  onClose: () => void;
+  onConfirmed: () => void;
+};
+
+const messages = {
+  preview: "Checking your published allocation and network fee…",
+  revalidate: "Rechecking the allocation and fee before requesting a signature…",
+  wallet: "Confirm the reward claim in your wallet.",
+  submit: "Signature saved. Submitting the transaction…",
+  check: "Checking the original transaction…",
+};
+type Action = keyof typeof messages;
+const labels = {
+  preview: "Reviewing…", revalidate: "Rechecking…", wallet: "Waiting for wallet…",
+  submit: "Submitting…", check: "Checking…",
+};
+const submitted = "Submitted. Check confirmation to continue.";
+
+// The public read scope is not a wallet identity. The page keys this dialog
+// by protocol, period and the connected recipient's allocation.
+export function LeaderboardClaimModal({ scope, period, allocation, address, onClose, onConfirmed }: ClaimProps) {
+  const signer = ccc.useSigner();
+  const actor = allocation.recipient.hash();
+  const { amount, storageCkbShannons: storage } = allocation.payout;
+  const native = scope.network === "testnet" ? "tCKB" : "CKB";
+  const symbol = period.asset.kind === "ckb" ? native : period.asset.symbol;
+  const loadReceipt = () => {
+    try {
+      return { receipt: readLeaderboardClaimReceipt(scope, period.id, actor), blocked: false };
+    } catch {
+      return { receipt: null, blocked: true };
+    }
+  };
+  const [{ receipt, blocked }, setSaved] = useState(loadReceipt);
+  const [prepared, setPrepared] = useState<PreparedLeaderboardClaim | null>(null);
+  const [action, setAction] = useState<Action | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [submittedHere, setSubmittedHere] = useState(false);
+  const canSubmit = receipt?.phase === "signed" && !submittedHere;
+  const pending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  async function run(next: Exclude<Action, "revalidate">) {
+    if (pending.current || blocked || confirmed || !signer) return;
+    pending.current = true;
+    setAction(next === "wallet" ? "revalidate" : next);
+    setError(null);
+    setNotice(null);
+    try {
+      if (next === "check" && receipt) {
+        const done = await confirmLeaderboardClaim(scope, receipt);
+        if (!mounted.current) return;
+        if (done) {
+          setConfirmed(true);
+          onConfirmed();
+        } else setNotice("Awaiting six canonical confirmations. No further signature is needed.");
+      } else if (next === "preview" && !receipt) {
+        const review = await prepareLeaderboardClaim(scope, signer, period.id);
+        if (review.actor !== actor || review.periodId !== period.id ||
+            review.claim.payout.amount !== amount || review.claim.payout.storageCkbShannons !== storage) {
+          throw new Error("The wallet or reward changed. Close this dialog and review the current allocation.");
+        }
+        setPrepared(review);
+      } else {
+        let result: LeaderboardClaimReceipt;
+        if (next === "submit" && canSubmit) {
+          result = await submitLeaderboardClaim(scope, signer, receipt);
+        } else if (next === "wallet" && prepared && !receipt) {
+          result = await signAndSubmitLeaderboardClaim(scope, signer, prepared, phase => {
+            if (mounted.current) setAction(phase);
+          });
+        } else return;
+        setSaved({ receipt: result, blocked: false });
+        // The service can recognise a transaction already on chain while the
+        // original local receipt still has its earlier "signed" marker.
+        setSubmittedHere(true);
+        setNotice(submitted);
+      }
+    } catch (reason) {
+      // A failure can occur after saving the signature or recording the
+      // broadcast attempt. Never turn that into another wallet request.
+      const saved = loadReceipt();
+      setSaved({ receipt: saved.receipt ?? receipt, blocked: saved.blocked });
+      setError(reason instanceof Error ? reason.message : "The reward claim could not be completed.");
+    } finally {
+      pending.current = false;
+      setAction(null);
+    }
+  }
+
+  const busy = action !== null;
+  const status = action ? messages[action] : confirmed ? "Your reward is now in your wallet." : notice ??
+    (canSubmit ? "Your signature is saved. You can submit it without signing again." :
+      receipt ? "Check the saved transaction. No further signature is needed." : null);
+  return <CommunityModal title={confirmed ? "Reward claimed" : "Claim reward"} busy={busy} onClose={onClose}>
+    <div className={styles.modalText}>
+      <h3>{period.name}</h3>
+      <p>Reward <strong>{formatRewardAmount(amount, period.asset.decimals)} {symbol}</strong></p>
+      {address && <p>Recipient <span title={address}>{shortWallet(address)}</span></p>}
+      <p>{scope.network === "testnet" ? "CKB Testnet" : "CKB Mainnet"}</p>
+      {storage > 0n && <p>Storage subsidy {formatRewardAmount(storage, 8)} {native}</p>}
+      {period.asset.kind === "ckb" && storage > 0n &&
+        <p>Total to wallet {formatRewardAmount(amount + storage, 8)} {native} before fees</p>}
+      {prepared && !receipt && <p>Network fee {formatRewardAmount(prepared.fee, 8)} {native}</p>}
+    </div>
+    {blocked ? <p className={styles.error} role="alert">Your saved claim could not be verified. Check browser storage before continuing.</p>
+      : error && <p className={styles.error} role="alert">{error}</p>}
+    {!blocked && status && <p className={styles.note} role="status">{status}</p>}
+    {receipt && <a className={styles.textLink} href={`https://pudge.explorer.nervos.org/transaction/${receipt.transactionHash}`}
+      target="_blank" rel="noopener noreferrer">Transaction {shortWallet(receipt.transactionHash)}</a>}
+    <div className={styles.modalActions}>
+      {action ? <RevampButton loading>{labels[action]}</RevampButton> :
+        confirmed ? <RevampButton onClick={onClose}>Done</RevampButton> :
+        blocked ? <RevampButton onClick={() => { setError(null); setSaved(loadReceipt()); }}>Retry saved claim</RevampButton> :
+        receipt ? <>
+          {canSubmit && <RevampButton disabled={!signer}
+            onClick={() => void run("submit")}>Submit saved signature</RevampButton>}
+          <RevampButton disabled={!signer}
+            onClick={() => void run("check")}>Check confirmation</RevampButton>
+        </> : <RevampButton disabled={!signer || allocation.claimed}
+          onClick={() => void run(prepared ? "wallet" : "preview")}>{prepared ? "Continue to wallet" : "Review reward claim"}</RevampButton>}
+    </div>
+  </CommunityModal>;
 }

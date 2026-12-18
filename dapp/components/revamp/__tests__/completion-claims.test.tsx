@@ -18,3 +18,11 @@ test("saved claim survives a current-pool read failure and cannot auto-submit",a
 test("another saved claim appearing after preview is restored before any send",async()=>{mount();await review();mockReceipt=receipt;fireEvent.click(screen.getByRole("button",{name:"Confirm & sign Points claim"}));await screen.findByRole("alert");expect(signCompletionClaim).not.toHaveBeenCalled();expect(broadcastCompletionClaim).not.toHaveBeenCalled();});
 test("confirmation refreshes Points to zero and leaves the separate QAUDT action available",async()=>{mockReceipt=receipt;jest.mocked(checkCompletionClaim).mockImplementation(async()=>{mockReceipt=null;return{status:"confirmed",confirmations:6};});mount();await screen.findByRole("button",{name:"Check task claim confirmation"});jest.mocked(readCompletionClaims).mockResolvedValue({...data,points:{totalAmount:0n,cells:[]}}as never);fireEvent.click(screen.getByRole("button",{name:"Check task claim confirmation"}));await screen.findByText(/No unclaimed Points task rewards/);expect(screen.getByRole("button",{name:"Review QAUDT claim"})).toBeEnabled();expect(signCompletionClaim).not.toHaveBeenCalled();});
 test("account changes hide an old preview and StrictMode read-only load remains usable",async()=>{const v=render(<StrictMode><RevampThemeProvider><CompletionClaims/></RevampThemeProvider></StrictMode>);await review();mockSigner=undefined;v.rerender(<RevampThemeProvider><CompletionClaims/></RevampThemeProvider>);await waitFor(()=>expect(screen.queryByLabelText("Original task claim review")).not.toBeInTheDocument());fireEvent.click(screen.getByRole("button",{name:"Connect wallet"}));expect(mockOpen).toHaveBeenCalledTimes(1);expect(signCompletionClaim).not.toHaveBeenCalled();});
+
+test("the self-only route cannot read claims outside the local QA origin", async () => {
+  render(<RevampThemeProvider><CompletionClaims selfPoints /></RevampThemeProvider>);
+  expect(await screen.findByRole("alert")).toHaveTextContent("local QA workspace");
+  expect(readCompletionClaims).not.toHaveBeenCalled();
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+  expect(broadcastCompletionClaim).not.toHaveBeenCalled();
+});

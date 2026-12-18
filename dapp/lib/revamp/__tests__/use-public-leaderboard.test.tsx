@@ -1,10 +1,10 @@
 import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
 import {act,renderHook,waitFor} from "@testing-library/react";
-import {adminUsersFixture} from "./admin-users-fixtures";
+import {adminUsersFixture,userHash} from "./admin-users-fixtures";
 import {usePublicProtocol} from "../use-public-protocol";
 import {readProtocolAdminRegistry} from "../admin-registry-service";
 import {readPublicLeaderboardSettlement, type PublicLeaderboardSettlement} from "../leaderboard-claims";
-import {readLeaderboardEvidence,readPublicContributors} from "../public-leaderboard-model";
+import {buildLeaderboardRows,readLeaderboardEvidence,readPublicContributors,type LeaderboardRow} from "../public-leaderboard-model";
 import {usePublicLeaderboard} from "../use-public-leaderboard";
 
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
@@ -19,16 +19,120 @@ function setup(){
   const client=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:Infinity}}});
   const wrapper=({children}:{children:React.ReactNode})=><QueryClientProvider client={client}>{children}</QueryClientProvider>;
   jest.mocked(usePublicProtocol).mockReturnValue({scope,loading:false,error:null,refresh:jest.fn()});
-  jest.mocked(readProtocolAdminRegistry).mockResolvedValue({data:{periods:[period]}} as unknown as Awaited<ReturnType<typeof readProtocolAdminRegistry>>);
+  const registry={available:true,data:{periods:[period]}} as unknown as Awaited<ReturnType<typeof readProtocolAdminRegistry>>;
+  jest.mocked(readProtocolAdminRegistry).mockResolvedValue(registry);
   jest.mocked(readLeaderboardEvidence).mockRejectedValue(new Error("signal is aborted without reason"));
   jest.mocked(readPublicContributors).mockResolvedValue(new Map([[lockHash,{
     lockHash,lock,address:targetAddress.toString(),name:"QA Contributor",userTypeId:null,telegram:false,submissions:[],
   }]]));
   const result={record:{periodId:period.id},claims:[{recipient:lock,claimed:false}],finalPreview:{period,
-    ranking:[{rank:1,lockScript:lock,lockHash,points:"1",eligible:true,approvedQuests:0}]}} as unknown as PublicLeaderboardSettlement;
-  return {wrapper,result,lockHash};
+    ranking:[{rank:1,lockScript:lock,lockHash,points:"1",eligible:true,approvedQuests:2,
+      userTypeId:userHash("b"),userTypeHash:userHash("d"),telegram:true,manual:false}]}} as unknown as PublicLeaderboardSettlement;
+  return {wrapper,result,lockHash,registry};
+}
+function withHistory(){
+  const fixtures=setup();
+  jest.mocked(readLeaderboardEvidence).mockResolvedValue({mints:[],people:new Map(),accepted:new Set(),anchor:1n,at:1});
+  jest.mocked(buildLeaderboardRows).mockImplementation(async(_evidence,_client,selected)=>
+    [{rank:1,points:selected ? 3n : 99n}] as LeaderboardRow[]);
+  return fixtures;
 }
 beforeEach(()=>jest.resetAllMocks());
+
+test("a slow or failed registry never substitutes cached all-time standings, and retry loads the requested final",async()=>{
+  const {wrapper,registry,result:published}=withHistory();
+  let reject!:(error:Error)=>void;
+  const pending=new Promise<typeof registry>((_,fail)=>{reject=fail;});
+  jest.mocked(readProtocolAdminRegistry).mockReturnValueOnce(pending);
+  jest.mocked(readPublicLeaderboardSettlement).mockResolvedValue(published);
+  const {result,rerender}=renderHook((id:string)=>usePublicLeaderboard(id),{wrapper,initialProps:"all"});
+  await waitFor(()=>expect(result.current.rows?.[0].points).toBe(99n));
+  expect(result.current.loading).toBe(false);
+  rerender(period.id);
+  expect(result.current).toMatchObject({loading:true,periodsLoading:true,periodError:null,missingPeriod:false,rows:null});
+  await act(async()=>{reject(new Error("registry failed"));await pending.catch(()=>{});});
+  await waitFor(()=>expect(result.current.periodError?.message).toBe("registry failed"));
+  expect(result.current).toMatchObject({loading:false,periodsLoading:false,missingPeriod:false,rows:null,claimAllocations:[]});
+  expect(readPublicLeaderboardSettlement).not.toHaveBeenCalled();
+  rerender("all");
+  expect(result.current.rows?.[0].points).toBe(99n);
+  expect(result.current.error).toBeNull();
+  rerender(period.id);
+  await act(async()=>{await result.current.refresh();});
+  await waitFor(()=>expect(result.current.rows?.[0].points).toBe(1n));
+  expect(result.current.periodError).toBeNull();
+  expect(readProtocolAdminRegistry).toHaveBeenCalledTimes(2);
+  expect(readLeaderboardEvidence).toHaveBeenCalledTimes(1);
+});
+
+test("only a successful registry can identify a missing period",async()=>{
+  const {wrapper,registry}=withHistory();
+  jest.mocked(readProtocolAdminRegistry).mockResolvedValueOnce({...registry,available:false,data:null,unavailableReason:"registry unavailable"});
+  const {result}=renderHook(()=>usePublicLeaderboard("removed"),{wrapper});
+  await waitFor(()=>expect(result.current.allRows?.[0].points).toBe(99n));
+  expect(result.current.periodError?.message).toBe("registry unavailable");
+  expect(result.current).toMatchObject({missingPeriod:false,rows:null,loading:false});
+  await act(async()=>{await result.current.refresh();});
+  await waitFor(()=>expect(result.current.missingPeriod).toBe(true));
+  expect(result.current).toMatchObject({periodError:null,rows:null,loading:false,claimAllocations:[]});
+  expect(readPublicLeaderboardSettlement).not.toHaveBeenCalled();
+});
+
+test("a failed ledger blocks live standings until retry explicitly reports no settlement",async()=>{
+  const {wrapper}=withHistory();
+  jest.mocked(readPublicLeaderboardSettlement).mockRejectedValueOnce(new Error("ledger failed")).mockResolvedValue(null);
+  const {result}=renderHook(()=>usePublicLeaderboard(period.id),{wrapper});
+  await waitFor(()=>expect(result.current.periodError?.message).toBe("ledger failed"));
+  await waitFor(()=>expect(result.current.allRows?.[0].points).toBe(99n));
+  expect(result.current).toMatchObject({loading:false,rows:null,claimAllocations:[],missingPeriod:false});
+  expect(buildLeaderboardRows).toHaveBeenCalledTimes(1);
+  await act(async()=>{await result.current.refresh();});
+  await waitFor(()=>expect(result.current.rows?.[0].points).toBe(3n));
+  expect(result.current).toMatchObject({loading:false,periodError:null,finalRankingUnavailable:false});
+  expect(readPublicLeaderboardSettlement).toHaveBeenCalledTimes(2);
+  expect(readProtocolAdminRegistry).toHaveBeenCalledTimes(1);
+});
+
+test("a hung ledger times out, allowing a retry without falling back to the all-time cache",async()=>{
+  jest.useFakeTimers();
+  try {
+    const {wrapper,result:published}=withHistory();
+    jest.mocked(readPublicLeaderboardSettlement).mockReturnValueOnce(new Promise(()=>{})).mockResolvedValue(published);
+    const {result}=renderHook(()=>usePublicLeaderboard(period.id),{wrapper});
+    await waitFor(()=>expect(result.current.allRows?.[0].points).toBe(99n));
+    expect(result.current).toMatchObject({loading:true,rows:null,claimAllocations:[]});
+    await act(async()=>{await jest.advanceTimersByTimeAsync(120_000);});
+    await waitFor(()=>expect(result.current.periodError?.message).toContain("timed out"));
+    expect(result.current).toMatchObject({loading:false,rows:null,claimAllocations:[]});
+    await act(async()=>{await result.current.refresh();});
+    await waitFor(()=>expect(result.current.rows?.[0].points).toBe(1n));
+    expect(result.current.periodError).toBeNull();
+  } finally { jest.useRealTimers(); }
+});
+
+test("an unsuccessful claim recheck suppresses cached claims and rankings until retry succeeds",async()=>{
+  const {wrapper,result:published}=withHistory();
+  jest.mocked(readPublicLeaderboardSettlement).mockResolvedValueOnce(published)
+    .mockRejectedValueOnce(new Error("ledger unavailable")).mockResolvedValue(published);
+  const {result}=renderHook(()=>usePublicLeaderboard(period.id),{wrapper});
+  await waitFor(()=>expect(result.current.claimAllocations).toEqual(published.claims));
+  await act(async()=>{await result.current.refreshClaim();});
+  await waitFor(()=>expect(result.current.periodError?.message).toBe("ledger unavailable"));
+  expect(result.current).toMatchObject({rows:null,settlement:null,claimAllocations:[],loading:false});
+  await act(async()=>{await result.current.refresh();});
+  await waitFor(()=>expect(result.current.claimAllocations).toEqual(published.claims));
+  expect(result.current.rows?.[0].points).toBe(1n);
+});
+
+test("a legacy settlement keeps verified claims without inventing standings from live history",async()=>{
+  const {wrapper,result:published}=withHistory();
+  jest.mocked(readPublicLeaderboardSettlement).mockResolvedValue({...published,finalPreview:null});
+  const {result}=renderHook(()=>usePublicLeaderboard(period.id),{wrapper});
+  await waitFor(()=>expect(result.current.finalRankingUnavailable).toBe(true));
+  await waitFor(()=>expect(result.current.allRows?.[0].points).toBe(99n));
+  expect(result.current).toMatchObject({settlement:published.record,claimAllocations:published.claims,rows:null,loading:false,error:null,periodError:null});
+  expect(buildLeaderboardRows).toHaveBeenCalledTimes(1);
+});
 
 test("a failed all-time scan does not override a pending or verified final ranking and its public identity", async()=>{
   const {wrapper,result:published,lockHash}=setup();
@@ -44,7 +148,11 @@ test("a failed all-time scan does not override a pending or verified final ranki
   expect(result.current.error).toBeNull();
   expect(result.current.rows).toBeNull();
   await act(async()=>{resolve(published);await pending;});
-  await waitFor(()=>expect(result.current.rows?.[0]).toMatchObject({name:"QA Contributor",lockHash,points:1n,rank:1,eligible:true}));
+  await waitFor(()=>expect(result.current.rows?.[0]).toMatchObject({
+    name:"QA Contributor",lockHash,points:1n,rank:1,eligible:true,questWins:2,
+    userTypeId:userHash("b"),userTypeHash:userHash("d"),telegram:true,
+    snapshot:{...published.finalPreview!.ranking[0],periodId:period.id},
+  }));
   expect(result.current.error).toBeNull();
   expect(result.current.loading).toBe(false);
   expect(result.current.claimAllocations).toEqual(published.claims);

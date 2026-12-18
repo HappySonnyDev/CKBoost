@@ -22,19 +22,28 @@ const mockProtocol = {
 const mockPending = { pendingTransactions: [] as PendingTransactionRecord[], register: jest.fn(), refresh: jest.fn(), explorerBaseUrl: "https://example.com/tx/" };
 jest.mock("@ckb-ccc/connector-react", () => ({ ccc: { useSigner: () => mockSigner, useCcc: () => ({ client: mockClient, open: mockOpen }), hexFrom: (value: string) => value } }));
 jest.mock("@/lib/revamp/creation-access",()=>({useCreationAuthorization:()=>{
-  const React=require("react");
-  const [resolved,setResolved]=React.useState(null as null|{signer:typeof mockSigner;hash:string});
-  React.useEffect(()=>{let cancelled=false;if(mockSigner){const current=mockSigner;current.getRecommendedAddressObj().then(address=>{if(!cancelled)setResolved({signer:current,hash:address.script.hash()});});}return()=>{cancelled=true;};},[mockSigner]);
+  const React = jest.requireActual<typeof import("react")>("react");
+  const [resolved, setResolved] = React.useState<null | {signer: typeof mockSigner; hash: string}>(null);
+  const current = mockSigner;
+  React.useEffect(() => {
+    let cancelled = false;
+    current?.getRecommendedAddressObj().then(address => {
+      if (!cancelled) setResolved({ signer: current, hash: address.script.hash() });
+    });
+    return () => { cancelled = true; };
+  }, [current]);
   const snapshot=resolved&&resolved.signer===mockSigner?{...mockProtocol,lockHash:resolved.hash,capabilities:{canCreateCampaign:mockProtocol.protocolData.protocol_config.admin_lock_hash_vec.includes(resolved.hash),canEditCampaign:false}}:undefined;
   return {snapshot,loading:Boolean(mockSigner&&!snapshot),error:undefined};
 }}));
 jest.mock("@/lib/revamp/creation-submission-check",()=>({useCreationSubmissionCheck:()=>({result:undefined,loading:false,error:undefined})}));
+jest.mock("@/lib/pending-transactions", () => ({ registerPendingTransaction: jest.fn() }));
 jest.mock("@/lib/providers/pending-transaction-provider", () => ({ usePendingTransactions: () => mockPending }));
 jest.mock("@/hooks/use-nostr-fetch", () => ({ useNostrFetch: () => ({ fetchSubmission: jest.fn() }) }));
 jest.mock("@/hooks/use-nostr-storage", () => ({ useNostrStorage: () => ({ storeCampaignContent: { mutateAsync: jest.fn() } }) }));
 jest.mock("@/hooks/use-campaign-cover-image", () => ({ useCampaignCoverImage: (source: string) => ({ src: source || null, isLoading: false }) }));
 jest.mock("@/lib/revamp/campaign-rewards", () => ({ buildCampaignRewards: () => [] }));
 jest.mock("@/lib/revamp/creation-publish", () => ({ publishCreation: jest.fn() }));
+jest.mock("@/lib/revamp/reward-qa-deadline", () => ({reviewRewardQaDeadline: jest.fn(), submitRewardQaDeadline: jest.fn()}));
 jest.mock("@/lib/ckb/campaign-cells", () => ({ fetchCampaignByTypeId: jest.fn() }));
 jest.mock("@/lib/ckb/deployment-manager", () => ({ deploymentManager: { getCurrentNetwork: () => "testnet" } }));
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: mockPush }) }));
@@ -67,12 +76,18 @@ function beginImageRead() {
 async function fillReadyCampaign(title: string) {
   fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
   await waitForEditor();
+  fireEvent.keyDown(screen.getByLabelText("Campaign difficulty"), {key:"ArrowDown"});
+  fireEvent.click(await screen.findByRole("option", {name:"Easy"}));
   for (const [label, value] of [["Campaign title", title], ["Campaign summary", "Summary"], ["Full description", "Instructions"], ["Start time", "2026-11-18T09:00"], ["End time", "2026-12-18T09:00"]]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
   fireEvent.click(screen.getByRole("tab", { name: "Quests" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Quest 1 title" }), { target: { value: "First quest" } });
 }
 
 describe("organizer asynchronous account and receipt isolation", () => {
+  // Radix scrolls the focused option into view when the difficulty menu opens.
+  const scrollIntoView = HTMLElement.prototype.scrollIntoView;
+  beforeAll(() => { HTMLElement.prototype.scrollIntoView = jest.fn(); });
+  afterAll(() => { HTMLElement.prototype.scrollIntoView = scrollIntoView; });
   beforeAll(() => Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => `new-draft-${++uuid}` }));
   beforeEach(() => {
     localStorage.clear(); jest.clearAllMocks(); jest.mocked(publishCreation).mockReset();
@@ -97,10 +112,10 @@ describe("organizer asynchronous account and receipt isolation", () => {
     saveCreationDraft(scope(), "replacement-id", draft, true);
     render(<CreationWorkspace />);
     await screen.findByRole("dialog", { name: "Campaign drafts" });
-    fireEvent.click(screen.getByRole("button", { name: "Continue current campaign" })); await waitForEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Close dialog" })); await waitForEditor();
     const reader = beginImageRead();
-    fireEvent.click(screen.getByRole("button", { name: "Drafts" }));
-    fireEvent.click(screen.getByRole("button", { name: "Resume draft" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draft history" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume editing" }));
     fireEvent.click(await screen.findByRole("button", { name: "Confirm replacement" }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Campaign title" })).toHaveValue("Replacement draft"));
     await act(async () => { reader.complete("data:image/png;base64,b2xkLWRyYWZ0"); });
@@ -153,9 +168,79 @@ describe("organizer asynchronous account and receipt isolation", () => {
     await waitFor(() => expect(readCreationStore(scope()).drafts.map(record => record.id)).toEqual(["unrelated-id"]));
     if (!screen.queryByRole("dialog", { name: "Campaign drafts" })) {
       await waitForEditor();
-      fireEvent.click(screen.getByRole("button", { name: "Drafts" }));
+      fireEvent.click(screen.getByRole("button", { name: "Draft history" }));
     }
     expect(screen.queryByRole("radio", { name: /Already published campaign/ })).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Unrelated campaign/ })).toBeInTheDocument();
+  });
+
+  it("finds a missing subtask after reordering quests and leaving the quest tab", async () => {
+    const button = (name: string) => screen.getByRole("button", { name });
+    render(<CreationWorkspace />);
+    await fillReadyCampaign("Reordered campaign");
+    fireEvent.click(button("Collapse quest 1"));
+    fireEvent.click(button("Add quest"));
+    fireEvent.change(screen.getByLabelText("Quest 2 title"), { target: { value: "Second quest" } });
+    fireEvent.click(button("Add subtask"));
+    expect(button("Complete the required fields in Quest #2 to launch.")).toBeEnabled();
+    fireEvent.click(button("Move quest 2 up"));
+    fireEvent.click(button("Collapse quest 1"));
+    fireEvent.click(screen.getByRole("tab", { name: "Permission" }));
+    const warning = "Complete the required fields in Quest #1 to launch.";
+    expect(button("Launch campaign")).toBeDisabled();
+    fireEvent.click(button(warning));
+    const title = await screen.findByLabelText("Quest 1 subtask 1 title");
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(screen.getByLabelText("Quest 1 title")).toHaveValue("Second quest");
+    fireEvent.change(title, { target: { value: "Submit proof" } });
+    fireEvent.click(button(warning));
+    const instructions = screen.getByLabelText("Quest 1 subtask 1 instructions");
+    await waitFor(() => expect(instructions).toHaveFocus());
+    fireEvent.change(instructions, { target: { value: "Share a link" } });
+    expect(button("Launch campaign")).toBeEnabled();
+    expect(publishCreation).not.toHaveBeenCalled();
+  });
+
+  it("cancels the preparation without losing the draft or accepting a late wallet stage", async () => {
+    const request = deferred<string>();
+    jest.mocked(publishCreation).mockImplementationOnce(() => request.promise);
+    render(<CreationWorkspace />);
+    await fillReadyCampaign("Cancelled campaign");
+    fireEvent.click(screen.getByRole("button", { name: "Launch campaign" }));
+    await waitFor(() => expect(publishCreation).toHaveBeenCalledTimes(1));
+    const options = jest.mocked(publishCreation).mock.calls[0][0];
+    act(() => options.onStage("storage", "Uploading campaign content…"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(options.isCurrentAccount()).toBe(false);
+    await act(async () => {
+      options.onStage("wallet", "Late wallet request");
+      request.reject(new Error("Late failure"));
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/Late wallet request|Late failure/)).toBeNull();
+    expect(readCreationStore(scope()).drafts[0].saved?.title).toBe("Cancelled campaign");
+    expect(screen.getByRole("button", { name: "Launch campaign" })).toBeEnabled();
+    expect(localStorage.getItem(scope() + ":receipt")).toBeNull();
+  });
+
+  it("tracks an ambiguous submission without resending and clears the error only on confirmation", async () => {
+    jest.mocked(publishCreation).mockImplementationOnce(async options => {
+      options.onStage("wallet", "Confirm in wallet");
+      options.onSubmissionAttempt?.(mockTxA as `0x${string}`);
+      throw new Error("Transport interrupted");
+    });
+    const view = render(<CreationWorkspace />);
+    await fillReadyCampaign("Ambiguous campaign");
+    fireEvent.click(screen.getByRole("button", { name: "Launch campaign" }));
+    await screen.findByText("Transport interrupted");
+    expect(screen.getByRole("button", { name: "Launch campaign" })).toBeDisabled();
+    expect(localStorage.getItem(scope() + ":receipt")).toContain(mockTxA);
+    expect(readCreationStore(scope()).drafts).toHaveLength(1);
+    mockPending.pendingTransactions = [pendingRecord("finalized")];
+    view.rerender(<CreationWorkspace />);
+    await screen.findByText("Campaign created · Under review");
+    expect(screen.queryByText("Transport interrupted")).toBeNull();
+    expect(readCreationStore(scope()).drafts).toHaveLength(0);
+    expect(publishCreation).toHaveBeenCalledTimes(1);
   });
 });

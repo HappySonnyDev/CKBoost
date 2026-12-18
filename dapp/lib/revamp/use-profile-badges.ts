@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import { profileBadgeScope, readProfileBadges, type ProfileBadgeIdentity, type ProfileBadgeResult } from "./profile-badges";
+import { useBadgeEligibility } from "./use-verified-win-badges";
 
 export type { ProfileBadge, ProfileBadgeIdentity } from "./profile-badges";
 
@@ -20,32 +21,33 @@ export function useProfileBadges({ protocolCell, identity }: ProfileBadgesOption
     try { return { key: profileBadgeScope(protocolCell).key, error: null }; }
     catch (error) { return { key: null, error: error instanceof Error ? error.message : "The badge configuration is unavailable." }; }
   }, [protocolCell]);
-  const identityKey = identity ? `${identity.address}:${identity.lockHash.toLowerCase()}` : null;
+  const address = identity?.address;
+  const lockHash = identity?.lockHash;
+  const identityKey = address && lockHash ? `${address}:${lockHash.toLowerCase()}` : null;
   const [state, setState] = useState<{
     signer: ccc.Signer; client: ccc.Client; key: string; revision: number;
     result: ProfileBadgeResult | null; error: string | null;
   } | null>(null);
   const key = scope.key && identityKey ? `${scope.key}:${identityKey}` : null;
-  const current = useRef({ signer, client, key, revision });
-  current.current = { signer, client, key, revision };
 
-  useEffect(() => {
-    if (!signer || !protocolCell || !identity || !key) return;
+  // Cancel the previous wallet's read as soon as the new scope commits.
+  useLayoutEffect(() => {
+    if (!signer || !protocolCell || !address || !lockHash || !key) return;
     let cancelled = false;
     const captured = { signer, client, key, revision };
-    const isCurrent = () => !cancelled && current.current.signer === signer && current.current.client === client && current.current.key === key && current.current.revision === revision;
-    let timer: ReturnType<typeof setTimeout>;
+    const isCurrent = () => !cancelled;
     const work = async () => {
       const checkWallet = async () => {
-        const address = await signer.getRecommendedAddressObj();
-        if (!isCurrent() || address.script.hash().toLowerCase() !== identity.lockHash.toLowerCase()) throw new Error("The wallet account changed. Refresh the profile to reload badges.");
+        const wallet = await signer.getRecommendedAddressObj();
+        if (!isCurrent() || wallet.script.hash().toLowerCase() !== lockHash.toLowerCase()) throw new Error("The wallet account changed. Refresh the profile to reload badges.");
       };
       await checkWallet();
-      const result = await readProfileBadges({ client, protocolCell, identity, isCurrent });
+      const result = await readProfileBadges({ client, protocolCell, identity: { address, lockHash }, isCurrent });
+      if (!isCurrent()) return;
       await checkWallet();
       if (isCurrent()) setState({ ...captured, result, error: null });
     };
-    timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       if (!isCurrent()) return;
       setState({ ...captured, result: null, error: "Badges could not be loaded in time. Try again." });
       cancelled = true;
@@ -54,16 +56,19 @@ export function useProfileBadges({ protocolCell, identity }: ProfileBadgesOption
       if (isCurrent()) setState({ ...captured, result: null, error: error instanceof Error ? error.message : "Badges could not be loaded." });
     }).finally(() => clearTimeout(timer));
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [signer, client, key, revision]);
+  }, [signer, client, protocolCell, address, lockHash, key, revision]);
 
   const visible = signer && state?.signer === signer && state.client === client && state.key === key && state.revision === revision ? state : null;
+  const { result, telegramPending, firstSubmissionPending } = useBadgeEligibility(visible?.result, client, protocolCell, identity);
   const retry = useCallback(() => setRevision(value => value + 1), []);
   return {
-    badges: visible?.result?.badges ?? [],
-    definitionsStatus: visible?.result?.definitionsStatus ?? null,
+    badges: result?.badges ?? [],
+    definitionsStatus: result?.definitionsStatus ?? null,
     isLoading: Boolean(signer && identity && key && !visible),
+    telegramPending,
+    firstSubmissionPending,
     error: scope.error || visible?.error || null,
-    eligibilityUnavailableReason: visible?.result?.eligibilityUnavailableReason ?? null,
+    eligibilityUnavailableReason: result?.eligibilityUnavailableReason ?? null,
     retry,
   };
 }

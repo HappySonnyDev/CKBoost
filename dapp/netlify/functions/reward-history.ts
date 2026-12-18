@@ -189,7 +189,7 @@ export const handler: Handler = async (event) => {
 
   const responseTransactions: JsonResponse["transactions"] = [];
 
-  for (const match of matches) {
+  async function resolveMatch(match: typeof matches[number]) {
     try {
       const txResponse = await client.getTransaction(match.txHash);
       if (!txResponse) {
@@ -235,27 +235,39 @@ export const handler: Handler = async (event) => {
 
       const netPoints = outputTotal - inputTotal;
       if (netPoints <= 0n) {
-        continue;
+        return null;
       }
 
-      responseTransactions.push({
+      return {
         txHash: match.txHash,
         blockNumber: match.blockNumber ? match.blockNumber.toString() : null,
         txIndex: match.txIndex ? match.txIndex.toString() : null,
         netPoints: netPoints.toString(),
         outputs,
         inputs,
-      });
+      };
     } catch (error) {
       logger.warn(`Failed to process transaction ${match.txHash}`, error);
-      return {
-        statusCode: 500,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          error: "Points transaction history could not be fully resolved. Please retry.",
-        }),
-      };
+      throw error;
     }
+  }
+
+  // A full QA wallet page can require dozens of round trips. Bound concurrent
+  // reads, retain indexer order and never expose a partially resolved page.
+  const batchSize = isolated && network === "testnet" ? 4 : 1;
+  try {
+    for (let start = 0; start < matches.length; start += batchSize) {
+      const batch = await Promise.all(matches.slice(start, start + batchSize).map(resolveMatch));
+      for (const row of batch) if (row) responseTransactions.push(row);
+    }
+  } catch {
+    return {
+      statusCode: 500,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        error: "Points transaction history could not be fully resolved. Please retry.",
+      }),
+    };
   }
 
   const response: JsonResponse = {

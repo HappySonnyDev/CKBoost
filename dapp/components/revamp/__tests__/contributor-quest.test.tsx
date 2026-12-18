@@ -1,15 +1,46 @@
 import { fireEvent,render,screen } from "@testing-library/react";
+import { RevampThemeProvider } from "../theme";
+import { contributorDraftKey } from "@/lib/revamp/contributor-model";
 import { ContributorQuest } from "../contributor-quest";
+const mockRecord={submission_timestamp:Date.parse("2026-11-03T10:00:00Z")};
 let mockAccepted=false,mockPending=false;
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{useCcc:()=>({open:jest.fn()}),numFrom:(value:number)=>BigInt(value)}}));
-jest.mock("@/lib/revamp/contributor-data",()=>({contributorQuestState:()=>({accepted:mockAccepted,submission:mockPending?{submission_timestamp:Date.parse("2026-11-03T10:00:00Z")}:null}),contributorCapabilities:()=>({submissionsOpen:true,canSubmitQuest:!mockPending&&!mockAccepted,canEditSubmission:mockPending&&!mockAccepted})}));
+jest.mock("@/lib/revamp/contributor-data",()=>({contributorQuestState:()=>({accepted:mockAccepted,submission:mockPending?mockRecord:null}),contributorCapabilities:()=>({submissionsOpen:true,canSubmitQuest:!mockPending&&!mockAccepted,canDeleteSubmission:mockPending&&!mockAccepted,canEditSubmission:mockPending&&!mockAccepted})}));
 jest.mock("../contributor-rich-text",()=>({ContributorRichText:({content}:{content:string})=><p>{content}</p>}));
 jest.mock("../submission-evidence",()=>({SafeEvidenceValue:({value}:{value:string})=><p>{value || "-"}</p>}));
 const hash=(letter:string)=>`0x${letter.repeat(64)}`;
 const quest={quest_id:1,points:5,metadata:{title:"Do this",short_description:"Steps"},sub_tasks:[{title:"Required proof",type:"Text",required_response:true}]};
 function props(){return{quest,index:0,expanded:true,onToggle:jest.fn(),data:{campaign:{typeId:hash("c")},protocol:{},signer:{},identity:{lockHash:hash("a"),protocolHash:hash("b"),userTypeId:hash("d")},eligible:true,evidence:{1:JSON.stringify({format:"json",version:"1.0",timestamp:1,subtasks:[{title:"Required proof",response:"Original saved response"}]})},evidenceErrors:{},contentErrors:{},reload:jest.fn()},submission:{busy:false,submit:jest.fn()}} as unknown as Parameters<typeof ContributorQuest>[0];}
 beforeEach(()=>{mockAccepted=false;mockPending=false;localStorage.clear();});
+it.each([[0n,"0 points"],[1n,"1 point"],[2n,"2 points"],[9007199254740993n,"9007199254740993 points"]] as const)(
+  "shows the exact amount and unit for %s quest points", (points, label) => {
+    const setup = props();
+    render(<ContributorQuest {...setup} quest={{...setup.quest, points}}/>);
+    expect(screen.getByText(label)).toBeInTheDocument();
+  }
+);
 describe("quest response editing",()=>{
+  it("shows a single response section for default, submitted and approved responses",()=>{
+    const setup=props();
+    const renderQuest=()=> <ContributorQuest {...setup} quest={{...setup.quest,sub_tasks:[]}}/>;
+    const {rerender}=render(renderQuest());
+    const heading=()=>screen.queryByRole("heading",{name:"Subtask responses"});
+    expect(heading()).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+    expect(heading()).toBeVisible();
+    expect(screen.getByRole("textbox",{name:"Your response"})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Submit quest"}));
+    expect(screen.getByText("Provide at least one response for this quest.")).toBeVisible();
+    expect(setup.submission.submit).not.toHaveBeenCalled();
+    mockPending=true;
+    rerender(renderQuest());
+    expect(heading()).toBeVisible();
+    expect(screen.getByRole("button",{name:"Edit submission"})).toBeVisible();
+    mockAccepted=true;
+    rerender(renderQuest());
+    expect(heading()).toBeVisible();
+    expect(screen.queryByRole("button",{name:"Edit submission"})).not.toBeInTheDocument();
+  });
   it("keeps an incomplete submit focusable, prevents publication and clears its required error as evidence is entered",()=>{
     const setup=props();render(<ContributorQuest {...setup}/>);
     fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
@@ -29,4 +60,107 @@ describe("quest response editing",()=>{
     mockAccepted=true;rerender(<ContributorQuest {...setup}/>);
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();expect(screen.getByText("Original saved response")).toBeInTheDocument();expect(screen.queryByText("Unsaved draft")).not.toBeInTheDocument();expect(screen.queryByRole("button",{name:"Save changes"})).not.toBeInTheDocument();
   });
+});
+
+describe("review a pending submission deletion on isolated QA", () => {
+  function prepare() {
+    mockPending=true;
+    const setup=props();
+    const remove=jest.fn().mockResolvedValue(undefined);
+    const renderQuest=(enabled=true)=><RevampThemeProvider><ContributorQuest {...setup}
+      submission={{...setup.submission,deleteEnabled:enabled,deleteSubmission:remove}}/>
+    </RevampThemeProvider>;
+    const {rerender}=render(renderQuest());
+    return {remove,setup,refresh:(enabled=true)=>rerender(renderQuest(enabled))};
+  }
+  it.each([
+    ["submission","Original saved response",false],
+    ["submission","A later edit",true],
+    ["manual","Original saved response",true],
+  ] as const)("keeps only unsent or manual drafts after withdrawing %s / %s", (source,response,keep)=>{
+    const key=contributorDraftKey(hash("b"),hash("a"),hash("c"),1);
+    localStorage.setItem(key,JSON.stringify({version:1,source,responses:{0:response}}));
+    const {refresh}=prepare();
+    mockPending=false;
+    refresh();
+    expect(Boolean(localStorage.getItem(key))).toBe(keep);
+    expect(screen.getByText(keep?"In progress":"Not started")).toBeVisible();
+  });
+  it("only requests deletion after confirmation and preserves the pending entry on cancel",()=>{
+    const {remove,setup}=prepare();
+    const open=()=>fireEvent.click(screen.getByRole("button",{name:"Delete submission"}));
+    open();
+    expect(screen.getByRole("dialog")).toHaveTextContent("remain public");
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
+    expect(remove).not.toHaveBeenCalled();
+    expect(screen.getByText("Original saved response")).toBeVisible();
+    open();
+    fireEvent.click(screen.getByRole("button",{name:"Continue to wallet"}));
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith({campaign:setup.data.campaign,identity:setup.data.identity,quest:setup.quest});
+    expect(setup.submission.submit).not.toHaveBeenCalled();
+  });
+  it("closes a stale review and hides deletion outside QA or once approved",()=>{
+    const {remove,setup,refresh}=prepare();
+    const action=()=>screen.queryByRole("button",{name:"Delete submission"});
+    fireEvent.click(action()!);
+    setup.data.identity={...setup.data.identity!,lockHash:hash("7") as `0x${string}`};
+    refresh();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    setup.quest={...setup.quest,completion_deadline:1};
+    refresh();
+    expect(action()).toBeNull();
+    setup.quest={...setup.quest,completion_deadline:0};
+    refresh(false);
+    expect(action()).toBeNull();
+    refresh();
+    fireEvent.click(action()!);
+    mockAccepted=true;
+    refresh();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(action()).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+  });
+});
+
+it("requires a name for a new profile and clears the name when changing accounts",()=>{
+  const setup=props();
+  setup.data.identity={...setup.data.identity!,userTypeId:null};
+  const {rerender}=render(<ContributorQuest {...setup}/>);
+  const start=()=>fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+  const field=()=>screen.getByRole("textbox",{name:/Display name/});
+  start();
+  fireEvent.change(screen.getByRole("textbox",{name:/Required proof/}),{target:{value:"A response"}});
+  const submit=screen.getByRole("button",{name:"Submit quest"});
+  expect(submit).toHaveAttribute("aria-disabled","true");
+  fireEvent.click(submit);
+  expect(field()).toHaveAttribute("aria-invalid","true");
+  expect(setup.submission.submit).not.toHaveBeenCalled();
+  fireEvent.change(field(),{target:{value:"QA Contributor"}});
+  expect(submit).not.toHaveAttribute("aria-disabled");
+  expect(screen.queryByText("Enter a display name to create your profile.")).toBeNull();
+  setup.data.identity={...setup.data.identity,lockHash:hash("8") as `0x${string}`};
+  rerender(<ContributorQuest {...setup}/>);
+  start();
+  expect(field()).toHaveValue("");
+});
+
+it("shows only the accepted quest's proven time, separately from its submission",()=>{
+  mockPending=true;
+  const setup=props();
+  const view=(approvalTimes?:Record<number,number>)=><ContributorQuest {...setup} data={{...setup.data,approvalTimes}}/>;
+  const proof={1:Date.parse("2026-11-06T09:30:00Z")};
+  const {rerender}=render(view(proof));
+  expect(screen.queryByText(/^Approved on /)).not.toBeInTheDocument();
+  mockAccepted=true;
+  rerender(view({2:proof[1]}));
+  expect(screen.getByText("Approved on chain")).toBeVisible();
+  rerender(view(proof));
+  expect(screen.getByText(/^Last submitted on Nov \d+, 2026, \d+:\d\d (am|pm) UTC[+-]\d\d:\d\d$/)).toBeVisible();
+  const approval=screen.getByText(/^Approved on Nov \d+, 2026, \d+:\d\d (am|pm) UTC[+-]\d\d:\d\d$/);
+  expect(approval).toBeVisible();
+  expect(approval.textContent).not.toContain("Nov 3,");
+  rerender(view());
+  expect(screen.getByText("Approved on chain")).toBeVisible();
 });

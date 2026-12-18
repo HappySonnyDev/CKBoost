@@ -1,9 +1,11 @@
 import {ccc,udt,ssri} from "@ckb-ccc/connector-react";
+import {ConnectedTypeID,TippingData} from "ssri-ckboost/types";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import {reviewedQaDeploymentReaders} from "./reviewed-qa-deployment";
 import {udtRegistry} from "@/lib/services/udt-registry";
 import {assertAdminQaScope} from "./admin-campaigns-approval";
-import {adminTipAssets,canonicalProtocolTipAsset,readProtocolTipTransactionInputs} from "./admin-tipping-model";
+import {adminTipAssets,buildProtocolTipRows,legacyTipSettings,readProtocolTip,readProtocolTipTransactionInputs,tipPoolLock} from "./admin-tipping-model";
+import {readProtocolAdminRegistry} from "./admin-registry-service";
 import {QA_UDT_TYPE_SCRIPT,QA_UDT_METADATA} from "./qa-udt-setup";
 import {qaCompletionTokenDependency} from "./qa-completion-token";
 import {parseRewardAmount,type AdminRewardsAsset} from "./admin-rewards-model";
@@ -40,10 +42,52 @@ async function assetUdt(scope:ProfileReadScope,asset:AdminRewardsAsset){
  const cells=await readProfilePages(scope,{script:token.contractScript,scriptType:"type",scriptSearchMode:"exact",withData:true},`personal-token-code:${type.hash()}`);if(cells.length!==1||cells[0].cellOutput.type?.hash()!==type.codeHash)throw new Error("The exact token executable is unavailable or ambiguous.");
  return new udt.Udt(cells[0].outPoint,type,token.ssri?{executor:new ssri.ExecutorJsonRpc(process.env.NEXT_PUBLIC_SSRI_EXECUTOR_URL||"http://localhost:9090")}:undefined);
 }
+// A proposal-bound payment is an ordinary transfer. Its inputs do not spend
+// the proposal, so a valid transfer alone cannot prove it is still open.
+export class ProposalTipUnavailable extends Error {
+ constructor(message:string,readonly closed=false){super(message);}
+}
+async function checkProposalTip(scope:ProfileReadScope,signer:ccc.Signer,id:ccc.Hex,recipient:ccc.Hex){
+ try{
+  await withProfileDeadline(async signal=>{
+   const records=await readProtocolTip(scope,id,signal);
+   if(records.length!==1||records[0].id!==id)throw new Error("Missing proposal");
+   const {cell,data}=records[0];
+   const owner=ccc.Script.from({
+    codeHash:ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes.ckb_boost_protocol_lock_code_hash),
+    hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:data.proposer_lock_hash,connected_key:scope.protocolHash})),
+   });
+   if(!cell.cellOutput.lock.eq(owner)||ccc.hexFrom(TippingData.encode(data))!==cell.outputData)throw new Error("Invalid proposal");
+   // New proposals carry their own immutable duration. Only untagged ones
+   // need the registry's current default, just as on the public detail page.
+   const tagged=data.metadata.contribution_type_tags.some(t=>t.startsWith("ckboost:expiration-seconds:"));
+   const registry=tagged?null:await readProtocolAdminRegistry(scope,signal);
+   if(!tagged&&(!registry?.available||!registry.data||!registry.cell))throw new Error("Missing proposal policy");
+   const checks=[scope.protocolCell,cell,...(registry?.cell?[registry.cell]:[])];
+   await Promise.all(checks.map(async indexed=>{
+    const live=await scope.client.getCellLiveNoCache(indexed.outPoint,true,true);
+    if(!live?.outPoint.eq(indexed.outPoint)||!live.cellOutput.eq(indexed.cellOutput)||live.outputData!==indexed.outputData)throw new Error("Stale proposal state");
+   }));
+   if((await signer.getRecommendedAddressObj()).script.hash()!==scope.lockHash){
+    throw new ProposalTipUnavailable("The signing wallet changed. Return to the original wallet to check this payment.");
+   }
+   const [row]=buildProtocolTipRows(scope,records,registry?.data?.tipping??legacyTipSettings(scope));
+   if(row.status!=="endorsing"||data.status!=="approved"||data.granted_at!==0n||!row.createdAt||row.recipient.lockHash!==recipient){
+    throw new ProposalTipUnavailable("This proposal is no longer endorsing or its recipient changed. No payment was submitted.",true);
+   }
+  });
+ }catch(error){
+  if(error instanceof ProposalTipUnavailable)throw error;
+  throw new ProposalTipUnavailable("The current proposal and recipient could not be verified. No payment was submitted. Refresh and try again.");
+ }
+}
 export async function preparePersonalTip(options:{scope:ProfileReadScope;signer:ccc.Signer;recipient:ccc.ScriptLike;asset:AdminRewardsAsset;amount:string;message:string;proposalId?:ccc.Hex|null}):Promise<PersonalTipPrepared>{
  const scope=await personalTipScope(options.scope,options.signer),actor=scope.lockHash,target=ccc.Script.from(options.recipient),asset=canonicalPersonalTipAsset(scope,options.asset),amount=parseRewardAmount(options.amount,asset.decimals);
  if(target.hash()===actor)throw new Error("Choose another contributor to send a tip.");if(options.message.length>500)throw new Error("The message must be 500 characters or fewer.");
- if(options.proposalId&&!/^0x[0-9a-f]{64}$/.test(options.proposalId))throw new Error("Invalid proposal identity.");
+ if(options.proposalId!=null){
+  if(!/^0x[0-9a-f]{64}$/.test(options.proposalId))throw new Error("Invalid proposal identity.");
+  await checkProposalTip(scope,options.signer,options.proposalId,target.hash());
+ }
  const balance=await readPersonalTipBalance(scope,asset);if(amount>balance)throw new Error("The amount exceeds your wallet balance.");
  let tx=ccc.Transaction.from({});
  if(asset.kind==="ckb"){const minimum=ccc.CellOutput.from({lock:target},"0x").capacity;if(amount<minimum)throw new Error(`This recipient requires at least ${Number(minimum)/1e8} CKB for an output cell.`);tx.addOutput({lock:target,capacity:amount},"0x");}
@@ -64,25 +108,82 @@ export async function preparePersonalTip(options:{scope:ProfileReadScope;signer:
  return {transaction:tx,memo,asset,fee,recipientCapacity:tx.outputs.filter(o=>o.lock.eq(target)).reduce((n,o)=>n+o.capacity,0n),actor};
 }
 export function personalTipReceiptKey(scope:ProfileReadScope,actor:ccc.Hex){return `ckboost:personal-tip:${scope.network}:${scope.protocolHash}:${actor}`;}
-export function parsePersonalTipReceipt(raw:string):PersonalTipReceipt{if(raw.length>400_000)throw new Error("Invalid saved tip receipt.");const r=JSON.parse(raw) as PersonalTipReceipt,tx=ccc.Transaction.fromBytes(r.transactionHex);if(r.schema!=="ckboost-personal-tip-receipt/v1"||!["signed","broadcast-attempted"].includes(r.phase)||tx.hash()!==r.transactionHash||!validPersonalTipMemo(r.memo))throw new Error("The saved personal tip receipt is invalid.");return r;}
+function matchesTipWitness(tx:ccc.Transaction,memo:PersonalTipMemo) {
+ const encoded=ccc.hexFrom(ccc.bytesFrom(PREFIX+JSON.stringify(memo),"utf8"));
+ return tx.witnesses.filter(w=>w===encoded).length===1&&tx.witnesses.indexOf(encoded)>=tx.inputs.length;
+}
+function tipRecipientLock(tx:ccc.Transaction,memo:PersonalTipMemo) {
+ const targets=tx.outputs.flatMap((output,i)=>output.lock.hash()===memo.recipient?[{output,data:tx.outputsData[i]}]:[]);
+ if(targets.length!==1)throw new Error("The saved tip recipient is invalid.");
+ const [{output,data}]=targets;
+ const amount=memo.assetId==="ckb"
+   ? !output.type&&data==="0x"?output.capacity:null
+   : output.type?.hash()===memo.assetId&&ccc.bytesFrom(data).length===16?ccc.numLeFromBytes(data):null;
+ if(amount!==BigInt(memo.amount))throw new Error("The saved tip asset or amount is invalid.");
+ return output.lock;
+}
+function decodePersonalTipReceipt(raw:string){
+ if(raw.length>400_000)throw new Error("Invalid saved tip receipt.");
+ const r=JSON.parse(raw) as PersonalTipReceipt,tx=ccc.Transaction.fromBytes(r.transactionHex);
+ if(r.schema!=="ckboost-personal-tip-receipt/v1"||!["signed","broadcast-attempted"].includes(r.phase)||tx.hash()!==r.transactionHash||!validPersonalTipMemo(r.memo)||!tx.inputs.length||!matchesTipWitness(tx,r.memo))throw new Error("The saved personal tip receipt is invalid.");
+ return {receipt:r,lock:tipRecipientLock(tx,r.memo),tx};
+}
+export function parsePersonalTipReceipt(raw:string):PersonalTipReceipt{
+ return decodePersonalTipReceipt(raw).receipt;
+}
+// One pending transaction per sender, including deposits. Never alias it to the
+// open form or make another transfer possible by changing recipient or asset.
+export function readSavedPersonalTip(scope:ProfileReadScope,actor:ccc.Hex) {
+ const raw=localStorage.getItem(personalTipReceiptKey(scope,actor));
+ if(raw===null)return null;
+ const {receipt,lock}=decodePersonalTipReceipt(raw);
+ if(receipt.memo.sender!==actor||receipt.memo.protocolHash!==scope.protocolHash)throw new Error("The saved tip belongs to another wallet or protocol.");
+ return {receipt,lock,address:ccc.Address.fromScript(lock,scope.client).toString(),poolDeposit:lock.eq(tipPoolLock(scope))};
+}
+export async function confirmPersonalTip(scope:ProfileReadScope,actor:ccc.Hex,receipt:PersonalTipReceipt) {
+ const parent=await scope.client.getTransactionNoCache(receipt.transactionHash);
+ if(parent?.status!=="committed"||parent.blockNumber==null)return false;
+ const [header,tip]=await Promise.all([scope.client.getHeaderByNumberNoCache(parent.blockNumber),scope.client.getTipHeader()]);
+ if(parent.transaction.hash()!==receipt.transactionHash||ccc.hexFrom(parent.transaction.toBytes())!==receipt.transactionHex||!header||header.hash!==parent.blockHash)throw new Error("The saved transaction is not on the canonical chain.");
+ if(tip.number-parent.blockNumber+1n<6n)return false;
+ if(readSavedPersonalTip(scope,actor)?.receipt.transactionHex!==receipt.transactionHex)throw new Error("The saved transaction receipt changed.");
+ localStorage.removeItem(personalTipReceiptKey(scope,actor));
+ return true;
+}
 export async function signPersonalTip(scope:ProfileReadScope,signer:ccc.Signer,prepared:PersonalTipPrepared):Promise<PersonalTipReceipt>{
- const fresh=await personalTipScope(scope,signer),key=personalTipReceiptKey(fresh,prepared.actor);if(fresh.lockHash!==prepared.actor)throw new Error("The signing wallet changed.");if(localStorage.getItem(key))throw new Error("Confirm the previous saved personal tip before signing another one.");
+ const fresh=await personalTipScope(scope,signer),key=personalTipReceiptKey(fresh,prepared.actor);if(fresh.lockHash!==prepared.actor)throw new Error("The signing wallet changed.");if(localStorage.getItem(key)!==null)throw new Error("Confirm the previous saved personal tip before signing another one.");
  const reviewed=ccc.Transaction.fromBytes(prepared.transaction.toBytes()),expectedHash=reviewed.hash(),inputs=await readLivePersonalTipInputs(fresh,reviewed);
  if(!await verifyTipWithInputs(fresh,reviewed,prepared.memo,async()=>inputs))throw new Error("The reviewed personal tip changed.");
  const fee=inputs.reduce((n,c)=>n+c.cellOutput.capacity,0n)-reviewed.getOutputsCapacity(),recipientCapacity=reviewed.outputs.filter(o=>o.lock.hash()===prepared.memo.recipient).reduce((n,o)=>n+o.capacity,0n);
  if(fee!==prepared.fee||recipientCapacity!==prepared.recipientCapacity)throw new Error("The reviewed fee or recipient storage changed.");
+ if(prepared.memo.proposalId)await checkProposalTip(fresh,signer,prepared.memo.proposalId,prepared.memo.recipient);
+ if(localStorage.getItem(key)!==null)throw new Error("Confirm the previous saved personal tip before signing another one.");
  const signed=await signer.signOnlyTransaction(reviewed.clone());if(signed.hash()!==expectedHash||!await verifyTipWithInputs(fresh,signed,prepared.memo,async()=>inputs))throw new Error("The wallet changed the reviewed transfer body or memo.");
  if((await personalTipScope(scope,signer)).lockHash!==prepared.actor)throw new Error("The signing wallet changed.");
+ if(localStorage.getItem(key)!==null)throw new Error("Another saved transaction needs confirmation. Nothing was broadcast.");
  const receipt:PersonalTipReceipt={schema:"ckboost-personal-tip-receipt/v1",phase:"signed",transactionHash:signed.hash(),transactionHex:ccc.hexFrom(signed.toBytes()),memo:prepared.memo};localStorage.setItem(key,JSON.stringify(receipt));if(localStorage.getItem(key)!==JSON.stringify(receipt))throw new Error("The public signed receipt could not be saved. It was not broadcast.");return receipt;
 }
 export async function submitPersonalTip(scope:ProfileReadScope,signer:ccc.Signer,receipt:PersonalTipReceipt):Promise<void>{
  const fresh=await personalTipScope(scope,signer),key=personalTipReceiptKey(fresh,receipt.memo.sender);if(fresh.lockHash!==receipt.memo.sender||receipt.memo.protocolHash!==scope.protocolHash)throw new Error("The personal tip belongs to a different wallet or protocol.");
- const saved=localStorage.getItem(key);if(!saved||parsePersonalTipReceipt(saved).transactionHex!==receipt.transactionHex)throw new Error("The saved tip receipt changed.");const stored=parsePersonalTipReceipt(saved),tx=ccc.Transaction.fromBytes(receipt.transactionHex);
- const existing=await fresh.client.getTransactionNoCache(receipt.transactionHash);if(existing){if(existing.transaction.hash()!==receipt.transactionHash)throw new Error("The transaction acknowledgement is inconsistent.");return;}
- if(stored.phase==="broadcast-attempted")throw new Error("The previous broadcast outcome is unknown. Check confirmation before retrying.");
- const inputs=await readLivePersonalTipInputs(fresh,tx);
- if(!await verifyTipWithInputs(fresh,tx,receipt.memo,async()=>inputs))throw new Error("The saved transfer cannot be verified.");
- const attempted=JSON.stringify({...receipt,phase:"broadcast-attempted"});localStorage.setItem(key,attempted);if(localStorage.getItem(key)!==attempted)throw new Error("The broadcast receipt could not be saved. Nothing was sent.");const hash=await signer.client.sendTransaction(tx);if(hash!==receipt.transactionHash)throw new Error("The node returned a different transaction hash.");
+ const saved=localStorage.getItem(key);
+ if(!saved)throw new Error("The saved tip receipt changed.");
+ const {receipt:stored,tx}=decodePersonalTipReceipt(saved);
+ if(stored.transactionHex!==receipt.transactionHex||stored.transactionHash!==receipt.transactionHash||JSON.stringify(stored.memo)!==JSON.stringify(receipt.memo))throw new Error("The saved tip receipt changed.");
+ if(stored.phase!=="signed"||receipt.phase!=="signed")throw new Error("The previous broadcast outcome is unknown. Check confirmation before retrying.");
+ const existing=await fresh.client.getTransactionNoCache(stored.transactionHash);
+ if(existing){
+  if(ccc.hexFrom(existing.transaction.toBytes())!==stored.transactionHex)throw new Error("The transaction acknowledgement is inconsistent.");
+ }else{
+  const inputs=await readLivePersonalTipInputs(fresh,tx);
+  if(!await verifyTipWithInputs(fresh,tx,stored.memo,async()=>inputs))throw new Error("The saved transfer cannot be verified.");
+  // Never gate recovery of an already observed transaction on today's status.
+  // A blocked new send must leave the saved signed receipt byte-for-byte intact.
+  if(stored.memo.proposalId)await checkProposalTip(fresh,signer,stored.memo.proposalId,stored.memo.recipient);
+ }
+ if(localStorage.getItem(key)!==saved)throw new Error("The saved tip receipt changed.");
+ const attempted=JSON.stringify({...stored,phase:"broadcast-attempted"});localStorage.setItem(key,attempted);if(localStorage.getItem(key)!==attempted)throw new Error("The broadcast receipt could not be saved. Nothing was sent.");
+ if(existing)return;
+ const hash=await signer.client.sendTransaction(tx);if(hash!==stored.transactionHash)throw new Error("The node returned a different transaction hash.");
 }
 async function readLivePersonalTipInputs(scope:ProfileReadScope,tx:ccc.Transaction):Promise<ccc.Cell[]>{
  if(!tx.inputs.length||tx.inputs.length>100)throw new Error("The tip exceeds the input proof budget.");
@@ -104,7 +205,7 @@ export async function verifyPersonalTipMemo(scope:ProfileReadScope,tx:ccc.Transa
 async function verifyTipWithInputs(scope:ProfileReadScope,tx:ccc.Transaction,memo:PersonalTipMemo,readInputs=()=>readProtocolTipTransactionInputs(scope,tx)):Promise<boolean>{
  if(!validPersonalTipMemo(memo)||memo.protocolHash!==scope.protocolHash||tx.version!==0n||tx.inputs.length===0||tx.inputs.length>100||tx.outputs.length!==tx.outputsData.length||tx.toBytes().length>200_000||new Set(tx.inputs.map(i=>`${i.previousOutput.txHash}:${i.previousOutput.index}`)).size!==tx.inputs.length||tx.inputs.some(i=>i.since!==0n))return false;
  const asset=personalTipAssets(scope).find(a=>a.id===memo.assetId);if(!asset)return false;
- const encoded=ccc.hexFrom(ccc.bytesFrom(PREFIX+JSON.stringify(memo),"utf8"));if(tx.witnesses.filter(w=>w===encoded).length!==1||tx.witnesses.indexOf(encoded)<tx.inputs.length)return false;
+ if(!matchesTipWitness(tx,memo))return false;
  const inputs=await readInputs();
  if(inputs.length!==tx.inputs.length||inputs.some((cell,i)=>!cell.outPoint.eq(tx.inputs[i].previousOutput)||cell.cellOutput.lock.hash()!==memo.sender))return false;
  const allowed=(o:ccc.CellOutput,data:ccc.Hex)=>!o.type&&data==="0x"||asset.kind==="udt"&&o.type?.eq(asset.typeScript!)&&ccc.bytesFrom(data).length===16;

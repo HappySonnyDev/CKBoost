@@ -12,7 +12,7 @@ import {assertRewardsAdmin,type AdminRewardPeriod} from "./admin-rewards-model";
 import {readAdminRegistry} from "./admin-registry-service";
 import {registryCanonical} from "./admin-registry-model";
 import {buildRewardSettlementPreview,rewardSettlementConfigDigest,type RewardSettlementPreview} from "./reward-settlement-model";
-import {getLeaderboardClaimPin} from "./leaderboard-claims";
+import {getLeaderboardClaimPin,readPublicLeaderboardSettlement} from "./leaderboard-claims";
 import {readRewardSettlementSnapshot,type RewardSettlementClaimablePoolIdentity} from "./reward-settlement-history";
 import {getRewardSettlementBinding,readRewardSettlementBinding} from "./reward-settlement-binding";
 import {prepareRewardSettlementTransaction,sendPreparedRewardSettlement,readRewardSettlementLedger,readRewardSettlementReceipt,confirmRewardSettlement} from "./reward-settlement-transactions";
@@ -95,14 +95,33 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
     const receipt=binding?readRewardSettlementReceipt(scope,binding,captured.period!.id):null;
     const record=ledger?.data.records.find(row=>row.periodId===captured.period!.id);
     // A matching period alone does not prove that the local receipt was committed.
-    const settledRecord=record&&!receipt?{periodId:record.periodId,awardedAmount:record.awardedAmount.toString(),remainderAmount:record.remainderAmount.toString()}:null;
+    // The verified live ledger's creator appended only the last record.
+    const matchesConfig=record?.configHash===rewardSettlementConfigDigest(actualPeriod);
+    const txHash=matchesConfig && ledger?.data.records.at(-1)===record ? ledger?.cell.outPoint.txHash : undefined;
+    const settledRecord=record&&!receipt?{periodId:record.periodId,awardedAmount:record.awardedAmount.toString(),remainderAmount:record.remainderAmount.toString(),txHash}:null;
+    const historicalRecord=settledRecord && matchesConfig && !txHash ? record : null;
     const unavailable=writeReason??reason??(!claimPin?"The independent QA leaderboard claim contract must be deployed and confirmed before publishing new rewards.":"The reviewed settlement ledger is not deployed. Configure it before signing.");
-    return{scope,registryCell:registry.cell,binding,ledger,receipt,settledRecord,setupReady:available,setupUnavailableReason:available?null:!binding?`${unavailable} This is a preview only: prior settlement mints cannot be excluded until the canonical Ledger identity is configured.`:unavailable};
+    return{scope,registryCell:registry.cell,binding,ledger,receipt,settledRecord,historicalRecord,setupReady:available,setupUnavailableReason:available?null:!binding?`${unavailable} This is a preview only: prior settlement mints cannot be excluded until the canonical Ledger identity is configured.`:unavailable};
   }
   function awaiting(receipt:Receipt, confirmationNotice = "Check confirmation for the saved transaction. Do not sign a replacement.") {
     return {phase:"awaiting" as const, transactionHash:receipt.transactionHash, settledRecord:null, error:null, confirmationNotice};
   }
   async function bounded<T>(read:(signal:AbortSignal)=>Promise<T>,milliseconds=45_000){const controller=new AbortController();controllers.current.add(controller);try{return await withProfileDeadline(read,controller.signal,milliseconds);}finally{controllers.current.delete(controller);}}
+  function restoreHistoricalHash({scope,historicalRecord:record,settledRecord}:Awaited<ReturnType<typeof context>>) {
+    if(!record || !settledRecord)return;
+    // Show totals immediately. The optional lookup walks back to this period's
+    // own append transaction and must never reopen a settled period on failure.
+    void bounded(async signal=>{
+      const source=await readPublicLeaderboardSettlement(scope,record.periodId,signal);
+      if(signal.aborted || !source || source.record.periodId!==record.periodId ||
+        source.record.configHash!==record.configHash || source.record.evidenceHash!==record.evidenceHash ||
+        source.record.awardedAmount!==record.awardedAmount || source.record.remainderAmount!==record.remainderAmount)return;
+      const txHash=source.transactionHash;
+      setStored(previous=>previous.key===key && previous.settledRecord===settledRecord
+        ? {...previous,transactionHash:txHash,settledRecord:{...settledRecord,txHash}}
+        : previous);
+    }).catch(()=>{/* Keep the independently verified totals if history is unavailable. */});
+  }
   useEffect(()=>{
     review.current=null;busy.current=null;for(const controller of controllers.current)controller.abort();controllers.current.clear();setStored(empty(key));
     const captured=current.current;
@@ -110,13 +129,21 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
     const token=Symbol();busy.current=token;publish(captured,{phase:"preparing"});
     void bounded(async signal=>{
       const latest=await context(captured,signal);
+      if (busy.current !== token || signal.aborted) return;
       publish(captured,{
         setupReady:latest.setupReady,setupUnavailableReason:latest.setupUnavailableReason,
-        settledRecord:latest.settledRecord,phase:latest.settledRecord?"confirmed":"idle",
+        settledRecord:latest.settledRecord,transactionHash:latest.settledRecord?.txHash??null,phase:latest.settledRecord?"confirmed":"idle",
         ...(latest.receipt ? awaiting(latest.receipt) : {})
       });
-    }).catch(error=>publish(captured,{phase:"error",setupUnavailableReason:message(error),error:message(error)})).finally(()=>{if(busy.current===token)busy.current=null;});
-    return()=>{for(const controller of controllers.current)controller.abort();};
+      restoreHistoricalHash(latest);
+    }).catch(error=>{
+      // An interrupted setup read may finish after a replacement with the same key.
+      if(busy.current===token)publish(captured,{phase:"error",setupUnavailableReason:message(error),error:message(error)});
+    }).finally(()=>{if(busy.current===token)busy.current=null;});
+    return()=>{
+      if(busy.current===token)busy.current=null;
+      for(const controller of controllers.current)controller.abort();
+    };
   },[key,enabled,protocol.isLoading,protocol.error]);
 
   async function onPrepare(){
@@ -124,7 +151,7 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
     let stage = "the reward period and ledger";
     try{await bounded(async signal=>{
       const latest=await context(captured,signal);publish(captured,{setupReady:latest.setupReady,setupUnavailableReason:latest.setupUnavailableReason,settledRecord:latest.settledRecord,transactionHash:latest.receipt?.transactionHash??null});
-      if(latest.settledRecord){publish(captured,{phase:"confirmed"});return;}
+      if(latest.settledRecord){publish(captured,{phase:"confirmed",transactionHash:latest.settledRecord.txHash??null});restoreHistoricalHash(latest);return;}
       if(latest.receipt){publish(captured,awaiting(latest.receipt));return;}
       stage = "Points history and eligibility";
       const snapshot=await readRewardSettlementSnapshot({rankAllWallets:true,scope:latest.scope,registryCell:latest.registryCell,periodId:captured.period!.id,ledgerType:latest.binding?.ledgerTypeScript,claimablePool:claimablePool(latest.scope),signal,isCurrent:()=>{assertSession(captured);return true;}}),preview=buildRewardSettlementPreview(snapshot);

@@ -99,29 +99,54 @@ function clearPending(key: string, saved: PendingRegistryWrite) {
   }
   pendingInMemory.delete(key);
 }
+// Compare published settings separately from receipt identity. A fresh form
+// generates a new id, but only an exact action hash can confirm a saved write.
+function equivalentPeriod(periods: AdminRewardPeriod[], requested: AdminRewardPeriod) {
+  const settings = registryCanonical({...requested, id: ""});
+  return periods.find(period => registryCanonical({...period, id: ""}) === settings);
+}
+function existingPeriodMessage(id: string) {
+  return `A reward period with these settings already exists. View the existing period (${id}) in Rewards & Recognition → Leaderboard. No new period was submitted.`;
+}
 export class AdminRegistryPreviousUpdateConfirmedError extends Error {
   readonly newChangeNotSubmitted = true;
-  constructor(readonly transactionHash: ccc.Hex) {
-    super(`The previous registry update is confirmed: ${transactionHash}. This new change was not submitted. Review the current registry and reward periods, then explicitly submit again only if this is a distinct change.`);
+  constructor(readonly transactionHash: ccc.Hex, readonly existingPeriodId?: string) {
+    super(existingPeriodId
+      ? existingPeriodMessage(existingPeriodId)
+      : `The previous registry update is confirmed: ${transactionHash}. This new change was not submitted. Review the current registry and reward periods, then explicitly submit again only if this is a distinct change.`);
     this.name = "AdminRegistryPreviousUpdateConfirmedError";
   }
 }
+const REGISTRY_CONFIRMATIONS = 6;
 async function confirmRegistryWrite(scope: ProfileReadScope, signer: ccc.Signer, saved: PendingRegistryWrite, script: ccc.Script, check: () => Promise<void>, verifiesAction?: (data: AdminRegistryData) => boolean, awaitConfirmation = false) {
   await freshAdmin(scope,signer,check);
   // A just-submitted transaction normally starts pending. Preserve the usual
   // six-confirmation wait before reading its final committed body. Resolving a
   // different old action is a quick read-only probe, never a new send or wait.
   if (awaitConfirmation) {
-    const confirmed = await signer.client.waitTransaction(saved.transactionHash,6,300_000,2000);
+    const confirmed = await signer.client.waitTransaction(saved.transactionHash,REGISTRY_CONFIRMATIONS,300_000,2000);
     if (!confirmed) throw new Error(`Registry update awaiting confirmation: ${saved.transactionHash}. Retry confirmation before signing again.`);
     await check();
   }
-  const response = await withProfileDeadline(() => scope.client.getTransaction(saved.transactionHash));
+  const response = await withProfileDeadline(() => scope.client.getTransactionNoCache(saved.transactionHash));
   const tx = response?.transaction ? ccc.Transaction.fromBytes(response.transaction.toBytes()) : null;
   const output = tx?.outputs[0], encoded = tx?.outputsData[0];
   if (!response || response.status !== "committed" || response.blockNumber == null || !tx || tx.hash() !== saved.transactionHash || !output?.type?.eq(script) || !output.lock.eq(script) || tx.outputs.filter(value => value.type?.eq(script)).length !== 1 || !encoded || ccc.hashCkb(encoded) !== saved.resultHash) throw new Error("The registry update is not yet independently confirmed and indexed. Retry confirmation before submitting a new change.");
   const committed = decodeAdminRegistry(encoded);
   if (committed.protocolTypeHash !== scope.protocolHash) throw new Error("The confirmed registry update belongs to another protocol.");
+  // Reloaded forms may refer to a different action and skip waitTransaction.
+  // Never clear a receipt on the strength of a committed status alone.
+  const height = response.blockNumber;
+  const [header, tip] = await withProfileDeadline(() => Promise.all([
+    scope.client.getHeaderByNumberNoCache(height), scope.client.getTipHeader(),
+  ]));
+  if (!response.blockHash || !header || header.number !== height || header.hash !== response.blockHash) {
+    throw new Error("The registry transaction is not in the canonical block. Keep its receipt and check again.");
+  }
+  // Match CCC waitTransaction on this same registry path, including after reload.
+  if (!tip || tip.number - height < BigInt(REGISTRY_CONFIRMATIONS)) {
+    throw new Error("The registry update is awaiting six confirmations. Keep its receipt and check again.");
+  }
   const fresh = await freshAdmin(scope,signer,check), current = await withProfileDeadline(signal => readAdminRegistry(fresh,signal));
   if (!current.available || !current.cell?.cellOutput.type?.eq(script) || !current.cell.cellOutput.lock.eq(script) || !current.data || current.data.protocolTypeHash !== scope.protocolHash || BigInt(current.data.revision) < BigInt(committed.revision) || current.data.revision === committed.revision && (current.cell.outPoint.txHash !== saved.transactionHash || current.cell.outPoint.index !== 0n || ccc.hashCkb(current.cell.outputData) !== saved.resultHash)) throw new Error("The confirmed registry update has no verified current state or legitimate successor. Retry confirmation.");
   if (verifiesAction && (!verifiesAction(committed) || !verifiesAction(current.data))) throw new Error("The committed or current registry does not contain the requested change. Review current evidence before submitting again.");
@@ -129,10 +154,20 @@ async function confirmRegistryWrite(scope: ProfileReadScope, signer: ccc.Signer,
   // current-state reads. Such a read must never clear the previous Admin's key.
   await freshAdmin(scope,signer,check);
   await check();
+  return current.data;
 }
+type RegistryAction = AdminUserVerificationPayload
+  | {kind: "reward-period"; period: AdminRewardPeriod}
+  | {kind: "tip-settings"; settings: AdminTipSettings};
+type PeriodWriteOptions = {
+  onPending?: (hash: ccc.Hex) => void;
+  /** Fail closed if a receipt is missing, replaced, or belongs to another action. */
+  confirmOnly?: ccc.Hex;
+};
+
 /** Existing protocol/user/campaign cells are dependencies, never funding
  * inputs. Only this registry is replaced and ordinary signer capacity added. */
-async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action: unknown, update: (data: AdminRegistryData, fresh: ProfileReadScope) => Promise<void> | void, isCurrent: () => Promise<void>, verifiesAction: (data: AdminRegistryData) => boolean, validateTarget?: (fresh: ProfileReadScope) => Promise<void>): Promise<{transactionHash:string}> {
+async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action: RegistryAction, update: (data: AdminRegistryData, fresh: ProfileReadScope) => Promise<void> | void, isCurrent: () => Promise<void>, verifiesAction: (data: AdminRegistryData) => boolean, validateTarget?: (fresh: ProfileReadScope) => Promise<void>, options?: PeriodWriteOptions): Promise<{transactionHash:string}> {
   const pin = pinFor(scope); if (!pin) throw new Error(MISSING);
   const script = ccc.Script.from(pin.typeScript), key = `ckboost:admin-registry-pending:${scope.network}:${scope.protocolHash}:${script.hash()}:${scope.lockHash}`;
   const signerClient = signer.client, readClient = scope.client, protocolHash = scope.protocolHash, lockHash = scope.lockHash;
@@ -145,15 +180,22 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
   try {
     const actionHash = ccc.hashCkb(ccc.bytesFrom(registryCanonical(action),"utf8"));
     let saved = readPending(key);
+    if (options?.confirmOnly !== undefined &&
+        (!saved || saved.transactionHash !== options.confirmOnly || saved.actionHash !== actionHash)) {
+      throw new Error("The original reward period receipt is missing or changed. No transaction was signed or sent.");
+    }
     if (saved) {
       const sameAction = saved.actionHash === actionHash;
-      await confirmRegistryWrite(scope,signer,saved,script,checkCurrent,sameAction ? verifiesAction : undefined,sameAction);
+      if (sameAction) options?.onPending?.(saved.transactionHash);
+      const current = await confirmRegistryWrite(scope,signer,saved,script,checkCurrent,sameAction ? verifiesAction : undefined,sameAction);
       clearPending(key,saved);
       if (sameAction) return {transactionHash:saved.transactionHash};
       // A refreshed period form may have a new random id/action hash for an
       // already published period. Resolving one receipt never authorizes a
       // second signature in this click, even when the next action is different.
-      throw new AdminRegistryPreviousUpdateConfirmedError(saved.transactionHash);
+      const existing = "kind" in action && action.kind === "reward-period"
+        ? equivalentPeriod(current.periods, action.period) : undefined;
+      throw new AdminRegistryPreviousUpdateConfirmedError(saved.transactionHash, existing?.id);
     }
     if (!saved) {
       const fresh = await freshAdmin(scope,signer,checkCurrent), previous = await withProfileDeadline(signal => readAdminRegistry(fresh,signal));
@@ -178,11 +220,13 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
       const expectedResultHash = ccc.hashCkb(encoded);
       const remember = (transactionHash:ccc.Hex):PendingRegistryWrite => {
         if (saved && saved.transactionHash !== transactionHash) throw new Error(`A registry transaction was already submitted or attempted: ${saved.transactionHash}. Confirm it before signing another body.`);
+        const firstAttempt = !saved;
         saved = {schema:"ckboost-admin-registry-pending/v1",transactionHash,resultHash:expectedResultHash,actionHash};
         pendingInMemory.set(key,saved);
         // Browser storage can be unavailable; retain the active session's exact
         // attempt even then. A receipt alone never passes the checks below.
         try {if (typeof localStorage !== "undefined") localStorage.setItem(key,JSON.stringify(saved));} catch {/* In-memory receipt prevents another send in this session. */}
+        if (firstAttempt) options?.onPending?.(transactionHash);
         return saved;
       };
       const observed = observeAdminTransactionAttempt(signer,async actual => {
@@ -231,7 +275,7 @@ export const adminUsersRegistryAdapter: AdminUsersRegistryAdapter = {
 export async function readAdminRewardPeriods(scope:ProfileReadScope,signal?:AbortSignal) {
   const result = await readAdminRegistry(scope,signal); return {available:result.available,unavailableReason:result.unavailableReason,periods:result.data?.periods ?? []};
 }
-export async function saveAdminRewardPeriod(scope:ProfileReadScope,signer:ccc.Signer,period:AdminRewardPeriod,isCurrent:()=>Promise<void>) {
+export async function saveAdminRewardPeriod(scope:ProfileReadScope,signer:ccc.Signer,period:AdminRewardPeriod,isCurrent:()=>Promise<void>,options?:PeriodWriteOptions) {
   const validateAsset=async(fresh:ProfileReadScope)=>{
     // The form's asset catalogue is a preview, never authority for a later
     // signature. Rebuild from the actual freshly read protocol at preparation
@@ -242,7 +286,13 @@ export async function saveAdminRewardPeriod(scope:ProfileReadScope,signer:ccc.Si
     if(!actual||actual.kind!==selected.kind||actual.decimals!==selected.decimals||actual.symbol!==selected.symbol||
       (actual.typeScript?!selected.typeScript||!ccc.Script.from(actual.typeScript).eq(selected.typeScript):Boolean(selected.typeScript)))throw new Error("The selected reward asset is no longer accepted by the current protocol. Reload the asset list and review the period again.");
   };
-  return saveRegistry(scope,signer,{kind:"reward-period",period},async(data,fresh) => {await validateAsset(fresh);if (data.periods.some(existing => existing.id === period.id)) throw new Error("This reward period already exists."); data.periods.push(period);},isCurrent,data => data.periods.some(existing => registryCanonical(existing) === registryCanonical(period)),validateAsset);
+  return saveRegistry(scope,signer,{kind:"reward-period",period},async(data,fresh) => {
+    const existing = equivalentPeriod(data.periods,period);
+    if (existing) throw new Error(existingPeriodMessage(existing.id));
+    if (data.periods.some(item => item.id === period.id)) throw new Error("This reward period ID is already in use.");
+    await validateAsset(fresh);
+    data.periods.push(period);
+  },isCurrent,data => data.periods.some(existing => registryCanonical(existing) === registryCanonical(period)),validateAsset,options);
 }
 export async function saveAdminTipSettings(scope:ProfileReadScope,signer:ccc.Signer,settings:AdminTipSettings,isCurrent:()=>Promise<void>,reviewed:AdminTipSettings) {
   return saveRegistry(scope,signer,{kind:"tip-settings",settings},data => {

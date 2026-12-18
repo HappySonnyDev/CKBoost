@@ -1,6 +1,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { ccc } from "@ckb-ccc/connector-react";
+import type { CampaignDataLike } from "ssri-ckboost/types";
 import { useSubmissionReview } from "../use-submission-review";
+import {markReviewedDeposit,returnAfterConfirmedDeposit,startReviewFunding} from "../submission-review-feedback";
 import {encodeCampaignReviewers,REVIEWER_QA_PROTOCOL} from "../reviewer-access";
 import { buildReviewQueue } from "../submission-review";
 import { REVIEW_AUTH_TIMEOUT_MS, REVIEW_SCAN_TIMEOUT_MS } from "../review-request";
@@ -11,12 +13,13 @@ const mockProxyApprove = jest.fn();
 const mockProtocol = jest.fn();
 const mockCampaign = jest.fn();
 const mockFundingRead=jest.fn();
-var mockFundingEnabled=false;
-var mockFundingMissing=false;
+let mockFundingEnabled=false;
+let mockFundingMissing=false;
 jest.mock("../reviewer-access-code",()=>({reviewerPermissionsEnabled:()=>mockFundingEnabled,verifyReviewerCodes:jest.fn(async()=>{})}));
 jest.mock("../completion-approval-funding",()=>({readCompletionApprovalFunding:(...args:unknown[])=>mockFundingRead(...args)}));
 let mockServiceSigner: ccc.Signer;
-jest.mock("@ckb-ccc/connector-react", () => ({ccc: {useSigner: jest.fn(), hexFrom: (value: unknown) => value, stringify: JSON.stringify}, ssri: {ExecutorJsonRpc: jest.fn()}}));
+jest.mock("@ckb-ccc/connector-react", () => ({ccc: {useSigner: jest.fn(), hexFrom: (value: unknown) => value, stringify: JSON.stringify,
+  Cell: {from: (value: unknown) => value}}, ssri: {ExecutorJsonRpc: jest.fn()}}));
 jest.mock("../../../../packages/ssri-ckboost/dist/index.js", () => ({Campaign: jest.fn()}));
 jest.mock("../../../../packages/ssri-ckboost/dist/generated/index.js", () => ({
   CampaignData: {decode: (value: unknown) => value}, ProtocolData: {decode: (value: unknown) => value},
@@ -38,15 +41,38 @@ const lockCode = `0x${"66".repeat(32)}`;
 const otherOwner = `0x${"77".repeat(32)}`;
 const connected = (typeId: string, protocol = protocolHash) => `0x4c0000000c0000002c000000${typeId.slice(2)}${protocol.slice(2)}`;
 const record = {campaign_type_id: id, quest_id: 0, submission_timestamp: 1000, submission_content: "Reviewed proof"};
-let protocol: any;
-let campaign: any;
+function reviewProtocol() {
+  return {
+    protocol_config: {admin_lock_hash_vec: [reviewer], script_code_hashes: {
+      ckb_boost_campaign_type_code_hash: campaignCode, ckb_boost_protocol_lock_code_hash: lockCode,
+      ckb_boost_user_type_code_hash: `0x${"44".repeat(32)}`,
+    }},
+    endorsers_whitelist: [] as {endorser_lock_hash: string}[],
+    campaigns_approved: [id],
+  };
+}
+let protocol: ReturnType<typeof reviewProtocol>;
+let campaign: Pick<CampaignDataLike, "starting_time" | "ending_time" | "endorser_lock_hash" | "staff_lock_hash_vec" | "quests">;
 let currentHash: string;
 let ownerHash: string;
-let client: any;
+let client: ReturnType<typeof reviewClient>;
 let signer: NonNullable<ReturnType<typeof ccc.useSigner>>;
 const currentRows = () => buildReviewQueue(campaign.quests, new Map([[0, [{...record, userTypeId: userId}]]])).byQuest.get(0)!;
 const approvedCampaign = () => ({...campaign, quests: [{...campaign.quests[0], accepted_submission_user_type_ids: [userId]}]});
-const receipt = (data = approvedCampaign()) => ({status: "committed", transaction: {outputs: [{type: {hash: () => campaignHash}}], outputsData: [data]}});
+const receipt = (data: typeof campaign = approvedCampaign()) => ({status: "committed", transaction: {
+  hash: () => "0xtx",
+  inputs: [{previousOutput:{eq: (point:ccc.OutPoint) => point.txHash === `0x${"55".repeat(32)}` && point.index === 0n}}],
+  outputs: [{type: {hash: () => campaignHash}, lock:{eq: () => true}}],
+  outputsData: [data],
+}});
+function reviewClient() {
+  return {
+    findCellsByType: jest.fn(async function* () {yield {outputData: {submission_records: [record]}};}),
+    waitTransaction: jest.fn(async () => receipt()),
+    getTransactionWithHeader: jest.fn(async () => ({header: {timestamp: 123456}})),
+    getTransactionNoCache: jest.fn(async () => ({status: "pending"})),
+  };
+}
 const load = async () => {
   const hook = renderHook(() => useSubmissionReview(id));
   await waitFor(() => expect(hook.result.current.access).toBe("allowed"));
@@ -61,15 +87,30 @@ describe("live review authority and transaction lifecycle", () => {
     mockFundingRead.mockImplementation(async()=>({campaignTypeId:id,questId:0,selectedCount:1,needsFunding:mockFundingMissing,assets:[{symbol:"QAUDT",decimals:0,required:"100",available:mockFundingMissing?"0":"100",shortfall:mockFundingMissing?"100":"0",suggested:mockFundingMissing?"100":"0"}],topupHref:`/revamp/campaign/${id}/funding?token=100`,campaignOutPoint:`0x${"55".repeat(32)}:0`,protocolOutPoint:`0x${"88".repeat(32)}:0`,campaignDataHex:campaign,protocolDataHex:protocol}));
     currentHash = reviewer;
     ownerHash = reviewer;
-    protocol = {protocol_config: {admin_lock_hash_vec: [reviewer], script_code_hashes: {ckb_boost_campaign_type_code_hash: campaignCode, ckb_boost_protocol_lock_code_hash: lockCode, ckb_boost_user_type_code_hash: `0x${"44".repeat(32)}`}}, endorsers_whitelist: [], campaigns_approved: [id]};
-    campaign = {starting_time: 1, ending_time: 2, endorser_lock_hash: `0x${"00".repeat(32)}`, staff_lock_hash_vec: [], quests: [{quest_id: 0, accepted_submission_user_type_ids: [], sub_tasks: [], metadata: {title: "Proof"}}]};
+    protocol = reviewProtocol();
+    campaign = {starting_time: 1, ending_time: 2, endorser_lock_hash: `0x${"00".repeat(32)}`, staff_lock_hash_vec: [], quests: [{
+      quest_id: 0, accepted_submission_user_type_ids: [], sub_tasks: [], rewards_on_completion: [],
+      points: 1, status: 0, completion_count: 0, completion_deadline: 2,
+      metadata: {title: "Proof", short_description: "", long_description: "", requirements: "", difficulty: 1, time_estimate: 1},
+    }]};
     mockProtocol.mockImplementation(async () => ({outPoint:{txHash:`0x${"88".repeat(32)}`,index:0n},outputData: protocol, cellOutput: {type: {hash: () => protocolHash}, lock:{hashType:"type"}}}));
     mockCampaign.mockImplementation(async () => ({outPoint:{txHash:`0x${"55".repeat(32)}`,index:0n},outputData: campaign, cellOutput: {type: {codeHash:campaignCode,hashType:"type",args:connected(id),hash: () => campaignHash},lock:{codeHash:lockCode,hashType:"type",args:connected(ownerHash)}}}));
     mockFetch.mockImplementation(async () => ({campaignData: campaign, submissions: new Map([[0, [{...record, userTypeId: userId}]]]), userDetails: new Map(), stats: {totalSubmissions: 1, pendingReview: 1, approved: 0}}));
     mockDirectApprove.mockResolvedValue("0xtx"); mockProxyApprove.mockResolvedValue("0xtx");
-    client = {findCellsByType: jest.fn(async function* () {yield {outputData: {submission_records: [record]}};}), waitTransaction: jest.fn(async () => receipt()), getTransactionWithHeader: jest.fn(async () => ({header: {timestamp: 123456}})), getTransactionNoCache: jest.fn(async () => ({status: "pending"}))};
+    client = reviewClient();
     signer = {client,sendTransaction:jest.fn(async()=>"0xtx"), getRecommendedAddressObj: jest.fn(async () => ({script: {hash: () => currentHash}}))} as unknown as typeof signer;
     jest.mocked(ccc.useSigner).mockReturnValue(signer);
+  });
+
+  it("runs one scan bracketed by exactly two access checks on initial Strict Mode mount", async () => {
+    const {result} = renderHook(() => useSubmissionReview(id), {reactStrictMode: true});
+    await waitFor(() => expect(result.current.access).toBe("allowed"));
+    expect(mockProtocol).toHaveBeenCalledTimes(2);
+    expect(mockCampaign).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [scan] = mockFetch.mock.invocationCallOrder;
+    expect(mockCampaign.mock.invocationCallOrder[0]).toBeLessThan(scan);
+    expect(mockProtocol.mock.invocationCallOrder[1]).toBeGreaterThan(scan);
   });
 
   it("does not scan contributor cells for a connected wallet without review permission", async () => {
@@ -84,11 +125,49 @@ describe("live review authority and transaction lifecycle", () => {
     expect(result.current.approval?.phase).toBe("error");expect(result.current.approval?.funding?.needsFunding).toBe(true);expect(result.current.approval?.funding?.topupHref).toContain("token=100");expect(result.current.busy).toBe(false);expect(mockDirectApprove).not.toHaveBeenCalled();expect(signer.sendTransaction).not.toHaveBeenCalled();
     mockFundingMissing=false;await act(async()=>result.current.approve(0,currentRows()));expect(mockDirectApprove).toHaveBeenCalledTimes(1);expect(result.current.approval?.phase).toBe("confirmed");
   });
+  it("drops a stale shortfall on refresh without triggering approval or clearing a receipt", async () => {
+    mockFundingEnabled = true;
+    mockFundingMissing = true;
+    const {result} = await load();
+    await act(async () => result.current.approve(0, currentRows()));
+    expect(result.current.approval?.funding?.needsFunding).toBe(true);
+    mockFundingMissing = false;
+    await act(async () => result.current.refresh());
+    expect(result.current.approval).toBeNull();
+    expect(mockDirectApprove).not.toHaveBeenCalled();
+    expect(signer.sendTransaction).not.toHaveBeenCalled();
+    await act(async () => result.current.approve(0, currentRows()));
+    expect(mockFundingRead).toHaveBeenCalledTimes(2);
+    const receipt = result.current.approval;
+    expect(receipt?.phase).toBe("confirmed");
+    await act(async () => result.current.refresh());
+    expect(result.current.approval).toEqual(receipt);
+    expect(mockDirectApprove).toHaveBeenCalledTimes(1);
+  });
   it("rejects a quote for different state and does not query the QA funding adapter by default",async()=>{
     const{result}=await load();await act(async()=>result.current.approve(0,currentRows()));expect(mockFundingRead).not.toHaveBeenCalled();
     mockFundingEnabled=true;mockFundingRead.mockResolvedValue({needsFunding:true,campaignOutPoint:"changed"});await act(async()=>result.current.approve(0,currentRows()));expect(result.current.approval?.message).toContain("changed while checking funding");expect(result.current.approval?.funding).toBeUndefined();expect(mockDirectApprove).toHaveBeenCalledTimes(1);
   });
-  it("deduplicates selected contributor IDs before quoting or approving",async()=>{mockFundingEnabled=true;const{result}=await load();const rows=currentRows();await act(async()=>result.current.approve(0,[rows[0],rows[0]]));expect(mockFundingRead).toHaveBeenCalledWith(signer,id,0,1,expect.any(Function));expect(mockDirectApprove).toHaveBeenCalledWith(id,0,[userId]);});
+  it("deduplicates selected contributor IDs before quoting or approving", async () => {
+    mockFundingEnabled = true;
+    const {result} = await load();
+    const rows = currentRows();
+    await act(async () => result.current.approve(0, [rows[0], rows[0]]));
+    expect(mockFundingRead).toHaveBeenCalledWith(signer, id, 0, 1, expect.any(Function), 1);
+    expect(mockDirectApprove).toHaveBeenCalledWith(id, 0, [userId]);
+  });
+
+  it("quotes the remaining quest queue while only approving the selected submission", async () => {
+    mockFundingEnabled = true;
+    const second = `0x${"72".repeat(32)}`, approved = `0x${"73".repeat(32)}`;
+    campaign.quests[0].accepted_submission_user_type_ids = [approved];
+    const rows = [userId, second, second, approved].map(userTypeId => ({...record, userTypeId}));
+    mockFetch.mockResolvedValueOnce({campaignData:campaign, submissions:new Map([[0, rows], [1, rows]]), userDetails:new Map(), stats:{}});
+    const {result} = await load();
+    await act(async () => result.current.approve(0, currentRows()));
+    expect(mockFundingRead).toHaveBeenCalledWith(signer, id, 0, 1, expect.any(Function), 2);
+    expect(mockDirectApprove).toHaveBeenCalledWith(id, 0, [userId]);
+  });
 
   it("rechecks revoked membership before any wallet signing", async () => {
     const {result} = await load();
@@ -100,7 +179,7 @@ describe("live review authority and transaction lifecycle", () => {
     expect(mockProxyApprove).not.toHaveBeenCalled();
   });
   it("blocks configured NFT rewards for direct admin approval before signing",async()=>{
-    campaign.quests[0].rewards_on_completion=[{nft_assets:[{}],udt_assets:[],ckb_amount:0,points_amount:0}];
+    campaign.quests[0].rewards_on_completion=[{nft_assets:[{codeHash:campaignCode,hashType:"type",args:"0x"}],udt_assets:[],ckb_amount:0,points_amount:0}];
     const {result}=await load();await act(async()=>result.current.approve(0,currentRows()));
     expect(result.current.approval?.message).toContain("NFT reward approval is unavailable");expect(mockDirectApprove).not.toHaveBeenCalled();expect(mockProxyApprove).not.toHaveBeenCalled();expect(result.current.access).toBe("allowed");
   });
@@ -122,12 +201,14 @@ describe("live review authority and transaction lifecycle", () => {
     client.getTransactionNoCache.mockResolvedValue({status: "committed"});
     await act(async () => result.current.approve(0, currentRows()));
     expect(result.current.approval?.phase).toBe("pending");
+    expect(result.current.approval?.feedback).toBeUndefined();
     expect(result.current.dataset?.campaignData.quests[0].accepted_submission_user_type_ids).toEqual([]);
     await act(async () => result.current.approve(0, currentRows()));
     expect(mockDirectApprove).toHaveBeenCalledTimes(1);
     client.waitTransaction.mockResolvedValue(receipt());
     await act(async () => result.current.checkConfirmation());
     expect(result.current.approval?.phase).toBe("confirmed");
+    expect(result.current.approval?.feedback).toEqual({result:"approved",actorLockHash:reviewer,campaignTypeId:id});
     expect(result.current.dataset?.campaignData.quests[0].accepted_submission_user_type_ids).toEqual([userId]);
     expect(result.current.approvalTimes[`0:${userId}`]).toBe(123456);
   });
@@ -142,8 +223,50 @@ describe("live review authority and transaction lifecycle", () => {
     expect(mockDirectApprove).toHaveBeenCalledTimes(1);
     expect(mockProxyApprove).not.toHaveBeenCalled();
     expect(result.current.approval?.phase).toBe("error");
+    expect(result.current.approval?.feedback).toBeUndefined();
     expect(result.current.dataset?.campaignData.quests[0].accepted_submission_user_type_ids).toEqual([]);
   });
+
+  it("uses the confirmed campaign output to resolve an earlier contributor's approval on the same quest", async () => {
+    const earlier = otherOwner;
+    campaign.quests[0].accepted_submission_user_type_ids = [earlier];
+    const {result} = await load();
+    const old = result.current.dataset!.context.campaignCell;
+    const approval = receipt({...campaign, quests: [
+      {...campaign.quests[0],accepted_submission_user_type_ids:[earlier,userId]},
+    ]});
+    const output = approval.transaction.outputs[0];
+    approval.transaction.outputs.unshift({type:{hash: () => otherOwner},lock:{eq: () => false}});
+    approval.transaction.outputsData.unshift(campaign);
+    client.waitTransaction.mockResolvedValueOnce(approval);
+    await act(async () => result.current.approve(0,currentRows()));
+    expect(result.current.approval?.phase).toBe("confirmed");
+    const {context,campaignData} = result.current.dataset!;
+    expect(context.campaignCell).not.toBe(old);
+    expect(context.campaignCell.outPoint).toEqual({txHash:"0xtx",index:1n});
+    expect(context.campaignCell.cellOutput).toBe(output);
+    expect(context.campaignCell.outputData).toBe(approval.transaction.outputsData[1]);
+    expect(context.campaignData).toBe(campaignData);
+    expect(campaignData.quests[0].accepted_submission_user_type_ids).toEqual([earlier,userId]);
+    expect(result.current.approvalTimes).toEqual({[`0:${userId}`]:123456});
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["wrong transaction","different input","different lock","duplicate output"])(
+    "keeps the existing approval history untouched for a %s", async mode => {
+      const {result} = await load();
+      const before = result.current.dataset;
+      const approval = receipt();
+      if (mode === "wrong transaction") approval.transaction.hash = () => "0xother";
+      if (mode === "different input") approval.transaction.inputs[0].previousOutput.eq = () => false;
+      if (mode === "different lock") approval.transaction.outputs[0].lock.eq = () => false;
+      if (mode === "duplicate output") approval.transaction.outputs.push(approval.transaction.outputs[0]);
+      client.waitTransaction.mockResolvedValueOnce(approval);
+      await act(async () => result.current.approve(0,currentRows()));
+      expect(result.current.approval?.phase).toBe("error");
+      expect(result.current.dataset).toBe(before);
+      expect(result.current.approvalTimes).toEqual({});
+    });
 
   it("lets the currently granted verified owner review directly without an admin proxy", async () => {
     protocol.protocol_config.admin_lock_hash_vec=[];
@@ -202,11 +325,66 @@ describe("live review authority and transaction lifecycle", () => {
     mockDirectApprove.mockRejectedValueOnce(new Error("Wallet request cancelled"));
     await act(async () => result.current.approve(0, currentRows()));
     expect(result.current.approval).toMatchObject({phase: "error", message: "Wallet request cancelled"});
+    expect(result.current.approval?.feedback?.result).toBe("canceled");
     expect(client.waitTransaction).not.toHaveBeenCalled();
     expect(result.current.dataset?.campaignData.quests[0].accepted_submission_user_type_ids).toEqual([]);
     await act(async () => result.current.approve(0, currentRows()));
     expect(result.current.approval?.phase).toBe("confirmed");
   });
+
+  it("only reports rejection on a verified rejected status, never on a generic wallet or preparation error",async()=>{
+    const {result}=await load();
+    mockDirectApprove.mockRejectedValueOnce(Error("Approval request rejected by network"));
+    await act(async()=>result.current.approve(0,currentRows()));
+    expect(result.current.approval?.feedback).toBeUndefined();
+    client.waitTransaction.mockRejectedValueOnce(Error("Stopped waiting"));
+    client.getTransactionNoCache.mockResolvedValueOnce({status:"rejected"});
+    await act(async()=>result.current.approve(0,currentRows()));
+    expect(result.current.approval?.feedback?.result).toBe("rejected");
+  });
+
+  it("counts unique submitted IDs only after the receipt includes the full batch",async()=>{
+    const {result}=await load();
+    const row=currentRows()[0];
+    const batch=[row,{...row,userTypeId:otherOwner},{...row,userTypeId:campaignHash},row];
+    const ids=[userId,otherOwner,campaignHash];
+    client.waitTransaction.mockResolvedValueOnce(receipt({...campaign,quests:[
+      {...campaign.quests[0],accepted_submission_user_type_ids:ids},
+    ]}));
+    await act(async()=>result.current.approve(0,batch));
+    expect(result.current.approval).toMatchObject({phase:"confirmed",userTypeIds:ids,feedback:{result:"approved"}});
+    expect(mockDirectApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not announce a previous signer's eventual confirmation after switching wallets",async()=>{
+    const {result,rerender}=await load();
+    client.waitTransaction.mockRejectedValueOnce(Error("Timed out"));
+    await act(async()=>result.current.approve(0,currentRows()));
+    expect(result.current.approval?.phase).toBe("pending");
+    jest.mocked(ccc.useSigner).mockReturnValue({...signer} as typeof signer);
+    rerender();
+    await waitFor(()=>expect(result.current.access).toBe("allowed"));
+    await act(async()=>result.current.checkConfirmation());
+    expect(result.current.approval?.feedback).toBeUndefined();
+    expect(mockDirectApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["same","other-actor","other-quest","other-user","old-receipt","unconfirmed"])(
+    "ties a post-deposit cancellation to a single matching approval attempt (%s)",async scenario=>{
+      const {result}=await load();
+      const selection={campaignTypeId:id,actorLockHash:reviewer,questId:scenario==="other-quest"?9:0,
+        userTypeIds:[scenario==="other-user"?otherOwner:userId]};
+      const deposit={campaignTypeId:id,actorLockHash:scenario==="other-actor"?otherOwner:reviewer,transactionHash:campaignHash};
+      startReviewFunding(signer,selection);
+      if(scenario!=="old-receipt")markReviewedDeposit(signer,deposit);
+      if(scenario!=="unconfirmed")returnAfterConfirmedDeposit(signer,deposit);
+      mockDirectApprove.mockRejectedValueOnce({code:4001}).mockRejectedValueOnce({code:4001});
+      await act(async()=>result.current.approve(0,currentRows()));
+      expect(result.current.approval?.feedback?.result).toBe(scenario==="same"?"funded-canceled":"canceled");
+      await act(async()=>result.current.approve(0,currentRows()));
+      expect(result.current.approval?.feedback?.result).toBe("canceled");
+      expect(client.waitTransaction).not.toHaveBeenCalled();
+    });
 
   it("hides an old queue immediately when a different signer connects", async () => {
     const {result, rerender} = await load();
@@ -257,6 +435,8 @@ describe("live review authority and transaction lifecycle", () => {
     let complete!: (value: unknown) => void;
     mockProtocol.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
     const { result } = renderHook(() => useSubmissionReview(id));
+    await act(async () => { await Promise.resolve(); });
+    expect(mockProtocol).toHaveBeenCalledTimes(1);
     await act(async () => { jest.advanceTimersByTime(REVIEW_AUTH_TIMEOUT_MS); });
     expect(result.current.access).toBe("error");
     expect(result.current.error).toMatch(/access check timed out.*Try again/);
@@ -264,9 +444,11 @@ describe("live review authority and transaction lifecycle", () => {
     await act(async () => { await result.current.refresh(true); });
     expect(result.current.access).toBe("allowed");
     const retried = result.current.dataset;
+    expect(mockCampaign).toHaveBeenCalledTimes(2);
     await act(async () => {
       complete({ outputData: { ...protocol, protocol_config: { ...protocol.protocol_config, admin_lock_hash_vec: [] } }, cellOutput: { type: { hash: () => protocolHash } } });
     });
+    expect(mockCampaign).toHaveBeenCalledTimes(2);
     expect(result.current.dataset).toBe(retried);
     expect(result.current.access).toBe("allowed");
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -293,11 +475,143 @@ describe("live review authority and transaction lifecycle", () => {
     expect(result.current.dataset?.signer).toBe(signer);
     expect(result.current.error).toBeNull();
   });
-  it("accepted View can read/export but cannot approve; revocation blocks the next export",async()=>{
+  function setQaReviewer(accepted: boolean, permission: "view" | "edit" = "view") {
     ownerHash=otherOwner;protocol.protocol_config.admin_lock_hash_vec=[];
-    campaign.staff_lock_hash_vec=encodeCampaignReviewers([{lock:reviewer,permission:"view",accepted:true}]);
-    mockProtocol.mockImplementation(async()=>({outputData:protocol,cellOutput:{type:{hash:()=>REVIEWER_QA_PROTOCOL},lock:{hashType:"type"}}}));
+    campaign.staff_lock_hash_vec=encodeCampaignReviewers([{lock:reviewer,permission,accepted}]);
+    mockProtocol.mockImplementation(async()=>({outPoint:{txHash:`0x${"88".repeat(32)}`,index:0n},outputData:protocol,cellOutput:{type:{hash:()=>REVIEWER_QA_PROTOCOL},lock:{hashType:"type"}}}));
     mockCampaign.mockImplementation(async()=>({outPoint:{txHash:`0x${"55".repeat(32)}`,index:0n},outputData:campaign,cellOutput:{type:{codeHash:campaignCode,hashType:"type",args:connected(id,REVIEWER_QA_PROTOCOL),hash:()=>campaignHash},lock:{codeHash:lockCode,hashType:"type",args:connected(otherOwner,REVIEWER_QA_PROTOCOL)}}}));
+  }
+  it.each([true,false])("pending access never scans submissions, QA enabled = %s", async enabled => {
+    mockFundingEnabled=enabled;
+    setQaReviewer(false);
+    const {result,rerender}=renderHook(()=>useSubmissionReview(id));
+    await waitFor(()=>expect(result.current.access).toBe(enabled?"invited":"denied"));
+    expect(result.current.dataset).toBeNull();
+    await expect(result.current.authorizeExport()).rejects.toThrow(/before exporting/);
+    currentHash=userId;
+    jest.mocked(ccc.useSigner).mockReturnValue({...signer} as typeof signer);
+    rerender();
+    expect(result.current.access).not.toBe("invited");
+    await waitFor(()=>expect(result.current.access).toBe("denied"));
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(signer.sendTransaction).not.toHaveBeenCalled();
+  });
+  it("drops scanned data when a new invitation supersedes access mid-scan",async()=>{
+    mockFundingEnabled=true;
+    setQaReviewer(true);
+    mockFetch.mockImplementationOnce(async()=>{
+      setQaReviewer(false);
+      return {campaignData:campaign,submissions:new Map(),userDetails:new Map(),stats:{}};
+    });
+    const {result}=renderHook(()=>useSubmissionReview(id));
+    await waitFor(()=>expect(result.current.access).toBe("invited"));
+    expect(result.current.dataset).toBeNull();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    await expect(result.current.authorizeExport()).rejects.toThrow(/before exporting/);
+  });
+  it.each([true, false])("blocks download when View changes to pending Edit and only shows the QA invitation if enabled = %s", async enabled => {
+    mockFundingEnabled = enabled;
+    setQaReviewer(true);
+    const {result} = await load();
+    const authorize = result.current.authorizeExport;
+    const download = jest.fn();
+    await authorize();
+    setQaReviewer(false, "edit");
+    await act(async () => {await expect(authorize().then(download)).rejects.toThrow(/permission changed/);});
+    expect(download).not.toHaveBeenCalled();
+    expect(result.current.dataset).toBeNull();
+    expect(result.current.access).toBe(enabled ? "invited" : "denied");
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(signer.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it.each(["wallet", "protocol", "unavailable"])("does not offer an invitation for an unverified export scope (%s)", async scenario => {
+    mockFundingEnabled = true;
+    if (scenario !== "protocol") setQaReviewer(true);
+    const {result} = await load();
+    setQaReviewer(false, "edit");
+    if (scenario === "wallet") {
+      currentHash = userId;
+      campaign.staff_lock_hash_vec = encodeCampaignReviewers([{lock: userId, permission: "edit", accepted: false}]);
+    }
+    if (scenario === "unavailable") mockProtocol.mockRejectedValueOnce(new Error("RPC unavailable"));
+    await act(async () => {await expect(result.current.authorizeExport()).rejects.toThrow();});
+    expect(result.current.access).toBe("error");
+    expect(result.current.dataset).toBeNull();
+  });
+
+  it("discards a refresh already scanning when export discovers a new invitation", async () => {
+    mockFundingEnabled = true;
+    setQaReviewer(true);
+    const {result} = await load();
+    const oldData = result.current.dataset!;
+    let finish!: (value: unknown) => void;
+    mockFetch.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
+    let refresh!: Promise<void>;
+    act(() => {refresh = result.current.refresh();});
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    setQaReviewer(false, "edit");
+    await act(async () => {await expect(result.current.authorizeExport()).rejects.toThrow(/permission changed/);});
+    expect(result.current.refreshing).toBe(false);
+    const reads = mockProtocol.mock.calls.length;
+    await act(async () => {finish(oldData); await refresh;});
+    expect(mockProtocol).toHaveBeenCalledTimes(reads);
+    expect(result.current.access).toBe("invited");
+    expect(result.current.dataset).toBeNull();
+  });
+
+  it("does not let a previous wallet's delayed export replace a new authorized queue", async () => {
+    mockFundingEnabled = true;
+    setQaReviewer(true);
+    const {result, rerender} = await load();
+    const authorize = result.current.authorizeExport;
+    const before = await mockProtocol.getMockImplementation()!();
+    let finish!: (value: unknown) => void;
+    mockProtocol.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
+    const pending = authorize();
+    currentHash = userId;
+    campaign.staff_lock_hash_vec = encodeCampaignReviewers([
+      {lock: reviewer, permission: "edit", accepted: false},
+      {lock: userId, permission: "view", accepted: true},
+    ]);
+    signer = {...signer} as typeof signer;
+    jest.mocked(ccc.useSigner).mockReturnValue(signer);
+    rerender();
+    await waitFor(() => expect(result.current.dataset?.signer).toBe(signer));
+    await act(async () => {
+      finish(before);
+      await expect(pending).rejects.toThrow();
+      await expect(authorize()).rejects.toThrow(/before exporting/);
+    });
+    expect(result.current.access).toBe("allowed");
+    expect(result.current.dataset?.context.lockHash).toBe(userId);
+  });
+
+  it.each(["before checking", "after checking", "before broadcast"])("returns to the pending invitation on approval access loss %s", async phase => {
+    mockFundingEnabled = true;
+    setQaReviewer(true, "edit");
+    const {result} = await load();
+    if (phase === "before checking") setQaReviewer(false, "view");
+    if (phase === "after checking") client.findCellsByType.mockImplementationOnce(async function* () {
+      setQaReviewer(false, "view");
+      yield {outputData: {submission_records: [record]}};
+    });
+    if (phase === "before broadcast") mockDirectApprove.mockImplementationOnce(async () => {
+      setQaReviewer(false, "view");
+      return mockServiceSigner.sendTransaction({} as ccc.TransactionLike);
+    });
+    await act(async () => {await result.current.approve(0, currentRows());});
+    expect(result.current.access).toBe("invited");
+    expect(result.current.dataset).toBeNull();
+    expect(result.current.approval?.phase).toBe("error");
+    expect(result.current.busy).toBe(false);
+    expect(mockDirectApprove).toHaveBeenCalledTimes(phase === "before broadcast" ? 1 : 0);
+    expect(signer.sendTransaction).not.toHaveBeenCalled();
+    expect(client.waitTransaction).not.toHaveBeenCalled();
+  });
+  it("accepted View can read/export but cannot approve; revocation blocks the next export",async()=>{
+    mockFundingEnabled = true;
+    setQaReviewer(true);
     const {result}=await load();expect(result.current.dataset?.context.capabilities.canReviewSubmissions).toBe(false);
     await expect(result.current.authorizeExport()).resolves.toBeUndefined();
     expect(mockDirectApprove).not.toHaveBeenCalled();

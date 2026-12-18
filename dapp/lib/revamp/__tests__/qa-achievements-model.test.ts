@@ -5,6 +5,8 @@ import type { ProfileReadScope } from "../profile-model";
 import {
   assertQaAchievementsScope, validateQaAchievementDefinition, qaFirstSubmissionEligibility,
   makeQaFirstSubmissionClaim, validateQaFirstSubmissionClaim,
+  makeQaFirstWinClaim, validateQaFirstWinDefinition, FIRST_QUEST_WIN_TITLE,
+  makeQaTelegramBadgeClaim, validateQaTelegramDefinition, TELEGRAM_VERIFICATION_TITLE,
   QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL, QA_ACHIEVEMENTS_OWNER, FIRST_SUBMISSION_TITLE,
 } from "../qa-achievements-model";
 
@@ -18,7 +20,7 @@ const connected = (id: ccc.Hex, protocol = QA_ACHIEVEMENTS_PROTOCOL) =>
   ccc.hexFrom(ConnectedTypeID.encode({ type_id: id, connected_key: protocol }));
 const grantAt = 1_795_200_000_000n;
 
-function fixture(options: { submitted?: boolean; registered?: boolean; claimed?: boolean } = {}) {
+function fixture(options: { registryId?: ccc.Hex; submitted?: boolean; registered?: boolean; claimed?: boolean } = {}) {
   const client = {
     addressPrefix: "ckt", getTransaction: jest.fn(), getCellLive: jest.fn(), findCellsPaged: jest.fn(),
     sendTransaction: jest.fn(),
@@ -46,7 +48,7 @@ function fixture(options: { submitted?: boolean; registered?: boolean; claimed?:
   ];
   const definitionCell = ccc.Cell.from({ outPoint: { txHash: h(107), index: 0n },
     cellOutput: { capacity: ccc.fixedPointFrom(1500), lock: stateLock,
-      type: { codeHash: code("ckboostAchievementType"), hashType: "type", args: connected(h(108)) } },
+      type: { codeHash: code("ckboostAchievementType"), hashType: "type", args: connected(options.registryId ?? h(108)) } },
     outputData: ccc.hexFrom(AchievementDataVec.encode(definitions)) });
   const protocolData = {
     campaigns_approved: [], tippings_approved: [], endorsers_whitelist: [], last_updated: 1_795_200_000,
@@ -253,4 +255,73 @@ test("honors the caller's current-wallet guard both before and after pure valida
   expect(() => makeQaFirstSubmissionClaim(f.scope, f.definitionCell, f.userCell, grantAt, {
     assertCurrent: () => { if (++checks === 5) throw new Error("Late wallet change"); },
   })).toThrow(/Late wallet change/);
+});
+
+describe("First Quest Win receiver, independent from the submission badge", () => {
+  function winner(registryId: ccc.Hex = "0x53cc7286f311fb5f4ad7b100309286411acdf765879cc8db40a365058f0741cb") {
+    const f = fixture({claimed: true, registryId});
+    const definitions = [{...f.definitions[1], achievement_metadata: ""},
+      {achievement_title: FIRST_QUEST_WIN_TITLE, achievement_metadata: "", receiver_user_record_vec: []}];
+    f.definitionCell.outputData = ccc.hexFrom(AchievementDataVec.encode(definitions));
+    const proof = {eligible: true, earnedAt: 1795100000000, campaignTypeId: h(102), stateTypeHash: h(401),
+      publicationTxHash: h(402), userTypeId: h(104), lockHash: f.scope.lockHash};
+    return {...f, proof};
+  }
+  it("rejects a matching pair of titles in another registered state or alongside an extra registry", () => {
+    const other = winner(h(108));
+    expect(() => makeQaFirstWinClaim(other.scope, other.definitionCell, other.userCell, 1795200000n, other.proof)).toThrow(/registry/);
+    const extra = winner();
+    updateProtocol(extra, p => p.protocol_config.achievement_type_hashes.push(h(111)));
+    expect(() => makeQaFirstWinClaim(extra.scope, extra.definitionCell, extra.userCell, 1795200000n, extra.proof)).toThrow(/registry/);
+  });
+  it("appends only one Telegram receiver after the two original definitions", () => {
+    const f = winner();
+    const original = AchievementDataVec.decode(f.definitionCell.outputData);
+    const proof = {...f.proof, verificationTxHash: h(123)};
+    expect(() => validateQaTelegramDefinition(f.scope, f.definitionCell)).toThrow(/published/);
+    const telegram = {achievement_title: TELEGRAM_VERIFICATION_TITLE, achievement_metadata: "", receiver_user_record_vec: []};
+    f.definitionCell.outputData = ccc.hexFrom(AchievementDataVec.encode([...original, telegram]));
+    const claim = makeQaTelegramBadgeClaim(f.scope, f.definitionCell, f.userCell, grantAt, proof);
+    expect(claim.definitions.slice(0, 2)).toEqual(original);
+    expect(claim.definitions[2].receiver_user_record_vec).toEqual([
+      {receiver_user_type_hash: f.userCell.cellOutput.type!.hash(), granted_at: grantAt},
+    ]);
+    expect(() => makeQaTelegramBadgeClaim(f.scope, f.definitionCell, f.userCell, grantAt, proof,
+      {...claim.eligibility, userDataHash: h(333)})).toThrow(/changed/);
+    expect(() => makeQaTelegramBadgeClaim(f.scope, f.definitionCell, f.userCell, 1, proof)).toThrow(/precede/);
+    expect(() => makeQaTelegramBadgeClaim(f.scope, f.definitionCell, f.userCell, grantAt, {...proof, lockHash: h(17)})).toThrow();
+    f.definitionCell.outputData = claim.outputData;
+    expect(() => makeQaTelegramBadgeClaim(f.scope, f.definitionCell, f.userCell, grantAt, proof)).toThrow(/already/);
+    f.definitionCell.outputData = ccc.hexFrom(AchievementDataVec.encode([...original, telegram, {...telegram, achievement_title: "Other"}]));
+    expect(() => validateQaTelegramDefinition(f.scope, f.definitionCell)).toThrow();
+  });
+  it("appends only the real winner's new receiver, preserving every existing entry and preventing a duplicate", () => {
+    const f = winner(), original = f.definitionCell.outputData;
+    const claim = makeQaFirstWinClaim(f.scope, f.definitionCell, f.userCell, 1795200000n, f.proof);
+    expect(f.definitionCell.outputData).toBe(original);
+    expect(claim.definitions[0]).toEqual(AchievementDataVec.decode(original)[0]);
+    expect(claim.definitions[1].receiver_user_record_vec).toEqual([
+      {receiver_user_type_hash: f.userCell.cellOutput.type!.hash(), granted_at: 1795200000n}
+    ]);
+    expect(claim.eligibility).toMatchObject({schema:"ckboost-qa-first-quest-win-eligibility/v1", eligible:true, claimed:false});
+    expect(() => makeQaFirstWinClaim(f.scope, f.definitionCell, f.userCell, 1795200000n, f.proof,
+      {...claim.eligibility, userDataHash:h(404)})).toThrow(/changed/);
+    f.definitionCell.outputData = claim.outputData;
+    expect(() => makeQaFirstWinClaim(f.scope,f.definitionCell,f.userCell,1795200002n,f.proof)).toThrow(/already/);
+  });
+  it.each([{eligible:false},{userTypeId:h(123)},{lockHash:h(888)},{earnedAt:null},{earnedAt:1795200001000}])(
+    "rejects mismatched eligibility or a grant before the publication %p", change => {
+      const f=winner();
+      expect(() => makeQaFirstWinClaim(f.scope, f.definitionCell, f.userCell, 1795200000n, {...f.proof,...change})).toThrow();
+    });
+  it.each(["removed","renamed","swapped","metadata","extra"])("rejects a different publication %s", change => {
+    const f=winner(), entries=AchievementDataVec.decode(f.definitionCell.outputData);
+    if (change==="removed") entries.pop();
+    if (change==="renamed") entries[1].achievement_title="First Submission Bonus";
+    if (change==="swapped") entries.reverse();
+    if (change==="metadata") entries[1].achievement_metadata="unexpected";
+    if (change==="extra") entries.push({...entries[1],achievement_title:"Another"});
+    f.definitionCell.outputData=ccc.hexFrom(AchievementDataVec.encode(entries));
+    expect(()=>validateQaFirstWinDefinition(f.scope, f.definitionCell)).toThrow(/reviewed/);
+  });
 });

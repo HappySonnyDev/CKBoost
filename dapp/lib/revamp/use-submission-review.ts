@@ -10,10 +10,13 @@ import { fetchCampaignByTypeId } from "@/lib/ckb/campaign-cells";
 import { deploymentManager } from "@/lib/ckb/deployment-manager";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { getCampaignCapabilities, verifyCampaignOwnership } from "./campaign-permissions";
-import { normalizeReviewId, unsupportedReviewRewardReason, type ReviewRow } from "./submission-review";
+import { buildReviewQueue, normalizeReviewId, unsupportedReviewRewardReason, type ReviewRow } from "./submission-review";
 import {verifyReviewerCodes,reviewerPermissionsEnabled} from "./reviewer-access-code";
 import type {CompletionFundingRequirement} from "./completion-approval-funding";
 import { createContributorSigner } from "./contributor-transaction";
+import { contributorRewardDisplay } from "./contributor-rewards";
+import type { CampaignRewardDisplay } from "./campaign-rewards";
+import { takeReviewFundingReturn, walletRequestCanceled } from "./submission-review-feedback";
 import { createReviewReadSigner, REVIEW_AUTH_TIMEOUT_MS, REVIEW_SCAN_TIMEOUT_MS, withReviewDeadline } from "./review-request";
 
 type ReviewContext = {
@@ -25,7 +28,7 @@ type ReviewContext = {
   capabilities: ReturnType<typeof getCampaignCapabilities>;
 };
 type ServiceData = Awaited<ReturnType<CampaignAdminService["fetchCampaignSubmissions"]>>;
-export type ReviewDataset = ServiceData & {context: ReviewContext; signer: ccc.Signer; campaignTypeId: string};
+export type ReviewDataset = ServiceData & {context: ReviewContext; signer: ccc.Signer; campaignTypeId: string; rewardDisplay?: CampaignRewardDisplay};
 export type ReviewApprovalState = {
   phase: "checking" | "signing" | "confirming" | "pending" | "confirmed" | "error";
   questId: number;
@@ -34,6 +37,11 @@ export type ReviewApprovalState = {
   confirmedAt?: number;
   message?: string;
   funding?: CompletionFundingRequirement;
+  feedback?: {
+    result: "approved" | "canceled" | "funded-canceled" | "rejected";
+    actorLockHash: string;
+    campaignTypeId: string;
+  };
 };
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "Unable to load submissions.";
@@ -42,9 +50,17 @@ const vectorHex = (values: readonly ccc.HexLike[]) => values.map(value => ccc.he
 /** Read both protocol membership and campaign assignments before exposing the
  * queue, and again at the approval boundary. No cached global role flag grants
  * access to this screen. */
-async function readReviewContextOnce(signer: ccc.Signer, campaignTypeId: string): Promise<ReviewContext> {
+async function readReviewContextOnce(source: ccc.Signer, campaignTypeId: string, active: () => boolean): Promise<ReviewContext> {
   if (!/^0x[0-9a-f]{64}$/i.test(campaignTypeId)) throw new Error("Invalid campaign type ID.");
-  const protocolCell = await new ProtocolService(signer.client).getProtocolCell();
+  // The protocol service reads a single cell and logs iterator exceptions as RPC
+  // failures. Check cancellation around that read so switching wallets is silent.
+  const checkActive = () => {
+    if (!active()) throw new DOMException("Review access check expired.", "AbortError");
+  };
+  checkActive();
+  const protocolCell = await new ProtocolService(source.client).getProtocolCell();
+  checkActive();
+  const signer = createReviewReadSigner(source, active);
   const protocolData = ProtocolData.decode(protocolCell.outputData) as ProtocolDataLike;
   const codeHash = ccc.hexFrom(protocolData.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash);
   const campaignCell = await fetchCampaignByTypeId(campaignTypeId as ccc.Hex, codeHash, signer.client, protocolCell);
@@ -79,7 +95,17 @@ async function readReviewContextOnce(signer: ccc.Signer, campaignTypeId: string)
 }
 
 function readReviewContext(signer: ccc.Signer, campaignTypeId: string, isCurrent?: () => boolean): Promise<ReviewContext> {
-  return withReviewDeadline(active => readReviewContextOnce(createReviewReadSigner(signer, active), campaignTypeId), REVIEW_AUTH_TIMEOUT_MS, "Review access check timed out. Try again to check the latest permissions.", isCurrent);
+  return withReviewDeadline(active => readReviewContextOnce(signer, campaignTypeId, active), REVIEW_AUTH_TIMEOUT_MS, "Review access check timed out. Try again to check the latest permissions.", isCurrent);
+}
+
+function assertSameReviewScope(previous: ReviewContext, fresh: ReviewContext) {
+  if (fresh.lockHash.toLowerCase() !== previous.lockHash.toLowerCase()) {
+    throw new Error("Wallet account changed. Reload its review access.");
+  }
+  if (fresh.protocolCell.cellOutput.type?.hash() !== previous.protocolCell.cellOutput.type?.hash() ||
+      fresh.campaignCell.cellOutput.type?.hash() !== previous.campaignCell.cellOutput.type?.hash()) {
+    throw new Error("The campaign or protocol changed. Reload the submission queue.");
+  }
 }
 
 function createReviewService(signer: ccc.Signer, context: ReviewContext, forApproval = false) {
@@ -126,18 +152,39 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
   const signer = ccc.useSigner();
   const {confirmationTarget, explorerBaseUrl} = usePendingTransactions();
   const [dataset, setDataset] = useState<ReviewDataset | null>(null);
-  const [access, setAccess] = useState<"loading" | "allowed" | "denied" | "disconnected" | "error">("loading");
+  const [access, setAccess] = useState<"loading" | "allowed" | "denied" | "disconnected" | "error" | {invitedAt: number}>("loading");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [approval, setApproval] = useState<ReviewApprovalState | null>(null);
   const [approvalTimes, setApprovalTimes] = useState<Record<string, number>>({});
   const [operationBusy, setOperationBusy] = useState(false);
   const request = useRef(0);
+  const invalidateReads = useCallback(() => { request.current++; }, []);
   const current = useRef({signer, campaignTypeId, epoch: 0});
   if (current.current.signer !== signer || current.current.campaignTypeId !== campaignTypeId) current.current = {signer, campaignTypeId, epoch: current.current.epoch + 1};
   const approvalLock = useRef(false);
   const confirmationWait = useRef(false);
   const pendingContext = useRef<{signer: ccc.Signer; campaignTypeId: string; epoch: number; context: ReviewContext; state: ReviewApprovalState} | null>(null);
+
+  // An export calls the same callback again after resolving the submission content.
+  // Do not let a previous queue finish downloading after a refresh or unmount.
+  const activeQueue = useRef<ReviewDataset | null>(null);
+  useEffect(() => {
+    activeQueue.current = dataset;
+    return () => {activeQueue.current = null;};
+  }, [dataset]);
+  const dropQueue = useCallback(() => {
+    invalidateReads(); // A refresh already in flight must not restore a revoked queue.
+    setRefreshing(false);
+    activeQueue.current = null;
+    setDataset(null);
+  }, [invalidateReads]);
+  const deny = useCallback((context: ReviewContext) => {
+    dropQueue();
+    // Only a verified pending invitation for this wallet and campaign has a next step.
+    setAccess(context.capabilities.roles.reviewerPending && reviewerPermissionsEnabled()
+      ? {invitedAt: current.current.epoch} : "denied");
+  }, [dropQueue]);
 
   const refresh = useCallback(async (initial = false) => {
     if (approvalLock.current && !initial) return;
@@ -145,43 +192,59 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     if (!signer) {setDataset(null); setAccess("disconnected"); return;}
     if (initial) {setDataset(null); setAccess("loading");}
     else setRefreshing(true);
+    // A top-up in another wallet can change the balance without changing the
+    // campaign cell. Discard only the previous preflight quote, never a receipt.
+    setApproval(previous => previous?.phase === "error" && previous.funding?.needsFunding && !previous.txHash
+      ? null : previous);
     setError(null);
     const isCurrent = () => generation === request.current && current.current.signer === signer && current.current.campaignTypeId === campaignTypeId;
     try {
       const context = await readReviewContext(signer, campaignTypeId, isCurrent);
-      if (generation !== request.current || current.current.signer !== signer) return;
-      if (!context.capabilities.canViewSubmissions) {setDataset(null); setAccess("denied"); return;}
+      if (!isCurrent()) return;
+      if (!context.capabilities.canViewSubmissions) return deny(context);
       const data = await withReviewDeadline(active => createReviewService(createReviewReadSigner(signer, active), context).fetchCampaignSubmissions(campaignTypeId.toLowerCase() as ccc.Hex), REVIEW_SCAN_TIMEOUT_MS, "Submission scan timed out after 30 seconds. Try again to reload this campaign's responses.", isCurrent);
-      if (generation !== request.current || current.current.signer !== signer) return;
+      if (!isCurrent()) return;
       // Review membership and accepted IDs can change during the contributor scan.
       const latestContext = await readReviewContext(signer, campaignTypeId, isCurrent);
-      if (generation !== request.current || current.current.signer !== signer) return;
-      if (!latestContext.capabilities.canViewSubmissions) {setDataset(null); setAccess("denied"); return;}
-      if (latestContext.lockHash.toLowerCase() !== context.lockHash.toLowerCase()) throw new Error("Wallet changed. Reopen the submission queue.");
-      setDataset({...data, userDetails: new Map(Array.from(data.userDetails, ([id, user]) => [normalizeReviewId(id), user])), campaignData: latestContext.campaignData, context: latestContext, signer, campaignTypeId});
+      if (!isCurrent()) return;
+      assertSameReviewScope(context, latestContext);
+      if (!latestContext.capabilities.canViewSubmissions) return deny(latestContext);
+      const rewardDisplay = await contributorRewardDisplay(
+        latestContext.protocolCell, latestContext.campaignCell,
+        latestContext.protocolData.protocol_config.script_code_hashes.accepted_udt_type_scripts,
+      ).catch(() => undefined);
+      if (!isCurrent()) return;
+      setDataset({...data, userDetails: new Map(Array.from(data.userDetails, ([id, user]) => [normalizeReviewId(id), user])), campaignData: latestContext.campaignData, context: latestContext, rewardDisplay, signer, campaignTypeId});
       setAccess("allowed");
     } catch (failure) {
-      if (generation !== request.current) return;
+      if (!isCurrent()) return;
       setError(messageOf(failure));
       setDataset(null);
       setAccess("error");
     } finally {
       if (generation === request.current) setRefreshing(false);
     }
-  }, [signer, campaignTypeId]);
+  }, [signer, campaignTypeId, deny]);
 
   useEffect(() => {
     setApprovalTimes({});
     if (!pendingContext.current) setApproval(null);
-    void refresh(true);
-    return () => { request.current++; };
-  }, [refresh]);
+    // Let a discarded Strict Mode mount cancel before it starts a protocol RPC.
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) return refresh(true);
+    });
+    return () => { cancelled = true; invalidateReads(); };
+  }, [refresh, invalidateReads]);
 
   const waitForApproval = useCallback(async () => {
     const pending = pendingContext.current;
     if (!pending?.state.txHash || confirmationWait.current) return;
     confirmationWait.current = true;
     const hash = pending.state.txHash as ccc.Hex;
+    const sameScope = () => current.current.signer === pending.signer &&
+      current.current.campaignTypeId === pending.campaignTypeId && current.current.epoch === pending.epoch;
+    const viewer = {actorLockHash:pending.context.lockHash, campaignTypeId:pending.campaignTypeId};
     setApproval({...pending.state, phase: "confirming", message: undefined});
     let receivedConfirmedTransaction = false;
     try {
@@ -190,16 +253,30 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       receivedConfirmedTransaction = true;
       let confirmedAt: number | undefined;
       try { confirmedAt = Number((await pending.signer.client.getTransactionWithHeader(hash))?.header?.timestamp) || undefined; } catch { /* Receipt confirmation is sufficient; time is optional. */ }
-      const outputIndex = receipt.transaction.outputs.findIndex(output => output.type?.hash() === pending.context.campaignCell.cellOutput.type?.hash());
-      if (outputIndex < 0) throw new Error("Confirmed transaction did not contain the expected campaign. Refresh to inspect its current status.");
-      const confirmedCampaign = CampaignData.decode(receipt.transaction.outputsData[outputIndex]) as CampaignDataLike;
+      const tx = receipt.transaction, previousCell = pending.context.campaignCell;
+      const typeHash = previousCell.cellOutput.type?.hash();
+      const matches = tx.outputs.flatMap((output, i) => output.type?.hash() === typeHash ? [i] : []);
+      if (!typeHash || tx.hash() !== hash || matches.length !== 1 ||
+          !tx.inputs.some(input => input.previousOutput.eq(previousCell.outPoint)) ||
+          !tx.outputs[matches[0]].lock.eq(previousCell.cellOutput.lock)) {
+        throw new Error("Confirmed transaction did not contain the expected campaign. Refresh to inspect its current status.");
+      }
+      // History checks the live outpoint and its encoded data together. Keeping
+      // the spent input here would hide earlier contributors' approval times.
+      const [index] = matches;
+      const campaignCell = ccc.Cell.from({outPoint: {txHash:hash, index:BigInt(index)},
+        cellOutput:tx.outputs[index], outputData:tx.outputsData[index]});
+      const confirmedCampaign = CampaignData.decode(campaignCell.outputData) as CampaignDataLike;
       const accepted = new Set(confirmedCampaign.quests.find(quest => Number(quest.quest_id) === pending.state.questId)?.accepted_submission_user_type_ids.map(normalizeReviewId) ?? []);
       if (pending.state.userTypeIds.some(id => !accepted.has(normalizeReviewId(id)))) throw new Error("Confirmed transaction did not approve all selected submissions. Refresh to inspect their current status.");
-      if (current.current.signer === pending.signer && current.current.campaignTypeId === pending.campaignTypeId && current.current.epoch === pending.epoch) {
-        setDataset(previous => previous?.signer === pending.signer && previous.campaignTypeId === pending.campaignTypeId ? {...previous, campaignData: confirmedCampaign, context: {...previous.context, campaignData: confirmedCampaign}} : previous);
+      if (sameScope()) {
+        setDataset(previous => previous?.signer === pending.signer && previous.campaignTypeId === pending.campaignTypeId
+          ? {...previous, campaignData: confirmedCampaign, context: {...pending.context, campaignCell, campaignData: confirmedCampaign}}
+          : previous);
         if (confirmedAt) setApprovalTimes(previous => ({...previous, ...Object.fromEntries(pending.state.userTypeIds.map(id => [`${pending.state.questId}:${id.toLowerCase()}`, confirmedAt!]))}));
       }
-      setApproval({...pending.state, phase: "confirmed", confirmedAt, message: "Approval confirmed on-chain."});
+      setApproval({...pending.state, phase: "confirmed", confirmedAt, message: "Approval confirmed on-chain.",
+        feedback: sameScope() ? {...viewer, result:"approved"} : undefined});
       pendingContext.current = null;
       approvalLock.current = false;
       setOperationBusy(false);
@@ -207,32 +284,60 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       let status: string | undefined;
       try { status = (await pending.signer.client.getTransactionNoCache(hash))?.status; } catch { /* An unavailable RPC is not a rejected transaction. */ }
       const finalFailure = status === "rejected" || receivedConfirmedTransaction;
-      setApproval({...pending.state, phase: finalFailure ? "error" : "pending", message: finalFailure ? messageOf(failure) : "Confirmation is still pending. Check this transaction before approving again."});
+      setApproval({...pending.state, phase: finalFailure ? "error" : "pending",
+        feedback: sameScope() && !receivedConfirmedTransaction && status === "rejected" ? {...viewer, result:"rejected"} : undefined,
+        message: finalFailure ? messageOf(failure) : "Confirmation is still pending. Check this transaction before approving again."});
       if (finalFailure) {pendingContext.current = null; approvalLock.current = false;setOperationBusy(false);}
     } finally {
       confirmationWait.current = false;
     }
   }, [confirmationTarget]);
 
+  const readActionContext = useCallback(async (
+    queue: ReviewDataset, action: "approve" | "broadcast" | "export", isCurrent: () => boolean,
+  ) => {
+    let fresh: ReviewContext;
+    try {
+      fresh = await readReviewContext(queue.signer, queue.campaignTypeId, isCurrent);
+      if (!isCurrent()) throw new Error("Wallet or campaign changed. Reload the submission queue.");
+      assertSameReviewScope(queue.context, fresh);
+    } catch (failure) {
+      if (isCurrent()) {
+        dropQueue();
+        setError(messageOf(failure));
+        setAccess("error");
+      }
+      throw failure;
+    }
+    if (action === "export" ? !fresh.capabilities.canExportSubmissions : !fresh.capabilities.canReviewSubmissions) {
+      deny(fresh);
+      if (action === "export") throw new Error("Submission export permission changed. Reload the campaign.");
+      if (action === "broadcast") throw new Error("Review permission was revoked before broadcast.");
+      throw new Error("You are no longer assigned to review this campaign.");
+    }
+    return fresh;
+  }, [deny, dropQueue]);
+
   const approve = useCallback(async (questId: number, rows: readonly ReviewRow[]) => {
-    if (approvalLock.current || !signer || !dataset || dataset.signer !== signer || dataset.campaignTypeId !== campaignTypeId) return;
+    if (approvalLock.current || !signer || !dataset || activeQueue.current !== dataset || dataset.signer !== signer || dataset.campaignTypeId !== campaignTypeId) return;
     const pendingRows = [...new Map(rows.filter(row => row.status === "pending" && Number(row.quest_id) === questId && normalizeReviewId(row.campaign_type_id) === campaignTypeId.toLowerCase()).map(row=>[normalizeReviewId(row.userTypeId),row])).values()];
     if (!pendingRows.length) return;
     approvalLock.current = true;
     setOperationBusy(true);
-    request.current++; // An older refresh must not replace a later confirmed result.
+    invalidateReads(); // An older refresh must not replace a later confirmed result.
     setRefreshing(false);
     const epoch = current.current.epoch;
     const isScopeCurrent = () => current.current.epoch === epoch && current.current.signer === signer && current.current.campaignTypeId === campaignTypeId;
     const assertScope = () => {if (!isScopeCurrent()) throw new Error("Wallet or campaign changed. Review again before approving.");};
     const state: ReviewApprovalState = {phase: "checking", questId, userTypeIds: pendingRows.map(row => row.userTypeId)};
+    const viewer = {actorLockHash:dataset.context.lockHash, campaignTypeId};
+    const funded = takeReviewFundingReturn(signer, {...viewer, questId, userTypeIds:state.userTypeIds});
+    let requestingApproval = false;
     let funding: CompletionFundingRequirement | undefined;
     setApproval(state);
     try {
-      let context = await readReviewContext(signer, campaignTypeId, isScopeCurrent);
+      let context = await readActionContext(dataset, "approve", isScopeCurrent);
       assertScope();
-      if (context.lockHash.toLowerCase() !== dataset.context.lockHash.toLowerCase()) {setDataset(null);setAccess("error");throw new Error("Wallet account changed. Reload its review access before approving.");}
-      if (!context.capabilities.canReviewSubmissions) {setAccess("denied"); setDataset(null); throw new Error("You are no longer assigned to review this campaign.");}
       const quest = context.campaignData.quests.find(quest => Number(quest.quest_id) === questId);
       if (!quest) throw new Error("This quest is no longer available. Refresh the queue.");
       const unsupported = unsupportedReviewRewardReason(quest);
@@ -248,10 +353,8 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
         }));
         assertScope();
       }
-      const finalContext = await readReviewContext(signer, campaignTypeId, isScopeCurrent);
+      const finalContext = await readActionContext(dataset, "approve", isScopeCurrent);
       assertScope();
-      if (!finalContext.capabilities.canReviewSubmissions) {setAccess("denied"); setDataset(null); throw new Error("You are no longer assigned to review this campaign.");}
-      if (current.current.signer !== signer || current.current.campaignTypeId !== campaignTypeId || finalContext.lockHash.toLowerCase() !== context.lockHash.toLowerCase()) throw new Error("Wallet changed before signing. Please review again.");
       const finalQuest = finalContext.campaignData.quests.find(item => Number(item.quest_id) === questId);
       if (!finalQuest) throw new Error("This quest is no longer available. Refresh the queue.");
       const latestUnsupported = unsupportedReviewRewardReason(finalQuest);
@@ -262,19 +365,24 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       context = finalContext;
       if(reviewerPermissionsEnabled()&&context.capabilities.canEditCampaign){
         const {readCompletionApprovalFunding}=await import("./completion-approval-funding");
-        const required=await readCompletionApprovalFunding(signer,campaignTypeId,questId,state.userTypeIds.length,isScopeCurrent);assertScope();
+        const queue = buildReviewQueue([finalQuest], dataset.submissions);
+        const required = await readCompletionApprovalFunding(signer, campaignTypeId, questId, state.userTypeIds.length, isScopeCurrent, queue.totals.pending);
+        assertScope();
         const point=(cell:ccc.Cell)=>`${cell.outPoint.txHash}:${cell.outPoint.index}`;
         if(required.campaignOutPoint!==point(context.campaignCell)||required.protocolOutPoint!==point(context.protocolCell)||required.campaignDataHex!==context.campaignCell.outputData||required.protocolDataHex!==context.protocolCell.outputData)throw Error("Campaign or Protocol changed while checking funding. Refresh before approving.");
-        if(required.needsFunding){funding=required;throw Error("Campaign reward funding is insufficient. Add the missing rewards, confirm the deposit, then return to review this submission.");}
+        if (required.needsFunding) {
+          funding = required;
+          const selection = state.userTypeIds.length === 1 ? "this submission" : "these submissions";
+          throw Error(`Campaign reward funding is insufficient. Add the missing rewards, confirm the deposit, then return to review ${selection}.`);
+        }
       }
       if(context.capabilities.roles.reviewerEdit)await verifyReviewerCodes(signer.client,assertScope);
       const guardedSigner = createContributorSigner(signer, async () => {
         assertScope();
-        const latest = await readReviewContext(signer, campaignTypeId, isScopeCurrent);
+        const latest = await readActionContext(dataset, "broadcast", isScopeCurrent);
+        assertScope();
         if(latest.capabilities.roles.reviewerEdit)await verifyReviewerCodes(signer.client,assertScope);
         assertScope();
-        if (latest.lockHash.toLowerCase() !== context.lockHash.toLowerCase()) throw new Error("Wallet changed before broadcast. Review again before approving.");
-        if (!latest.capabilities.canReviewSubmissions) {setDataset(null);setAccess("denied");throw new Error("Review permission was revoked before broadcast.");}
         if (latest.campaignCell.outPoint.txHash !== context.campaignCell.outPoint.txHash || latest.campaignCell.outPoint.index !== context.campaignCell.outPoint.index) throw new Error("Campaign changed while the approval was being built. Refresh and review again.");
         for (let index = 0; index < pendingRows.length; index += 4) {
           await Promise.all(pendingRows.slice(index, index + 4).map(async row => {
@@ -286,23 +394,36 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       }, () => {},context.capabilities.roles.reviewerEdit);
       const service = createReviewService(guardedSigner, context, true);
       setApproval({...state, phase: "signing"});
+      requestingApproval = true;
       // The same-protocol campaign input authorizes exact Points minting for
       // the real reviewer. No server administrator co-signature is needed.
       const txHash = await service.approveCompletion(campaignTypeId as ccc.Hex, questId, state.userTypeIds as ccc.Hex[]);
+      requestingApproval = false;
       pendingContext.current = {signer, campaignTypeId, epoch, context, state: {...state, txHash}};
       setApproval({...state, phase: "confirming", txHash});
       await waitForApproval();
     } catch (failure) {
-      if (!pendingContext.current) {approvalLock.current = false;setOperationBusy(false); if (current.current.epoch === epoch) setApproval({...state, phase: "error", message: messageOf(failure),funding});}
+      if (!pendingContext.current) {
+        approvalLock.current = false;
+        setOperationBusy(false);
+        if (isScopeCurrent()) setApproval({...state, phase: "error", message: messageOf(failure), funding,
+          feedback: requestingApproval && walletRequestCanceled(failure)
+            ? {...viewer, result: funded ? "funded-canceled" : "canceled"} : undefined});
+      }
     }
-  }, [signer, dataset, campaignTypeId, waitForApproval]);
+  }, [signer, dataset, campaignTypeId, waitForApproval, invalidateReads, readActionContext]);
 
-  const authorizeExport=useCallback(async()=>{
-    if(!signer||!dataset||dataset.signer!==signer||dataset.campaignTypeId!==campaignTypeId)throw Error("Reload this wallet's current submission access before exporting.");
-    const epoch=current.current.epoch,isCurrent=()=>current.current.epoch===epoch&&current.current.signer===signer;
-    const fresh=await readReviewContext(signer,campaignTypeId,isCurrent);
-    if(!isCurrent())throw Error("The wallet changed during export.");
-    if(!fresh.capabilities.canExportSubmissions||fresh.lockHash!==dataset.context.lockHash){setDataset(null);setAccess("denied");throw Error("Submission export permission changed. Reload the campaign.");}
-  },[signer,dataset,campaignTypeId]);
-  return {dataset: dataset && dataset.signer === signer && dataset.campaignTypeId === campaignTypeId ? dataset : null, access: signer ? access : "disconnected" as const, refreshing, error, refresh, approval, approvalTimes, approve, authorizeExport, checkConfirmation: waitForApproval, explorerBaseUrl, busy: operationBusy};
+  const authorizeExport = useCallback(async () => {
+    const generation = request.current;
+    const isCurrent = () => generation === request.current && current.current.signer === signer &&
+      current.current.campaignTypeId === campaignTypeId && activeQueue.current === dataset;
+    if (!signer || !dataset || dataset.signer !== signer || dataset.campaignTypeId !== campaignTypeId || !isCurrent()) {
+      throw new Error("Reload this wallet's current submission access before exporting.");
+    }
+    await readActionContext(dataset, "export", isCurrent);
+    if (!isCurrent()) throw new Error("The submission queue changed during export.");
+  }, [signer, dataset, campaignTypeId, readActionContext]);
+  const status = !signer ? "disconnected" : typeof access === "string" ? access
+    : access.invitedAt === current.current.epoch ? "invited" : "loading";
+  return {dataset: dataset && dataset.signer === signer && dataset.campaignTypeId === campaignTypeId ? dataset : null, access: status, refreshing, error, refresh, approval, approvalTimes, approve, authorizeExport, checkConfirmation: waitForApproval, explorerBaseUrl, busy: operationBusy};
 }

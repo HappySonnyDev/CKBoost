@@ -1,13 +1,17 @@
 import {ccc} from '@ckb-ccc/connector-react';
+import {ConnectedTypeID,TippingData} from "ssri-ckboost/types";
+import {preparePersonalTip,ProposalTipUnavailable} from "../personal-tip-transactions";
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {getIsolatedRuntime} from '@/lib/ckb/isolated-runtime.mjs';
 import {REVIEWER_ACCESS_RELEASE} from '@/lib/ckb/reviewer-access-release-pins.mjs';
-import {readPersonalTipHistory,verifyPersonalTipMemo,validPersonalTipMemo,type PersonalTipMemo} from '../personal-tip-transactions';
-import {adminUsersFixture} from './admin-users-fixtures';
+import {readDiscoveryProtocol} from '../discovery-cells';
+import {readSavedPersonalTip,personalTipReceiptKey,signPersonalTip,submitPersonalTip,confirmPersonalTip,type PersonalTipReceipt,readPersonalTipHistory,verifyPersonalTipMemo,validPersonalTipMemo,type PersonalTipMemo} from '../personal-tip-transactions';
+import {adminUsersFixture,userHash} from './admin-users-fixtures';
 import {readProtocolTipTransactionInputs} from '../admin-tipping-model';
 import reviewerRuntime from './fixtures/community-base-v5.json';
 jest.mock('@ckb-ccc/connector-react',()=>({ccc:jest.requireActual('@ckb-ccc/core')}));
+jest.mock('../discovery-cells',()=>({...jest.requireActual('../discovery-cells'),readDiscoveryProtocol:jest.fn()}));
 jest.mock('../admin-tipping-model',()=>({...jest.requireActual('../admin-tipping-model'),readProtocolTipTransactionInputs:jest.fn()}));
 jest.mock('@/lib/ckb/isolated-runtime.mjs',()=>({getIsolatedRuntime:jest.fn(()=>null)}));
 function fixture(){const f=adminUsersFixture(),input=ccc.Cell.from({outPoint:{txHash:'0x'+'ab'.repeat(32),index:0},cellOutput:{lock:f.lock,capacity:300n*10n**8n},outputData:'0x'}),memo:PersonalTipMemo={schema:'ckboost-personal-tip/v1',protocolHash:f.scope.protocolHash,sender:f.lock.hash(),recipient:f.targetLock.hash(),assetId:'ckb',amount:'10000000000',message:'Thank you',proposalId:null},tx=ccc.Transaction.from({inputs:[input],outputs:[{lock:f.targetLock,capacity:100n*10n**8n},{lock:f.lock,capacity:199n*10n**8n}],outputsData:['0x','0x'],witnesses:['0x',ccc.hexFrom(ccc.bytesFrom('CKBOOST_TIP_V1\n'+JSON.stringify(memo),'utf8'))]});jest.mocked(readProtocolTipTransactionInputs).mockResolvedValue([input]);return {...f,input,memo,tx};}
@@ -63,4 +67,149 @@ test.each([
     globalThis.fetch = originalFetch;
     jest.mocked(getIsolatedRuntime).mockReturnValue(null);
   }
+});
+
+describe("personal tip recovery",()=>{
+  afterEach(()=>{
+    localStorage.clear();
+    jest.mocked(getIsolatedRuntime).mockReturnValue(null);
+  });
+  function recovery(){
+    const f=fixture();
+    const key=personalTipReceiptKey(f.scope,f.memo.sender);
+    const receipt:PersonalTipReceipt={schema:"ckboost-personal-tip-receipt/v1",phase:"signed",
+      memo:f.memo,transactionHash:f.tx.hash(),transactionHex:ccc.hexFrom(f.tx.toBytes())};
+    localStorage.setItem(key,JSON.stringify(receipt));
+    const sendTransaction=jest.fn(async()=>receipt.transactionHash);
+    const getTransactionNoCache=jest.fn<Promise<unknown>,[]>(async()=>null);
+    Object.assign(f.scope.client,{
+      getTransactionNoCache,sendTransaction,getCellLiveNoCache:jest.fn(async()=>f.input),
+      getHeaderByNumberNoCache:jest.fn(async()=>({hash:"0xab"})),getTipHeader:jest.fn(async()=>({number:20n})),
+    });
+    const signOnlyTransaction=jest.fn(async(tx:ccc.Transaction)=>tx);
+    const signer={client:f.scope.client,getRecommendedAddressObj:async()=>f.address,signOnlyTransaction} as unknown as ccc.Signer;
+    jest.mocked(getIsolatedRuntime).mockReturnValue({network:"testnet",protocol:{typeHash:f.scope.protocolHash}} as ReturnType<typeof getIsolatedRuntime>);
+    jest.mocked(readDiscoveryProtocol).mockResolvedValue(f.protocolCell);
+    return {...f,receipt,key,signer,signOnlyTransaction,getTransactionNoCache,sendTransaction};
+  }
+  function proposal(){
+    const f=recovery(),id=userHash("5"),connected_key=f.scope.protocolHash;
+    localStorage.removeItem(f.key);
+    f.memo.proposalId=id;
+    f.tx.witnesses[1]=ccc.hexFrom(ccc.bytesFrom("CKBOOST_TIP_V1\n"+JSON.stringify(f.memo),"utf8"));
+    const prepared={actor:f.memo.sender,transaction:f.tx,memo:f.memo,fee:100000000n,recipientCapacity:10000000000n,
+      asset:{kind:"ckb" as const,id:"ckb",symbol:"CKB",decimals:8}};
+    const script=(code:string,type_id:ccc.Hex)=>ccc.Script.from({codeHash:userHash(code),hashType:"type",
+      args:ccc.hexFrom(ConnectedTypeID.encode({connected_key,type_id}))});
+    const type=script("7",id),lock=script("2",f.memo.sender);
+    const data={status:"approved",target_lock_hash:f.memo.recipient,proposer_lock_hash:f.memo.sender,
+      supporter_lock_hashes:[f.memo.sender],granted_at:0n,
+      metadata:{contribution_title:"QA",short_description:"Test proposal",long_description:"",
+        contribution_type_tags:["ckboost:expiration-seconds:60"],creation_timestamp:BigInt(Date.now())},
+      rewards:{ckb_amount:10000000000n,points_amount:0n,udt_assets:[],nft_assets:[]}};
+    const cell=()=>ccc.Cell.from({outPoint:{txHash:userHash("f"),index:0},cellOutput:{capacity:100000000000n,lock,type},
+      outputData:ccc.hexFrom(TippingData.encode(data))});
+    const find=jest.fn(async()=>({cells:[cell()],lastCursor:"done"}));
+    const live=jest.fn(async(point:ccc.OutPoint)=>[f.protocolCell,f.input,cell()].find(c=>c.outPoint.eq(point)));
+    Object.assign(f.scope.client,{findCellsPaged:find,getCellLiveNoCache:live});
+    return {...f,prepared,id,find,live,data,cell};
+  }
+  test.each(["pending","granted","expired","rejected","recipient","unknown","missing","stale"])(
+    "blocks a %s proposal before building or signing any payment",async mode=>{
+      const f=proposal();
+      if(mode==="pending"||mode==="rejected"){f.data.status=mode==="pending"?"created":"rejected:Declined";f.data.supporter_lock_hashes=[];}
+      if(mode==="granted"){f.data.status="granted";f.data.granted_at=BigInt(Date.now());}
+      if(mode==="expired")f.data.metadata.creation_timestamp-=60000n;
+      if(mode==="recipient")f.data.target_lock_hash=userHash("3");
+      if(mode==="unknown")f.data.status="unknown";
+      if(mode==="missing")f.find.mockResolvedValue({cells:[],lastCursor:"done"});
+      if(mode==="stale")f.live.mockImplementation(async point=>[f.protocolCell,f.input].find(c=>c.outPoint.eq(point)));
+      await expect(preparePersonalTip({scope:f.scope,signer:f.signer,recipient:f.targetLock,asset:f.prepared.asset,
+        amount:"100",message:"",proposalId:f.id})).rejects.toBeInstanceOf(ProposalTipUnavailable);
+      await expect(signPersonalTip(f.scope,f.signer,f.prepared)).rejects.toBeInstanceOf(ProposalTipUnavailable);
+      expect(f.find).toHaveBeenCalledTimes(2);
+      expect(f.signOnlyTransaction).not.toHaveBeenCalled();
+      expect(f.sendTransaction).not.toHaveBeenCalled();
+      expect(localStorage.getItem(f.key)).toBeNull();
+    });
+  test.each(["granted","recipient","expired"])("checks for %s again before sending and preserves the exact receipt",async mode=>{
+    const f=proposal();
+    const receipt=await signPersonalTip(f.scope,f.signer,f.prepared);
+    if(mode==="granted"){f.data.status="granted";f.data.granted_at=BigInt(Date.now());}
+    if(mode==="recipient")f.data.target_lock_hash=userHash("3");
+    if(mode==="expired")f.data.metadata.creation_timestamp-=60000n;
+    await expect(submitPersonalTip(f.scope,f.signer,receipt)).rejects.toMatchObject({closed:true});
+    expect(f.find).toHaveBeenCalledTimes(2);
+    expect(f.sendTransaction).not.toHaveBeenCalled();
+    expect(localStorage.getItem(f.key)).toEqual(JSON.stringify(receipt));
+    f.getTransactionNoCache.mockResolvedValue({status:"committed",transaction:f.tx,blockHash:"0xab",blockNumber:15n});
+    await submitPersonalTip(f.scope,f.signer,receipt);
+    expect(f.sendTransaction).not.toHaveBeenCalled();
+    expect(await confirmPersonalTip(f.scope,f.memo.sender,receipt)).toBe(true);
+    expect(f.find).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(f.key)).toBeNull();
+  });
+  test("a still endorsing proposal allows the same reviewed transfer only once",async()=>{
+    const f=proposal();
+    const receipt=await signPersonalTip(f.scope,f.signer,f.prepared);
+    await submitPersonalTip(f.scope,f.signer,receipt);
+    await expect(submitPersonalTip(f.scope,f.signer,receipt)).rejects.toThrow(/previous broadcast/);
+    expect(f.find).toHaveBeenCalledTimes(2);
+    expect(f.signOnlyTransaction).toHaveBeenCalledTimes(1);
+    expect(f.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+  test.each(["amount","asset","recipient"])("fails closed when the signed memo no longer agrees with the output %s",mode=>{
+    const f=recovery();
+    if(mode==="amount")f.tx.outputs[0].capacity+=1n;
+    if(mode==="asset")f.tx.outputs[0].type=f.scope.protocolCell.cellOutput.type;
+    if(mode==="recipient")f.tx.outputs[0].lock=f.lock;
+    localStorage.setItem(f.key,JSON.stringify({...f.receipt,transactionHex:ccc.hexFrom(f.tx.toBytes()),transactionHash:f.tx.hash()}));
+    expect(()=>readSavedPersonalTip(f.scope,f.memo.sender)).toThrow(/invalid/);
+    expect(localStorage.getItem(f.key)).not.toBeNull();
+  });
+  test("a receipt cannot be restored for a different sender or protocol",()=>{
+    const f=recovery(),other={...f.scope,protocolHash:f.memo.recipient};
+    localStorage.setItem(personalTipReceiptKey(other,f.memo.sender),JSON.stringify(f.receipt));
+    localStorage.setItem(personalTipReceiptKey(f.scope,f.memo.recipient),JSON.stringify(f.receipt));
+    expect(()=>readSavedPersonalTip(other,f.memo.sender)).toThrow(/another wallet or protocol/);
+    expect(()=>readSavedPersonalTip(f.scope,f.memo.recipient)).toThrow(/another wallet or protocol/);
+  });
+  test("an old receipt blocks signing a replacement and survives an in-flight wallet change",async()=>{
+    const f=recovery();
+    const prepared={actor:f.memo.sender,transaction:f.tx,memo:f.memo,fee:100000000n,recipientCapacity:10000000000n,
+      asset:{kind:"ckb" as const,id:"ckb",symbol:"CKB",decimals:8}};
+    await expect(signPersonalTip(f.scope,f.signer,prepared)).rejects.toThrow(/previous saved/);
+    expect(f.signOnlyTransaction).not.toHaveBeenCalled();
+    localStorage.removeItem(f.key);
+    const other=JSON.stringify({...f.receipt,phase:"broadcast-attempted"});
+    f.signOnlyTransaction.mockImplementationOnce(async tx=>{localStorage.setItem(f.key,other);return tx;});
+    await expect(signPersonalTip(f.scope,f.signer,prepared)).rejects.toThrow(/Another saved/);
+    expect(localStorage.getItem(f.key)).toBe(other);
+    expect(f.sendTransaction).not.toHaveBeenCalled();
+  });
+  test("a timeout after sending never triggers a second broadcast",async()=>{
+    const f=recovery();
+    f.sendTransaction.mockRejectedValueOnce(new Error("RPC timeout"));
+    await expect(submitPersonalTip(f.scope,f.signer,f.receipt)).rejects.toThrow("RPC timeout");
+    expect(readSavedPersonalTip(f.scope,f.memo.sender)?.receipt.phase).toBe("broadcast-attempted");
+    await expect(submitPersonalTip(f.scope,f.signer,f.receipt)).rejects.toThrow(/previous broadcast/);
+    expect(f.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+  test("concurrent status checks cannot overwrite a different saved payment",async()=>{
+    const f=recovery();
+    f.getTransactionNoCache.mockImplementationOnce(async()=>{localStorage.setItem(f.key,"other");return null;});
+    await expect(submitPersonalTip(f.scope,f.signer,f.receipt)).rejects.toThrow(/receipt changed/);
+    expect(localStorage.getItem(f.key)).toBe("other");
+    expect(f.sendTransaction).not.toHaveBeenCalled();
+  });
+  test("a different witness or a reorg never clears the signed receipt",async()=>{
+    const f=recovery(),transaction=f.tx.clone();
+    transaction.witnesses[0]="0x01";
+    expect(transaction.hash()).toBe(f.receipt.transactionHash);
+    f.getTransactionNoCache
+      .mockResolvedValueOnce({status:"committed",transaction,blockHash:"0xab",blockNumber:1n})
+      .mockResolvedValueOnce({status:"committed",transaction:f.tx,blockHash:"0xac",blockNumber:1n});
+    for(let i=0;i<2;i++)await expect(confirmPersonalTip(f.scope,f.memo.sender,f.receipt)).rejects.toThrow(/canonical/);
+    expect(localStorage.getItem(f.key)).toBe(JSON.stringify(f.receipt));
+  });
 });

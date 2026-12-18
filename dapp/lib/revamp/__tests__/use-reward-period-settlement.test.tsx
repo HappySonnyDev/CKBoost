@@ -2,7 +2,7 @@ import "@testing-library/jest-dom";
 import {act,fireEvent,render,renderHook,screen,waitFor} from "@testing-library/react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {useRewardPeriodSettlement} from "../use-reward-period-settlement";
-import {getLeaderboardClaimPin} from "../leaderboard-claims";
+import {getLeaderboardClaimPin,readPublicLeaderboardSettlement,type PublicLeaderboardSettlement} from "../leaderboard-claims";
 import {rewardsFixture} from "@/test/fixtures/admin-rewards";
 import {readDiscoveryProtocol} from "../discovery-cells";
 import {readAdminRegistry} from "../admin-registry-service";
@@ -24,7 +24,7 @@ jest.mock("../discovery-cells",()=>({readDiscoveryProtocol:jest.fn()}));
 jest.mock("../admin-registry-service",()=>({readAdminRegistry:jest.fn()}));
 jest.mock("../reward-settlement-binding",()=>({getRewardSettlementBinding:jest.fn(),readRewardSettlementBinding:jest.fn()}));
 jest.mock("../reward-settlement-history",()=>({readRewardSettlementSnapshot:jest.fn()}));
-jest.mock("../leaderboard-claims",()=>({getLeaderboardClaimPin:jest.fn()}));
+jest.mock("../leaderboard-claims",()=>({getLeaderboardClaimPin:jest.fn(),readPublicLeaderboardSettlement:jest.fn()}));
 jest.mock("../reward-settlement-transactions",()=>({prepareRewardSettlementTransaction:jest.fn(),sendPreparedRewardSettlement:jest.fn(),readRewardSettlementLedger:jest.fn(),readRewardSettlementReceipt:jest.fn(),confirmRewardSettlement:jest.fn()}));
 const h=(n:number)=>`0x${n.toString(16).padStart(64,"0")}` as ccc.Hex;
 let f:ReturnType<typeof rewardsFixture>,period:AdminRewardPeriod,snapshot:RewardSettlementSnapshot,binding:NonNullable<ReturnType<typeof getRewardSettlementBinding>>,ledger:Awaited<ReturnType<typeof readRewardSettlementLedger>>,prepared:Awaited<ReturnType<typeof prepareRewardSettlementTransaction>>,receipt:NonNullable<ReturnType<typeof readRewardSettlementReceipt>>;
@@ -91,6 +91,76 @@ test("a lost acknowledgement keeps the helper's saved transaction and never auto
 test("a settled record blocks preparation and signing after local reload",async()=>{
   const record={periodId:period.id,awardedAmount:40n,remainderAmount:60n} as typeof ledger.data.records[number];jest.mocked(readRewardSettlementLedger).mockResolvedValue({...ledger,data:{...ledger.data,records:[record]}});
   const {result}=renderHook(()=>useController());await waitFor(()=>expect(result.current.phase).toBe("confirmed"));await act(async()=>result.current.onPrepare());await act(async()=>result.current.onConfirm());expect(result.current.settledRecord?.awardedAmount).toBe("40");expect(readRewardSettlementSnapshot).not.toHaveBeenCalled();expect(mockSign).not.toHaveBeenCalled();
+});
+function settledFixture(historical=false) {
+  const record={
+    periodId:period.id,configHash:rewardSettlementConfigDigest(period),evidenceHash:h(73),
+    awardedAmount:40n,remainderAmount:60n,
+  } as typeof ledger.data.records[number];
+  const records=historical?[record,{...record,periodId:"later-period",evidenceHash:h(74)}]:[record];
+  jest.mocked(readRewardSettlementLedger).mockResolvedValue({...ledger,data:{...ledger.data,records}});
+  return {record,transactionHash:h(75),claims:[],finalPreview:null} satisfies PublicLeaderboardSettlement;
+}
+
+test("reload shows the verified latest append transaction without another ledger scan",async()=>{
+  settledFixture();
+  render(<RewardPeriodSettlementContainer period={period} enabled sessionKey="settled"/>);
+  expect(await screen.findByText(ledger.cell.outPoint.txHash)).toBeInTheDocument();
+  expect(screen.getByText("40 Points")).toBeInTheDocument();
+  expect(screen.getByText("60 Points")).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:/sign|confirmation|prepare/i})).not.toBeInTheDocument();
+  expect(readPublicLeaderboardSettlement).not.toHaveBeenCalled();
+  expect(confirmRewardSettlement).not.toHaveBeenCalled();
+});
+
+test("an older period shows its totals first, then its own verified transaction",async()=>{
+  const source=settledFixture(true);
+  let resolve!:(value:PublicLeaderboardSettlement)=>void;
+  jest.mocked(readPublicLeaderboardSettlement).mockImplementationOnce(()=>new Promise(done=>{resolve=done;}));
+  const {result}=renderHook(()=>useController());
+  await waitFor(()=>expect(result.current.phase).toBe("confirmed"));
+  expect(result.current.settledRecord?.awardedAmount).toBe("40");
+  expect(result.current.settledRecord?.txHash).toBeUndefined();
+  expect(result.current.transactionHash).toBeNull();
+  expect(readPublicLeaderboardSettlement).toHaveBeenCalledWith(expect.anything(),period.id,expect.anything());
+  await act(async()=>resolve(source));
+  expect(result.current.settledRecord?.txHash).toBe(source.transactionHash);
+  expect(result.current.transactionHash).toBe(source.transactionHash);
+  expect(result.current.transactionHash).not.toBe(ledger.cell.outPoint.txHash);
+  expect(result.current.preview).toBeNull();
+});
+
+test.each(["unavailable","different evidence"])("historical hash lookup with %s preserves the settlement lock",async reason=>{
+  const source=settledFixture(true);
+  if(reason==="unavailable")jest.mocked(readPublicLeaderboardSettlement).mockRejectedValue(new Error("offline"));
+  else jest.mocked(readPublicLeaderboardSettlement).mockResolvedValue({...source,record:{...source.record,evidenceHash:h(99)}});
+  const {result}=renderHook(()=>useController());
+  await waitFor(()=>expect(result.current.phase).toBe("confirmed"));
+  await act(async()=>result.current.onConfirm());
+  expect(result.current.transactionHash).toBeNull();
+  expect(result.current.settledRecord?.txHash).toBeUndefined();
+  expect(result.current.settledRecord?.remainderAmount).toBe("60");
+  expect(result.current.error).toBeNull();
+  expect(mockSign).not.toHaveBeenCalled();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+test("a late original transaction cannot appear after switching reward periods",async()=>{
+  const first=settledFixture(true);
+  let resolve!:(value:PublicLeaderboardSettlement)=>void;
+  jest.mocked(readPublicLeaderboardSettlement).mockImplementationOnce(()=>new Promise(done=>{resolve=done;}));
+  const {result,rerender}=renderHook(()=>useController());
+  await waitFor(()=>expect(readPublicLeaderboardSettlement).toHaveBeenCalledTimes(1));
+  const registry=await jest.mocked(readAdminRegistry).mock.results[0].value;
+  period={...period,id:"later-period"};
+  jest.mocked(readAdminRegistry).mockResolvedValue({...registry,data:{...registry.data,periods:[period]}});
+  settledFixture();
+  rerender();
+  await waitFor(()=>expect(result.current.settledRecord?.periodId).toBe(period.id));
+  await act(async()=>resolve(first));
+  expect(result.current.transactionHash).toBe(ledger.cell.outPoint.txHash);
+  expect(result.current.settledRecord?.periodId).toBe(period.id);
+  expect(result.current.error).toBeNull();
 });
 test("a retained Signer whose actual account changes cannot sign the old Admin review",async()=>{
   const {result}=renderHook(()=>useController());await prepare(result);jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(f.targetAddress);await act(async()=>result.current.onConfirm());expect(mockSign).not.toHaveBeenCalled();expect(mockSend).not.toHaveBeenCalled();
@@ -206,8 +276,9 @@ test("an expired review explains which step to retry and rejects the late result
 });
 
 test("a local receipt needs exact confirmation even when the period already appears on the Ledger", async () => {
-  const record={periodId:period.id,awardedAmount:8n,remainderAmount:12n} as typeof ledger.data.records[number];
-  jest.mocked(readRewardSettlementLedger).mockResolvedValue({...ledger,data:{...ledger.data,records:[record]}});
+  const record=settledFixture(true).record;
+  record.awardedAmount=8n;
+  record.remainderAmount=12n;
   jest.mocked(readRewardSettlementReceipt).mockReturnValue(receipt);
   jest.mocked(confirmRewardSettlement)
     .mockResolvedValueOnce({status:"unknown",transactionHash:receipt.transactionHash,message:"The node cannot find this transaction yet."})
@@ -215,6 +286,7 @@ test("a local receipt needs exact confirmation even when the period already appe
   const {result}=renderHook(()=>useController());
   await waitFor(()=>expect(result.current.phase).toBe("awaiting"));
   expect(result.current.settledRecord).toBeNull();
+  expect(readPublicLeaderboardSettlement).not.toHaveBeenCalled();
   expect(result.current.error).toBeNull();
   expect(confirmRewardSettlement).not.toHaveBeenCalled();
   await act(async()=>result.current.onCheckConfirmation());
@@ -241,4 +313,18 @@ test.each(["prepare","confirm"])("an existing receipt discovered at %s only perm
   expect(result.current.transactionHash).toBe(receipt.transactionHash);
   expect(mockSign).not.toHaveBeenCalled();
   expect(mockSend).not.toHaveBeenCalled();
+});
+
+test("an aborted setup read cannot replace the new in-flight review with a cancellation alert",async()=>{
+  let finish!:()=>void;
+  const active=new Promise<void>(resolve=>{finish=resolve;});
+  jest.mocked(readDiscoveryProtocol).mockImplementationOnce(async()=>{await active;return mockProtocolCell;});
+  const {result}=renderHook(()=>useController(),{reactStrictMode:true});
+  await waitFor(()=>expect(readDiscoveryProtocol).toHaveBeenCalled());
+  expect(result.current.error).toBeNull();
+  expect(result.current.phase).toBe("preparing");
+  await act(async()=>finish());
+  await waitFor(()=>expect(result.current.setupReady).toBe(true));
+  expect(result.current.error).toBeNull();
+  expect(mockSign).not.toHaveBeenCalled();
 });

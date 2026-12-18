@@ -1,0 +1,25 @@
+.summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--ckb-accent-subtle);
+  color: var(--ckb-accent-text);
+  font-size: 14px;
+  line-height: 20px;
+}
+.summary strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 700;
+}
+.summary svg { color: var(--ckb-status-warning-text); }
+.combined { flex-direction: row; flex-wrap: wrap; gap: 16px; }
+.combined > div { flex: 1 1 140px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.combined strong > span { min-width: 0; }

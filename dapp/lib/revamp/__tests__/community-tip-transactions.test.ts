@@ -4,7 +4,7 @@ import {ccc} from '@ckb-ccc/connector-react';
 import {Tipping} from 'ssri-ckboost';
 import {ConnectedTypeID,ProtocolData,TippingData,UserData} from 'ssri-ckboost/types';
 import base from './fixtures/community-base-v5.json';
-import {makeCommunityTipData,prepareCommunityTipAction,readCommunityTipCapability,validateCommunityTipAction,type CommunityTipPrepared} from '../community-tipping-transactions';
+import {communityTipTransport,confirmCommunityTipAction,makeCommunityTipData,prepareCommunityTipAction,readCommunityTipCapability,validateCommunityTipAction,type CommunityTipPrepared,type CommunityTipReceipt} from '../community-tipping-transactions';
 import {decodeAdminRegistry,encodeAdminRegistry} from '../admin-registry-model';
 import {readProtocolAdminRegistry} from '../admin-registry-service';
 import {reviewedQaDeploymentReaders} from '../reviewed-qa-deployment';
@@ -18,7 +18,7 @@ import {adminUsersFixture} from './admin-users-fixtures';
 import {decodeTippingContent} from '../tipping-content';
 import {buildProtocolTipRows} from '../admin-tipping-model';
 jest.mock('@ckb-ccc/connector-react',()=>({ccc:jest.requireActual('@ckb-ccc/core'),ssri:{ExecutorJsonRpc:jest.fn()},KnownScript:{Secp256k1Blake160:'secp'}}));
-jest.mock('../../ckb/isolated-runtime.mjs',()=>({...jest.requireActual('../../ckb/isolated-runtime.mjs'),getIsolatedRuntime:jest.fn(()=>require('./fixtures/community-base-v5.json'))}));
+jest.mock('../../ckb/isolated-runtime.mjs',()=>({...jest.requireActual('../../ckb/isolated-runtime.mjs'),getIsolatedRuntime:jest.fn(()=>jest.requireActual('./fixtures/community-base-v5.json'))}));
 jest.mock('../admin-registry-service',()=>({readProtocolAdminRegistry:jest.fn()}));
 jest.mock('../reviewed-qa-deployment',()=>({reviewedQaDeploymentReaders:jest.fn()}));
 jest.mock('../../pending-transactions',()=>({registerPendingTransaction:jest.fn()}));
@@ -33,21 +33,139 @@ function fixture(){
  const value:CommunityTipPrepared={schema:'ckboost-community-tip-prepared/v1',profileHash:base.profileHash,campaignTypeId:id,actorLockHash:owner.hash(),action:'create',transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes()),dataHex,stateIndex:0,previous:null,protocol:workflowCellJson(protocol),registry:workflowCellJson(registry),user:workflowCellJson(user),inputs:[workflowCellJson(fund)],feeShannons:'100000',storageShannons:output.capacity.toString()};return {tx,value};
 }
 test('accepts a canonical verified-creator proposal with only the actor funding its exact storage',()=>{expect(()=>validateCommunityTipAction(fixture().value)).not.toThrow();});
+test("derives the author deadline from the proposal bytes without expiring historical receipts",()=>{
+ const {value}=fixture();
+ const deadline=1_800_000_000_000+604800000;
+ expect(validateCommunityTipAction(value).expiresAt).toBe(deadline);
+ expect(()=>validateCommunityTipAction({...value,expiresAt:deadline+1})).toThrow(/deadline changed/);
+ expect(()=>validateCommunityTipAction({...value,expiresAt:null})).toThrow(/deadline changed/);
+ expect(validateCommunityTipAction({...value,schema:"ckboost-community-tip-receipt/v1",phase:"broadcast-attempted"}).expiresAt).toBeNull();
+});
+function rejection(tags = ["ckboost:expiration-seconds:60"], created = 1800000000000n, maximum = "2592000") {
+ const {tx,value} = fixture();
+ const data = TippingData.decode(value.dataHex);
+ data.metadata.contribution_type_tags = tags;
+ data.metadata.creation_timestamp = created;
+ const protocol = ProtocolData.decode(value.protocol.outputData);
+ protocol.protocol_config.admin_lock_hash_vec = [value.actorLockHash];
+ value.protocol.outputData = ccc.hexFrom(ProtocolData.encode(protocol));
+ const registry = decodeAdminRegistry(value.registry.outputData);
+ registry.tipping.expirationSeconds = maximum;
+ value.registry.outputData = encodeAdminRegistry(registry);
+ const previous = ccc.Cell.from({outPoint:{txHash:h("5"),index:0},
+  cellOutput:{lock:tx.outputs[0].lock,type:tx.outputs[0].type},outputData:ccc.hexFrom(TippingData.encode(data))});
+ tx.addInput(previous);
+ const dataHex = ccc.hexFrom(TippingData.encode({...data,status:"rejected:Provide more detail"}));
+ tx.outputsData[0] = dataHex;
+ tx.outputs[0] = ccc.CellOutput.from({lock:previous.cellOutput.lock,type:previous.cellOutput.type},dataHex);
+ const added = tx.outputs[0].capacity - previous.cellOutput.capacity;
+ tx.outputs[1].capacity = BigInt(value.inputs[0].cellOutput.capacity) - added - BigInt(value.feeShannons);
+ const prepared: CommunityTipPrepared = {...value,action:"reject",dataHex,previous:workflowCellJson(previous),user:null,
+  storageShannons:added.toString(),inputs:[...value.inputs,workflowCellJson(previous)],
+  transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes())};
+ return prepared;
+}
+test("rejection uses the original proposal time and tag or the reviewed legacy policy",()=>{
+ const expiresAt = 1800000060000;
+ expect(validateCommunityTipAction(rejection()).expiresAt).toBe(expiresAt);
+ expect(validateCommunityTipAction(rejection(["another"],1800000000n,"60")).expiresAt).toBe(expiresAt);
+ expect(validateCommunityTipAction(rejection([],1800000000n,"0")).expiresAt).toBeNull();
+ expect(()=>validateCommunityTipAction({...rejection(),expiresAt:null})).toThrow(/deadline changed/);
+ expect(()=>validateCommunityTipAction({...rejection(),expiresAt:expiresAt+1})).toThrow(/deadline changed/);
+});
+test.each([["60","60"],[""],["2e3"],["0"],["2592001"]])("invalid rejection expiration %s is blocked",(...values)=>{
+ expect(()=>validateCommunityTipAction(rejection(values.map(s=>"ckboost:expiration-seconds:"+s)))).toThrow(/expiration/);
+});
+test("transport blocks an expired rejection both before signing and when reopening an old unsent signature",async()=>{
+ const value = rejection();
+ const receipt: CommunityTipReceipt = {...value,schema:"ckboost-community-tip-receipt/v1",phase:"signed",expiresAt:null};
+ const signer = {signTransaction:jest.fn(),client:{sendTransaction:jest.fn()}} as unknown as ccc.Signer;
+ const storage = {getItem:jest.fn<null|string, [string]>().mockReturnValue(null),setItem:jest.fn(),removeItem:jest.fn()};
+ const clock = jest.spyOn(Date,"now").mockReturnValue(1800000060000);
+ try {
+  storage.getItem.mockImplementation(key=>key.endsWith(":probe")?"0".repeat(200000):null);
+  await expect(communityTipTransport.sign(signer,value,()=>true,storage)).rejects.toThrow(/has expired/);
+  storage.getItem.mockReturnValue(JSON.stringify(receipt));
+  await expect(communityTipTransport.broadcast(signer,value.campaignTypeId,value.actorLockHash,()=>true,storage)).rejects.toThrow(/has expired/);
+  expect(signer.signTransaction).not.toHaveBeenCalled();
+  expect(signer.client.sendTransaction).not.toHaveBeenCalled();
+  const client = {
+   getTransactionNoCache:jest.fn().mockResolvedValue({status:"committed",transaction:ccc.Transaction.fromBytes(value.transactionHex),blockNumber:1n,blockHash:h("3")}),
+   getHeaderByNumberNoCache:jest.fn().mockResolvedValue({hash:h("3")}), getTipHeader:jest.fn().mockResolvedValue({number:6n}),
+  };
+  await expect(confirmCommunityTipAction({client} as unknown as ReturnType<typeof makeProfileReadScope>,
+   {...receipt,phase:"broadcast-attempted"})).resolves.toBe(true);
+ } finally {clock.mockRestore();}
+});
 test.each(['owner-lock','state-capacity','change-recipient','fee','verification','protocol','missing-code','duplicate-input'])('rejects community action %s changes',mode=>{const {tx,value:v}=fixture();if(mode==='owner-lock')tx.outputs[0].lock=workflowOperatorLock();if(mode==='state-capacity')tx.outputs[0].capacity++;if(mode==='change-recipient')tx.outputs[1].lock=ccc.Script.from({...workflowOperatorLock(),args:'0x01'});if(mode==='fee')v.feeShannons='200000';if(mode==='verification'){const user=UserData.decode(v.user!.outputData);user.verification_data.telegram_personal_chat_id=0n;v.user!.outputData=ccc.hexFrom(UserData.encode(user));}if(mode==='protocol')v.protocol.cellOutput.type={...base.protocol.typeScript,args:h('1')};if(mode==='missing-code')tx.cellDeps=tx.cellDeps.slice(0,3);if(mode==='duplicate-input')tx.addInput(tx.inputs[0]);v.transactionHex=ccc.hexFrom(tx.toBytes());v.transactionHash=tx.hash();expect(()=>validateCommunityTipAction(v)).toThrow();});
-test("resubmission preserves the original tip ID and cannot substitute the rejected input",()=>{
+function revision(){
  const {tx,value}=fixture(),data=TippingData.decode(value.dataHex);
- const rejected=ccc.hexFrom(TippingData.encode({...data,status:"rejected:Provide more detail"}));
+ const rejected=ccc.hexFrom(TippingData.encode({...data,status:"rejected:Provide more detail",
+  metadata:{...data.metadata,creation_timestamp:1700000000000n,contribution_type_tags:["ckboost:expiration-seconds:86400"]}}));
  const previous=ccc.Cell.from({outPoint:{txHash:h("5"),index:0},cellOutput:{lock:tx.outputs[0].lock,type:tx.outputs[0].type},outputData:rejected});
  tx.addInput(previous);
  tx.outputs[0].capacity=previous.cellOutput.capacity;
  tx.outputs[1].capacity=BigInt(value.inputs[0].cellOutput.capacity)-BigInt(value.feeShannons);
  const resubmission:CommunityTipPrepared={...value,action:"resubmit",previous:workflowCellJson(previous),storageShannons:"0",
   inputs:[...value.inputs,workflowCellJson(previous)],transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes())};
+ return {value,resubmission};
+}
+test("resubmission preserves the original tip ID and cannot substitute the rejected input",()=>{
+ const {value,resubmission}=revision();
  expect(()=>validateCommunityTipAction(resubmission)).not.toThrow();
  resubmission.previous!.outputData=value.dataHex;
  expect(()=>validateCommunityTipAction(resubmission)).toThrow(/differs from its reviewed input/);
  resubmission.inputs[1].outputData=value.dataHex;
  expect(()=>validateCommunityTipAction(resubmission)).toThrow(/Invalid original-proposer resubmission/);
+});
+test.each(["create","resubmit"] as const)("recovered %s uses the signed output deadline, blocks late or cancelled sends and keeps confirmation",async action=>{
+ const value=action==="create"?fixture().value:revision().resubmission;
+ const deadline=1_800_000_000_000+604800000;
+ const signed:CommunityTipReceipt={...value,schema:"ckboost-community-tip-receipt/v1",phase:"signed"};
+ for(const cached of [undefined,null,deadline-1,deadline+60_000]){
+  expect(validateCommunityTipAction({...signed,expiresAt:cached}).expiresAt).toBe(deadline);
+ }
+ const signer={getRecommendedAddressObj:jest.fn(),signTransaction:jest.fn(),client:{
+  estimateCycles:jest.fn(),sendTransaction:jest.fn(),sendTransactionNoCache:jest.fn(),
+  getTransactionNoCache:jest.fn().mockResolvedValue({status:"committed",transaction:ccc.Transaction.fromBytes(value.transactionHex),blockNumber:1n,blockHash:h("3")}),
+  getHeaderByNumberNoCache:jest.fn().mockResolvedValue({hash:h("3")}), getTipHeader:jest.fn().mockResolvedValue({number:6n}),
+ }} as unknown as ccc.Signer;
+ const storage={getItem:()=>JSON.stringify({...signed,expiresAt:deadline+60_000}),setItem:jest.fn(),removeItem:jest.fn()};
+ const send=(guard:()=>boolean)=>communityTipTransport.broadcast(signer,value.campaignTypeId,value.actorLockHash,guard,storage);
+ const clock=jest.spyOn(Date,"now").mockReturnValue(deadline-1);
+ try {
+  await expect(send(()=>false)).rejects.toThrow(/operation changed/);
+  clock.mockReturnValue(deadline);
+  await expect(send(()=>true)).rejects.toThrow(/signed proposal has expired/);
+  expect(signer.getRecommendedAddressObj).not.toHaveBeenCalled();
+  expect(signer.signTransaction).not.toHaveBeenCalled();
+  expect(signer.client.estimateCycles).not.toHaveBeenCalled();
+  expect(signer.client.sendTransaction).not.toHaveBeenCalled();
+  expect(signer.client.sendTransactionNoCache).not.toHaveBeenCalled();
+  expect(storage.setItem).not.toHaveBeenCalled();
+  expect(storage.removeItem).not.toHaveBeenCalled();
+  const scope={client:signer.client} as ReturnType<typeof makeProfileReadScope>;
+  await expect(confirmCommunityTipAction(scope,signed)).resolves.toBe(true);
+  await expect(confirmCommunityTipAction(scope,{...signed,phase:"broadcast-attempted"})).resolves.toBe(true);
+ } finally {clock.mockRestore();}
+});
+test("a legacy untagged signed proposal uses its registry duration without relaxing current previews",()=>{
+ const {value,tx}=fixture(),data=TippingData.decode(value.dataHex);
+ data.metadata.contribution_type_tags=["other"];
+ value.dataHex=tx.outputsData[0]=ccc.hexFrom(TippingData.encode(data));
+ const output=ccc.CellOutput.from({lock:tx.outputs[0].lock,type:tx.outputs[0].type},value.dataHex);
+ tx.outputs[1].capacity+=tx.outputs[0].capacity-output.capacity;
+ tx.outputs[0]=output;
+ value.storageShannons=output.capacity.toString();
+ value.transactionHash=tx.hash();
+ value.transactionHex=ccc.hexFrom(tx.toBytes());
+ expect(()=>validateCommunityTipAction(value)).toThrow(/expiration is missing/);
+ const legacy:CommunityTipReceipt={...value,schema:"ckboost-community-tip-receipt/v1",phase:"signed"};
+ expect(validateCommunityTipAction(legacy).expiresAt).toBe(1800000000000+2592000000);
+ const policy=decodeAdminRegistry(value.registry.outputData);
+ policy.tipping.expirationSeconds="0";
+ legacy.registry.outputData=encodeAdminRegistry(policy);
+ expect(validateCommunityTipAction(legacy).expiresAt).toBeNull();
 });
 test('supports both original rich metadata and new plain descriptions without interpreting their content',()=>{expect(decodeTippingContent(JSON.stringify({format:'ckboost-tipping-metadata',contentHtml:'<p>Original</p>'}))).toBe('<p>Original</p>');expect(decodeTippingContent(JSON.stringify({contentText:'New **text**'}))).toBe('New **text**');expect(decodeTippingContent('Direct legacy text')).toBe('Direct legacy text');});
 
@@ -93,6 +211,86 @@ describe("community proposals on the isolated v6 release",()=>{
   const draft={title:"Community proposal",summary:"QA",recipient:address.toString(),expirationSeconds:"604800",rewards:[{assetId:"points",amount:"1"}]};
   return {runtime,scope,client,read,live,indexed,codeCells,deployment,signer,draft,user,snapshot};
  }
+ function withLiveInputs(value:CommunityTipPrepared) {
+  const {client,signer,live,codeCells}=qa();
+  const tx=ccc.Transaction.fromBytes(value.transactionHex);
+  tx.cellDeps=tx.cellDeps.slice(0,3);
+  tx.addCellDeps(...codeCells.slice(0,2).map(c=>({outPoint:c.outPoint,depType:"code" as const})));
+  const cells=[...codeCells,...value.inputs.map(c=>ccc.Cell.from(c)),ccc.Cell.from(value.protocol),
+   ccc.Cell.from(value.registry),ccc.Cell.from(value.user!)];
+  live.mockImplementation(async point=>cells.find(c=>c.outPoint.eq(point)));
+  return {client,signer,tx,value:{...value,transactionHex:ccc.hexFrom(tx.toBytes()),transactionHash:tx.hash()}};
+ }
+ test.each(["ready","invalid preparation","expired","expired during preparation","stale guard"])(
+  "announces a new proposal wallet request exactly at the signing handoff (%s)", async mode=>{
+   const {signer,value}=withLiveInputs(fixture().value);
+   const entries=new Map<string,string>();
+   const storage={getItem:(key:string)=>entries.get(key)??null,setItem:(key:string,v:string)=>{entries.set(key,v);},
+    removeItem:(key:string)=>{entries.delete(key);}};
+   const deadline=1_800_000_000_000+604800000;
+   const clock=jest.spyOn(Date,"now").mockReturnValue(mode==="expired"?deadline:deadline-1);
+   const events:string[]=[];
+   let active=true;
+   const guard=()=>{
+    const current=active;
+    if(current&&events.length===1&&jest.mocked(readProtocolAdminRegistry).mock.calls.length===2){
+     events.push("second verification");
+     if(mode==="stale guard")active=false;
+    }
+    return current;
+   };
+   jest.mocked(signer.prepareTransaction).mockImplementation(async raw=>{
+    expect(readProtocolAdminRegistry).toHaveBeenCalledTimes(1);
+    events.push("prepared");
+    const tx=ccc.Transaction.from(raw);
+    if(mode==="invalid preparation")tx.outputs[1].capacity--;
+    if(mode==="expired during preparation")clock.mockReturnValue(deadline);
+    return tx;
+   });
+   const onWalletRequest=jest.fn(()=>{events.push("request");});
+   jest.mocked(signer.signTransaction).mockImplementation(async raw=>{
+    events.push("sign");
+    return ccc.Transaction.from(raw);
+   });
+   const result=communityTipTransport.sign(signer,value,guard,storage,onWalletRequest);
+   if(mode==="ready"){
+    await expect(result).resolves.toMatchObject({phase:"signed",transactionHash:value.transactionHash});
+    expect(events).toEqual(["prepared","second verification","request","sign"]);
+    expect(onWalletRequest).toHaveBeenCalledTimes(1);
+    expect(signer.signTransaction).toHaveBeenCalledTimes(1);
+    await expect(communityTipTransport.sign(signer,value,guard,storage,onWalletRequest)).rejects.toThrow(/already saved/);
+    expect(onWalletRequest).toHaveBeenCalledTimes(1);
+   }else{
+    await expect(result).rejects.toThrow(mode==="stale guard"?/wallet or page changed/i:
+     mode==="invalid preparation"?/preparation changed/:/expired/);
+    expect(onWalletRequest).not.toHaveBeenCalled();
+    expect(signer.signTransaction).not.toHaveBeenCalled();
+    expect(entries.size).toBe(0);
+   }
+   expect(signer.sendTransaction).not.toHaveBeenCalled();
+  });
+ test.each(["expiry","account switch"])("rechecks a recovered revision at the final send boundary after %s", async change=>{
+  const {client,signer,tx,value}=withLiveInputs(revision().resubmission);
+  const receipt:CommunityTipReceipt={...value,schema:"ckboost-community-tip-receipt/v1",phase:"signed"};
+  const deadline=1_800_000_000_000+604800000;
+  const clock=jest.spyOn(Date,"now").mockReturnValue(deadline-1);
+  let active=true;
+  client.estimateCycles=jest.fn().mockResolvedValue(1n);
+  client.sendTransactionNoCache=jest.fn();
+  client.sendTransaction=jest.fn(async function (this:ccc.Client){
+   if(change==="expiry")clock.mockReturnValue(deadline);
+   else active=false;
+   return this.sendTransactionNoCache(tx);
+  });
+  const storage={getItem:()=>JSON.stringify(receipt),setItem:jest.fn(),removeItem:jest.fn()};
+  await expect(communityTipTransport.broadcast(signer,value.campaignTypeId,value.actorLockHash,()=>active,storage))
+   .rejects.toThrow(change==="expiry"?/signed proposal has expired/:/operation changed/);
+  expect(client.sendTransaction).toHaveBeenCalledTimes(1);
+  expect(client.sendTransactionNoCache).not.toHaveBeenCalled();
+  expect(storage.setItem).not.toHaveBeenCalled();
+  expect(signer.signTransaction).not.toHaveBeenCalled();
+  expect(registerPendingTransaction).not.toHaveBeenCalled();
+ });
  test("uses one reviewed deployment and only data-free exact live code reads",async()=>{
   const {scope,read,live,indexed,codeCells}=qa();
   await expect(readCommunityTipCapability(scope)).resolves.toEqual({available:true,reason:null});
@@ -168,7 +366,7 @@ describe("community proposals on the isolated v6 release",()=>{
   jest.spyOn(deploymentManager,"getContractOutPoint").mockImplementation((_,name)=>codeCells[name==="ckboostTippingType"?1:0].outPoint);
   jest.spyOn(deploymentManager,"getContractCodeHash").mockImplementation((_,name)=>codeCells[name==="ckboostTippingType"?1:0].cellOutput.type!.hash());
   // Resolve the SDK's own CCC, as the real SSRI response does. Keep its actual fee loop.
-  const sdk=(require(require.resolve("@ckb-ccc/core",{paths:[path.resolve(process.cwd(),"../packages/ssri-ckboost")]})) as typeof import("@ckb-ccc/core")).ccc;
+  const sdk=jest.requireActual<typeof import("@ckb-ccc/core")>(require.resolve("@ckb-ccc/core",{paths:[path.resolve(process.cwd(),"../packages/ssri-ckboost")]})).ccc;
   jest.spyOn(sdk.Transaction.prototype,"addCellDepsOfKnownScripts").mockResolvedValue(undefined);
   jest.spyOn(Tipping.prototype,"updateTipping").mockImplementation(async(_signer,next,raw)=>{
    const body=sdk.Transaction.fromBytes(raw!.toBytes());
@@ -179,6 +377,7 @@ describe("community proposals on the isolated v6 release",()=>{
   });
   const preview=await prepareCommunityTipAction(scope,signer,"resubmit",{draft,row,expectedActor:scope.lockHash});
   const reviewed=validateCommunityTipAction(preview).tx;
+  expect(preview.expiresAt).toBe(Number(TippingData.decode(preview.dataHex).metadata.creation_timestamp)+Number(draft.expirationSeconds)*1000);
   expect(preview.storageShannons).toBe("0");
   expect(reviewed.inputs.map(i=>i.previousOutput)).toEqual([previous.outPoint,fund.outPoint]);
   expect(reviewed.cellDeps.some(d=>d.outPoint.eq(walletDep.outPoint))).toBe(true);
@@ -227,6 +426,7 @@ describe("community proposals on the isolated v6 release",()=>{
    return;
   }
   const result=await prepareCommunityTipAction(publicScope,signer,"create",{draft,expectedActor:scope.lockHash});
+  expect(result.expiresAt).toBe(Number(TippingData.decode(result.dataHex).metadata.creation_timestamp)+Number(draft.expirationSeconds)*1000);
   expect(result.feeShannons).toBe("1000");
   expect(result.user).toEqual(workflowCellJson(user));
   expect(result.registry).toEqual(workflowCellJson(snapshot.cell));

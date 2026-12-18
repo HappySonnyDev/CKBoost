@@ -14,13 +14,14 @@ import styles from "./revamp.module.css";
 
 type RevampButtonProps = Omit<ButtonProps, "variant" | "size" | "asChild"> & {
   variant?: "primary" | "secondary";
+  intent?: "standard" | "danger";
   size?: "small" | "default" | "large" | "icon";
 } & ({asChild: true; loading?: never} | {asChild?: false; loading?: boolean});
 
 export const RevampButton = forwardRef<HTMLButtonElement, RevampButtonProps>(function RevampButton(
-  { variant = "primary", size = "default", className, type = "button", loading = false, disabled, children, ...props }, ref,
+  { variant = "primary", intent = "standard", size = "default", className, type = "button", loading = false, disabled, children, ...props }, ref,
 ) {
-  return <Button ref={ref} type={type} className={cn(styles.button, className)} data-variant={variant} data-size={size} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
+  return <Button ref={ref} type={type} className={cn(styles.button, className)} data-variant={variant} data-intent={intent} data-size={size} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
     {loading ? <><span aria-hidden="true" className={styles.spinner} />{children}</> : children}
   </Button>;
 });
@@ -29,8 +30,8 @@ export const RevampInput = forwardRef<HTMLInputElement, ComponentProps<typeof In
   return <Input ref={ref} className={cn(styles.input, className)} data-size={fieldSize} {...props} />;
 });
 
-export const RevampTextarea = forwardRef<HTMLTextAreaElement, ComponentProps<typeof Textarea>>(function RevampTextarea({ className, ...props }, ref) {
-  return <Textarea ref={ref} className={cn(styles.input, styles.textarea, className)} {...props} />;
+export const RevampTextarea = forwardRef<HTMLTextAreaElement, ComponentProps<typeof Textarea> & {fieldSize?: "small" | "default" | "large"}>(function RevampTextarea({ className, fieldSize = "default", ...props }, ref) {
+  return <Textarea ref={ref} className={cn(styles.input, styles.textarea, className)} data-size={fieldSize} {...props} />;
 });
 
 export function RevampTag({ tone = "neutral", pill = false, style, className, ...props }: ComponentProps<typeof Badge> & { tone?: TagTone; pill?: boolean }) {

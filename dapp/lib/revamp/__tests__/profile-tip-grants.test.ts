@@ -102,6 +102,15 @@ describe("profile community tip grants", () => {
     expect(client.getHeaderByNumber).not.toHaveBeenCalled();
   });
 
+  it("verifies the exact Points mint on proposal detail only when requested", async () => {
+    const {scope, record} = fixture({points: 9n});
+    const {grants} = await readProfileTipGrants(scope, [record], undefined, {includePointsOnly: true});
+    expect(grants[0].rewards).toEqual([expect.objectContaining({amount: 9n, asset: expect.objectContaining({kind: "points"})})]);
+    const wrong = fixture({points: 9n, fault: "points"});
+    await expect(readProfileTipGrants(wrong.scope, [wrong.record], undefined, {includePointsOnly: true}))
+      .rejects.toThrow("could not be verified");
+  });
+
   it.each(["replayed", "uncommitted", "reorg", "ordinary", "returned", "script", "recycled", "malformed", "points"])(
     "reports unavailable evidence instead of crediting a %s payment", async fault => {
       const {scope, record} = fixture({udt: 11n, ckb: 100n * unit, points: 3n, fault});

@@ -1,5 +1,6 @@
 "use client";
 import {useEffect, useMemo, useRef, useState} from "react";
+import {tipExpirationOptions} from "@/lib/revamp/tip-expiration-options";
 import Link from "next/link";
 import {useRouter} from "next/navigation";
 import {useQuery, useQueryClient} from "@tanstack/react-query";
@@ -7,25 +8,58 @@ import {ccc} from "@ckb-ccc/connector-react";
 import {usePublicTipping} from "@/lib/revamp/use-public-tipping";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import release from "@/config/community-tipping-release.json";
-import {formatRewardAmount} from "@/lib/revamp/admin-rewards-model";
-import {validateAdminTipDraft} from "@/lib/revamp/admin-tipping-model";
+import {formatRewardAmount, parseRewardAmount} from "@/lib/revamp/admin-rewards-model";
+import {tipRewardLabel, validateAdminTipDraft} from "@/lib/revamp/admin-tipping-model";
 import {
   readCommunityTipCapability,
   prepareCommunityTipAction,
   communityTipTransport,
   confirmCommunityTipAction,
+  validateCommunityTipAction,
   type CommunityTipDraft,
   type CommunityTipPrepared,
   type CommunityTipReceipt,
 } from "@/lib/revamp/community-tipping-transactions";
 import {RevampSiteShell} from "./site-shell";
 import {CommunityModal} from "./community-shared";
+import {TippingVerification} from "./tipping-verification";
+import {ProposalProgress} from "./proposal-progress";
+import {
+  ProposalDraftMismatch,
+  authorizeProposalComments,
+  localProposalEventId,
+  qaProposalStorageEnabled,
+  storeProposalDescription,
+  readProposalDescription,
+} from "@/lib/revamp/qa-proposal-description";
 import {RevampButton, RevampInput, RevampSelect, RevampTextarea} from "./ui";
 import common from "./public-community.module.css";
 import styles from "./public-tipping.module.css";
+import form from "./community-tip-form.module.css";
 
 type PublicTipping = ReturnType<typeof usePublicTipping>;
 type Draft = Omit<CommunityTipDraft, "descriptionNevent">;
+
+function useExpiredPreview(deadline: number | null) {
+  const [expiredAt, setExpiredAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (deadline === null) return;
+    let timer: number | undefined;
+    const check = () => {
+      window.clearTimeout(timer);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) setExpiredAt(deadline);
+      else timer = window.setTimeout(check, Math.min(remaining, 2_147_483_647));
+    };
+    check();
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [deadline]);
+  return [deadline !== null && deadline === expiredAt, () => setExpiredAt(deadline)] as const;
+}
 
 function isCommunityQa() {
   try {
@@ -65,71 +99,133 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     queryFn: ({signal}) => readCommunityTipCapability(scope!, signal),
   });
   const assets = [{id: "points", kind: "points" as const, symbol: "Points", decimals: 0}, ...state.assets];
-  const mayEdit =
-    !tipId || Boolean(row && row.id === tipId && row.status === "rejected" && actor && row.proposer.lockHash === actor);
-  const title = tipId ? "Edit and resubmit proposal" : "Add a tip proposal";
-  const [draft, setDraft] = useState<Draft>({
+  const mayEdit = !tipId || Boolean(
+    !state.error && !state.loading && row && row.id === tipId &&
+    row.status === "rejected" && actor && row.proposer.lockHash === actor
+  );
+  const previous = qa && tipId && row?.id === tipId ? row.data.metadata.long_description : null;
+  const priorReference = previous && localProposalEventId(previous) ? previous : null;
+  const title = tipId ? "Edit tip proposal" : "Add a tip proposal";
+  const [fields, setFields] = useState<Draft>({
     title: "",
     recipient: "",
     summary: "",
     rewards: [{assetId: "ckb", amount: ""}],
     expirationSeconds: "2592000",
   });
+  // Keep the text editable, but review and sign the same strings that the
+  // transaction builder stores. Preserve line breaks inside a contribution.
+  const draft = {
+    ...fields,
+    title: fields.title.trim(),
+    recipient: fields.recipient.trim(),
+    summary: fields.summary.trim(),
+  };
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [review, setReview] = useState(false);
+  const [progress, setProgress] = useState<0 | 1 | 2 | 3 | null>(null);
+  const [localStage, setLocalStage] = useState<"comments" | "description" | null>(null);
+  const [verified, setVerified] = useState<{reference: string; text: string} | null>(null);
+  const [localReference, setLocalReference] = useState("");
   const [prepared, setPrepared] = useState<CommunityTipPrepared | null>(null);
   const [receipt, setReceipt] = useState<CommunityTipReceipt | null>(null);
+  const [unresolvedId, setUnresolvedId] = useState<string | null>(null);
+  // A restored signature may predate the cached deadline field. Verify the
+  // signed proposal itself, without restricting checks on previous attempts.
+  const deadline = useMemo(() => {
+    if (!receipt) return prepared?.expiresAt ?? null;
+    if (receipt.phase !== "signed") return null;
+    try { return validateCommunityTipAction(receipt).expiresAt; }
+    catch { return undefined; }
+  }, [prepared, receipt]);
+  const [expired, markExpired] = useExpiredPreview(deadline ?? null);
+  const checkOnly = deadline === undefined || expired;
+  const [confirmedHref, setConfirmedHref] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [recoveryAttempt, setRecoveryAttempt] = useState(0);
+  const reviewButton = useRef<HTMLButtonElement>(null);
+  const confirmedLink = useRef<HTMLAnchorElement>(null);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    if (confirmedHref && document.activeElement === document.body) confirmedLink.current?.focus();
+  }, [confirmedHref]);
+  useEffect(() => {
+    // Preparing can disable the submit button before the dialog records
+    // its opener. The progress panel can also replace the whole dialog.
+    if (review || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (document.activeElement === document.body) reviewButton.current?.focus();
+  }, [review]);
   const current = useRef(0),
     running = useRef(false),
     loaded = useRef<string | null>(null),
     recipientEdited = useRef(false);
   const lastKey = `ckboost:community-tip:last:${scope?.protocolHash}:${actor}`;
   const available = qa && !capability.isError && capability.data?.available === true;
-  const canWrite = available && Boolean(actor && signer && state.verifiedTelegram) && !recoveryError;
+  const canWrite = available && Boolean(actor && signer) && state.verificationStatus === "verified" && !recoveryError && !confirmedHref;
+  const previousProposal = unresolvedId && state.rows?.find(r => r.id === unresolvedId && r.proposer.lockHash === actor);
+
+  // Until sign() saves its receipt, closing the page loses the wallet response.
+  const awaitingReceipt = qa && review && busy && !!prepared && !receipt;
+  useEffect(() => {
+    if (!awaitingReceipt) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [awaitingReceipt]);
 
   // A resubmission reuses the proposal ID. Recover it directly even when a
   // different proposal has become the wallet's most recent creation.
   useEffect(() => {
-    current.current++;
+    const generation = current;
+    generation.current++;
     running.current = false;
+    setProgress(null);
+    setLocalStage(null);
+    setVerified(null);
     setReview(false);
     setPrepared(null);
     setReceipt(null);
+    setUnresolvedId(null);
     setBusy(false);
     setNotice(null);
     setError(null);
     setRecoveryError(null);
-    if (qa && actor) {
+    if (qa && actor && !confirmedHref) {
       try {
         const id = tipId ?? localStorage.getItem(lastKey);
         const saved = id ? communityTipTransport.read(id, actor) : null;
         if (saved && saved.action !== "reject") {
           setReceipt(saved);
           setReview(true);
+        } else if (!tipId && !saved && id && /^0x[0-9a-f]{64}$/.test(id)) {
+          // A reservation survives a closed tab even if the wallet never replied.
+          setUnresolvedId(id);
         }
       } catch (e) {
         setRecoveryError(e instanceof Error ? e.message : "The saved proposal could not be read.");
       }
     }
     return () => {
-      current.current++;
+      generation.current++;
     };
-  }, [qa, actor, signer, tipId, lastKey, recoveryAttempt]);
+  }, [qa, actor, signer, tipId, lastKey, recoveryAttempt, confirmedHref]);
 
   const address = row?.recipient.address || (row && state.people.get(row.recipient.lockHash)?.address) || "";
   useEffect(() => {
     if (!row || row.id !== tipId || !mayEdit) return;
     if (loaded.current === row.id) {
-      if (address && !recipientEdited.current) setDraft((d) => (d.recipient ? d : {...d, recipient: address}));
+      if (address && !recipientEdited.current) setFields((d) => (d.recipient ? d : {...d, recipient: address}));
       return;
     }
     loaded.current = row.id;
-    setDraft({
+    setFields({
       title: row.title,
       recipient: address,
       summary: row.summary,
@@ -143,18 +239,22 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     });
   }, [row, tipId, mayEdit, address, state.registry]);
 
+  const [editingReward, setEditingReward] = useState<number | null>(null);
   const max = BigInt(state.registry?.data?.tipping.expirationSeconds ?? "0");
-  const expirationOptions = [
-    {value: "259200", label: "3 days"},
-    {value: "604800", label: "1 week"},
-    {value: "1209600", label: "2 weeks"},
-    {value: "2592000", label: "1 month"},
-    {value: "0", label: "No expiration"},
-  ].filter((o) => max === 0n || (BigInt(o.value) > 0n && BigInt(o.value) <= max));
+  const savedDuration = row?.data.metadata.contribution_type_tags
+    .find((tag) => tag.startsWith("ckboost:expiration-seconds:"))
+    ?.slice("ckboost:expiration-seconds:".length);
+  // Keep the short expiry local to new proposals on the verified community
+  // deployment. Edits continue to use their original duration and policy.
+  const qaHour = !tipId && available && !state.settingsError && state.registry?.available &&
+    state.registry.data?.protocolTypeHash === release.protocolHash &&
+    state.registry.cell?.cellOutput.type?.hash() === release.registryTypeHash && (max === 0n || max > 3_600n);
+  const expirationOptions = tipExpirationOptions(max, savedDuration, draft.expirationSeconds, qaHour ? "3600" : undefined)
+    .map(option => qaHour && option.value === "3600" ? {...option, label: "1 hour · QA"} : option);
   useEffect(() => {
     if (!review && max > 0n) {
       // Prefill can be queued in the same render. Clamp the loaded duration, not the initial default.
-      setDraft((d) => {
+      setFields((d) => {
         const duration = BigInt(d.expirationSeconds);
         return duration === 0n || duration > max ? {...d, expirationSeconds: max.toString()} : d;
       });
@@ -164,7 +264,8 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     if (busy || receipt || review) return;
     if (key === "recipient") recipientEdited.current = true;
-    setDraft((d) => ({...d, [key]: value}));
+    setLocalReference("");
+    setFields((d) => ({...d, [key]: value}));
     setPrepared(null);
     setErrors({});
     setError(null);
@@ -182,6 +283,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
       await action(guard);
     } catch (e) {
       if (!guard()) return;
+      setNotice(null);
       setError(e instanceof Error ? e.message : "The proposal could not be submitted.");
       const id = receipt?.campaignTypeId ?? prepared?.campaignTypeId;
       if (id) {
@@ -197,9 +299,76 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     } finally {
       if (guard()) {
         running.current = false;
+        setProgress(null);
         setBusy(false);
       }
     }
+  }
+
+  function closeReview() {
+    if (busy && progress !== 0 && progress !== 1) return;
+    restoreFocus.current = true;
+    // Cancelling a message request cannot dismiss the wallet itself. Invalidate
+    // its result before re-enabling this form, even if it resolves much later.
+    current.current++;
+    running.current = false;
+    setBusy(false);
+    setReview(false);
+    setProgress(null);
+    setLocalStage(null);
+    setVerified(null);
+    setPrepared(null);
+    setError(null);
+  }
+
+  function initializeComments() {
+    if (!canWrite || !signer || !actor || busy || receipt || !mayEdit || (tipId && !priorReference) || !qaProposalStorageEnabled()) return;
+    void run(async (guard) => {
+      if (tipId && resumePendingTransaction()) return;
+      setProgress(0);
+      const authorization = await authorizeProposalComments(signer, actor, draft, guard);
+      if (!guard()) return;
+      setProgress(1);
+      const result = await storeProposalDescription(authorization, guard);
+      if (!guard()) return;
+      if (result.text !== draft.summary) throw new Error("The verified description does not match your proposal.");
+      setLocalReference(result.reference);
+      setVerified(result);
+      setLocalStage("description");
+    });
+  }
+
+  // A different tab may have signed while this review was open. A lastKey
+  // alone is only a reservation, so look for a validated receipt as well.
+  function resumePendingTransaction() {
+    if (!actor || (tipId && !priorReference)) return false;
+    const id = tipId ?? localStorage.getItem(lastKey);
+    const saved = id ? communityTipTransport.read(id, actor) : null;
+    if (!saved || saved.action === "reject") return false;
+    setPrepared(null);
+    setVerified(null);
+    setLocalStage(null);
+    setReceipt(saved);
+    return true;
+  }
+
+  function checkDescription(reference: string) {
+    if (!actor || readProposalDescription(reference, {actor, draft}) !== draft.summary)
+      throw new Error("The local description has changed. Close this review and check the draft.");
+    if (state.rows?.some(r => (!tipId || r.id !== tipId) && r.proposer.lockHash === actor && r.data.metadata.long_description === reference))
+      throw new Error("This description is already attached to a proposal. Check your proposals before continuing.");
+  }
+
+  function resumeDescription() {
+    if (!canWrite || !actor || tipId || busy || receipt || localStage !== "comments" || !qaProposalStorageEnabled()) return;
+    void run(async () => {
+      if (resumePendingTransaction()) return;
+      if (!state.rows || state.error || state.loading) throw new Error("Wait for existing proposals to load before resuming.");
+      const reference = localReference.trim();
+      checkDescription(reference);
+      setVerified({reference, text: draft.summary});
+      setLocalStage("description");
+    });
   }
 
   function prepare() {
@@ -209,11 +378,41 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     if (Object.keys(found).length) return;
     setReview(true);
     setPrepared(null);
+    // Resubmissions do not inherit the new form's query string. A previous QA
+    // reference must be verified or explicitly replaced, never silently dropped.
+    if (priorReference && !verified) {
+      setLocalStage("comments");
+      void run(async () => {
+        if (resumePendingTransaction()) return;
+        if (!qaProposalStorageEnabled()) throw new Error("Local proposal storage is unavailable on this site.");
+        const reference = localReference || priorReference;
+        try {
+          checkDescription(reference);
+        } catch (error) {
+          // A normal edit needs a new message. Keep the old event intact and
+          // never reuse it to prepare or sign a modified proposal.
+          if (reference === priorReference && error instanceof ProposalDraftMismatch) return;
+          throw error;
+        }
+        setVerified({reference, text: draft.summary});
+        setLocalStage("description");
+      });
+      return;
+    }
+    if (!tipId && !verified && new URLSearchParams(window.location.search).get("qaComments") === "local") {
+      setLocalStage("comments");
+      if (!qaProposalStorageEnabled()) setError("Local proposal storage is unavailable on this site.");
+      return;
+    }
+    setLocalStage(null);
     void run(async (guard) => {
-      // QA stores the summary in the on-chain short_description. Do not
-      // initialize an external comment thread or publish to shared relays.
+      if (verified) {
+        if (resumePendingTransaction()) return;
+        checkDescription(verified.reference);
+      }
       const action = tipId ? "resubmit" : "create";
-      const next = await prepareCommunityTipAction(scope, signer, action, {draft, row: tipId ? row ?? undefined : undefined, expectedActor: actor});
+      const payload = verified ? {...draft, descriptionNevent: verified.reference} : draft;
+      const next = await prepareCommunityTipAction(scope, signer, action, {draft: payload, row: tipId ? row ?? undefined : undefined, expectedActor: actor});
       if (!guard()) return;
       if (next.actorLockHash !== actor || next.action !== action || (tipId && next.campaignTypeId !== tipId))
         throw new Error("The wallet or proposal changed. Review it again.");
@@ -222,19 +421,41 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   }
 
   function submit() {
-    if (!canWrite || !signer || !actor || (!receipt && (!prepared || !mayEdit)) || (receipt && receipt.phase !== "signed"))
+    if (!canWrite || !signer || !actor || checkOnly || (!receipt && (!prepared || !mayEdit)) || (receipt && receipt.phase !== "signed"))
       return;
     void run(async (guard) => {
       let saved = receipt;
       if (!saved && prepared) {
+        if (resumePendingTransaction()) return;
+        if (deadline !== null && Date.now() >= deadline) {
+          markExpired();
+          return;
+        }
+        if (verified) {
+          checkDescription(verified.reference);
+          setProgress(2);
+        }
         if (!tipId) localStorage.setItem(lastKey, prepared.campaignTypeId);
-        saved = await communityTipTransport.sign(signer, prepared, guard);
+        setNotice("Checking the transaction before requesting a signature…");
+        saved = await communityTipTransport.sign(signer, prepared, guard, undefined, () => {
+          if (guard()) setNotice("Waiting for your wallet. Keep this tab open. If no window appears, open your wallet extension to check for a signature request.");
+        });
         if (!guard()) return;
+        setNotice(null);
         setReceipt(saved);
       }
       if (!saved || !guard()) return;
+      if (deadline !== null && Date.now() >= deadline) {
+        markExpired();
+        return;
+      }
+      if (verified) setProgress(3);
+      setNotice("Submitting the saved transaction…");
       const sent = await communityTipTransport.broadcast(signer, saved.campaignTypeId, actor, guard);
-      if (guard()) setReceipt(sent);
+      if (guard()) {
+        setNotice(null);
+        setReceipt(sent);
+      }
     });
   }
 
@@ -249,16 +470,41 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
       }
       await communityTipTransport.archiveConfirmed(scope.client, receipt, guard);
       if (!guard()) return;
-      if (localStorage.getItem(lastKey) === receipt.campaignTypeId) localStorage.removeItem(lastKey);
+      const href = `/revamp/tipping/${receipt.campaignTypeId}`;
+      setConfirmedHref(href);
       setReceipt(null);
       setReview(false);
       setPrepared(null);
+      if (localStorage.getItem(lastKey) === receipt.campaignTypeId) localStorage.removeItem(lastKey);
       void queries.invalidateQueries({queryKey: ["revamp-public-tipping", scope.network, scope.protocolHash]});
-      router.push(`/revamp/tipping/${receipt.campaignTypeId}`);
+      router.push(href);
     });
   }
 
   const transaction = receipt ?? prepared;
+  const proposalTerms = review && !receipt && (
+    <>
+      {draft.rewards.map(({assetId, amount}) => {
+        const asset = assets.find(a => a.id === assetId);
+        const label = asset
+          ? tipRewardLabel({asset, amount: parseRewardAmount(amount, asset.decimals, true), precisionKnown: true})
+          : `${amount} ${assetId}`;
+        return <p key={assetId}>Requested reward · {label}</p>;
+      })}
+      <p>Proposal expiration · {expirationOptions.find(o => o.value === draft.expirationSeconds)?.label
+        ?? (draft.expirationSeconds === "0" ? "No expiration" : draft.expirationSeconds + " seconds")}</p>
+    </>
+  );
+  const verification = state.verificationStatus === "checking" ? (
+    <p role="status" className={common.note}>Checking Telegram verification…</p>
+  ) : state.verificationStatus === "error" ? (
+    <div role="alert" className={common.error}>
+      We couldn’t check your Telegram verification.{" "}
+      <button type="button" className={common.textLink} onClick={() => void state.retryVerification()}>Retry verification</button>
+    </div>
+  ) : state.verificationStatus === "unverified" ? (
+    <TippingVerification state={state} inline />
+  ) : null;
   const availability = !qa ? (
     <p className={common.note}>Community proposals require the independent QA Testnet deployment.</p>
   ) : capability.isError || capability.data?.available === false ? (
@@ -274,7 +520,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
 
   return (
     <RevampSiteShell>
-      <main id="revamp-main" className={`${common.main} ${styles.formPage}`}>
+      <main id="revamp-main" className={`${common.main} ${styles.formPage} ${form.page}`}>
         <nav className={styles.breadcrumb} aria-label="Breadcrumb">
           <Link prefetch={false} href="/revamp/tipping">
             Tipping
@@ -286,44 +532,69 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
           <h1>{title}</h1>
           <p>
             {tipId
-              ? "Update your contribution and submit it for platform admin review again."
+              ? "Update your proposal and resubmit it for review."
               : "Submit a contribution for platform admin review. Approved proposals appear on the public Tipping page."}
           </p>
         </header>
 
-        {!state.account.isConnected ? (
+        {confirmedHref ? (
+          <div className={common.notice}>
+            <p role="status">Proposal confirmed. Opening proposal details…</p>
+            <RevampButton asChild>
+              <a ref={confirmedLink} href={confirmedHref}>View proposal</a>
+            </RevampButton>
+          </div>
+        ) : !state.account.isConnected ? (
           <div className={common.notice}>
             <p>Connect your wallet to submit a proposal.</p>
             <RevampButton onClick={open}>Connect wallet</RevampButton>
           </div>
+        ) : !actor ? (
+          verification
         ) : recoveryError ? (
           <div role="alert" className={common.error}>
             <p>{recoveryError}</p>
             <RevampButton onClick={() => setRecoveryAttempt((n) => n + 1)}>Retry recovery</RevampButton>
           </div>
-        ) : receipt ? (
+        ) : receipt && progress === null ? (
           <div className={common.notice}>
             <p>This wallet has a saved proposal transaction.</p>
-            <RevampButton onClick={() => setReview(true)}>Review saved transaction</RevampButton>
+            <RevampButton ref={reviewButton} onClick={() => setReview(true)}>Review saved transaction</RevampButton>
           </div>
         ) : state.loading ? (
           <p role="status" className={common.notice}>
             Loading proposal…
           </p>
+        ) : tipId && (state.error || !row || row.id !== tipId) ? (
+          <div role="alert" className={common.error}>
+            <p>{state.error ? "Could not load the proposal." : "This proposal is unavailable in the current protocol."}</p>
+            <RevampButton variant="secondary" onClick={() => void state.refresh()}>Retry</RevampButton>
+          </div>
         ) : !mayEdit ? (
           <p role="alert" className={common.error}>
             Only the original proposer can edit and resubmit a rejected proposal.
           </p>
         ) : (
           <form
-            className={styles.form}
+            inert={progress !== null}
+            className={`${styles.form} ${form.proposal}`}
             onSubmit={(e) => {
               e.preventDefault();
               prepare();
             }}
           >
+            {unresolvedId && !review && (
+              <div role="status" className={common.notice}>
+                {previousProposal ? (
+                  <Link prefetch={false} href={`/revamp/tipping/${unresolvedId}`}>View previous proposal · {previousProposal.title}</Link>
+                ) : (
+                  <p>No receipt was saved for a previous request. Check My proposals and any pending wallet requests before signing again.</p>
+                )}
+                <details><summary>Previous proposal ID</summary><code style={{overflowWrap: "anywhere"}}>{unresolvedId}</code></details>
+              </div>
+            )}
             {row?.rejectionReason && (
-              <div className={styles.reason}>
+              <div className={form.reason}>
                 <strong>Reason for rejection</strong>
                 {row.rejectionReason}
               </div>
@@ -334,27 +605,35 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
               </span>
               <RevampInput
                 aria-label="Proposal title"
+                aria-required="true"
+                aria-describedby={errors.title ? "proposal-title-error" : undefined}
                 maxLength={200}
-                value={draft.title}
+                value={fields.title}
                 onChange={(e) => update("title", e.target.value)}
                 disabled={busy}
                 aria-invalid={Boolean(errors.title)}
               />
-              {errors.title && <small role="alert">{errors.title}</small>}
+              {errors.title && <small id="proposal-title-error" role="alert">{errors.title}</small>}
             </label>
             <label className={styles.field}>
               <span>
                 Recipient <b>*</b>
               </span>
-              <RevampInput
+              <RevampTextarea
+                rows={1}
+                className={form.recipient}
                 aria-label="Recipient CKB address"
+                aria-required="true"
+                aria-describedby={errors.recipient ? "proposal-recipient-error" : undefined}
+                spellCheck={false}
+                autoCapitalize="none"
                 placeholder="Enter recipient’s CKB address"
-                value={draft.recipient}
+                value={fields.recipient}
                 onChange={(e) => update("recipient", e.target.value)}
                 disabled={busy}
                 aria-invalid={Boolean(errors.recipient)}
               />
-              {errors.recipient && <small role="alert">{errors.recipient}</small>}
+              {errors.recipient && <small id="proposal-recipient-error" role="alert">{errors.recipient}</small>}
             </label>
             <label className={styles.field}>
               <span>
@@ -362,34 +641,41 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
               </span>
               <RevampTextarea
                 aria-label="Contribution summary"
+                rows={3}
+                className={form.summary}
+                aria-required="true"
+                aria-describedby={errors.summary ? "proposal-summary-error" : undefined}
                 maxLength={4000}
-                value={draft.summary}
+                value={fields.summary}
                 onChange={(e) => update("summary", e.target.value)}
                 disabled={busy}
                 aria-invalid={Boolean(errors.summary)}
               />
-              {errors.summary && <small role="alert">{errors.summary}</small>}
+              {errors.summary && <small id="proposal-summary-error" role="alert">{errors.summary}</small>}
             </label>
-            <section>
-              <h2>Requested reward</h2>
-              <p className={styles.formHint}>If approved and endorsed, this reward is paid from the community pool.</p>
-              <div className={styles.rewardGrid}>
+            <section className={form.rewards} aria-labelledby="proposal-rewards">
+              <div>
+                <h2 id="proposal-rewards">Requested reward</h2>
+                <p className={styles.formHint}>If approved and endorsed, this reward is paid from the community pool.</p>
+              </div>
+              <div className={form.rewardGrid} aria-hidden="true">
                 <span>Type</span>
                 <span>Amount</span>
                 <span />
               </div>
               {draft.rewards.map((reward, i) => (
-                <div key={i} className={styles.rewardGrid}>
+                <div key={i} className={form.rewardGrid}>
                   <RevampSelect
                     label={`Reward ${i + 1} asset`}
+                    triggerClassName={form.select}
                     value={reward.assetId}
                     disabled={busy}
                     onValueChange={(id) => {
                       // Radix can emit an empty native change while mounting options during prefill.
-                      if (!id) return;
+                      if (!id || !assets.some(a => a.id === id) || draft.rewards.some(r => r.assetId === id)) return;
                       update(
                         "rewards",
-                        draft.rewards.map((r, n) => (n === i ? {...r, assetId: id} : r))
+                        draft.rewards.map((r, n) => (n === i ? {assetId: id, amount: ""} : r))
                       );
                     }}
                     options={assets.map((a) => ({
@@ -400,19 +686,24 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                   />
                   <RevampInput
                     aria-label={`Reward ${i + 1} amount`}
+                    aria-invalid={Boolean(errors[`reward-${i}`])}
+                    aria-describedby={errors[`reward-${i}`] ? `proposal-reward-${i}-error` : undefined}
                     inputMode="decimal"
-                    value={reward.amount}
-                    onChange={(e) =>
-                      update(
-                        "rewards",
-                        draft.rewards.map((r, n) => (n === i ? {...r, amount: e.target.value} : r))
-                      )
-                    }
+                    value={editingReward === i ? reward.amount : reward.amount.replace(/^\d{1,39}(?=\.|$)/,
+                      digits => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ","))}
+                    onFocus={() => setEditingReward(i)}
+                    onBlur={() => setEditingReward(null)}
+                    onChange={(e) => {
+                      // Keep the draft ungrouped and exact. Never reinterpret malformed separators as larger amounts.
+                      const input = e.target.value;
+                      const amount = /^\d{1,3}(,\d{3})+(\.\d*)?$/.test(input) ? input.replaceAll(",", "") : input;
+                      update("rewards", draft.rewards.map((r, n) => (n === i ? {...r, amount} : r)));
+                    }}
                     disabled={busy}
                   />
                   <button
                     type="button"
-                    className={styles.trash}
+                    className={form.trash}
                     disabled={busy}
                     aria-label={`Remove reward ${i + 1}`}
                     onClick={() =>
@@ -422,10 +713,10 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                       )
                     }
                   >
-                    <img src="/assets/revamp/admin-tip-trash.svg" width="16" height="16" alt="" />
+                    <span aria-hidden="true" />
                   </button>
                   {errors[`reward-${i}`] && (
-                    <small role="alert" className={common.error}>
+                    <small role="alert" id={`proposal-reward-${i}-error`}>
                       {errors[`reward-${i}`]}
                     </small>
                   )}
@@ -433,17 +724,18 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
               ))}
               <button
                 type="button"
-                className={common.textLink}
+                className={form.add}
+                data-exhausted={draft.rewards.length >= assets.length || undefined}
                 disabled={busy || draft.rewards.length >= assets.length}
                 onClick={() => {
                   const next = assets.find((a) => !draft.rewards.some((r) => r.assetId === a.id));
                   if (next) update("rewards", [...draft.rewards, {assetId: next.id, amount: ""}]);
                 }}
               >
-                ＋ Add reward
+                Add reward
               </button>
               {errors.rewards && (
-                <p role="alert" className={common.error}>
+                <p role="alert">
                   {errors.rewards}
                 </p>
               )}
@@ -454,54 +746,90 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
               </span>
               <RevampSelect
                 label="Proposal expiration"
+                triggerClassName={form.select}
                 value={draft.expirationSeconds}
                 disabled={busy}
                 onValueChange={(v) => {
-                  if (v !== "") update("expirationSeconds", v);
+                  if (expirationOptions.some(o => o.value === v)) update("expirationSeconds", v);
                 }}
-                options={
-                  !draft.expirationSeconds || expirationOptions.some((o) => o.value === draft.expirationSeconds)
-                    ? expirationOptions
-                    : [
-                        ...expirationOptions,
-                        {value: draft.expirationSeconds, label: `${Number(draft.expirationSeconds) / 86400} days`},
-                      ]
-                }
+                options={expirationOptions}
               />
             </label>
-            {!state.verifiedTelegram && (
-              <p className={common.note}>
-                Telegram verification is required.{" "}
-                <Link prefetch={false} href={state.verificationHref ?? "/revamp/profile/badges"}>
-                  Verify identity →
-                </Link>
-              </p>
-            )}
+            {!review && verification}
             {!review && availability}
             {error && !review && (
               <p role="alert" className={common.error}>
                 {error}
               </p>
             )}
-            <div className={styles.formActions}>
+            <div className={`${styles.formActions} ${form.actions}`}>
               <RevampButton variant="secondary" asChild>
-                <Link prefetch={false} href="/revamp/tipping">
+                <Link prefetch={false} href={tipId ? `/revamp/tipping/${tipId}` : "/revamp/tipping"}>
                   Cancel
                 </Link>
               </RevampButton>
-              <RevampButton type="submit" disabled={busy || !canWrite}>
-                Submit for review
+              <RevampButton ref={reviewButton} type="submit" disabled={busy || !canWrite}>
+                {tipId ? "Resubmit for review" : "Submit for review"}
               </RevampButton>
             </div>
           </form>
         )}
-        {review && (
+        {progress !== null ? (
+          <ProposalProgress step={progress} onCancel={closeReview} />
+        ) : review && localStage ? (
+          <CommunityModal title={verified ? "Review verified description" : "Review proposal"} onClose={closeReview}>
+            <div className={common.modalText}>
+              <h3>{draft.title}</h3>
+              <p>Recipient {draft.recipient}</p>
+              <p style={{whiteSpace: "pre-wrap"}}>{verified?.text ?? draft.summary}</p>
+              {proposalTerms}
+              {verified ? (
+                <details><summary>Verified local Nostr event</summary><code>{verified.reference}</code></details>
+              ) : priorReference ? (
+                <>
+                  <p>{error
+                    ? "Check the original draft and browser before signing a new version."
+                    : "This draft has changed. Sign a new version to update the contribution."}</p>
+                  <p>A new version creates a separate local comments list and replaces the reference on resubmission. This message does not send a transaction or incur a fee.</p>
+                  <details><summary>Previous Nostr event</summary><code>{priorReference}</code></details>
+                </>
+              ) : (
+                <>
+                  {!localReference.trim() && <p>Sign a message to initialize comments for this proposal on this device. No transaction or fee is involved in this step.</p>}
+                  {qaProposalStorageEnabled() && (
+                    <details open={Boolean(localReference)}>
+                      <summary>Resume with a saved description</summary>
+                      <div className={form.resume}>
+                        <label className={styles.field}>
+                          <span>Local Nostr event ID</span>
+                          <RevampTextarea aria-label="Local Nostr event ID" rows={2} maxLength={207} placeholder="nevent1…" spellCheck={false}
+                            value={localReference} onChange={e => {setLocalReference(e.target.value); setError(null);}} />
+                        </label>
+                        <p>Use the same wallet, browser and unchanged draft. Clear the ID to start a new comments list.</p>
+                      </div>
+                    </details>
+                  )}
+                </>
+              )}
+              <p>Comments and the signed description stay in this browser. Submitting the proposal later makes the summary and event ID public on CKB Testnet.</p>
+            </div>
+            {error && <p role="alert" className={common.error}>{error}</p>}
+            {verification}{availability}
+            <div className={common.modalActions}>
+              <RevampButton variant="secondary" onClick={closeReview}>Cancel</RevampButton>
+              <RevampButton disabled={busy || !canWrite || !mayEdit || !qaProposalStorageEnabled()}
+                onClick={verified ? prepare : !priorReference && localReference.trim() ? resumeDescription : initializeComments}>
+                {verified ? "Review transaction" : priorReference ? "Sign new version" : localReference.trim() ? "Verify saved description" : "Sign comments request"}
+              </RevampButton>
+            </div>
+          </CommunityModal>
+        ) : review && (
           <CommunityModal
             title={
               receipt ? (receipt.phase === "signed" ? "Proposal signed" : "Proposal transaction") : "Review proposal transaction"
             }
             busy={busy}
-            onClose={() => setReview(false)}
+            onClose={closeReview}
           >
             <div className={common.modalText}>
               {receipt ? (
@@ -519,13 +847,26 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                 <>
                   <h3>{draft.title}</h3>
                   <p>Recipient {draft.recipient}</p>
-                  <p>{draft.summary}</p>
-                  {draft.rewards.map((r, i) => (
-                    <p key={i}>
-                      {r.amount} {assets.find((a) => a.id === r.assetId)?.symbol}
+                  <p style={{whiteSpace: "pre-wrap"}}>{draft.summary}</p>
+                  {proposalTerms}
+                  {deadline != null && (
+                    <p>
+                      Expires <time dateTime={new Date(deadline).toISOString()}>
+                        {new Date(deadline).toISOString().slice(0, 19).replace("T", " ")} UTC
+                      </time>. The duration starts when you prepare the transaction.
                     </p>
-                  ))}
-                  <p>Your proposal and summary will be public on CKB Testnet.</p>
+                  )}
+                  {verified && <details><summary>Verified local Nostr event</summary><code>{verified.reference}</code></details>}
+                  {prepared && (
+                    <details style={{overflowWrap: "anywhere"}}>
+                      <summary>Transaction details</summary>
+                      <p>Proposal ID <code>{prepared.campaignTypeId}</code></p>
+                      <p>Transaction hash <code>{prepared.transactionHash}</code></p>
+                    </details>
+                  )}
+                  <p>{verified
+                    ? "Your proposal, summary and event ID will be public on CKB Testnet. The signed description stays in this browser."
+                    : "Your proposal and summary will be public on CKB Testnet."}</p>
                   {!prepared && busy && <p role="status">Checking proposal and storage cost…</p>}
                 </>
               )}
@@ -536,6 +877,11 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                 </>
               )}
             </div>
+            {checkOnly && !error && !busy && <p role="alert" className={common.error}>
+              {deadline === undefined ? "Could not verify the saved proposal deadline. Check confirmation only."
+                : receipt ? "This signed proposal has expired. You can still check confirmation."
+                : "This proposal preview has expired. Refresh the preview before signing."}
+            </p>}
             {error && (
               <p role="alert" className={common.error}>
                 {error}
@@ -546,11 +892,11 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                 {notice}
               </p>
             )}
-            {(!receipt || receipt.phase === "signed") && availability}
+            {(!receipt || (receipt.phase === "signed" && !checkOnly)) && <>{verification}{availability}</>}
             <div className={common.modalActions}>
               {receipt ? (
                 <>
-                  {receipt.phase === "signed" && (
+                  {receipt.phase === "signed" && !checkOnly && (
                     <RevampButton loading={busy} disabled={!canWrite} onClick={submit}>
                       Submit saved signature
                     </RevampButton>
@@ -560,9 +906,16 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                   </RevampButton>
                 </>
               ) : prepared ? (
-                <RevampButton loading={busy} disabled={!canWrite || !mayEdit} onClick={submit}>
-                  Continue to wallet
-                </RevampButton>
+                <>
+                  {deadline !== null && (
+                    <RevampButton variant="secondary" disabled={busy || !canWrite || !mayEdit} onClick={prepare}>
+                      Refresh preview
+                    </RevampButton>
+                  )}
+                  <RevampButton loading={busy} disabled={expired || !canWrite || !mayEdit} onClick={submit}>
+                    Continue to wallet
+                  </RevampButton>
+                </>
               ) : (
                 !busy && (
                   <RevampButton disabled={!canWrite || !mayEdit} onClick={prepare}>

@@ -2,6 +2,8 @@ import React from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, hashKey } from "@tanstack/react-query";
 import { useProfileWorkspace } from "../use-profile-workspace";
+import {readTaskClaimHistory} from "../profile-task-history";
+import {readWinnerClaimHistory} from "../profile-winner-history";
 import { makeProfileReadScope, readProfileCampaigns, readProfileIdentity, readProfilePoints, readProfileRewards, type ProfileIdentity, type ProfileReadScope } from "../profile-model";
 import { ccc } from "@ckb-ccc/connector-react";
 import { ConnectedTypeID, UserData } from "ssri-ckboost/types";
@@ -15,6 +17,8 @@ const mockRefresh = jest.fn().mockResolvedValue(undefined);
 let mockProtocolCell: unknown;
 let mockProtocolLoading = false;
 const mockUpdateName = jest.fn();
+jest.mock("../profile-task-history", () => ({readTaskClaimHistory: jest.fn()}));
+jest.mock("../profile-winner-history", () => ({readWinnerClaimHistory: jest.fn()}));
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {...jest.requireActual("@ckb-ccc/core"), useSigner: () => mockSigner, useCcc: () => ({client: mockWalletClient, signerInfo: mockSignerInfo, open: mockOpen})}}));
 jest.mock("@/lib/providers/protocol-provider", () => ({useProtocol: () => ({protocolCell: mockProtocolCell, isLoading: mockProtocolLoading, error: null, refreshProtocolData: mockRefresh})}));
 jest.mock("@/lib/providers/pending-transaction-provider", () => ({usePendingTransactions: () => ({confirmationTarget: 0})}));
@@ -101,6 +105,35 @@ describe("scoped profile workspace queries", () => {
     act(() => result.current.onTabChange("rewards"));
     await waitFor(() => expect(result.current.rewards.data).toEqual([]));
     expect(readProfileRewards).toHaveBeenCalledTimes(1);
+  });
+  it.each(["0", "1"])("loads both claim histories only on demand in isolated QA (%s)", async mode => {
+    const old = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = mode;
+    try {
+      jest.mocked(readTaskClaimHistory).mockResolvedValue([]);
+      jest.mocked(readWinnerClaimHistory).mockResolvedValue([]);
+      const {result} = setup();
+      await waitFor(() => expect(result.current.status).toBe("ready"));
+      expect(readTaskClaimHistory).not.toHaveBeenCalled();
+      expect(readWinnerClaimHistory).not.toHaveBeenCalled();
+      act(() => result.current.onTabChange("rewards"));
+      await waitFor(() => expect(result.current.rewards.data).toEqual([]));
+      if (mode === "1") {
+        await waitFor(() => expect(result.current.winnerClaimHistory?.data).toEqual([]));
+        expect(result.current.taskClaimHistory?.data).toEqual([]);
+        act(() => result.current.onRetryWinnerHistory());
+        await waitFor(() => expect(readWinnerClaimHistory).toHaveBeenCalledTimes(2));
+        expect(readTaskClaimHistory).toHaveBeenCalledTimes(1);
+        expect(readProfileRewards).toHaveBeenCalledTimes(1);
+      } else {
+        expect(readWinnerClaimHistory).not.toHaveBeenCalled();
+        expect(readTaskClaimHistory).not.toHaveBeenCalled();
+        expect(result.current.winnerClaimHistory).toBeUndefined();
+      }
+    } finally {
+      if (old === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+      else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = old;
+    }
   });
   it("clears the old wallet immediately and ignores its delayed queries after account replacement", async () => {
     const old = deferred<ProfileIdentity>();

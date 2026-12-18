@@ -11,6 +11,7 @@ jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransac
 jest.mock("@/lib/nostr/browser-fetch",()=>({fetchNeventWithCache:jest.fn()}));
 jest.mock("@/lib/ckb/campaign-cells",()=>({fetchCampaignByTypeId:jest.fn()}));
 jest.mock("../contributor-stats",()=>({loadContributorStats:jest.fn()}));
+jest.mock("../contributor-approval-time",()=>({readContributorApprovalTimes:jest.fn().mockResolvedValue({})}));
 jest.mock("@/hooks/use-nostr-storage",()=>({useNostrStorage:()=>({storeSubmission:{mutateAsync:mockPublish}})}));
 jest.mock("../contributor-data",()=>({refreshContributorFacts:(...args:unknown[])=>mockRefresh(...args),contributorCapabilities:(...args:unknown[])=>mockCapabilities(...args),contributorQuestState:(...args:unknown[])=>mockQuestState(...args)}));
 jest.mock("@/lib/services/user-service",()=>({UserService:class{constructor(private signer:unknown){} submitQuestWithAutoCreate(...args:unknown[]){return mockSubmit(this.signer,...args);}}}));

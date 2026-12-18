@@ -1,0 +1,22 @@
+.action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(100%, 340px);
+  text-align: right;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ckb-text-secondary);
+  overflow-wrap: anywhere;
+}
+.action strong { color: var(--ckb-text-primary); }
+.action a { color: var(--ckb-text-link); text-decoration: underline; }
+.action [role="alert"] { color: var(--ckb-status-error-text); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.action button { max-width: 100%; height: auto; min-height: 32px; white-space: normal; }
+@media (max-width: 767px) {
+  .action { width: 100%; max-width: none; align-items: flex-start; text-align: left; }
+  .controls { justify-content: flex-start; }
+}

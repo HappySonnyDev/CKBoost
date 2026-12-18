@@ -1,15 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import type { QuestDataLike } from "ssri-ckboost/types";
+import { formatQuestPoints } from "@/lib/revamp/campaign-labels";
+import { buildCampaignRewards } from "@/lib/revamp/campaign-rewards";
 import { contributorCapabilities, contributorQuestState } from "@/lib/revamp/contributor-data";
 import type { useContributorCampaign, useContributorSubmit } from "@/lib/revamp/contributor-hooks";
 import { contributorDraftKey, contributorFieldKind, contributorTasks, MAX_CONTRIBUTOR_FILE_BYTES, parseContributorResponses, readContributorDraft, validateContributorResponses, type ContributorResponses } from "@/lib/revamp/contributor-model";
-import { formatCampaignSchedule } from "@/lib/revamp/campaign-discovery";
 import { unwrapStorageReference } from "@/lib/utils/campaign-nostr-content";
 import { RevampButton, RevampInput, RevampTag } from "./ui";
+import { CreationModal } from "./creation-modal";
 import { FigmaIcon } from "./figma-icon";
 import { SafeEvidenceValue } from "./submission-evidence";
 import { ContributorRichText } from "./contributor-rich-text";
@@ -17,34 +19,85 @@ import { ContributorEvidencePanel } from "./contributor-evidence";
 import { ContributorResponseTextarea } from "./contributor-response-input";
 import styles from "./contributor.module.css";
 
+const responseDate = new Intl.DateTimeFormat("en-US", {
+  month:"short", day:"numeric", year:"numeric", hour:"numeric", minute:"2-digit",
+  hour12:true, timeZoneName:"longOffset",
+});
+function responseTime(ms?: number) {
+  if (!ms || ms < 0 || !Number.isFinite(new Date(ms).getTime())) return null;
+  const parts=responseDate.formatToParts(ms);
+  const field=(key:Intl.DateTimeFormatPartTypes)=>parts.find(item=>item.type===key)?.value ?? "";
+  const zone=field("timeZoneName").replace(/^GMT/, "UTC");
+  return `${field("month")} ${field("day")}, ${field("year")}, ${field("hour")}:${field("minute")} ${field("dayPeriod").toLowerCase()} ${zone==="UTC" ? "UTC+00:00" : zone}`;
+}
+
 export function ContributorQuest({quest,index,expanded,onToggle,data,submission}:{quest:QuestDataLike;index:number;expanded:boolean;onToggle:()=>void;data:ReturnType<typeof useContributorCampaign>;submission:ReturnType<typeof useContributorSubmit>}) {
   const {open}=ccc.useCcc();
   const campaign=data.campaign!, protocol=data.protocol!;
   const questId=Number(quest.quest_id);
+  const assets=useMemo(()=>buildCampaignRewards({quests:[quest]},data.rewardDisplay).filter(reward=>reward.kind!=="points"),[quest,data.rewardDisplay]);
+  const points=<span className={styles.points}><FigmaIcon name="trophy" size={18}/>{formatQuestPoints(quest.points, "public")}</span>;
   const tasks=contributorTasks(quest.sub_tasks);
   const state=contributorQuestState(campaign,data.identity,questId);
   const capabilities=contributorCapabilities(campaign,protocol,data.identity,data.eligible,questId,data.protocolCell);
   const [editing,setEditing]=useState(false), [responses,setResponses]=useState<ContributorResponses>({}), [name,setName]=useState("");
   const [errors,setErrors]=useState<Record<number,string>>({}), [message,setMessage]=useState<string|null>(null), [fileLoading,setFileLoading]=useState(false);
+  const [deleteReview, setDeleteReview] = useState<{
+    campaign: typeof campaign;
+    identity: typeof data.identity;
+    record: typeof state.submission;
+  } | null>(null);
   const existing=data.evidence[questId];
   const evidenceError=data.evidenceErrors[questId];
   const contentError=data.contentErrors[questId];
   // User SDK writes submission_timestamp with Date.now() (milliseconds),
   // independently of campaign starting_time/ending_time's Unix seconds.
   const submittedTime=Number(state.submission?.submission_timestamp ?? 0);
-  const submittedLabel=submittedTime>0 && Number.isFinite(new Date(submittedTime).getTime()) ? formatCampaignSchedule(submittedTime) : null;
+  const submittedLabel=responseTime(submittedTime);
+  const approvedLabel=state.accepted ? responseTime(data.approvalTimes?.[questId]) : null;
   const key=data.identity ? contributorDraftKey(data.identity.protocolHash,data.identity.lockHash,campaign.typeId!,questId) : null;
   useEffect(()=>{
-    setEditing(false);setResponses({});setErrors({});setMessage(null);
+    setEditing(false);setResponses({});setName("");setErrors({});setMessage(null);
     if (!key || state.submission || state.accepted) return;
     try { const draft=readContributorDraft(localStorage.getItem(key),tasks.length); if (draft) {setResponses(draft);setMessage("Saved progress restored for this wallet.");} } catch { /* A form can be used when local storage is unavailable. */ }
   },[key,Boolean(state.submission),state.accepted]);
+  // A retry snapshot is no longer a draft once exactly those answers load
+  // from the submitted record. Leave manual saves and newer edits alone.
+  useEffect(() => {
+    if (!key || !state.submission || !existing || data.evidenceLoading || evidenceError) return;
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw || JSON.parse(raw)?.source !== "submission") return;
+      const snapshot = readContributorDraft(raw, tasks.length);
+      const submitted = parseContributorResponses(existing, tasks.length);
+      if (snapshot && submitted && tasks.every((_,i)=>(snapshot[i] ?? "") === (submitted[i] ?? "")) &&
+          localStorage.getItem(key) === raw) localStorage.removeItem(key);
+    } catch { /* Storage can be disabled. Never block evidence display. */ }
+  }, [key, state.submission, existing, data.evidenceLoading, evidenceError, tasks.length]);
   const editable=Boolean(data.identity && data.eligible && capabilities.submissionsOpen && !state.accepted && !contentError && (state.submission ? editing && capabilities.canEditSubmission : editing && capabilities.canSubmitQuest));
   const shown=state.submission && !editable ? parseContributorResponses(existing ?? "",tasks.length) ?? {} : responses;
   const status=state.accepted ? "Approved" : state.submission ? "Under review" : editing || Object.values(responses).some(Boolean) ? "In progress" : "Not started";
   const reference=state.submission?.submission_content ? unwrapStorageReference(state.submission.submission_content) : "";
   const busy=submission.busy || fileLoading;
+  // The dialog belongs only to the exact record and wallet that opened it.
+  const deadline = Number(quest.completion_deadline ?? 0);
+  const canDelete = (deadline === 0 || deadline * 1000 > Date.now()) && Boolean(submission.deleteEnabled && state.submission && !state.accepted && !editing &&
+    capabilities.canDeleteSubmission && data.identity && !data.accountLoading && !data.accountError &&
+    !contentError && !evidenceError && !data.evidenceLoading && !busy);
+  const reviewingDelete = canDelete && expanded && deleteReview?.campaign === campaign &&
+    deleteReview.identity === data.identity && deleteReview.record === state.submission;
+  useEffect(() => {
+    if (!reviewingDelete) setDeleteReview(null);
+  }, [reviewingDelete]);
+  function confirmDelete() {
+    if (!reviewingDelete || !data.identity) return;
+    setDeleteReview(null);
+    void submission.deleteSubmission({campaign, identity:data.identity, quest});
+  }
   const invalidResponses=Object.keys(validateContributorResponses(tasks,responses)).length>0;
+  const missingName = !data.identity?.userTypeId && !name.trim();
+  const invalid = invalidResponses || missingName;
+  const nameError = message === "Enter a display name to create your profile.";
   useEffect(()=>{if(!invalidResponses && message==="Complete all required fields.")setMessage(null);},[invalidResponses,message]);
   useEffect(()=>{if(!expanded){setEditing(false);setErrors({});}},[expanded]);
   useEffect(()=>{const remaining=validateContributorResponses(tasks,responses);setErrors(previous=>{const next=Object.fromEntries(Object.entries(previous).filter(([field])=>Boolean(remaining[Number(field)])));return Object.keys(next).length===Object.keys(previous).length?previous:next;});},[responses,tasks]);
@@ -65,17 +118,23 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission}
   async function handleSubmit(event:FormEvent){
     event.preventDefault();
     const validation=validateContributorResponses(tasks,responses);
-    if(Object.keys(validation).length)setMessage("Complete all required fields.");else if(!data.identity?.userTypeId && !name.trim())setMessage("Enter a display name to create your profile.");else setMessage(null);
+    if(Object.keys(validation).length)setMessage("Complete all required fields.");else if(missingName)setMessage("Enter a display name to create your profile.");else setMessage(null);
     setErrors(validation);
-    if(Object.keys(validation).length || !data.identity || !editable || (!data.identity.userTypeId && !name.trim()))return;
-    if(key){try{localStorage.setItem(key,JSON.stringify({version:1,responses,updatedAt:Date.now()}));}catch{/* The submission remains usable if storage is full. */}}
+    if(Object.keys(validation).length || !data.identity || !editable || missingName)return;
+    if(key){try{localStorage.setItem(key,JSON.stringify({version:1,source:"submission",responses,updatedAt:Date.now()}));}catch{/* The submission remains usable if storage is full. */}}
     await submission.submit({campaign,identity:data.identity,quest,responses,editing:Boolean(state.submission),name});
   }
   return <article className={styles.quest} data-editing={editable || undefined} data-submitted={Boolean(state.submission) || undefined}>
     <button className={styles.questHeader} aria-expanded={expanded} aria-controls={`quest-${questId}-body`} onClick={onToggle}>
       <img className={`${styles.caret} ${expanded?styles.caretOpen:""}`} src="/assets/revamp/contributor-caret.svg" alt="" width="24" height="24" />
-      <span className={styles.questHeading}><span className={styles.questLabel}>Quest #{index+1}</span><strong>{quest.metadata.title || `Quest ${index+1}`}</strong></span>
-      <span className={styles.questMeta}><RevampTag pill tone={state.accepted?"green":state.submission?"amber":editing?"violet":"neutral"}>{status}</RevampTag><span className={styles.points}><FigmaIcon name="trophy" size={18}/>{ccc.numFrom(quest.points).toString()} points</span></span>
+      <span className={styles.questHeading}>
+        <span className={styles.questLabel}>Quest #{index+1}</span><strong>{quest.metadata.title || `Quest ${index+1}`}</strong>
+        {assets.length>0&&<span className={styles.questRewards}>
+          {points}
+          {assets.map(reward=><span className={styles.points} key={reward.key}><FigmaIcon name={reward.kind==="ckb"?"ckb":"udt"} size={16}/>{reward.amount} {reward.label}</span>)}
+        </span>}
+      </span>
+      <span className={styles.questMeta}><RevampTag pill tone={state.accepted?"green":state.submission?"amber":editing?"violet":"neutral"}>{status}</RevampTag>{assets.length===0&&points}</span>
     </button>
     {expanded && <div id={`quest-${questId}-body`}>
       <div className={styles.questDescription}><ContributorRichText content={quest.metadata.short_description || quest.metadata.long_description || ""}/></div>
@@ -83,7 +142,9 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission}
       {state.submission && (data.evidenceLoading || evidenceError) && <div className={styles.prerequisite} role={evidenceError?"alert":"status"}>{evidenceError || "Loading your submitted responses…"}{evidenceError && <RevampButton variant="secondary" size="small" onClick={data.reload}>Retry evidence</RevampButton>}</div>}
       {state.submission && !editable && reference.startsWith("nevent1") && <ContributorEvidencePanel reference={reference} verified={!data.evidenceLoading && !evidenceError && typeof existing==="string"}/>}
       <form onSubmit={handleSubmit} noValidate>
-        <div className={styles.fields}>{tasks.map((task,field)=>{
+        <div className={styles.fields}>
+          {(editable || state.submission) && <h3 className={styles.responsesHeading}>Subtask responses</h3>}
+          {tasks.map((task,field)=>{
           const kind=contributorFieldKind(task), id=`quest-${questId}-response-${field}`;
           const typeLabel={text:"Text",link:"Link",social:"Social",file:"File"}[kind];
           return <section className={styles.field} key={field}><div className={styles.fieldHeader}><span className={styles.number}>{String(field+1).padStart(2,"0")}</span><div className={styles.fieldBody}>
@@ -101,16 +162,37 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission}
         {data.accountLoading && <p className={styles.prerequisite} role="status">Checking your current wallet profile and eligibility…</p>}
         {data.accountError && <div className={styles.prerequisite} role="alert">{data.accountError}<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry profile</RevampButton></div>}
         {data.identity && !data.eligible && <p className={styles.prerequisite}>Complete {data.missing.length?data.missing.join(", "):"the campaign verification requirements"} on your <Link href="/profile">profile</Link> before contributing.</p>}
-        {editable && !data.identity?.userTypeId && <div className={styles.prerequisite}><strong>Create your profile with this submission</strong><label htmlFor={`quest-${questId}-name`}>Display name *</label><RevampInput id={`quest-${questId}-name`} value={name} maxLength={80} disabled={busy} onChange={event=>setName(event.target.value)}/></div>}
+        {editable && !data.identity?.userTypeId && <div className={styles.prerequisite}><strong>Create your profile with this submission</strong><label htmlFor={`quest-${questId}-name`}>Display name *</label><RevampInput id={`quest-${questId}-name`} value={name} maxLength={80} aria-required="true" aria-invalid={nameError}
+          aria-describedby={nameError ? `quest-${questId}-name-error` : undefined} disabled={busy}
+          onChange={event=>{setName(event.target.value);if(nameError && event.target.value.trim())setMessage(null);}}/>
+          {nameError && <p className={styles.error} id={`quest-${questId}-name-error`} role="alert">{message}</p>}</div>}
         {!capabilities.submissionsOpen && <p className={styles.prerequisite}>This campaign is read-only. Responses can be submitted or edited only while the approved campaign is active.</p>}
-        {message && message!=="Complete all required fields." && <p className={styles.message} role="status">{message}</p>}
+        {message && !nameError && message!=="Complete all required fields." && <p className={styles.message} role="status">{message}</p>}
         <div className={styles.questFooter} data-submitted={Boolean(state.submission) || undefined}>
         {submittedLabel && <p className={styles.submissionTime}>Last submitted on {submittedLabel}</p>}
         <div className={styles.questActions}>
-          {editable ? <>{state.submission && <RevampButton variant="secondary" disabled={busy} onClick={cancel}>Cancel</RevampButton>}{!state.submission && <RevampButton variant="secondary" disabled={busy} onClick={saveProgress}>Save progress</RevampButton>}<span className={styles.submitWrap}><RevampButton className={styles.submitButton} type="submit" loading={busy} disabled={!editable} aria-disabled={invalidResponses || undefined} aria-describedby={invalidResponses?`quest-${questId}-submit-feedback`:undefined}>{submission.busy?"Submitting…":state.submission?"Save changes":"Submit quest"}</RevampButton>{invalidResponses && <span className={styles.requiredTooltip} data-visible={message==="Complete all required fields." || undefined} id={`quest-${questId}-submit-feedback`} role="tooltip">Complete all required fields.</span>}</span></> : !data.signer && capabilities.submissionsOpen ? <RevampButton onClick={open}>Connect wallet</RevampButton> : state.submission ? capabilities.canEditSubmission && !contentError && !evidenceError && !data.evidenceLoading && <RevampButton variant="secondary" disabled={submission.busy} onClick={start}>Edit submission</RevampButton> : capabilities.canSubmitQuest && !contentError && <RevampButton disabled={submission.busy} onClick={start}>Start quest</RevampButton>}
-          {state.accepted && <p className={styles.approvedNote}>Approved on chain</p>}
+          {canDelete && <RevampButton className={styles.deleteButton} variant="secondary" intent="danger"
+            onClick={()=>setDeleteReview({campaign,identity:data.identity,record:state.submission})}>
+            <span className={styles.deleteIcon} aria-hidden="true"/>Delete submission
+          </RevampButton>}
+          {editable ? <>{state.submission && <RevampButton variant="secondary" disabled={busy} onClick={cancel}>Cancel</RevampButton>}{!state.submission && <RevampButton variant="secondary" disabled={busy} onClick={saveProgress}>Save progress</RevampButton>}<span className={styles.submitWrap}><RevampButton className={styles.submitButton} type="submit" loading={busy} disabled={!editable} aria-disabled={invalid || undefined} aria-describedby={invalid?`quest-${questId}-submit-feedback`:undefined}>{submission.busy?"Submitting…":state.submission?"Save changes":"Submit quest"}</RevampButton>{invalid && <span className={styles.requiredTooltip} data-visible={message==="Complete all required fields." || undefined} id={`quest-${questId}-submit-feedback`} role="tooltip">Complete all required fields.</span>}</span></> : !data.signer && capabilities.submissionsOpen ? <RevampButton onClick={open}>Connect wallet</RevampButton> : state.submission ? capabilities.canEditSubmission && !contentError && !evidenceError && !data.evidenceLoading && <RevampButton variant="secondary" disabled={submission.busy} onClick={start}>Edit submission</RevampButton> : capabilities.canSubmitQuest && !contentError && <RevampButton disabled={submission.busy} onClick={start}>Start quest</RevampButton>}
+          {state.accepted && <p className={styles.approvedNote}>{approvedLabel ? `Approved on ${approvedLabel}` : "Approved on chain"}</p>}
         </div></div>
       </form>
+      {reviewingDelete && <CreationModal open kind="compact" title="Delete submission?"
+        description="This removes your current submission from review on CKB Testnet. Earlier transactions and any published Nostr content remain public. Your wallet will show the network fee."
+        onClose={()=>setDeleteReview(null)}>
+        <dl className={styles.deleteDetails}>
+          <div><dt>Campaign</dt><dd>{campaign.title}</dd></div>
+          <div><dt>Quest #{index+1}</dt><dd>{quest.metadata.title}</dd></div>
+          {submittedLabel && <div><dt>Last submitted</dt><dd>{submittedLabel}</dd></div>}
+          <div><dt>Signing wallet</dt><dd>{data.identity?.address}</dd></div>
+        </dl>
+        <div className={styles.deleteActions}>
+          <RevampButton variant="secondary" onClick={()=>setDeleteReview(null)}>Cancel</RevampButton>
+          <RevampButton intent="danger" onClick={confirmDelete}>Continue to wallet</RevampButton>
+        </div>
+      </CreationModal>}
     </div>}
   </article>;
 }

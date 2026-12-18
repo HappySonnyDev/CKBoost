@@ -166,3 +166,8 @@ export function formatCampaignSchedule(value: CampaignDate, timeZone?: string): 
   const normalizedOffset = offset === "UTC" ? "UTC+00:00" : offset;
   return `${part("month")} ${part("day")}, ${part("year")}, ${Number(part("hour"))}:${part("minute")} (${normalizedOffset})`;
 }
+
+export function formatCampaignDeadline(value: CampaignDate, timeZone?: string): string {
+  return formatCampaignSchedule(value, timeZone)
+    .replace(/, (\d{1,2}):(\d{2}) /, (_, hour: string, minute: string) => ` at ${hour.padStart(2, "0")}:${minute} `);
+}

@@ -60,10 +60,15 @@ export function contributorQuestState(campaign: CampaignDisplay, identity: Contr
 }
 export function contributorCapabilities(campaign: CampaignDisplay, protocol: ContributorProtocol, identity: ContributorIdentity | null, eligible: boolean, questId?: number,protocolCell?:ccc.Cell|null) {
   const state = questId !== undefined ? contributorQuestState(campaign,identity,questId) : null;
-  const capabilities = getCampaignCapabilities({signerLockHash:identity?.lockHash ?? null, protocol:contributorProtocolPermissions(protocol,protocolCell), campaign:contributorCampaignPermissions(campaign,protocol,protocolCell), eligible, questId, submission:state?.submission ? {campaignTypeId:campaign.typeId!,questId:questId!,contributorLockHash:identity!.lockHash,accepted:state.accepted} : null});
+  const permissions = contributorCampaignPermissions(campaign,protocol,protocolCell);
+  const capabilities = getCampaignCapabilities({signerLockHash:identity?.lockHash ?? null, protocol:contributorProtocolPermissions(protocol,protocolCell), campaign:permissions, eligible, questId, submission:state?.submission ? {campaignTypeId:campaign.typeId!,questId:questId!,contributorLockHash:identity!.lockHash,accepted:state.accepted} : null});
   // Accepted IDs on the campaign are authoritative even when an old user record
   // has been pruned or an indexer has not returned it.
-  return state?.accepted ? {...capabilities, canSubmitQuest:false,canEditSubmission:false,canDeleteSubmission:false} : capabilities;
+  return {
+    ...capabilities,
+    ownerLockHash: permissions.ownershipVerified?.ownerLockHash ?? null,
+    ...(state?.accepted ? {canSubmitQuest:false,canEditSubmission:false,canDeleteSubmission:false} : {}),
+  };
 }
 export async function refreshContributorFacts(signer: ccc.Signer, campaignId: ccc.Hex, expectedProtocolHash: ccc.Hex) {
   const protocolCell = await fetchProtocolCell(signer.client);

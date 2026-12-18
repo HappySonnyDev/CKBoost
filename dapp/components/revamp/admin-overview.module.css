@@ -9,9 +9,17 @@
 .rabbit { display: block; flex: 0 0 151px; width: 151px; height: 83px; max-width: none; }
 .container { width: min(100%, 1440px); margin-inline: auto; padding: 0 72px 32px; display: flex; flex-direction: column; gap: 16px; }
 .tabs { display: flex; border-bottom: 1px solid var(--ckb-border-subtle); overflow-x: auto; min-width: 0; }
+/* The rewards frame centers the 41px tab strip in a 44px navigation row. */
+@media (min-width: 901px) {
+  .container[data-section="rewards"] .tabs { margin-block: 1.5px; }
+}
 .main .tabs a, .tabs > span { display: flex; height: 40px; align-items: center; justify-content: center; padding: 8px 16px; border-bottom: 1px solid transparent; color: var(--ckb-text-muted); font-size: 14px; line-height: 20px; font-weight: 700; white-space: nowrap; flex-shrink: 0; }
 .main .tabs [aria-current='page'] { color: var(--ckb-brand-text); border-color: var(--ckb-action-primary-border); }
 .tabs [aria-disabled='true'] { color: var(--ckb-text-muted); }
+@media (max-width: 640px) {
+  .tabs { flex-wrap: wrap; overflow: visible; }
+  .main .tabs a, .tabs > span { flex: 1 0 auto; max-width: 100%; height: auto; min-height: 40px; white-space: normal; text-align: center; }
+}
 .columns { display: grid; grid-template-columns: minmax(0, 856fr) minmax(0, 416fr); align-items: start; gap: 24px; min-width: 0; }
 .primary { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
 .panel { padding: 16px; display: flex; flex-direction: column; gap: 16px; min-width: 0; border: 1px solid var(--ckb-border-subtle); border-radius: 8px; background: var(--ckb-background-surface); }
@@ -92,3 +100,8 @@
 @media (max-width: 1199px) { .heroContent, .container { padding-inline: 32px; } .healthHeading { align-items: flex-start; flex-wrap: wrap; } .metrics { gap: 8px; } .metrics > div { padding-inline: 12px; } .columns { grid-template-columns: minmax(0, 1fr) 320px; } .activityRow { flex-wrap: wrap; } .activityRow time { margin-left: 40px; text-align: left; flex-basis: calc(100% - 40px); max-width: calc(100% - 40px); } }
 @media (max-width: 959px) { .columns { grid-template-columns: minmax(0, 1fr); } .activityPanel { min-height: 0; } .activityRow { flex-wrap: nowrap; } .activityRow time { margin-left: 0; flex-basis: auto; max-width: 160px; } }
 @media (max-width: 599px) { .heroContent, .container { padding-inline: 16px; } .heroContent { gap: 12px; } .rabbit { display: none; } .heroTitles { position: relative; z-index: 1; max-width: 100%; } .heroTitles p { max-width: 260px; } .main .tabs a, .tabs > span { padding-inline: 12px; } .healthHeading { flex-direction: column; align-items: stretch; } .periods { width: 100%; flex-shrink: 1; } .periods button { flex: 1; padding-inline: 8px; } .metrics, .fundingCards { grid-template-columns: minmax(0, 1fr); } .metrics dd { justify-content: space-between; } .activityRow { flex-wrap: wrap; } .activityRow time { margin-left: 40px; text-align: left; flex-basis: calc(100% - 40px); max-width: calc(100% - 40px); } }
+@media (max-width: 599px) {
+  .hero, .heroContent { height: auto; min-height: 147px; }
+  .heroContent { padding-block: 16px; }
+  .space { mask-image: linear-gradient(to bottom, #000, transparent 96px); }
+}

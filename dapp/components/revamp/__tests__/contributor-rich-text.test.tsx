@@ -2,6 +2,21 @@ import { render,screen } from "@testing-library/react";
 import { ContributorRichText } from "../contributor-rich-text";
 
 describe("campaign rich text",()=>{
+  it("only maps the four paragraph alignments and never copies arbitrary attributes",()=>{
+    const {container}=render(<ContributorRichText content={'<p align="right" onclick="evil()" style="position:fixed">Test</p><p align="left;position:fixed">Bad</p><div align="center">Other</div>'}/>);
+    expect(container.querySelector("p")?.getAttribute("style")).toBe("text-align: right;");
+    expect(container.querySelectorAll("[style]")).toHaveLength(1);
+    expect(container.querySelector("[align],[onclick]")).toBeNull();
+  });
+  it("sanitizes Markdown links inside aligned paragraphs and leaves fenced examples untouched",()=>{
+    const {container}=render(<ContributorRichText content={'<p align="center">*Hello* [good](https://example.com) [bad](javascript:alert(1)) <img src="data:image/svg+xml,evil" onerror="evil()"></p>\n**Next**\n\n```\n<p align="left">**literal**</p>\n```'}/>);
+    expect(container.querySelector("p em")).toHaveTextContent("Hello");
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.getByRole("link",{name:"good"})).toHaveAttribute("rel","noopener noreferrer");
+    expect(container.querySelector("img,[onerror]")).toBeNull();
+    expect(container.querySelector("strong")).toHaveTextContent("Next");
+    expect(container.querySelector("pre code")).toHaveTextContent('<p align="left">**literal**</p>');
+  });
   it("preserves readable headings, paragraphs and links while removing scripts and event attributes",()=>{
     const {container}=render(<ContributorRichText content={'<h2>Instructions</h2><p onclick="evil()">Read <a href="https://example.com" style="position:fixed" onmouseover="evil()">the guide</a>.</p><script>evil()</script><iframe src="https://example.com"></iframe><!--ckboost-campaign-settings:v1:hidden-->'}/>);
     expect(screen.getByRole("heading",{name:"Instructions"})).toBeInTheDocument();

@@ -30,6 +30,12 @@ const token = (symbol: string, decimals: number) => ({symbol, decimals}) as UDTT
 describe("campaign reward display", () => {
   beforeEach(() => jest.mocked(udtRegistry.getTokenByScriptHash).mockReset());
 
+  it("uses the singular unit when the total campaign reward is one point", () => {
+    expect(buildCampaignRewards(campaign({points: 1n, rewards_on_completion: []}))).toEqual([
+      {key: "points", kind: "points", label: "Point", amount: "1"},
+    ]);
+  });
+
   it("keeps points and shannons exact above Number.MAX_SAFE_INTEGER", () => {
     const result = buildCampaignRewards(campaign(
       {points: 9007199254740993n, rewards_on_completion: [assets(9007199254740993n)]},

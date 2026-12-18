@@ -13,7 +13,11 @@ import { useNostrStorage } from "@/hooks/use-nostr-storage";
 import { UserService } from "@/lib/services/user-service";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { createContributorSigner } from "./contributor-transaction";
+import { archiveDeletion, checkDeletion, deletePendingSubmission, deletionKey, readDeletion, type ContributorDeleteInput, type ContributorDeleteScope, type DeletionReceipt } from "./contributor-delete";
 import { loadContributorStats } from "./contributor-stats";
+import { contributorRewardDisplay } from "./contributor-rewards";
+import type { CampaignRewardDisplay } from "./campaign-rewards";
+import { readContributorApprovalTimes } from "./contributor-approval-time";
 import { contributorCapabilities, contributorQuestState, decodeContributorCampaign, loadContributorEligibility, loadContributorIdentity, refreshContributorFacts, type ContributorIdentity } from "./contributor-data";
 import { decodeCreationDescription } from "./creation-content";
 import { buildContributorSubmission, contributorTasks, validateContributorResponses, type ContributorResponses } from "./contributor-model";
@@ -38,10 +42,10 @@ export function useContributorCampaign(campaignId: string) {
   const { nostr } = useNostr();
   const [revision,setRevision] = useState(0);
   const reload = useCallback(() => {setRevision(value => value+1);if(protocolContext.error)void protocolContext.refreshProtocolData().catch(error=>console.warn("Protocol refresh failed",error));},[protocolContext.error,protocolContext.refreshProtocolData]);
-  const [loaded,setLoaded] = useState<{id:string;protocolCell:ccc.Cell;campaign:CampaignDisplay}|null>(null);
+  const [loaded,setLoaded] = useState<{id:string;protocolCell:ccc.Cell;campaign:CampaignDisplay;rewardDisplay?:CampaignRewardDisplay}|null>(null);
   const [error,setError] = useState<string|null>(null);
   const [loading,setLoading] = useState(false);
-  const [content,setContent] = useState<{campaign:CampaignDisplay;description:string;quests:QuestDataLike[];errors:Record<number,string>;error:string|null;loading:boolean}|null>(null);
+  const [content,setContent] = useState<{campaign:CampaignDisplay;description:string;timeZone?:string;quests:QuestDataLike[];errors:Record<number,string>;error:string|null;loading:boolean}|null>(null);
   const [account,setAccount] = useState<{signer:ccc.Signer;campaign:CampaignDisplay;identity:ContributorIdentity|null;eligible:boolean;missing:string[];error:string|null}|null>(null);
   const [evidence,setEvidence] = useState<{identity:ContributorIdentity;values:Record<number,string>;errors:Record<number,string>}|null>(null);
   const [stats,setStats]=useState<{campaign:CampaignDisplay;participants:number;submissions:number;error:boolean}|null>(null);
@@ -51,10 +55,11 @@ export function useContributorCampaign(campaignId: string) {
     if (!protocolCell || !protocolData) return;
     if (!/^0x[0-9a-f]{64}$/i.test(campaignId)) { setError("This campaign link is invalid."); return; }
     setLoading(true);
-    fetchCampaignByTypeId(campaignId as ccc.Hex,ccc.hexFrom(protocolData.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash),client,protocolCell).then(cell => {
+    fetchCampaignByTypeId(campaignId as ccc.Hex,ccc.hexFrom(protocolData.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash),client,protocolCell).then(async cell => {
       if (!cell) throw new Error("The campaign was not found or could not be loaded.");
       const campaign = decodeContributorCampaign(cell,protocolData);
-      if (!cancelled) setLoaded({id:campaignId,protocolCell,campaign});
+      const rewardDisplay = await contributorRewardDisplay(protocolCell,cell,protocolData.protocol_config.script_code_hashes.accepted_udt_type_scripts).catch(()=>undefined);
+      if (!cancelled) setLoaded({id:campaignId,protocolCell,campaign,rewardDisplay});
     }).catch(error => { if (!cancelled) {setLoaded(null);setError(error instanceof Error ? error.message : "Unable to load campaign.");} }).finally(() => {if (!cancelled) setLoading(false);});
     return () => {cancelled=true;};
   },[client,protocolCell,protocolData,campaignId,revision]);
@@ -81,14 +86,14 @@ export function useContributorCampaign(campaignId: string) {
       let value = campaign.metadata.long_description;
       for (let depth=0;depth<3;depth++) {
         value = unwrapStorageReference(value);
-        if (!value.startsWith("nevent1")) return decodeCreationDescription(eventContent(value)).description;
+        if (!value.startsWith("nevent1")) return decodeCreationDescription(eventContent(value));
         value = await fetchText(value);
       }
       throw new Error("The campaign description could not be resolved.");
     })();
     Promise.allSettled([description,quests]).then(([descriptionResult,questResult]) => {
       if (cancelled) return;
-      setContent({campaign,description:descriptionResult.status === "fulfilled" ? descriptionResult.value : "",quests:questResult.status === "fulfilled" ? questResult.value : campaign.quests,errors,error:descriptionResult.status === "rejected" ? "Campaign description is unavailable. Retry to load it." : null,loading:false});
+      setContent({campaign,...(descriptionResult.status === "fulfilled" ? descriptionResult.value : {description:""}),quests:questResult.status === "fulfilled" ? questResult.value : campaign.quests,errors,error:descriptionResult.status === "rejected" ? "Campaign description is unavailable. Retry to load it." : null,loading:false});
     });
     return () => {cancelled=true;};
   },[campaign,nostr,revision]);
@@ -104,6 +109,17 @@ export function useContributorCampaign(campaignId: string) {
   },[signer,campaign,protocolCell,protocolData,revision]);
   const currentAccount = signer && account?.signer === signer && account.campaign === campaign ? account : null;
   const identity = currentAccount?.identity ?? null;
+  const [approvals,setApprovals]=useState<{identity:ContributorIdentity;campaign:CampaignDisplay;times:Record<number,number>}|null>(null);
+  useEffect(()=>{
+    if (!campaign || !identity?.userTypeId) return;
+    let active=true;
+    // History is optional. Do not delay the response or carry dates between wallets.
+    void readContributorApprovalTimes(campaign,identity).then(times=>{
+      if(active)setApprovals({identity,campaign,times});
+    }).catch(()=>{if(active)setApprovals(null);});
+    return ()=>{active=false;};
+  },[identity,campaign]);
+  const approvalTimes=approvals && approvals.identity===identity && approvals.campaign===campaign ? approvals.times : undefined;
   useEffect(() => {
     if (!identity || !campaign) return;
     let cancelled=false;
@@ -117,12 +133,13 @@ export function useContributorCampaign(campaignId: string) {
     })).then(() => {if (!cancelled) setEvidence({identity,values,errors});});
     return () => {cancelled=true;};
   },[identity,campaign,nostr,revision]);
-  return {stats:stats?.campaign===campaign ? stats : null,campaign,protocol:protocolData,protocolCell,signer,identity,eligible:currentAccount?.eligible ?? false,missing:currentAccount?.missing ?? [],accountError:currentAccount?.error ?? null,accountLoading:Boolean(signer && campaign && !currentAccount),description:content?.campaign===campaign ? content.description : "",quests:content?.campaign===campaign ? content.quests : [],contentLoading:content?.campaign!==campaign || content.loading,contentErrors:content?.campaign===campaign ? content.errors : {},descriptionError:content?.campaign===campaign ? content.error : null,evidence:identity && evidence?.identity===identity ? evidence.values : {},evidenceErrors:identity && evidence?.identity===identity ? evidence.errors : {},evidenceLoading:Boolean(identity && evidence?.identity!==identity),loading:protocolContext.isLoading || loading || (!campaign && !error && !protocolSnapshot.error && !protocolContext.error),error:error || protocolSnapshot.error || protocolContext.error,reload};
+  return {rewardDisplay:campaign ? loaded?.rewardDisplay : undefined,approvalTimes,stats:stats?.campaign===campaign ? stats : null,campaign,protocol:protocolData,protocolCell,signer,identity,eligible:currentAccount?.eligible ?? false,missing:currentAccount?.missing ?? [],accountError:currentAccount?.error ?? null,accountLoading:Boolean(signer && campaign && !currentAccount),description:content?.campaign===campaign ? content.description : "",timeZone:content?.campaign===campaign ? content.timeZone : undefined,quests:content?.campaign===campaign ? content.quests : [],contentLoading:content?.campaign!==campaign || content.loading,contentErrors:content?.campaign===campaign ? content.errors : {},descriptionError:content?.campaign===campaign ? content.error : null,evidence:identity && evidence?.identity===identity ? evidence.values : {},evidenceErrors:identity && evidence?.identity===identity ? evidence.errors : {},evidenceLoading:Boolean(identity && evidence?.identity!==identity),loading:protocolContext.isLoading || loading || (!campaign && !error && !protocolSnapshot.error && !protocolContext.error),error:error || protocolSnapshot.error || protocolContext.error,reload};
 }
 
 export type ContributorSubmissionStage = "uploading" | "signing" | "broadcasting" | "submitted" | "confirmed" | "error";
-export interface ContributorTransaction {stage:ContributorSubmissionStage;questId:number;txHash?:ccc.Hex;neventId?:string;verifiedCopies?:number;error?:string;minimized:boolean;walletStarted:boolean}
-export function useContributorSubmit(onConfirmed:()=>void) {
+export interface ContributorTransaction {operation?:"delete";checking?:boolean;message?:string;stage:ContributorSubmissionStage;questId:number;txHash?:ccc.Hex;neventId?:string;verifiedCopies?:number;error?:string;minimized:boolean;walletStarted:boolean}
+const pausedDeletion="Submissions, edits and deletions for this campaign are paused. Check this transaction again before signing anything else.";
+export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDeleteScope) {
   const signer = ccc.useSigner();
   const currentSigner = useRef(signer); currentSigner.current=signer;
   const {storeSubmission} = useNostrStorage();
@@ -131,9 +148,107 @@ export function useContributorSubmit(onConfirmed:()=>void) {
   const inFlight=useRef(false), cancelled=useRef(false);
   const retryConfirmation=useRef<(()=>Promise<void>)|null>(null);
   const unresolved=useRef<ContributorTransaction|null>(null);
-  useEffect(()=>()=>{cancelled.current=true;},[]);
+  const key=useMemo(()=>scope?.identity?.signer===signer ? deletionKey(scope) : null,[signer,scope?.campaign,scope?.identity]);
+  const session=useMemo(()=>({key,signer}),[key,signer]);
+  const activeSession=useRef(session); activeSession.current=session;
+  const deletionFlight=useRef<typeof session|null>(null);
+  const verifiedDeletion=useRef<{key:string;receipt:DeletionReceipt}|null>(null);
+  const processing=()=>inFlight.current || deletionFlight.current===session;
+  const mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;cancelled.current=true;};},[]);
+  const current=()=>Boolean(key && mounted.current && session===activeSession.current && currentSigner.current===signer);
+  function showDeleteError(error:unknown,questId:number,txHash?:ccc.Hex) {
+    if(current())setTransaction({operation:"delete",stage:"error",walletStarted:Boolean(txHash),minimized:false,
+      questId,txHash,message:txHash?pausedDeletion:undefined,error:error instanceof Error?error.message:"Could not check the deletion. Reload this campaign."});
+  }
+  async function confirmDeletion(saved:DeletionReceipt,wait=false){
+    if(!current() || !key || !scope || !signer || processing())return;
+    deletionFlight.current=session;
+    verifiedDeletion.current=null;
+    const {questId,txHash}=saved;
+    const pending:ContributorTransaction={operation:"delete",stage:"submitted",walletStarted:true,minimized:false,questId,txHash};
+    setTransaction({...pending,checking:true});
+    try {
+      // CCC counts blocks after inclusion. The app includes the transaction's
+      // own block in its confirmation count.
+      const target=Math.max(6,confirmationTarget);
+      if(wait) await signer.client.waitTransaction(txHash,target-1,300_000,2_000);
+      const status=await checkDeletion(scope,key,saved,current,target);
+      if(current()){
+        const verified=status==="confirmed";
+        const message=status==="unknown"?"The node has no record of this deletion yet. ":`Waiting for ${target} confirmations. `;
+        if(verified)verifiedDeletion.current={key,receipt:{...saved,confirmed:true}};
+        setTransaction(previous=>({...pending,stage:verified?"confirmed":"submitted",minimized:previous?.minimized??false,
+          message:verified?undefined:message+pausedDeletion}));
+        if(verified && !saved.confirmed) onConfirmed();
+      }
+    } catch(error){showDeleteError(error,questId,txHash);}
+    finally {if(deletionFlight.current===session)deletionFlight.current=null;}
+  }
+  // Recover the existing hash, including when a page reload interrupts the
+  // broadcast response. Recovery only reads chain data and never signs.
+  useEffect(()=>{
+    if(deletionFlight.current===session)return;
+    verifiedDeletion.current=null;
+    setTransaction(previous=>previous?.operation==="delete" ? null : previous);
+    if(!key || inFlight.current || unresolved.current || (transaction && transaction.operation!=="delete"))return;
+    try {
+      const saved=readDeletion(key);
+      if(saved) void confirmDeletion(saved);
+    } catch(error){showDeleteError(error,0);}
+  },[session]);
+  function hasDeletion(){
+    if(!key)return false;
+    try {
+      const saved=readDeletion(key);
+      if(!saved)return false;
+      // A new explicit action can replace a verified success notice. An
+      // unchecked receipt from storage can only be used to query its hash.
+      const verified=verifiedDeletion.current;
+      if(saved.confirmed && verified?.key===key && JSON.stringify(verified.receipt)===JSON.stringify(saved)){
+        archiveDeletion(key,verified.receipt);
+        verifiedDeletion.current=null;
+        return false;
+      }
+      void confirmDeletion(saved);
+    } catch(error){showDeleteError(error,0);}
+    return true;
+  }
+  async function deleteSubmission(input:ContributorDeleteInput) {
+    if(!current() || !key || processing() || hasDeletion())return;
+    if(unresolved.current){setTransaction({...unresolved.current,stage:"error",minimized:false,error:"Check your pending submission before deleting."});return;}
+    const questId=Number(input.quest.quest_id);
+    deletionFlight.current=session;
+    retryConfirmation.current=null;
+    let txHash:ccc.Hex|undefined;
+    setTransaction({operation:"delete",stage:"signing",walletStarted:false,minimized:false,questId});
+    try {
+      const saved=await deletePendingSubmission(input,key,current,
+        ()=>setTransaction(previous=>({...previous!,walletStarted:true})),
+        receipt=>{
+          txHash=receipt.txHash;
+          setTransaction(previous=>({...previous!,stage:"broadcasting",txHash}));
+        });
+      if(deletionFlight.current===session)deletionFlight.current=null;
+      await confirmDeletion(saved,true);
+    } catch(error){showDeleteError(error,questId,txHash);}
+    finally {if(deletionFlight.current===session)deletionFlight.current=null;}
+  }
+  function dismiss(){
+    if(processing())return;
+    const verified=verifiedDeletion.current;
+    verifiedDeletion.current=null;
+    if(key && transaction?.operation==="delete" && transaction.stage==="confirmed" && transaction.txHash){
+      try {
+        if(verified?.key!==key || verified.receipt.txHash!==transaction.txHash)throw new Error("Check this deletion again.");
+        archiveDeletion(key,verified.receipt);
+      }
+      catch(error){showDeleteError(error,transaction.questId,transaction.txHash);return;}
+    }
+    setTransaction(null);
+  }
   const submit=async (input:{campaign:CampaignDisplay;identity:ContributorIdentity;quest:QuestDataLike;responses:ContributorResponses;editing:boolean;name:string}) => {
-    if (inFlight.current) return;
+    if (processing() || hasDeletion()) return;
     if (unresolved.current) {setTransaction({...unresolved.current,stage:"error",minimized:false,error:"A submitted transaction is still awaiting confirmation. Retry confirmation before sending another response."});return;}
     inFlight.current=true; cancelled.current=false; retryConfirmation.current=null;
     const capturedSigner=signer;
@@ -185,5 +300,25 @@ export function useContributorSubmit(onConfirmed:()=>void) {
     } catch(error) {setTransaction(current=>current ? {...current,stage:"error",error:error instanceof Error ? error.message : "Submission failed. Your draft is still available."} : null);}
     finally {inFlight.current=false;}
   };
-  return {transaction,submit,busy:transaction?.stage==="uploading" || transaction?.stage==="signing" || transaction?.stage==="broadcasting" || transaction?.stage==="submitted",minimize:()=>setTransaction(current=>current ? {...current,minimized:!current.minimized}:null),dismiss:()=>{if(!inFlight.current)setTransaction(null);},cancel:()=>{if(transaction?.stage==="uploading"){cancelled.current=true;setTransaction(null);}},retry:async()=>{if(!retryConfirmation.current||inFlight.current)return;inFlight.current=true;try{await retryConfirmation.current();}catch(error){setTransaction(current=>current ? {...current,stage:"error",error:error instanceof Error ? error.message:"Confirmation is unavailable."}:null);}finally{inFlight.current=false;}}};
+  async function retry(){
+    if(processing())return;
+    if(transaction?.operation==="delete"){
+      if(!key || !transaction.txHash)return;
+      try {
+        const saved=readDeletion(key);
+        if(!saved || saved.txHash!==transaction.txHash)throw new Error("The deletion receipt changed. Reload this campaign.");
+        await confirmDeletion(saved);
+      } catch(error){showDeleteError(error,transaction.questId,transaction.txHash);}
+      return;
+    }
+    if(!retryConfirmation.current)return;
+    inFlight.current=true;
+    try {await retryConfirmation.current();}
+    catch(error){setTransaction(current=>current ? {...current,stage:"error",error:error instanceof Error ? error.message:"Confirmation is unavailable."}:null);}
+    finally{inFlight.current=false;}
+  }
+  const busy=transaction?.stage==="uploading" || transaction?.stage==="signing" || transaction?.stage==="broadcasting" || transaction?.stage==="submitted";
+  return {transaction,submit,busy,deleteEnabled:Boolean(key),deleteSubmission,dismiss,retry,
+    minimize:()=>setTransaction(current=>current ? {...current,minimized:!current.minimized}:null),
+    cancel:()=>{if(transaction?.stage==="uploading"){cancelled.current=true;setTransaction(null);}}};
 }

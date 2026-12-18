@@ -1,29 +1,189 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
-import {ProtocolData,CampaignData} from "ssri-ckboost/types";
+import {CampaignData} from "ssri-ckboost/types";
 import {usePendingTransactions} from "@/lib/providers/pending-transaction-provider";
 import {readDiscoveryProtocol,readDiscoveryCampaignExact} from "./discovery-cells";
-import {makeProfileReadScope,withProfileDeadline,type ProfileReadScope} from "./profile-model";
+import {makeProfileReadScope,withProfileDeadline} from "./profile-model";
 import {isOverviewAdmin,type AdminCampaignRecord} from "./admin-overview-model";
 import {makeAdminCampaignApprovalPlan,assertAdminCampaignApprovalPlan,assertAdminQaScope,adminCampaignPoint,parseAdminCampaignApprovals,readAdminCampaignApprovalEvidence,type AdminCampaignApprovalPlan,type PendingAdminCampaignApproval} from "./admin-campaigns-approval";
 import type {useAdminCampaigns} from "./use-admin-campaigns";
 const STORAGE="ckboost-revamp:admin-campaign-approvals:v1";
-export type AdminCampaignApprovalOperation={phase:"checking"|"signing"|"broadcasting"|"confirming"|"confirmed"|"error";campaignId:string;transactionHash?:string;error?:string};
+export type AdminCampaignApprovalOperation={phase:"checking"|"signing"|"broadcasting"|"confirming"|"waiting"|"confirmed"|"error";campaignId:string;transactionHash?:string;error?:string;detail?:string};
 function saved(){try{return parseAdminCampaignApprovals(localStorage.getItem(STORAGE));}catch{return[];}}
+type CampaignSource = ReturnType<typeof useAdminCampaigns>;
+
+// The list and the detail route share the same authoritative records. A
+// replacement cell, changed account, or lost access invalidates the dialog
+// even if the campaign ID in the route stays the same.
+function matchesCurrentReview(data: CampaignSource, plan: AdminCampaignApprovalPlan) {
+ const row = data.campaigns.data?.find(candidate => candidate.id === plan.campaignId);
+ if (!data.scope || !data.signer || data.access !== "allowed" || data.campaigns.error || row?.status !== "under-review") return false;
+ try {
+  assertAdminCampaignApprovalPlan(plan, data.scope, row.record);
+  return true;
+ } catch {
+  return false;
+ }
+}
 export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaigns>){
- const[plan,setPlan]=useState<AdminCampaignApprovalPlan|null>(null),[operation,setOperation]=useState<AdminCampaignApprovalOperation|null>(null),[receipts,setReceipts]=useState<PendingAdminCampaignApproval[]>([]);const{confirmationTarget}=usePendingTransactions();const busy=useRef(false),current=useRef(data);current.current=data;
- useEffect(()=>{setReceipts(saved());},[]);useEffect(()=>{setPlan(null);setOperation(null);},[data.session]);
+ const[plan,setPlan]=useState<AdminCampaignApprovalPlan|null>(null),[active,setOperation]=useState<AdminCampaignApprovalOperation|null>(null),[receipts,setReceipts]=useState<PendingAdminCampaignApproval[]>(saved);const{confirmationTarget}=usePendingTransactions();const busy=useRef(false),current=useRef(data);current.current=data;
+ // The ref excludes concurrent clicks immediately. The state also wakes the
+ // new protocol session when the previous session finishes an in-flight read.
+ const [requestBusy, setRequestBusy] = useState(false);
+ const restoredHash = useRef<ccc.Hex|null>(null);
+ function setBusy(value:boolean) {
+  busy.current = value;
+  setRequestBusy(value);
+ }
+ // Refreshing after confirmation rotates the query session and briefly removes
+ // the scope. Only a verified receipt can survive that transition, never a plan.
+ const [confirmed, setConfirmed] = useState<{receipt:PendingAdminCampaignApproval; viewer:ccc.Hex} | null>(null);
+ // Keep one live preview. Even an old event handler cannot confirm a
+ // cancelled, superseded or previously consumed review.
+ const reviewed = useRef<{plan: AdminCampaignApprovalPlan; session: string} | null>(null);
+ function clearReview() {
+  reviewed.current = null;
+  setPlan(null);
+ }
+ useEffect(()=>{clearReview();setOperation(null);},[data.session]);
+ const stale = !!plan && !matchesCurrentReview(data, plan);
+ useEffect(() => {
+  if (!stale || !plan || reviewed.current?.plan !== plan) return;
+  clearReview();
+  setOperation({phase:"error", campaignId:plan.campaignId, error:"The campaign or administrator changed. Review the current campaign again."});
+ }, [plan, stale]);
  const scope=data.scope;let writeUnavailableReason:string|null=null;try{if(scope)assertAdminQaScope(scope);}catch(e){writeUnavailableReason=e instanceof Error?e.message:"This environment is read-only.";}
+ const sameViewer = !!confirmed && !!scope && confirmed.viewer === scope.lockHash &&
+  confirmed.receipt.network === scope.network && confirmed.receipt.protocolHash === scope.protocolHash;
+ useEffect(() => {
+  if (confirmed && (data.access === "disconnected" || data.access === "denied" || (scope && !sameViewer))) {
+   setConfirmed(null);
+  }
+ }, [confirmed, data.access, scope, sameViewer]);
+ const operation:AdminCampaignApprovalOperation|null = active ?? (
+  confirmed && sameViewer && data.access === "allowed" && !writeUnavailableReason
+   ? {phase:"confirmed", campaignId:confirmed.receipt.campaignId, transactionHash:confirmed.receipt.transactionHash}
+   : null
+ );
  const pending=scope?receipts.filter(r=>r.network===scope.network&&r.protocolHash===scope.protocolHash):[];
  function remember(receipt:PendingAdminCampaignApproval){const previous=saved();if(previous.some(r=>r.network===receipt.network&&r.protocolHash===receipt.protocolHash))throw Error("Another approval requires confirmation. Nothing new was broadcast.");const all=[...previous,receipt].slice(-50),encoded=JSON.stringify(all);localStorage.setItem(STORAGE,encoded);if(localStorage.getItem(STORAGE)!==encoded)throw Error("The approval receipt could not be durably verified. Nothing was broadcast.");setReceipts(all);}
  function forget(hash:string){const all=saved().filter(r=>r.transactionHash!==hash);try{localStorage.setItem(STORAGE,JSON.stringify(all));}catch{}setReceipts(all);}
- async function guard(captured= current.current){if(!captured.scope||!captured.signer||!captured.isCurrent()||current.current.session!==captured.session||!isOverviewAdmin(captured.scope))throw Error("The Admin wallet or protocol changed. Reopen this review.");assertAdminQaScope(captured.scope);const actual=(await captured.signer.getRecommendedAddressObj()).script.hash();if(!captured.isCurrent()||actual!==captured.scope.lockHash)throw Error("The wallet account changed. Reopen this review.");}
+ function sameSession(captured:CampaignSource) {
+  const live=current.current;
+  return captured.isCurrent() && live.session===captured.session && live.access==="allowed" &&
+   live.signer===captured.signer && live.scope?.lockHash===captured.scope?.lockHash &&
+   live.scope?.protocolHash===captured.scope?.protocolHash && live.scope?.network===captured.scope?.network;
+ }
+ async function guard(captured=current.current) {
+  if(!captured.scope||!captured.signer||!sameSession(captured)||!isOverviewAdmin(captured.scope))throw Error("The Admin wallet or protocol changed. Reopen this review.");
+  assertAdminQaScope(captured.scope);
+  const actual=(await captured.signer.getRecommendedAddressObj()).script.hash();
+  if(!sameSession(captured)||actual!==captured.scope.lockHash)throw Error("The wallet account changed. Reopen this review.");
+ }
  async function fresh(id:string,captured=current.current){await guard(captured);const initial=captured.scope!;return withProfileDeadline(async signal=>{const protocolCell=await readDiscoveryProtocol(initial.client,initial.protocolCell.cellOutput.type!,signal);await guard(captured);const address=await captured.signer!.getRecommendedAddressObj(),scope=makeProfileReadScope(initial.client,protocolCell,address,initial.network);if(!isOverviewAdmin(scope)||scope.protocolHash!==initial.protocolHash)throw Error("Current platform Admin access is no longer granted.");const cell=await readDiscoveryCampaignExact(scope.client,{protocolTypeHash:scope.protocolHash,campaignCodeHash:ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash)},id,signal);if(!cell)throw Error("The campaign is unavailable. Reload before signing.");await guard(captured);const campaign:AdminCampaignRecord={id:id as ccc.Hex,cell,data:CampaignData.decode(cell.outputData)};return{scope,campaign};},undefined,20_000);}
- async function preview(record:AdminCampaignRecord){if(busy.current)return;busy.current=true;const captured=current.current;setOperation({phase:"checking",campaignId:record.id});try{if(saved().some(r=>r.protocolHash===captured.scope?.protocolHash&&r.network===captured.scope?.network))throw Error("An approval transaction is awaiting confirmation. Check it before sending another.");const latest=await fresh(record.id,captured);if(adminCampaignPoint(latest.campaign.cell)!==adminCampaignPoint(record.cell)||latest.campaign.cell.outputData!==record.cell.outputData)throw Error("This campaign changed. Reload its latest details before approving.");const next=makeAdminCampaignApprovalPlan(latest.scope,latest.campaign);await guard(captured);setPlan(next);setOperation(null);return next;}catch(e){if(captured.isCurrent())setOperation({phase:"error",campaignId:record.id,error:e instanceof Error?e.message:"Approval could not be prepared."});}finally{busy.current=false;}}
- async function confirmReceipt(receipt:PendingAdminCampaignApproval,captured=current.current){await guard(captured);setOperation({phase:"confirming",campaignId:receipt.campaignId,transactionHash:receipt.transactionHash});const result=await withProfileDeadline(()=>captured.signer!.client.getTransaction(receipt.transactionHash),undefined,12_000);await guard(captured);if(result?.status==="rejected"){forget(receipt.transactionHash);throw Error("The network rejected this approval transaction. Reload and review again before signing.");}if(result?.status==="committed"&&result.transaction.hash()!==receipt.transactionHash)throw Error("The confirmation response does not match the saved transaction body.");if(result?.status!=="committed")throw Error("This approval is pending or its network status is unknown. Check confirmation before sending another.");if(confirmationTarget>1){let block=result.blockNumber;if(block==null&&result.blockHash){const header=await withProfileDeadline(()=>captured.signer!.client.getHeaderByHash(result.blockHash!),undefined,12_000);if(header&&(!header.hash||header.hash===result.blockHash))block=header.number;}if(block==null)throw Error("This transaction is committed, but its block height could not be verified. Check confirmation again.");const tip=await withProfileDeadline(()=>captured.signer!.client.getTipHeader(),undefined,12_000);if(tip.number-BigInt(block)+1n<BigInt(confirmationTarget))throw Error(`The approval is committed but still needs ${confirmationTarget} confirmations. Check again before sending another.`);}await readAdminCampaignApprovalEvidence(captured.scope!,receipt,result);await guard(captured);const latest=await fresh(receipt.campaignId,captured);if(!latest.scope.protocol.campaigns_approved.some(id=>ccc.hexFrom(id).toLowerCase()===receipt.campaignId))throw Error("The transaction is committed but the current protocol does not confirm this campaign's approval.");await guard(captured);forget(receipt.transactionHash);setPlan(null);setOperation({phase:"confirmed",campaignId:receipt.campaignId,transactionHash:receipt.transactionHash});data.reload();}
- async function approve(selected?:AdminCampaignApprovalPlan){if(busy.current||!(selected??plan))return;const chosen=(selected??plan)!,captured=current.current;busy.current=true;let known:PendingAdminCampaignApproval|undefined;try{if(saved().some(r=>r.protocolHash===chosen.protocolHash&&r.network===captured.scope?.network))throw Error("A saved approval still needs confirmation. Check it before sending another.");const latest=await fresh(chosen.campaignId,captured);assertAdminCampaignApprovalPlan(chosen,latest.scope,latest.campaign);
- const check=async()=>{const facts=await fresh(chosen.campaignId,captured);assertAdminCampaignApprovalPlan(chosen,facts.scope,facts.campaign);};const original=captured.signer!;
+ async function preview(record: AdminCampaignRecord) {
+  if (busy.current) return;
+  setBusy(true);
+  clearReview();
+  setConfirmed(null);
+  const captured = current.current;
+  setOperation({phase:"checking", campaignId:record.id});
+  try {
+   if (saved().some(r=>r.protocolHash===captured.scope?.protocolHash && r.network===captured.scope?.network)) {
+    throw Error("An approval transaction is awaiting confirmation. Check it before sending another.");
+   }
+   const latest = await fresh(record.id, captured);
+   if (adminCampaignPoint(latest.campaign.cell)!==adminCampaignPoint(record.cell) || latest.campaign.cell.outputData!==record.cell.outputData) {
+    throw Error("This campaign changed. Reload its latest details before approving.");
+   }
+   const next = makeAdminCampaignApprovalPlan(latest.scope, latest.campaign);
+   await guard(captured);
+   if (current.current.session !== captured.session || !matchesCurrentReview(current.current, next)) {
+    throw Error("The campaign or administrator changed. Reload before reviewing.");
+   }
+   reviewed.current = {plan:next, session:captured.session};
+   setPlan(next);
+   setOperation(null);
+   return next;
+  } catch (e) {
+   if (captured.isCurrent() && current.current.session===captured.session) {
+    setOperation({phase:"error", campaignId:record.id, error:e instanceof Error?e.message:"Approval could not be prepared."});
+   }
+  } finally {
+   setBusy(false);
+  }
+ }
+ async function confirmReceipt(receipt:PendingAdminCampaignApproval, captured=current.current, restoring=false) {
+  const {campaignId, transactionHash} = receipt;
+  await guard(captured);
+  setConfirmed(null);
+  setOperation({phase:"confirming", campaignId, transactionHash});
+  const client = captured.signer!.client;
+  const result = await withProfileDeadline(() => client.getTransaction(transactionHash), undefined, 12_000);
+  await guard(captured);
+  if (result?.status === "rejected") {
+   if (restoring) throw Error("The node reports a rejection. Check the saved approval manually before another action.");
+   forget(transactionHash);
+   throw Error("The network rejected this approval transaction. Reload and review again before signing.");
+  }
+  // Only an active request is busy. Waiting for blocks keeps the receipt
+  // locked against signing again but lets the user check the same hash.
+  const wait = (detail:string) => setOperation({phase:"waiting", campaignId, transactionHash, detail});
+  if (result?.status !== "committed") {
+   return wait(!result || result.status === "unknown"
+    ? "The network has not reported the transaction status yet."
+    : "The transaction is waiting to be included in a block.");
+  }
+  if (result.transaction.hash() !== transactionHash) {
+   throw Error("The confirmation response does not match the saved transaction body.");
+  }
+  if (confirmationTarget > 1) {
+   let block = result.blockNumber;
+   if (block == null && result.blockHash) {
+    const header = await withProfileDeadline(() => client.getHeaderByHash(result.blockHash!), undefined, 12_000);
+    await guard(captured);
+    if (header?.hash && header.hash !== result.blockHash) throw Error("The approval block does not match the transaction.");
+    block = header?.number;
+   }
+   if (block == null) return wait("The transaction is in a block. Its height is not available yet.");
+   const tip = await withProfileDeadline(() => client.getTipHeader(), undefined, 12_000);
+   await guard(captured);
+   const confirmations = tip.number - BigInt(block) + 1n;
+   if (confirmations < 1n) return wait("Waiting for the latest block height.");
+   if (confirmations < BigInt(confirmationTarget)) {
+    return wait(`${confirmations} of ${confirmationTarget} confirmations.`);
+   }
+  }
+  await readAdminCampaignApprovalEvidence(captured.scope!, receipt, result);
+  await guard(captured);
+  const latest = await fresh(campaignId, captured);
+  if (!latest.scope.protocol.campaigns_approved.some(id => ccc.hexFrom(id).toLowerCase() === campaignId)) {
+   throw Error("The transaction is committed but the current protocol does not confirm this campaign's approval.");
+  }
+  await guard(captured);
+  forget(transactionHash);
+  setPlan(null);
+  setOperation(null);
+  setConfirmed({receipt, viewer:captured.scope!.lockHash});
+  captured.reload();
+ }
+ async function approve(selected?:AdminCampaignApprovalPlan){
+ const chosen=selected??plan, captured=current.current;
+ if (busy.current || !chosen || reviewed.current?.plan !== chosen || reviewed.current.session !== captured.session || !captured.isCurrent()) return;
+ setBusy(true);
+ clearReview();
+ setOperation({phase:"checking",campaignId:chosen.campaignId});
+ let known:PendingAdminCampaignApproval|undefined;
+ try{
+ if (!matchesCurrentReview(captured, chosen)) throw Error("The campaign or administrator changed. Review the current campaign again.");
+ if(saved().some(r=>r.protocolHash===chosen.protocolHash&&r.network===captured.scope?.network))throw Error("A saved approval still needs confirmation. Check it before sending another.");const latest=await fresh(chosen.campaignId,captured);assertAdminCampaignApprovalPlan(chosen,latest.scope,latest.campaign);
+ const check=async()=>{
+  const facts=await fresh(chosen.campaignId,captured);
+  assertAdminCampaignApprovalPlan(chosen,facts.scope,facts.campaign);
+  if (!matchesCurrentReview(current.current, chosen)) throw Error("The campaign or administrator changed. Review the current campaign again.");
+ };
+ const original=captured.signer!;
  const walletClient=original.client;let signedBytes:ccc.Hex|undefined,broadcastStarted=false;
  const assertSession=()=>{if(original.client!==walletClient||current.current.signer!==original||current.current.session!==captured.session||!captured.isCurrent())throw Error("The Admin wallet or protocol changed before broadcast. Nothing was sent.");};
  const client=new Proxy(walletClient,{get(target,key,receiver){
@@ -52,8 +212,40 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   return typeof value==="function"?value.bind(target):value;
  }});
  const scopedSigner=new Proxy(original,{get(target,key,receiver){if(key==="client")return client;const value=Reflect.get(target,key,target);if(key==="sendTransaction")return async(...args:Parameters<ccc.Signer["sendTransaction"]>)=>{await check();return target.sendTransaction.apply(receiver,args);};return typeof value==="function"?value.bind(target):value;}});
- const{ProtocolService}=await import("@/lib/services/protocol-service");await check();const service=new ProtocolService(scopedSigner,{allowFeeRetry:false});const serviceCell=await service.getProtocolCell();if(!serviceCell.cellOutput.type?.eq(latest.scope.protocolCell.cellOutput.type!)||adminCampaignPoint(serviceCell)!==chosen.protocolOutPoint||ccc.hashCkb(serviceCell.outputData)!==chosen.protocolDataHash)throw Error("The write service resolved a different protocol. Reload before signing.");setOperation({phase:"signing",campaignId:chosen.campaignId});const txHash=await service.updateProtocol(chosen.updated);if(!known||known.transactionHash!==txHash)throw Error("The node acknowledgement has no matching saved approval body. Inspect the existing receipt before another wallet action.");setPlan(null);setOperation({phase:"confirming",campaignId:chosen.campaignId,transactionHash:txHash});try{await withProfileDeadline(()=>original.client.waitTransaction(txHash,confirmationTarget,60_000,2_000),undefined,65_000);}catch{/* A read timeout never implies failure or permits an automatic resend. */}await confirmReceipt(known,captured);
- }catch(e){if(captured.isCurrent()&&current.current.session===captured.session)setOperation({phase:"error",campaignId:chosen.campaignId,transactionHash:known?.transactionHash,error:e instanceof Error?e.message:"Campaign approval failed."});}finally{busy.current=false;}}
- async function check(receipt:PendingAdminCampaignApproval){if(busy.current)return;const captured=current.current;busy.current=true;try{await confirmReceipt(receipt,captured);}catch(e){if(captured.isCurrent()&&current.current.session===captured.session)setOperation({phase:"error",campaignId:receipt.campaignId,transactionHash:receipt.transactionHash,error:e instanceof Error?e.message:"Confirmation is unavailable."});}finally{busy.current=false;}}
- return{plan,operation,pending,writeUnavailableReason,preview,approve,check,cancel:()=>{if(!busy.current)setPlan(null);},busy:operation?.phase==="checking"||operation?.phase==="signing"||operation?.phase==="broadcasting"||operation?.phase==="confirming"};
+ const{ProtocolService}=await import("@/lib/services/protocol-service");await check();const service=new ProtocolService(scopedSigner,{allowFeeRetry:false});const serviceCell=await service.getProtocolCell();if(!serviceCell.cellOutput.type?.eq(latest.scope.protocolCell.cellOutput.type!)||adminCampaignPoint(serviceCell)!==chosen.protocolOutPoint||ccc.hashCkb(serviceCell.outputData)!==chosen.protocolDataHash)throw Error("The write service resolved a different protocol. Reload before signing.");
+ assertSession();
+ setOperation({phase:"signing",campaignId:chosen.campaignId});
+ const txHash=await service.updateProtocol(chosen.updated);
+ if(!known||known.transactionHash!==txHash)throw Error("The node acknowledgement has no matching saved approval body. Inspect the existing receipt before another wallet action.");
+ // The updated cell can reach the query before the original RPC acknowledges.
+ if(!sameSession(captured))return;
+ setPlan(null);
+ setOperation({phase:"confirming",campaignId:chosen.campaignId,transactionHash:txHash});
+ try{await withProfileDeadline(()=>original.client.waitTransaction(txHash,confirmationTarget,60_000,2_000),undefined,65_000);}catch{/* A read timeout never implies failure or permits an automatic resend. */}
+ await confirmReceipt(known,captured);
+ }catch(e){if(captured.isCurrent()&&current.current.session===captured.session)setOperation({phase:"error",campaignId:chosen.campaignId,transactionHash:known?.transactionHash,error:e instanceof Error?e.message:"Campaign approval failed."});}finally{setBusy(false);}}
+ async function check(receipt:PendingAdminCampaignApproval, restoring=false) {
+  if(busy.current) return;
+  const captured=current.current;
+  setBusy(true);
+  try {
+   await confirmReceipt(receipt,captured,restoring);
+  } catch(e) {
+   if(sameSession(captured)) setOperation({phase:"error",campaignId:receipt.campaignId,transactionHash:receipt.transactionHash,error:e instanceof Error?e.message:"Confirmation is unavailable."});
+  } finally {
+   setBusy(false);
+  }
+ }
+ // A new protocol cell can invalidate the original wait before the receipt
+ // is verified. Membership only triggers one read, never a new wallet action.
+ useEffect(()=>{
+  if(pending.length!==1 || plan || active || busy.current || !scope || !data.signer ||
+     !sameSession(data) || writeUnavailableReason || !isOverviewAdmin(scope)) return;
+  const [receipt]=pending;
+  if(receipt.actorLockHash!==scope.lockHash || restoredHash.current===receipt.transactionHash ||
+     !scope.protocol.campaigns_approved.some(id=>ccc.hexFrom(id).toLowerCase()===receipt.campaignId)) return;
+  restoredHash.current=receipt.transactionHash;
+  void check(receipt,true);
+ });
+ return{plan:stale?null:plan,operation,pending,writeUnavailableReason,preview,approve,check,cancel:()=>{if(!busy.current)clearReview();},busy:requestBusy};
 }

@@ -1,5 +1,6 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import type { QuestDataLike } from "ssri-ckboost/types";
+import { campaignPointUnit } from "./campaign-labels";
 import { udtRegistry } from "@/lib/services/udt-registry";
 
 export interface CampaignRewardSource {
@@ -11,6 +12,13 @@ export interface CampaignReward {
   kind: "points" | "ckb" | "udt";
   label: string;
   amount: string;
+}
+
+/** Optional metadata from the protocol that owns this campaign. Never add
+ * isolated assets to the registry shared by other campaigns and networks. */
+export interface CampaignRewardDisplay {
+  nativeSymbol: "tCKB";
+  token?: {scriptHash: string; symbol: string; decimals: number};
 }
 
 function positiveAmount(value: ccc.NumLike | undefined): bigint {
@@ -35,7 +43,7 @@ function formatUnits(amount: bigint, decimals: number): string {
  * Quest.points is the points source used by the campaign contract. Native CKB
  * and UDT amounts come from each quest's rewards_on_completion asset lists.
  */
-export function buildCampaignRewards(campaign: CampaignRewardSource): CampaignReward[] {
+export function buildCampaignRewards(campaign: CampaignRewardSource, display?: CampaignRewardDisplay): CampaignReward[] {
   let points = 0n;
   let ckb = 0n;
   const tokens = new Map<string, { scriptHash: string; amount: bigint }>();
@@ -58,11 +66,11 @@ export function buildCampaignRewards(campaign: CampaignRewardSource): CampaignRe
   }
 
   const rewards: CampaignReward[] = [];
-  if (points > 0n) rewards.push({ key: "points", kind: "points", label: "Points", amount: points.toString() });
-  if (ckb > 0n) rewards.push({ key: "ckb", kind: "ckb", label: "CKB", amount: formatUnits(ckb, 8) });
+  if (points > 0n) rewards.push({ key: "points", kind: "points", label: campaignPointUnit(points), amount: points.toString() });
+  if (ckb > 0n) rewards.push({ key: "ckb", kind: "ckb", label: display?.nativeSymbol ?? "CKB", amount: formatUnits(ckb, 8) });
 
   for (const [key, { scriptHash, amount }] of tokens) {
-    const token = udtRegistry.getTokenByScriptHash(scriptHash);
+    const token = display?.token?.scriptHash === scriptHash ? display.token : udtRegistry.getTokenByScriptHash(scriptHash);
     const hasDecimals = token && Number.isInteger(token.decimals) && token.decimals >= 0 && token.decimals <= 255;
     rewards.push({
       key,

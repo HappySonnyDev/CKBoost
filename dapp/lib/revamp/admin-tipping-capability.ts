@@ -1,3 +1,4 @@
+import release from "@/config/community-tipping-release.json";
 import {COMMUNITY_RELEASE}from"@/lib/ckb/community-release-pins.mjs";
 import {ccc} from "@ckb-ccc/connector-react";
 import {ADMIN_TIP_RELEASE_PINS,type AdminTipReleasePin} from "@/lib/ckb/admin-tipping-release-pins";
@@ -18,6 +19,26 @@ export interface AdminTipDeploymentManifest {
   scripts:Record<"tippingType"|"fundingLock"|"protocolLock",ccc.ScriptLike>;
 }
 export interface AdminTipCapability {available:boolean;unavailableReason:string|null;manifest:AdminTipDeploymentManifest|null}
+// The v6 Admin capability reader authenticates the reviewed executable bytes
+// against the canonical deployment and exact indexed and live outputs. Bind
+// this workflow's own pins first, without downloading those large cells again.
+export function communityDeploymentError(scope:ProfileReadScope):string|null {
+ const r=getIsolatedRuntime(),proof=r?.communityAuthorization;
+ if(!release.verified||r?.schema!=="ckboost-isolated-testnet-runtime/v6"||r.network!=="testnet"||
+    r.profileHash!==release.profileHash||r.protocol.typeHash!==release.protocolHash||
+    scope.protocolHash!==release.protocolHash||scope.network!=="testnet"||scope.client.addressPrefix!=="ckt"||
+    !proof||proof.releaseId!==release.releaseId||!r.revisionHash||proof.revisionHash!==r.revisionHash)
+  return "The community proposal workflow requires the reviewed independent QA contract upgrade.";
+ const fields={ckboostTippingType:"ckb_boost_tipping_type_code_hash",ckboostFundingLock:"ckb_boost_funding_lock_code_hash",ckboostProtocolLock:"ckb_boost_protocol_lock_code_hash"} as const;
+ for(const name of ["ckboostTippingType","ckboostFundingLock","ckboostProtocolLock"] as const){
+  const expected=release.codes[name],code=r.current.testnet[name];
+  if(!expected||!code||code.dataHash!==expected.dataHash||code.contractSize!==expected.byteLength||
+     code.transactionHash!==proof.transactionHash||code.typeHash!==ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes[fields[name]])||
+     !proof.codes.some(c=>c.name===name&&c.transactionHash===code.transactionHash&&c.index===code.index&&c.typeHash===code.typeHash&&c.dataHash===code.dataHash))
+   return "The independent QA community proposal contract upgrade is awaiting deployment confirmation.";
+ }
+ return null;
+}
 export function reviewerCompatibleTipHashes(scope:ProfileReadScope,pin:AdminTipReleasePin){
  const r=getIsolatedRuntime();if(r?.schema==="ckboost-isolated-testnet-runtime/v6"){
   const proof=r.communityAuthorization,p=COMMUNITY_RELEASE; if(!p.verified||r.profileHash!==p.profileHash||scope.protocolHash!==p.protocolHash||pin.registryTypeHash!==p.registryTypeHash||proof?.releaseId!==p.releaseId||proof.revisionHash!==r.revisionHash)throw Error("The QA community upgrade has no exact reviewed financial compatibility proof.");

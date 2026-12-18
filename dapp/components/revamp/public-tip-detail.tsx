@@ -1,65 +1,532 @@
 "use client";
-import {useMemo,useState} from "react";
+import {useEffect, useMemo, useState} from "react";
+import {useQuery} from "@tanstack/react-query";
 import Link from "next/link";
+import type {PublicContributor} from "@/lib/revamp/public-leaderboard-model";
 import {ccc} from "@ckb-ccc/connector-react";
 import {usePublicTipping} from "@/lib/revamp/use-public-tipping";
 import {useAdminTipping} from "@/lib/revamp/use-admin-tipping";
 import {formatRewardAmount} from "@/lib/revamp/admin-rewards-model";
-import type {AdminTipHistory} from "@/lib/revamp/admin-tipping-model";
-import type {PersonalTipEvent} from "@/lib/revamp/personal-tip-transactions";
-import {CommunityModal,ContributorIdentity,CopyWallet,shortWallet} from "./community-shared";
+import {readProfileTipGrants} from "@/lib/revamp/profile-tip-grants";
+import {readSavedPersonalTip} from "@/lib/revamp/personal-tip-transactions";
+import {withProfileDeadline} from "@/lib/revamp/profile-model";
+import {ProposalHistory, ProposalRewards} from "./proposal-receipt";
+import detail from "./proposal-receipt.module.css";
+import {CommunityModal, ContributorIdentity} from "./community-shared";
 import {ContributorRichText} from "./contributor-rich-text";
+import {ProposalText} from "./proposal-text";
 import {RevampSiteShell} from "./site-shell";
 import {RevampButton} from "./ui";
-import {FigmaIcon} from "./figma-icon";
-import {CommunityTipStatus,TipRewardAmounts} from "./public-tipping";
-import {TipRejectionModal} from "./tip-rejection";
+import {CommunityTipStatus, TipRewardAmounts} from "./public-tipping";
+import {CheckSavedRejection, TipRejectionModal} from "./tip-rejection";
 import {DirectTipModal} from "./personal-tip";
 import common from "./public-community.module.css";
 import styles from "./public-tipping.module.css";
 
-const eventTitle={created:"Proposal submitted",approved:"Approved and published",endorsed:"Proposal endorsed",granted:"Community tip paid out",rejected:"Proposal rejected",resubmitted:"Proposal resubmitted"};
-type Event={at:number;id:string;proposal?:AdminTipHistory;personal?:PersonalTipEvent};
-const date=(at:number)=>new Intl.DateTimeFormat("en-US",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}).format(at);
-export function PublicTipDetail({tipId}:{tipId:string}){
- const state=usePublicTipping(tipId),review=useAdminTipping({tipId}),{open}=ccc.useCcc(),[tipping,setTipping]=useState(false),[direct,setDirect]=useState<import("@/lib/revamp/public-leaderboard-model").PublicContributor|null>(null),[event,setEvent]=useState<Event|null>(null),[approve,setApprove]=useState(false),[reject,setReject]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
- const row=state.selected,recipient=row?state.people.get(row.recipient.lockHash):null,proposer=row?state.people.get(row.proposer.lockHash):null,own=Boolean(row&&row.proposer.lockHash===state.account.lockHash),canTip=Boolean(row?.status==="endorsing"&&recipient?.lockHash!==state.account.lockHash);
- const events=useMemo<Event[]>(()=>[...(state.history??[]).map(e=>({at:e.at,id:e.id,proposal:e} as Event)),...(state.personalTips??[]).map(e=>({at:e.at,id:e.id,personal:e} as Event))].sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id)),[state.history,state.personalTips]);
- const personalTotals=useMemo(()=>{const totals=new Map<string,bigint>();for(const e of state.personalTips??[])if(e.memo.sender===state.account.lockHash)totals.set(e.memo.assetId,(totals.get(e.memo.assetId)??0n)+BigInt(e.memo.amount));return [...totals].map(([id,amount])=>{const asset=state.assets.find(a=>a.id===id);return asset?`${formatRewardAmount(amount,asset.decimals)} ${asset.symbol}`:`${amount} base units`;});},[state.personalTips,state.account.lockHash,state.assets]);
- function addTip(){if(!state.account.isConnected){open();return;}setTipping(true);}
- return <RevampSiteShell><main id="revamp-main" className={common.main}><div className={common.body}><nav className={styles.breadcrumb} aria-label="Breadcrumb"><Link prefetch={false} href="/revamp/tipping">Tipping</Link><span>›</span><span>{row?.title??"Proposal"}</span></nav><header className={styles.detailHeading}><h1>{row?.title??"Tip proposal"}</h1><p>Contribution, community reward and endorsement progress</p></header>{state.loading&&<p className={common.notice} role="status">Loading proposal…</p>}{state.peopleError&&<p className={common.error} role="alert">{state.peopleError.message} <button type="button" onClick={()=>void state.refresh()}>Retry contributor</button></p>}{state.error&&<p className={common.error} role="alert">{state.error.message} <button type="button" onClick={()=>void state.refresh()}>Retry</button></p>}{!state.loading&&!state.error&&!row&&<p className={common.notice}>This proposal is unavailable in the current protocol.</p>}
- {row&&<div className={styles.detailColumns}><article className={styles.proposal}><div className={styles.statusBar}><CommunityTipStatus row={row}/>{row.expiresAt&&<time>Expires {new Intl.DateTimeFormat("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}).format(row.expiresAt)} UTC</time>}</div><div className={styles.proposalBody}>
- {row.rejectionReason&&<div className={styles.reason}><strong>Reason for rejection</strong>{row.rejectionReason}</div>}{row.status==="pending"&&<p>Pending platform admin review. This proposal will appear publicly after approval.</p>}
- <section>{row.data.metadata.contribution_type_tags.some(t=>!t.startsWith("ckboost:"))&&<h2>{row.data.metadata.contribution_type_tags.find(t=>!t.startsWith("ckboost:"))}</h2>}<p>{row.summary}</p></section><div className={styles.people}><div><p>Proposed by</p>{proposer?<ContributorIdentity person={proposer} own={proposer.lockHash===state.account.lockHash} onTip={p=>setDirect(p)}/>:<span title={row.proposer.lockHash}>{row.proposer.name??"Anonymous"}</span>}</div><div><p>Recipient</p>{recipient?<ContributorIdentity person={recipient} own={recipient.lockHash===state.account.lockHash} onTip={p=>setDirect(p)}/>:<span title={row.recipient.lockHash}>{row.recipient.name??"Anonymous"}</span>}</div></div>
- {row.data.metadata.long_description && <section><h2>Contribution</h2><div className={styles.contribution}>{state.descriptionLoading?<p role="status">Loading contribution…</p>:state.descriptionError?<p className={common.error} role="alert">The contribution could not be loaded. <button type="button" onClick={()=>void state.retryDescription()}>Retry</button></p>:<ContributorRichText content={state.description||"No full description provided."}/>}</div></section>}
- <section className={styles.requested}><h2>Requested community tip</h2><TipRewardAmounts rewards={row.rewards}/></section>
- {own&&row.status==="rejected"&&<div className={styles.reviewActions}><RevampButton asChild><Link prefetch={false} href={`/revamp/tipping/${row.id}/edit`}>Edit and resubmit</Link></RevampButton></div>}
- {review.canApprove&&["pending","endorsing"].includes(row.status)&&!row.supporters.includes(state.account.lockHash as ccc.Hex)&&<div className={styles.reviewActions}><RevampButton onClick={()=>setApprove(true)}>{row.status==="pending"?"Approve proposal":"Endorse proposal"}</RevampButton>{state.isAdmin&&row.status==="pending"&&<RevampButton variant="secondary" onClick={()=>setReject(true)}>Reject proposal</RevampButton>}</div>}
- {error&&<p className={common.error} role="alert">{error}</p>}</div></article><aside className={styles.detailAside}><section className={styles.personal}><div><h2>Personal tip</h2><p>{row.status==="granted"?"Community rewards have been paid out. You can still send a direct tip from the contributor’s profile.":row.status==="pending"?"Personal tips open after platform approval.":row.status==="rejected"?"This proposal was rejected.":row.status==="expired"?"This proposal has expired.":personalTotals.length?`You’ve tipped ${recipient?.name??"this recipient"} ${personalTotals.join(" and ")}.`:"Send CKB or a supported UDT directly to this recipient."}</p></div>{canTip&&<RevampButton variant="secondary" onClick={addTip}>{personalTotals.length?"Add another tip":"Add personal tip"}</RevampButton>}{state.personalError&&<p className={common.error}>Personal tip history unavailable. <button type="button" onClick={()=>void state.refresh()}>Retry</button></p>}</section><section className={styles.history}><h2>Proposal history</h2>{state.historyLoading&&<p className={common.note} role="status">Loading confirmed history…</p>}{state.historyError&&<p className={common.error} role="alert">{state.historyError.message} <button type="button" onClick={()=>void state.refresh()}>Retry history</button></p>}{events.map(item=>{const e=item.proposal,actor=e?.actorLockHash??item.personal?.memo.sender,person=actor?state.people.get(actor):null;return <div className={styles.event} key={item.id}><button type="button" onClick={()=>setEvent(item)}><span className={styles.eventIcon} data-kind={e?.kind??"personal"}>{e?.kind==="rejected"?"×":e?.kind==="granted"?<FigmaIcon name="trophy" size={18}/>:<img src={`/assets/revamp/${e?.kind==="approved"?"tip-event-approved.svg":e?.kind==="endorsed"?"tip-event-endorsement.svg":e?"admin-tip-edit.svg":"tip-event-personal.svg"}`} width="18" height="18" alt=""/>}</span><span><strong>{e?eventTitle[e.kind]:"Personal tip sent"}</strong><small>{item.personal&&(()=>{const a=state.assets.find(a=>a.id===item.personal!.memo.assetId);return `${a?`${formatRewardAmount(item.personal!.memo.amount,a.decimals)} ${a.symbol}`:`${item.personal!.memo.amount} base units`} from `;})()}{person?.name??(actor?shortWallet(actor):"Actor unavailable")}</small></span><time>{date(item.at)}</time></button></div>;})}{!state.historyLoading&&!events.length&&!state.historyError&&<p className={common.note}>No confirmed events yet.</p>}</section></aside></div>}
- </div></main>{tipping&&recipient&&state.scope&&<DirectTipModal scope={state.scope} recipient={recipient} proposalId={row!.id} onClose={()=>setTipping(false)} onConfirmed={()=>void state.refresh()}/>} {direct&&state.scope&&<DirectTipModal scope={state.scope} recipient={direct} onClose={()=>setDirect(null)} onConfirmed={()=>void state.refresh()}/>} {event&&<CommunityModal title={event.proposal?eventTitle[event.proposal.kind]:"Personal tip sent"} onClose={()=>setEvent(null)}><div className={common.modalText}><p>{date(event.at)}</p>{event.personal&&<><p>{(()=>{const a=state.assets.find(a=>a.id===event.personal!.memo.assetId);return a?`${formatRewardAmount(event.personal!.memo.amount,a.decimals)} ${a.symbol}`:`${event.personal!.memo.amount} base units`;})()}</p><p>From {state.people.get(event.personal.memo.sender)?.name??shortWallet(event.personal.memo.sender)}</p><p>To {state.people.get(event.personal.memo.recipient)?.name??shortWallet(event.personal.memo.recipient)}</p>{event.personal.memo.message&&<p>{event.personal.memo.message}</p>}</>}{event.proposal?.data&&<><p>{event.proposal.data.metadata.contribution_title}</p><p>{event.proposal.kind==="rejected"?event.proposal.data.status.slice(9):`${event.proposal.data.supporter_lock_hashes.length} recorded approvals`}</p></>}</div><a className={common.textLink} href={`https://pudge.explorer.nervos.org/transaction/${event.proposal?.transactionHash??event.personal?.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a></CommunityModal>}
- {reject&&row&&state.scope&&<TipRejectionModal scope={state.scope} row={row} onClose={()=>setReject(false)} onConfirmed={()=>void state.refresh()}/>}
- {approve && row && review.canApprove && (
-   <CommunityModal title={row.status === "pending" ? "Approve proposal" : "Endorse proposal"} onClose={() => setApprove(false)} busy={busy}>
-     <div className={`${common.modalText} ${styles.approvalSummary}`}>
-       <p>{row.title}</p>
-       <p>Recipient:<br />{row.recipient.address ?? row.recipient.lockHash}</p>
-       <TipRewardAmounts rewards={row.rewards} />
-       <p>{row.supporters.length} / {row.requiredApprovals} recorded approvals. Community rewards are paid only when all approvals and funding checks pass.</p>
-     </div>
-     {error && <p className={common.error} role="alert">{error}</p>}
-     <div className={common.modalActions}>
-       <RevampButton loading={busy} onClick={() => {
-         if (busy) return;
-         setBusy(true);
-         setError(null);
-         void review.approve(row).then(() => {
-           setApprove(false);
-           void state.refresh();
-         }, e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
-       }}>
-         Continue to wallet
-       </RevampButton>
-     </div>
-   </CommunityModal>
- )}</RevampSiteShell>;
+type State = ReturnType<typeof usePublicTipping>;
+type ApprovalReview = {key: string; terms: string | null; request?: symbol; error?: string};
+
+function useProposalGrant({selected: row, scope}: State, recipient: PublicContributor | null) {
+  const active = row?.status === "granted" && !!recipient && !!scope;
+  const query = useQuery({
+    queryKey: [
+      "revamp-public-tipping",
+      scope?.network,
+      scope?.protocolHash,
+      scope?.protocolCell.outPoint.txHash,
+      "proposal-grant",
+      row?.id,
+      row?.cell.outPoint.txHash,
+      row?.cell.outPoint.index.toString(),
+      recipient?.lockHash,
+    ],
+    enabled: active,
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+    queryFn: async ({signal}) => {
+      if (!scope || !row || !recipient) throw new Error("Missing proposal recipient.");
+      const target = {...scope, walletLock: recipient.lock, lockHash: recipient.lockHash, address: recipient.address};
+      const {grants} = await withProfileDeadline(
+        (active) => readProfileTipGrants(target, [row], active, {includePointsOnly: true}),
+        signal,
+        60_000
+      );
+      const grant = grants.find((g) => g.transactionHash === row.cell.outPoint.txHash);
+      if (!grant) throw new Error("The recorded grant could not be verified.");
+      return grant;
+    },
+  });
+  return {grant: active && query.isSuccess ? query.data : null, error: active && query.isError, retry: query.refetch};
+}
+
+function Expiration({at, now, exact = false}: {at: number; now: number; exact?: boolean}) {
+  const deadline = new Date(at);
+  if (!Number.isFinite(deadline.getTime())) return null;
+  const iso = deadline.toISOString();
+  if (exact) return <p>Approval deadline · <time dateTime={iso}>{iso.slice(0, 19).replace("T", " ")} UTC</time></p>;
+  const remaining = at - now;
+  const day = 86_400_000;
+  const days = Math.ceil(remaining / day);
+  const underOneDay = remaining > 0 && remaining < day;
+  const date = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(at);
+  const time = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: underOneDay ? "2-digit" : undefined,
+    hourCycle: "h23",
+  }).format(at);
+  const when = `${date} at ${time} UTC`;
+  const label = days > 0 ? `Expires in ${days} ${days === 1 ? "day" : "days"}` : "Expired";
+  return (
+    <time dateTime={iso} className={remaining < 3 * day ? detail.urgent : undefined}>
+      {underOneDay ? `Expires ${when}` : `${label} (${when})`}
+    </time>
+  );
+}
+
+function approvalProgress(review: ReturnType<typeof useAdminTipping>, expired: boolean) {
+  const phase = review.operation?.phase;
+  if (phase === "confirmed") return "Refreshing proposal details…";
+  if (phase === "confirming")
+    return "Waiting for network confirmation. Stay on this page and do not sign again.";
+  if (expired) return "The approval deadline has passed. Do not sign while the final check is in progress.";
+  if (phase === "signing") return "Stay on this page and check your wallet for a request.";
+  return "Checking the proposal and your approval permissions…";
+}
+
+export function PublicTipDetail({tipId}: {tipId: string}) {
+  const state = usePublicTipping(tipId),
+    review = useAdminTipping({tipId}),
+    {open} = ccc.useCcc(),
+    [tipping, setTipping] = useState<{id:ccc.Hex; person:PublicContributor} | null>(null),
+    [savedTip, setSavedTip] = useState<{key:string; id:ccc.Hex; person:PublicContributor} | null>(null),
+    [direct, setDirect] = useState<PublicContributor | null>(null),
+    [approve, setApprove] = useState<ApprovalReview | null>(null),
+    [reject, setReject] = useState<string | null>(null);
+  const row = state.selected;
+  const candidate: PublicContributor | null | undefined = row && state.people.get(row.recipient.lockHash);
+  const recipient =
+    candidate?.address &&
+    candidate.lockHash === row?.recipient.lockHash &&
+    candidate.lock?.hash() === candidate.lockHash
+      ? candidate
+      : null;
+  const proposer = row && state.people.get(row.proposer.lockHash);
+  const own = !!row && row.proposer.lockHash === state.account.lockHash;
+  const underReview = row?.status === "pending" || row?.status === "rejected";
+  // The local flow stores the entire contribution as its on-chain fallback.
+  // Show the lead paragraph only once we can render the matching full text below.
+  const intro = row?.data.metadata.long_description && state.localDescription &&
+    !state.descriptionLoading && !state.descriptionError && state.description?.trim() === row.summary.trim()
+    ? row.summary.trim().split(/\r?\n[ \t]*\r?\n/, 1)[0]
+    : row?.summary;
+  const revised = state.history?.some(event => event.kind === "resubmitted");
+  function detailSubtitle() {
+    if (row?.status === "pending") {
+      if (!own) return "This proposal is awaiting platform admin review.";
+      return revised
+        ? "Your revised proposal is awaiting platform admin review."
+        : "Your proposal is awaiting platform admin review.";
+    }
+    if (row?.status === "rejected") {
+      if (own) return "You can update this proposal and submit it for review again.";
+      return row.recipient.lockHash === state.account.lockHash
+        ? "Your proposal has been reviewed."
+        : "This proposal was rejected after review.";
+    }
+    return "Contribution, community reward and endorsement progress";
+  }
+  const canTip =
+    !!recipient &&
+    !!state.scope &&
+    !state.peopleError &&
+    !state.error &&
+    row?.status === "endorsing" &&
+    recipient.lockHash !== state.account.lockHash;
+  const {scope, account: {lockHash}} = state;
+  const reviewKey = scope && row && state.account.isConnected && lockHash
+    ? [scope.network, scope.protocolHash, lockHash, row.id, row.cell.outPoint.txHash, row.cell.outPoint.index].join(":") : null;
+  const rejectionKey = state.isAdmin ? reviewKey : null;
+  const rejecting = !!rejectionKey && reject === rejectionKey;
+  useEffect(() => {setReject(null);}, [rejectionKey]);
+  const active = approve?.key === reviewKey ? approve : null;
+  if (approve && !active) setApprove(null);
+  const busy = !!active?.request;
+  const error = active?.error;
+  // A refetch can replace the policy without spending this proposal cell.
+  const policy = state.registry?.cell?.outPoint;
+  const protocol = scope?.protocolCell.outPoint;
+  const terms = [
+    protocol?.txHash, protocol?.index, policy?.txHash, policy?.index, state.registry?.data?.revision,
+    row?.requiredApprovals, row?.expiresAt,
+  ].join(":");
+  const sameWallet = !!reviewKey && review.viewerLockHash === lockHash;
+  const savedVote = sameWallet && row && review.pendingReceipt?.action ===
+    `support:${row.id}:${row.cell.outPoint.txHash}:${row.cell.outPoint.index}`;
+  const hasRecord = savedVote || (sameWallet && (review.pendingReceiptError || review.operation?.transactionHash));
+  // The write guard can detect expiry before a background tab's timer fires.
+  const stopped = error?.includes("This proposal expired before submission.");
+  const expired = row?.status === "expired" || (row?.expiresAt != null && state.now >= row.expiresAt) || !!stopped;
+  const canReview = sameWallet && review.canApprove && !expired && !review.pendingReceipt && !review.pendingReceiptError &&
+    !state.error && (row?.status === "pending" || row?.status === "endorsing") && !row.supporters.includes(lockHash as ccc.Hex);
+  const approvalOpen = canReview && active?.terms === terms;
+  // Retire the confirmation, preserving any pending operation or expiry notice.
+  // Terminal rows report recorded votes in place of the old threshold.
+  if (active?.terms && !approvalOpen) setApprove({...active, terms: null});
+  const approvalAlert = expired && (!hasRecord || stopped || !error)
+    ? hasRecord
+      ? "This proposal has expired. Check the transaction status before taking any further action."
+      : "This proposal has expired. Submission stopped. Do not sign any open request."
+    : error ?? (savedVote ? "Check the saved approval before continuing." :
+      active && !approvalOpen ? "Approval conditions changed. Review the proposal again." : null);
+  const approvalFeedback = busy ? (
+    <p className={common.modalText} role="status">
+      {!approvalOpen && !expired && !hasRecord
+        ? "Approval conditions changed. Do not sign any open request."
+        : approvalProgress(review, expired)}
+    </p>
+  ) : approvalAlert && (
+    <p className={common.error} role="alert">{approvalAlert}</p>
+  );
+  async function handleApproval(action: "check" | "approve") {
+    const checkOnly = action === "check";
+    if (!reviewKey || !row || busy || (checkOnly ? !savedVote : !approvalOpen)) return;
+    if (!checkOnly && row.expiresAt != null && Date.now() >= row.expiresAt) {
+      setApprove({key: reviewKey, terms: null, error: "This proposal expired before submission."});
+      return;
+    }
+    // A previous wallet's delayed result must not close or update a new review.
+    const request = Symbol();
+    setApprove({key: reviewKey, terms: checkOnly ? null : terms, request});
+    try {
+      if (checkOnly) await review.checkPendingConfirmation();
+      else await review.approve(row);
+      setApprove(current => current?.request === request ? null : current);
+      void state.refresh();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setApprove(current => current?.request === request ? {...current, request: undefined, error: message} : current);
+    }
+  }
+  // Only restore the connected sender's personal-tip receipt.
+  const recoveryKey = scope && lockHash && !tipping
+    ? [scope.network, scope.protocolHash, lockHash, tipId].join(":") : null;
+  useEffect(() => {
+    if (!scope || !lockHash || !recoveryKey) {setSavedTip(null); return;}
+    try {
+      const previous = readSavedPersonalTip(scope, lockHash);
+      const id = previous?.receipt.memo.proposalId;
+      if (!previous || !id || id !== tipId) {setSavedTip(null); return;}
+      // The signed transfer proves the original destination even if today's
+      // proposal or contributor lookup is unavailable or has changed.
+      const person:PublicContributor = {
+        lock:previous.lock, lockHash:previous.receipt.memo.recipient, address:previous.address,
+        name:null, userTypeId:null, telegram:false, submissions:[],
+      };
+      setSavedTip(old=>old?.key===recoveryKey && old.person.address===person.address ? old : {key:recoveryKey,id,person});
+    } catch {setSavedTip(null);}
+  }, [scope, lockHash, tipId, recoveryKey]);
+  const payment = useProposalGrant(state, recipient);
+  // Personal history contains both directions. Only incoming payments tied to
+  // this exact proposal belong in its totals and transfer receipts.
+  const tips = useMemo(
+    () =>
+      (state.personalTips ?? []).filter(
+        (e) => e.memo.proposalId === row?.id && e.memo.recipient === row?.recipient.lockHash
+      ),
+    [state.personalTips, row?.id, row?.recipient.lockHash]
+  );
+  const personalTotals = useMemo(() => {
+    const totals = new Map<string, bigint>();
+    for (const e of tips)
+      if (e.memo.sender === state.account.lockHash)
+        totals.set(e.memo.assetId, (totals.get(e.memo.assetId) ?? 0n) + BigInt(e.memo.amount));
+    return [...totals].map(([id, amount]) => {
+      const asset = state.assets.find((a) => a.id === id);
+      return asset ? `${formatRewardAmount(amount, asset.decimals)} ${asset.symbol}` : `${amount} base units`;
+    });
+  }, [tips, state.account.lockHash, state.assets]);
+  function addTip() {
+    if (!canTip) return;
+    if (!state.account.isConnected) {
+      open();
+      return;
+    }
+    setTipping({id:row.id,person:recipient});
+  }
+  function directTip(person:PublicContributor) {
+    if (!state.account.isConnected) open();
+    else setDirect(person);
+  }
+  return (
+    <RevampSiteShell>
+      <main id="revamp-main" className={common.main}>
+        <div className={common.body}>
+          <nav className={styles.breadcrumb} aria-label="Breadcrumb">
+            <Link prefetch={false} href="/revamp/tipping">
+              Tipping
+            </Link>
+            <span>›</span>
+            <span>{row?.title ?? "Proposal"}</span>
+          </nav>
+          <header className={styles.detailHeading}>
+            <h1>{row?.title ?? "Tip proposal"}</h1>
+            <p>{detailSubtitle()}</p>
+          </header>
+          {state.loading && (
+            <p className={common.notice} role="status">
+              Loading proposal…
+            </p>
+          )}
+          {state.peopleError && (
+            <p className={common.error} role="alert">
+              {state.peopleError.message}{" "}
+              <button type="button" onClick={() => void state.refresh()}>
+                Retry contributor
+              </button>
+            </p>
+          )}
+          {state.error && (
+            <p className={common.error} role="alert">
+              {state.error.message}{" "}
+              <button type="button" onClick={() => void state.refresh()}>
+                Retry
+              </button>
+            </p>
+          )}
+          {!state.loading && !state.error && !row && (
+            <p className={common.notice}>This proposal is unavailable in the current protocol.</p>
+          )}
+          {savedTip && savedTip.key === recoveryKey && (!canTip || recipient.lockHash !== savedTip.person.lockHash) && (
+            <RevampButton variant="secondary" onClick={()=>setTipping(savedTip)}>
+              Check saved tip
+            </RevampButton>
+          )}
+          {row && (
+            <div className={styles.detailColumns + " " + detail.detailPage}>
+              <article className={styles.proposal}>
+                <div className={styles.statusBar}>
+                  <CommunityTipStatus row={row} />
+                  {!underReview && row.status !== "granted" && row.expiresAt != null && (
+                    <Expiration at={row.expiresAt} now={state.now} />
+                  )}
+                </div>
+                {row.status === "rejected" && (
+                  <div className={detail.rejection}>
+                    <div>
+                      <strong>Reason for rejection</strong>
+                      <p>{row.rejectionReason || "No reason provided."}</p>
+                    </div>
+                    {own && (
+                      <RevampButton asChild>
+                        <Link prefetch={false} href={`/revamp/tipping/${row.id}/edit`}>
+                          Edit and resubmit
+                        </Link>
+                      </RevampButton>
+                    )}
+                  </div>
+                )}
+                <div className={styles.proposalBody}>
+                  <section className={detail.intro}>
+                    {underReview ? <h2>{row.title}</h2> : row.data.metadata.contribution_type_tags.some((t) => !t.startsWith("ckboost:")) && (
+                      <h2>{row.data.metadata.contribution_type_tags.find((t) => !t.startsWith("ckboost:"))}</h2>
+                    )}
+                    <p>{intro}</p>
+                  </section>
+                  <div className={styles.people + " " + detail.people}>
+                    <div>
+                      <p>Proposed by</p>
+                      {proposer ? (
+                        <ContributorIdentity
+                          person={proposer}
+                          own={proposer.lockHash === state.account.lockHash}
+                          onTip={directTip}
+                        />
+                      ) : (
+                        <span title={row.proposer.lockHash}>{row.proposer.name ?? "Anonymous"}</span>
+                      )}
+                    </div>
+                    <div>
+                      <p>Recipient</p>
+                      {recipient ? (
+                        <ContributorIdentity
+                          person={recipient}
+                          own={recipient.lockHash === state.account.lockHash}
+                          onTip={directTip}
+                        />
+                      ) : (
+                        <span title={row.recipient.lockHash}>
+                          {state.peopleError ? "Address unavailable" : "Resolving recipient…"}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {row.data.metadata.long_description && (
+                    <section>
+                      <h2>Contribution</h2>
+                      <div className={styles.contribution}>
+                        {state.descriptionLoading ? (
+                          <p role="status">Loading contribution…</p>
+                        ) : state.descriptionError ? (
+                          <p className={common.error} role="alert">
+                            {state.localDescription ? "This description is unavailable in this browser. The on-chain summary is shown above." : "The contribution could not be loaded."}{" "}
+                            <button type="button" onClick={() => void state.retryDescription()}>
+                              Retry
+                            </button>
+                          </p>
+                        ) : state.localDescription ? (
+                          <ProposalText text={state.description ?? ""} />
+                        ) : (
+                          <ContributorRichText content={state.description || "No full description provided."} />
+                        )}
+                      </div>
+                    </section>
+                  )}
+                  <section className={styles.requested + " " + detail.requested}>
+                    <h2>{payment.grant ? "Community tip paid" : "Requested community tip"}</h2>
+                    <ProposalRewards rewards={payment.grant?.rewards ?? row.rewards} />
+                    {row.status === "granted" &&
+                      !payment.grant &&
+                      (payment.error ? (
+                        <p role="alert">
+                          Payment could not be verified.{" "}
+                          <button type="button" onClick={() => void payment.retry()}>
+                            Retry payment
+                          </button>
+                        </p>
+                      ) : (
+                        <p role="status">
+                          {state.peopleError
+                            ? "Payment verification needs the recipient address."
+                            : "Verifying community payment…"}
+                        </p>
+                      ))}
+                  </section>
+                  {canReview && reviewKey && (
+                    <div className={styles.reviewActions}>
+                      <RevampButton disabled={busy} onClick={() => setApprove({key: reviewKey, terms})}>
+                        {row.status === "pending" ? "Approve proposal" : "Endorse proposal"}
+                      </RevampButton>
+                      {rejectionKey && row.status === "pending" && (
+                        <RevampButton variant="secondary" disabled={busy} onClick={() => setReject(rejectionKey)}>
+                          Reject proposal
+                        </RevampButton>
+                      )}
+                    </div>
+                  )}
+                  {!rejecting && rejectionKey && lockHash && scope?.network === "testnet" && scope.client.addressPrefix === "ckt" &&
+                    (row.status === "expired" || row.status === "rejected") && (
+                      <CheckSavedRejection id={row.id} actor={lockHash} onOpen={() => setReject(rejectionKey)} />
+                    )}
+                  {(active || savedVote) && !approvalOpen && approvalFeedback}
+                  {savedVote && (
+                    <RevampButton variant="secondary" disabled={busy} onClick={() => void handleApproval("check")}>
+                      Check confirmation
+                    </RevampButton>
+                  )}
+                </div>
+              </article>
+              <aside className={styles.detailAside}>
+                {!underReview && row.status !== "granted" && (
+                  <section className={styles.personal + " " + detail.personal}>
+                    <div>
+                      <h2>Personal tip</h2>
+                      <p>
+                        {row.status === "expired"
+                          ? "This proposal has expired."
+                          : state.peopleError
+                          ? "The recipient address is unavailable."
+                          : !recipient
+                          ? "Checking the recipient address…"
+                          : recipient.lockHash === state.account.lockHash
+                          ? "You cannot send a tip to yourself."
+                          : personalTotals.length
+                          ? "You’ve tipped " +
+                            (recipient.name || "this recipient") +
+                            " " +
+                            personalTotals.join(" and ") +
+                            "."
+                          : state.assets.some((a) => a.kind === "udt")
+                          ? "Send CKB or a supported UDT from your wallet."
+                          : "Send CKB to this recipient from your wallet."}
+                      </p>
+                    </div>
+                    {canTip && (
+                      <RevampButton variant="secondary" onClick={addTip}>
+                        {personalTotals.length ? "Add another tip" : "Add personal tip"}
+                      </RevampButton>
+                    )}
+                  </section>
+                )}
+                <ProposalHistory key={row.id} state={state} row={row} grant={payment.grant} tips={tips} />
+              </aside>
+            </div>
+          )}
+        </div>
+      </main>
+      {tipping && state.scope && (
+        <DirectTipModal
+          scope={state.scope}
+          recipient={tipping.person}
+          proposalId={tipping.id}
+          proposalUnavailable={!canTip || row?.id !== tipping.id || recipient?.lockHash !== tipping.person.lockHash}
+          onClose={() => setTipping(null)}
+          onConfirmed={() => void state.refresh()}
+        />
+      )}{" "}
+      {direct && state.scope && (
+        <DirectTipModal
+          scope={state.scope}
+          recipient={direct}
+          onClose={() => setDirect(null)}
+          onConfirmed={() => void state.refresh()}
+        />
+      )}
+      {rejecting && row && state.scope && (
+        <TipRejectionModal
+          scope={state.scope}
+          row={row}
+          onClose={() => setReject(null)}
+          onConfirmed={() => void state.refresh()}
+        />
+      )}
+      {approvalOpen && row && (
+        <CommunityModal
+          title={row.status === "pending" ? "Approve proposal" : "Endorse proposal"}
+          onClose={() => setApprove(null)}
+          busy={busy}
+        >
+          <div className={`${common.modalText} ${styles.approvalSummary}`}>
+            <p>{row.title}</p>
+            {row.expiresAt != null && <Expiration at={row.expiresAt} now={state.now} exact />}
+            <p>
+              Recipient:
+              <br />
+              {row.recipient.address ?? row.recipient.lockHash}
+            </p>
+            <TipRewardAmounts rewards={row.rewards} />
+            <p>
+              {row.supporters.length} / {row.requiredApprovals} recorded approvals.{" "}
+              {row.supporters.length + 1 >= row.requiredApprovals
+                ? "This is the final approval. The transaction will pay the listed rewards if all checks pass."
+                : "This vote will be recorded. No rewards will be paid until all required approvals and funding checks pass."}
+            </p>
+          </div>
+          {approvalFeedback}
+          <div className={common.modalActions}>
+            <RevampButton loading={busy} onClick={() => void handleApproval("approve")}>
+              {busy ? "In progress…" : "Continue to wallet"}
+            </RevampButton>
+          </div>
+        </CommunityModal>
+      )}
+    </RevampSiteShell>
+  );
 }

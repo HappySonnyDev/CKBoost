@@ -1,0 +1,54 @@
+.fixed {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  border-top: 1px solid var(--ckb-border-subtle);
+  padding-top: 12px;
+}
+.heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.heading h3 { margin: 0; font-size: 16px; font-weight: 700; line-height: 24px; }
+.description { margin: 0; font-size: 14px; line-height: 20px; color: var(--ckb-text-secondary); }
+.row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) 40px;
+  gap: 16px;
+  align-items: start;
+}
+.row .remove { margin-top: 24px; border-color: var(--ckb-status-error-border); }
+.row .remove img { width: 16px; height: 16px; }
+.fixed .add { min-height: 20px; gap: 4px; }
+.row input[aria-invalid="true"], .row [data-error-key]:has([role="alert"]) [role="combobox"] {
+  border-color: var(--ckb-status-error-border);
+}
+
+@container (max-width: 740px) {
+  .row { grid-template-columns: repeat(2, minmax(0, 1fr)) 40px; gap: 12px; }
+  .row > div:first-child, .row > div:nth-child(3) { grid-column: span 2; }
+  .row .remove { grid-area: 1 / 3; }
+}
+@container (max-width: 520px) {
+  .row { grid-template-columns: minmax(0, 1fr) 40px; gap: 8px; }
+  .row > div:first-child { grid-column: 1; }
+  .row > div:nth-child(2), .row > div:nth-child(3) { grid-column: 1 / -1; }
+  .row .remove { grid-area: 1 / 2; }
+}
+
+.funding {
+  min-width: 0;
+  padding: 8px 16px;
+  border: 1px solid var(--ckb-border-subtle);
+  border-radius: 8px;
+  background: var(--ckb-background-surface);
+  overflow-wrap: anywhere;
+}
+.funding h3 { margin: 0; font-size: 14px; font-weight: 700; line-height: 20px; color: var(--ckb-text-secondary); }
+.funding p { margin: 0; }
+.total { font-size: 28px; font-weight: 700; line-height: 36px; }
+.breakdown { display: grid; gap: 4px; margin-top: 8px; font-size: 14px; line-height: 20px; }
+.breakdown + .breakdown { margin-top: 16px; }
+.line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 8px; }
+.line small { font-size: 12px; line-height: 16px; color: var(--ckb-text-secondary); }
+.line strong { margin-left: auto; font-size: 16px; line-height: 24px; text-align: right; }
+.funding .breakdown + p { margin-top: 12px; }

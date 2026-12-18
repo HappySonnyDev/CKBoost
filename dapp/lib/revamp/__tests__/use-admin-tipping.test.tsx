@@ -6,14 +6,14 @@ import {ConnectedTypeID,ProtocolData,TippingData} from "ssri-ckboost/types";
 import {useAdminTipping} from "../use-admin-tipping";
 import {readAdminTips,readProtocolTip,readProtocolTipPool,readProtocolTipHistory,readAdminTipPool,readAdminTipHistory,adminTipAssets,type AdminTipDraft} from "../admin-tipping-model";
 import {readAdminRegistry,readProtocolAdminRegistry,saveAdminTipSettings} from "../admin-registry-service";
-import {readAdminTipCapability,makeAdminTipExecutionPolicy,type AdminTipCapability} from "../admin-tipping-capability";
+import {communityDeploymentError,readAdminTipCapability,makeAdminTipExecutionPolicy,type AdminTipCapability} from "../admin-tipping-capability";
 import {encodeAdminRegistry,type AdminRegistryData} from "../admin-registry-model";
 import {makeProfileReadScope} from "../profile-model";
 import {readAdminUsers} from "../admin-users-model";
 import {resolveProtocolTipRecipient,TipRecipientUserNotFoundError} from "../admin-tip-recipient";
 import {readAdminTipProtocolFresh} from "../admin-tipping-protocol";
 import {adminUsersFixture,userHash as h} from "./admin-users-fixtures";
-import {inspectInvalidAdminTipReceipt,makeAdminTipReceipt,type AdminTipInvalidCapacityProof} from "../admin-tipping-confirmation";
+import {inspectInvalidAdminTipReceipt,type AdminTipInvalidCapacityProof} from "../admin-tipping-confirmation";
 import qaScope from "@/config/qa/ckboost-testnet.json";
 import actualCapacityProof from "./fixtures/tip-create-016c-invalid-capacity-proof.json";
 import actualPublicTransaction from "./fixtures/tip-create-016c-public.json";
@@ -36,21 +36,26 @@ jest.mock("@/lib/services/udt-registry",()=>({udtRegistry:{getTokenByScriptHash:
 jest.mock("../admin-tip-recipient",()=>({...jest.requireActual("../admin-tip-recipient"),resolveProtocolTipRecipient:jest.fn()}));
 const mockNativeDeposit=jest.fn().mockRejectedValue(new Error("Stopped before wallet"));
 jest.mock("@/lib/services/tipping-service",()=>({TippingService:jest.fn().mockImplementation((signer:ccc.Signer,_tipping:unknown,_protocol:unknown,_policy:unknown,options?:{resolveRecipientLock?:(hash:ccc.Hex)=>Promise<ccc.Script|null>})=>({updateTipping:async(data:Parameters<typeof TippingData.encode>[0])=>{if(data.status==="granted"&&options?.resolveRecipientLock)await options.resolveRecipientLock(ccc.hexFrom(data.target_lock_hash));return mockPublish(signer,data);},fundProtocolWithCKB:mockNativeDeposit}))}));
-jest.mock("../admin-tipping-capability",()=>({...jest.requireActual("../admin-tipping-capability"),readAdminTipCapability:jest.fn(),makeAdminTipExecutionPolicy:jest.fn()}));
+jest.mock("../admin-tipping-capability",()=>({...jest.requireActual("../admin-tipping-capability"),communityDeploymentError:jest.fn(),readAdminTipCapability:jest.fn(),makeAdminTipExecutionPolicy:jest.fn()}));
 jest.mock("../admin-tipping-confirmation",()=>({...jest.requireActual("../admin-tipping-confirmation"),inspectInvalidAdminTipReceipt:jest.fn()}));
 function deferred<T>(){let resolve!:(value:T)=>void,reject!:(error:unknown)=>void;const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};}
-function setup(options:{tipId?:string;historyRequested?:boolean}={}){const query=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}});const wrapper=({children}:{children:React.ReactNode})=><QueryClientProvider client={query}>{children}</QueryClientProvider>;return renderHook(props=>useAdminTipping(props),{wrapper,initialProps:options});}
-function reviewerFixture({first=false,registered=true,paired=true}={}) {
-  const f=mockFixture,data=ProtocolData.decode(f.protocolCell.outputData);
-  data.protocol_config.admin_lock_hash_vec=[f.targetLock.hash()];
-  f.protocolCell=ccc.Cell.from({...f.protocolCell,outputData:ccc.hexFrom(ProtocolData.encode(data))});
-  f.scope=makeProfileReadScope(f.client,f.protocolCell,f.address,"testnet");
+function setup(options:{tipId?:string;historyRequested?:boolean}={},query=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}})){const wrapper=({children}:{children:React.ReactNode})=><QueryClientProvider client={query}>{children}</QueryClientProvider>;return renderHook(props=>useAdminTipping(props),{wrapper,initialProps:options});}
+function registryFixture(registered=true,paired=true) {
+  const f=mockFixture;
   const registryScript=ccc.Script.from({codeHash:h("e"),hashType:"type",args:ccc.hexFrom(ccc.bytesConcat(h("d"),f.scope.protocolHash))});
   const registry:AdminRegistryData={schema:"ckboost-admin-registry/v1",protocolTypeHash:f.scope.protocolHash,revision:"1",tipping:{expirationSeconds:"86400",thresholdsShannons:["10000000000"],approverLockHashes:registered?[f.scope.lockHash]:[]},attestations:[],periods:[]};
   const registryCell=ccc.Cell.from({outPoint:{txHash:h("d"),index:0},cellOutput:{capacity:100000000000n,lock:registryScript,type:registryScript},outputData:encodeAdminRegistry(registry)});
   const snapshot={available:true,unavailableReason:null,cell:registryCell,data:registry,transactionHash:registryCell.outPoint.txHash};
   jest.mocked(readAdminRegistry).mockResolvedValue(snapshot);jest.mocked(readProtocolAdminRegistry).mockResolvedValue(snapshot);
   mockCapability=paired?{available:true,unavailableReason:null,manifest:{schema:"ckboost-admin-tipping-deployment/v1",network:"testnet",releaseId:"offline-hook-test",protocolTypeHash:f.scope.protocolHash,registryTypeHash:registryScript.hash(),scripts:{tippingType:f.lock,fundingLock:f.lock,protocolLock:f.lock}}}:{available:false,unavailableReason:"Paired code proof unavailable",manifest:null};
+  return {registry,snapshot};
+}
+function reviewerFixture({first=false,registered=true,paired=true}={}) {
+  const f=mockFixture,data=ProtocolData.decode(f.protocolCell.outputData);
+  data.protocol_config.admin_lock_hash_vec=[f.targetLock.hash()];
+  f.protocolCell=ccc.Cell.from({...f.protocolCell,outputData:ccc.hexFrom(ProtocolData.encode(data))});
+  f.scope=makeProfileReadScope(f.client,f.protocolCell,f.address,"testnet");
+  const {registry,snapshot}=registryFixture(registered,paired);
   const id=h("b"),tipType=ccc.Script.from({codeHash:h("7"),hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:f.scope.protocolHash}))});
   const tip=TippingData.decode(TippingData.encode({target_lock_hash:f.targetLock.hash(),proposer_lock_hash:f.targetLock.hash(),supporter_lock_hashes:first?[]:[f.targetLock.hash()],metadata:{contribution_title:"Offline reviewer permission fixture",short_description:"No node or real wallet is used",long_description:"",contribution_type_tags:[],creation_timestamp:BigInt(Date.now())},rewards:{ckb_amount:10000000000n,points_amount:1n,udt_assets:[],nft_assets:[]},status:first?"created":"approved",granted_at:0n}));
   const tipLock=ccc.Script.from({codeHash:h("2"),hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:f.targetLock.hash(),connected_key:f.scope.protocolHash}))});
@@ -70,6 +75,7 @@ function reviewerFixture({first=false,registered=true,paired=true}={}) {
 function revokedSnapshot(f:ReturnType<typeof reviewerFixture>){const data={...f.registry,tipping:{...f.registry.tipping,approverLockHashes:[]}};return {...f.snapshot,data,cell:ccc.Cell.from({...f.snapshot.cell,outputData:encodeAdminRegistry(data)})};}
 const draft=():AdminTipDraft=>({title:"A real-scoped QA proposal",recipient:mockFixture.targetAddress.toString(),summary:"Synthetic offline transaction test",rewards:[{assetId:"points",amount:"1"}]});
 beforeEach(()=>{jest.clearAllMocks();localStorage.clear();mockFixture=adminUsersFixture();mockCurrent=[];mockTransaction=null;mockCapability={available:false,unavailableReason:"Independent tip settings require the paired, reviewed Tipping/Funding contract and SDK deployment.",manifest:null};mockQa={network:"testnet",protocol:{typeHash:mockFixture.scope.protocolHash}};
+  jest.mocked(communityDeploymentError).mockImplementation(jest.requireActual<typeof import("../admin-tipping-capability")>("../admin-tipping-capability").communityDeploymentError);
   jest.mocked(readAdminTipProtocolFresh).mockImplementation(async()=>({cell:mockFixture.protocolCell,client:mockFixture.client}));
   jest.mocked(resolveProtocolTipRecipient).mockImplementation(async()=>mockFixture.targetLock);
   jest.mocked(inspectInvalidAdminTipReceipt).mockImplementation(jest.requireActual<typeof import("../admin-tipping-confirmation")>("../admin-tipping-confirmation").inspectInvalidAdminTipReceipt);
@@ -78,7 +84,7 @@ beforeEach(()=>{jest.clearAllMocks();localStorage.clear();mockFixture=adminUsers
   mockFixture.client.sendTransaction=jest.fn(async value=>{mockTransaction=ccc.Transaction.from(value);const cell=ccc.Cell.from({outPoint:{txHash:mockTransaction.hash(),index:0},cellOutput:mockTransaction.outputs[0],outputData:mockTransaction.outputsData[0]});const data=TippingData.decode(cell.outputData),id=ccc.hexFrom(ConnectedTypeID.decode(cell.cellOutput.type!.args).type_id);mockCurrent=[{id,cell,data}];return mockTransaction.hash();});
   mockSigner={client:mockFixture.client,getRecommendedAddressObj:jest.fn().mockResolvedValue(mockFixture.address),sendTransaction:jest.fn(async function(this:ccc.Signer,tx:ccc.TransactionLike){return this.client.sendTransaction(tx);})} as unknown as ccc.Signer;mockInfo={signer:mockSigner};
   jest.mocked(readAdminTips).mockImplementation(async()=>mockCurrent);jest.mocked(readProtocolTip).mockImplementation(async()=>mockCurrent);jest.mocked(readProtocolTipPool).mockResolvedValue({ckb:100000000000n,udts:[],cells:[]});jest.mocked(readProtocolTipHistory).mockResolvedValue([]);jest.mocked(readProtocolAdminRegistry).mockImplementation(async scope=>readAdminRegistry(scope));jest.mocked(readAdminTipCapability).mockImplementation(async()=>mockCapability);jest.mocked(makeAdminTipExecutionPolicy).mockImplementation(async(scope,registry)=>mockCapability.available?{protocolTypeHash:scope.protocolHash,registryTypeHash:mockCapability.manifest!.registryTypeHash,registryCell:registry.cell!,declaredAtMs:BigInt(Date.now())}:null);jest.mocked(readAdminTipPool).mockResolvedValue({ckb:0n,udts:[],cells:[]});jest.mocked(readAdminTipHistory).mockResolvedValue([]);jest.mocked(readAdminUsers).mockResolvedValue([]);jest.mocked(readAdminRegistry).mockResolvedValue({available:false,unavailableReason:"Registry upgrade pending",cell:null,data:null,transactionHash:null});
-  mockPublish.mockImplementation(async(signer:ccc.Signer,data:Parameters<typeof TippingData.encode>[0])=>{const input=ccc.CellInput.from({previousOutput:native.outPoint}),id=ccc.hashTypeId(input,0),type={codeHash:h("7"),hashType:"type" as const,args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:mockFixture.scope.protocolHash}))};const tx=ccc.Transaction.from({inputs:[input],outputs:[{capacity:50000000000n,lock:mockFixture.protocolCell.cellOutput.lock,type},{capacity:49900000000n,lock:mockFixture.lock}],outputsData:[ccc.hexFrom(TippingData.encode(data)),"0x"]});return signer.sendTransaction(tx);});
+  mockPublish.mockImplementation(async(signer:ccc.Signer,data:Parameters<typeof TippingData.encode>[0])=>{const input=ccc.CellInput.from({previousOutput:native.outPoint}),id=ccc.hashTypeId(input,0),type={codeHash:h("7"),hashType:"type" as const,args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:mockFixture.scope.protocolHash}))};const tx=ccc.Transaction.from({cellDeps:data.metadata.contribution_type_tags.length?[{depType:"code",outPoint:{txHash:h("d"),index:0}}]:[],inputs:[input],outputs:[{capacity:50000000000n,lock:mockFixture.protocolCell.cellOutput.lock,type},{capacity:49900000000n,lock:mockFixture.lock}],outputsData:[ccc.hexFrom(TippingData.encode(data)),"0x"]});return signer.sendTransaction(tx);});
 });
 /** Actual public016c receipt/proof identity, with offline mocked RPC/scope. The
  * independent backend suite replays the complete raw body with connector CCC;
@@ -92,6 +98,62 @@ function actualLegacyPending(){
   const key=`ckboost:admin-tip-pending:testnet:${f.scope.protocolHash}:${f.scope.lockHash}`,saved={schema:"ckboost-admin-tip-pending/v1" as const,action:proof.action,transactionHash:proof.transactionHash};localStorage.setItem(key,JSON.stringify(saved));
   return {proof,key,saved,publicText:JSON.stringify(actualPublicTransaction),archiveKey:`ckboost:admin-tip-invalid-capacity:testnet:${f.scope.protocolHash}:${f.scope.lockHash}:${proof.transactionHash}`};
 }
+describe("Admin proposal expiration on the verified community deployment",()=>{
+  async function ready(){
+    const {snapshot}=registryFixture();
+    jest.mocked(communityDeploymentError).mockReturnValue(null);
+    const {result}=setup();
+    await waitFor(()=>expect(result.current.canChooseExpiration).toBe(true));
+    return {snapshot,result};
+  }
+  it("keeps the choice unavailable on older paired deployments and never silently falls back",async()=>{
+    registryFixture();
+    const {result}=setup();
+    await waitFor(()=>expect(result.current.settingsAvailable).toBe(true));
+    expect(result.current.canChooseExpiration).toBe(false);
+    await act(async()=>{await expect(result.current.createProposal({...draft(),expirationSeconds:"123"})).rejects.toThrow(/verified independent QA/);});
+    expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockSigner!.sendTransaction).not.toHaveBeenCalled();
+  });
+  it("binds one reviewed tag to the persisted proposal and applies the policy maximum",async()=>{
+    const {result}=await ready();
+    expect(result.current.settings?.expirationSeconds).toBe("86400");
+    for(const expirationSeconds of ["86401","0",""]){
+      await act(async()=>{await expect(result.current.createProposal({...draft(),expirationSeconds})).rejects.toThrow(/expiration/);});
+    }
+    expect(mockPublish).not.toHaveBeenCalled();
+    await act(async()=>{await result.current.createProposal({...draft(),expirationSeconds:"3600"});});
+    expect(mockCurrent[0].data.metadata.contribution_type_tags).toEqual(["ckboost:expiration-seconds:3600"]);
+    expect(mockFixture.client.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+  it("stops a draft when the registry changed after the displayed policy was read",async()=>{
+    const {result,snapshot}=await ready();
+    jest.mocked(readAdminRegistry).mockResolvedValue({...snapshot,cell:ccc.Cell.from({...snapshot.cell,outPoint:{txHash:h("3"),index:0}})});
+    await act(async()=>{await expect(result.current.createProposal({...draft(),expirationSeconds:"3600"})).rejects.toThrow(/policy changed/);});
+    expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockSigner!.sendTransaction).not.toHaveBeenCalled();
+  });
+  it.each(["upgrade","registry","deadline","duplicate tag"])("blocks a changed %s at the wallet boundary",async(change)=>{
+    const {result,snapshot}=await ready();
+    const publish=mockPublish.getMockImplementation()!;
+    const now=Date.now();
+    const clock=jest.spyOn(Date,"now").mockReturnValue(now);
+    mockPublish.mockImplementationOnce((signer:ccc.Signer,data:Parameters<typeof TippingData.encode>[0])=>{
+      if(change==="upgrade")mockCapability={available:false,unavailableReason:"No live code proof",manifest:null};
+      if(change==="registry")jest.mocked(readAdminRegistry).mockResolvedValue({...snapshot,cell:ccc.Cell.from({...snapshot.cell,outPoint:{txHash:h("6"),index:1}})});
+      if(change==="deadline")clock.mockReturnValue(now+3600_000);
+      if(change==="duplicate tag")data.metadata.contribution_type_tags.push("ckboost:expiration-seconds:3600");
+      return publish(signer,data);
+    });
+    try {
+      await act(async()=>{await expect(result.current.createProposal({...draft(),expirationSeconds:"3600"})).rejects.toThrow(/expiration|expired/);});
+      expect(mockPublish).toHaveBeenCalledTimes(1);
+      expect(mockSigner!.sendTransaction).not.toHaveBeenCalled();
+      expect(mockFixture.client.sendTransaction).not.toHaveBeenCalled();
+      expect(mockRegister).not.toHaveBeenCalled();
+    } finally {clock.mockRestore();}
+  });
+});
 describe("Durable public Tip diagnostics and explicit invalid-capacity recovery",()=>{
   it("stops a failed uncached protocol proof before any wallet send, transaction construction or receipt",async()=>{
     const abort=new DOMException("signal is aborted without reason","AbortError");jest.mocked(readAdminTipProtocolFresh).mockRejectedValueOnce(abort);
@@ -211,7 +273,98 @@ describe("Tipping scope, unknown attempts and independent capability",()=>{
   it("rejects a forged asset object before funding or balance queries",async()=>{const{result}=setup();await waitFor(()=>expect(result.current.access).toBe("allowed"));const fake={...adminTipAssets(mockFixture.scope)[1],decimals:0};await expect(result.current.fund(fake,"10")).rejects.toThrow(/complete configured asset/);await expect(result.current.walletBalance(fake)).rejects.toThrow(/complete configured asset/);expect(mockPublish).not.toHaveBeenCalled();});
   it("does not expose new settings merely because a registry was deployed beside the old Tip VM",async()=>{jest.mocked(readAdminRegistry).mockResolvedValue({available:true,unavailableReason:null,cell:null,data:{schema:"ckboost-admin-registry/v1",protocolTypeHash:mockFixture.scope.protocolHash,revision:"1",tipping:{expirationSeconds:"123",approverLockHashes:[],thresholdsShannons:[]},attestations:[],periods:[]},transactionHash:h("d")});const{result}=setup();await waitFor(()=>expect(result.current.access).toBe("allowed"));expect(result.current.settingsAvailable).toBe(false);expect(result.current.settings?.expirationSeconds).toBe("86400");await expect(result.current.saveSettings({expirationDays:"3",approverLockHashes:[],thresholdsCkb:[]})).rejects.toThrow(/paired, reviewed/);expect(saveAdminTipSettings).not.toHaveBeenCalled();expect(readAdminTipHistory).not.toHaveBeenCalled();});
 });
+function seedPublicTips(query:QueryClient,id:string){
+  const {network,protocolHash,protocolCell}=mockFixture.scope;
+  const root=["revamp-public-tipping",network,protocolHash,protocolCell.outPoint.txHash];
+  const affected=[
+    [...root,"records","all"],[...root,"records",id],[...root,"pool"],
+    [...root,"history",id,h("1")],[...root,"proposal-grant",id],
+  ];
+  const unrelated=[
+    [...root,"people"],[...root,"registry"],
+    ["revamp-public-tipping",network,h("9"),protocolCell.outPoint.txHash,"records","all"],
+  ];
+  for(const key of [...affected,...unrelated])query.setQueryData(key,[]);
+  return (confirmed:boolean)=>{
+    for(const key of affected)expect(query.getQueryState(key)?.isInvalidated).toBe(confirmed);
+    for(const key of unrelated)expect(query.getQueryState(key)?.isInvalidated).toBe(false);
+  };
+}
 describe("Standalone Registry Approver detail",()=>{
+  it.each(["admin","approver"])("drops expired %s detail and history on same-signer replacements and on remount",async role=>{
+    const f=reviewerFixture(),query=new QueryClient();
+    const options={tipId:f.id,historyRequested:true};
+    const authorized=role==="admin"?mockFixture.targetAddress:mockFixture.address;
+    const readDetail=role==="admin"?readAdminTips:readProtocolTip;
+    jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(authorized);
+    const ordinary=ccc.Address.fromScript({...mockFixture.lock,args:"0x99"},mockFixture.client);
+    mockCurrent[0].data.metadata.creation_timestamp=BigInt(Date.now()-86400_001);
+    let replace!:()=>void;
+    mockSigner!.onReplaced=jest.fn(callback=>{replace=callback;return ()=>{};});
+    const {result,unmount}=setup(options,query);
+    await waitFor(()=>expect(result.current.history).toEqual([]));
+    expect(result.current.selected?.status).toBe("expired");
+    expect(result.current.isAdmin).toBe(role==="admin");
+    expect(result.current.canApprove).toBe(false);
+    expect(query.isFetching()).toBe(0);
+    jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(ordinary);
+    act(()=>replace());
+    expect(result.current.selected).toBeNull();
+    expect(result.current.history).toBeNull();
+    await waitFor(()=>expect(result.current.access).toBe("denied"));
+    expect(result.current.viewerLockHash).toBe(ordinary.script.hash());
+    expect(result.current.rows).toBeNull();
+    expect(readDetail).toHaveBeenCalledTimes(1);
+    jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(authorized);
+    act(()=>replace());
+    await waitFor(()=>expect(result.current.selected?.status).toBe("expired"));
+    unmount();
+    jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(ordinary);
+    const second=setup(options,query);
+    expect(second.result.current.selected).toBeNull();
+    await waitFor(()=>expect(second.result.current.access).toBe("denied"));
+    expect(second.result.current.history).toBeNull();
+    expect(readDetail).toHaveBeenCalledTimes(2);
+  });
+  it("invalidates the public list and detail only in the confirmed proposal's protocol",async()=>{
+    const f=reviewerFixture(),query=new QueryClient(),check=seedPublicTips(query,f.id);
+    const {result}=setup({tipId:f.id},query);
+    await waitFor(()=>expect(result.current.canApprove).toBe(true));
+    check(false);
+    await act(async()=>{await expect(result.current.approve(result.current.selected!)).resolves.toBe(f.id);});
+    check(true);
+  });
+  it("requires another review when a fallback deadline changed after preview",async()=>{
+    const f=reviewerFixture(),{result}=setup({tipId:f.id});
+    await waitFor(()=>expect(result.current.canApprove).toBe(true));
+    const reviewed={...result.current.selected!,expiresAt:null};
+    await act(async()=>{await expect(result.current.approve(reviewed)).rejects.toThrow(/expiration changed/i);});
+    expect(mockPublish).not.toHaveBeenCalled();
+  });
+  it.each(["construction","signing"])("stops an approval expiring during %s without recording or broadcasting",async stage=>{
+    const f=reviewerFixture(),{result}=setup({tipId:f.id});
+    await waitFor(()=>expect(result.current.canApprove).toBe(true));
+    const row=result.current.selected!,deadline=row.expiresAt!;
+    expect(deadline).toBeGreaterThan(Date.now());
+    const clock=jest.spyOn(Date,"now");
+    try{
+      if(stage==="construction"){
+        const publish=mockPublish.getMockImplementation()!;
+        mockPublish.mockImplementationOnce((...args)=>{clock.mockReturnValue(deadline);return publish(...args);});
+      }else{
+        jest.mocked(mockSigner!.sendTransaction).mockImplementationOnce(async function(this:ccc.Signer,tx){
+          clock.mockReturnValue(deadline);
+          return this.client.sendTransaction(tx);
+        });
+      }
+      await act(async()=>{await expect(result.current.approve(row)).rejects.toThrow(/proposal expired/i);});
+      expect(mockSigner!.sendTransaction).toHaveBeenCalledTimes(stage==="construction"?0:1);
+      expect(mockFixture.client.sendTransaction).not.toHaveBeenCalled();
+      expect(mockRegister).not.toHaveBeenCalled();
+      expect(result.current.pendingReceipt).toBeNull();
+      expect(localStorage.length).toBe(0);
+    }finally{clock.mockRestore();}
+  });
   it.each([false,true])("checks a lost support acknowledgement after refresh changes the row and removes its Approve button (role revoked=%s)",async revoked=>{
     const f=reviewerFixture(),first=setup({tipId:f.id});await waitFor(()=>expect(first.result.current.canApprove).toBe(true));
     const accepted=mockFixture.client.sendTransaction;mockFixture.client.sendTransaction=jest.fn(async(...args)=>{await accepted(...args);throw Error("Acknowledgement lost");});
@@ -219,9 +372,12 @@ describe("Standalone Registry Approver detail",()=>{
     const key=`ckboost:admin-tip-pending:testnet:${mockFixture.scope.protocolHash}:${mockFixture.scope.lockHash}`,saved=JSON.parse(localStorage.getItem(key)!);expect(saved.action).toContain(f.tipCell.outPoint.txHash);expect(mockCurrent[0].cell.outPoint.txHash).not.toBe(f.tipCell.outPoint.txHash);first.unmount();
     expect(mockTransaction!.inputs.map(input=>input.previousOutput.txHash)).toEqual([f.parent.hash(),f.nativeParent.hash()]);
     if(revoked)jest.mocked(readProtocolAdminRegistry).mockResolvedValue(revokedSnapshot(f));
-    const second=setup({tipId:f.id});await waitFor(()=>expect(second.result.current.pendingReceipt?.transactionHash).toBe(saved.transactionHash));
+    const query=new QueryClient(),check=seedPublicTips(query,f.id);
+    const second=setup({tipId:f.id},query);await waitFor(()=>expect(second.result.current.pendingReceipt?.transactionHash).toBe(saved.transactionHash));
     await waitFor(()=>expect(second.result.current.canApprove).toBe(false));if(revoked)await waitFor(()=>expect(second.result.current.access).toBe("denied"));
+    check(false);
     await act(async()=>{await expect(second.result.current.checkPendingConfirmation()).resolves.toBe(f.id);});
+    check(true);
     expect(localStorage.getItem(key)).toBeNull();expect(mockPublish).toHaveBeenCalledTimes(1);expect(mockFixture.client.sendTransaction).toHaveBeenCalledTimes(1);expect(second.result.current.operation?.phase).toBe("confirmed");
   });
   it("confirms a saved exact CKB deposit with canonical parent and actor proof after Admin management access is gone",async()=>{
@@ -354,4 +510,27 @@ describe("Standalone Registry Approver detail",()=>{
     const f=reviewerFixture(),{result}=setup({tipId:f.id});await waitFor(()=>expect(result.current.selected).not.toBeNull());
     await expect(result.current.approve({...result.current.selected!,id:h("e")})).rejects.toThrow(/exact proposal detail/);expect(mockPublish).not.toHaveBeenCalled();
   });
+});
+
+test("an open proposal expires at its own deadline without refetching or signing", async () => {
+  jest.useFakeTimers();
+  try {
+    const f = reviewerFixture();
+    const start = Date.now();
+    mockCurrent[0].data.metadata.contribution_type_tags = ["ckboost:expiration-seconds:259200"];
+    mockCurrent[0].data.metadata.creation_timestamp = BigInt(start);
+    const {result,unmount} = setup({tipId:f.id});
+    await waitFor(()=>expect(result.current.canApprove).toBe(true));
+    const deadline = start + 259200000;
+    expect(result.current.selected?.expiresAt).toBe(deadline);
+    const calls = jest.mocked(readProtocolTip).mock.calls.length;
+    act(()=>{jest.advanceTimersByTime(deadline - Date.now() - 1);});
+    expect(result.current.selected?.status).toBe("endorsing");
+    act(()=>{jest.advanceTimersByTime(1);});
+    expect(result.current.selected?.status).toBe("expired");
+    expect(result.current.canApprove).toBe(false);
+    expect(readProtocolTip).toHaveBeenCalledTimes(calls);
+    expect(mockPublish).not.toHaveBeenCalled();
+    unmount();
+  } finally { jest.useRealTimers(); }
 });

@@ -1,12 +1,29 @@
 import {ccc} from "@ckb-ccc/connector-react";
-import {adminTipAssets, adminTipRegistryCapability, canonicalAdminTipAsset, readAdminTipDepositDelta,validateTipSettingsDraft,readProtocolTip,readAdminTips,buildAdminTipRows,buildProtocolTipRows,assertProtocolTipSupport,isProtocolTipApprover} from "../admin-tipping-model";
+import {adminTipAssets, adminTipRegistryCapability, canonicalAdminTipAsset, readAdminTipDepositDelta,validateTipSettingsDraft,readProtocolTip,readAdminTips,buildAdminTipRows,buildProtocolTipRows,assertProtocolTipSupport,isProtocolTipApprover,tipExpirationTag,makeAdminTipData} from "../admin-tipping-model";
 import {ConnectedTypeID,TippingData} from "ssri-ckboost/types";
 import {encodeAdminRegistry,type AdminRegistryData} from "../admin-registry-model";
 import type {AdminTipCapability} from "../admin-tipping-capability";
 import {adminUsersFixture,userHash as h} from "./admin-users-fixtures";
+import {isPublicTip,needsTipReview} from "../tip-review-queue";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
 jest.mock("@/lib/services/udt-registry",()=>({udtRegistry:{getTokenByScriptHash:()=>({network:"testnet",symbol:"TEST",decimals:6})}}));
 function depositFixture(delta=3000000000n){const f=adminUsersFixture(),lock=ccc.Script.from({codeHash:h("4"),hashType:"type",args:f.scope.protocolHash});const parent=ccc.Transaction.from({inputs:[{previousOutput:{txHash:h("e"),index:0}}],outputs:[{capacity:50000000000n,lock:f.lock},{capacity:10000000000n,lock}],outputsData:["0x","0x"]});const tx=ccc.Transaction.from({inputs:[{previousOutput:{txHash:parent.hash(),index:0}},{previousOutput:{txHash:parent.hash(),index:1}}],outputs:[{capacity:10000000000n+delta,lock},{capacity:50000000000n-delta-100000000n,lock:f.lock}],outputsData:["0x","0x"]});f.client.getTransaction=jest.fn().mockResolvedValue({transaction:parent,status:"committed",blockNumber:10n});return{...f,lock,parent,tx};}
+describe("Per-proposal validity",()=>{
+  it("keeps older drafts untagged and rejects any explicit duration without verified authorization",async()=>{
+    const f=adminUsersFixture(),draft={title:"Title",recipient:f.targetAddress.toString(),summary:"Summary",rewards:[{assetId:"points",amount:"1"}]};
+    const data=await makeAdminTipData(f.scope,draft);
+    expect(data.metadata.contribution_type_tags).toEqual([]);
+    await expect(makeAdminTipData(f.scope,{...draft,expirationSeconds:"0"})).rejects.toThrow(/verified independent QA/);
+  });
+  it("matches the contract's inclusive duration limit and zero-policy semantics",()=>{
+    for (const [seconds,limit] of [["1","1"],["604800","604800"],["31536000","0"],["0","0"]]){
+      expect(tipExpirationTag(seconds,limit)).toBe(`ckboost:expiration-seconds:${seconds}`);
+    }
+    for (const [seconds,limit] of [["0","1"],["100","99"],["31536001","0"],["-1","0"],["","0"],["1e2","0"],["0.5","0"]]){
+      expect(()=>tipExpirationTag(seconds,limit)).toThrow(/expiration/);
+    }
+  });
+});
 describe("Tipping approval policy changes",()=>{
   const f=adminUsersFixture(),amount=10000000000n;
   const rules={expirationSeconds:"0",thresholdsShannons:[amount.toString()],approverLockHashes:[h("c")]};
@@ -21,6 +38,21 @@ describe("Tipping approval policy changes",()=>{
     return {id,data:TippingData.decode(outputData),cell};
   }
   for(const read of [buildProtocolTipRows,buildAdminTipRows]){
+    it(read.name+" expires both open statuses at the exact deadline without hiding paid grants",()=>{
+      const deadline=1795600060000;
+      const records=[
+        record(h("a"),"created",[]),
+        record(h("b"),"approved",[h("c")]),
+        record(h("d"),"granted",[h("c")]),
+      ];
+      const at=(time:number)=>read(f.scope,records,{...rules,expirationSeconds:"60"},undefined,time);
+      const before=at(deadline-1),after=at(deadline);
+      expect(before.map(row=>row.status)).toEqual(["pending","endorsing","granted"]);
+      expect(after.map(row=>row.status)).toEqual(["expired","expired","granted"]);
+      expect(before.filter(isPublicTip).map(row=>row.id)).toEqual([h("b"),h("d")]);
+      expect(after.filter(isPublicTip).map(row=>row.id)).toEqual([h("d")]);
+      expect(after.filter(row=>needsTipReview(row,f.lock.hash()))).toHaveLength(0);
+    });
     it(read.name+" preserves paid grants and applies the new inclusive boundary to open proposals",()=>{
       const records=[
         record(h("a"),"granted",[f.lock.hash()]),

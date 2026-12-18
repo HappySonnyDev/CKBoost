@@ -1,10 +1,19 @@
 import type { QuestDataLike, UserDataLike, UserSubmissionRecordLike } from "ssri-ckboost/types";
-import { buildQuestResponseEntries, parseSubmissionUserInfo, resolveSubmissionContent, type SubmissionFetcher } from "@/lib/utils/submission-export";
+import { getLatestDisplayName } from "@/lib/profile/profile-data";
+import { extractIdentityDisplayName } from "@/lib/utils/identity";
+import { buildQuestResponseEntries, resolveSubmissionContent, type SubmissionFetcher } from "@/lib/utils/submission-export";
 import { getQuestContentNeventId, mergeQuestContentPayload, parseQuestContentPayload } from "@/lib/utils/campaign-nostr-content";
 
 export type ReviewStatus = "pending" | "approved";
 export type ReviewSubmission = UserSubmissionRecordLike & {userTypeId: string};
 export type ReviewRow = ReviewSubmission & {key: string; status: ReviewStatus};
+
+// Keep list, detail and export labels identical. A user type ID is not a wallet address.
+export function reviewContributorName(id: string, user?: UserDataLike) {
+  return getLatestDisplayName(user?.profile_data)?.trim() ||
+    extractIdentityDisplayName(user?.verification_data?.identity_verification_data) ||
+    (id.length > 24 ? `${id.slice(0, 10)}…${id.slice(-8)}` : id);
+}
 
 export function unsupportedReviewRewardReason(quest: {rewards_on_completion?: readonly {nft_assets?: readonly unknown[]}[]}): string | null {
   return quest.rewards_on_completion?.some(reward => Boolean(reward.nft_assets?.length))
@@ -107,11 +116,20 @@ export async function buildReviewExport(options: {
   campaignTitle: string;
   campaignTypeId: string;
   quest: QuestDataLike;
+  /** One-based position in the full campaign. The on-chain ID may start at zero or skip values. */
+  questNumber?: number;
   rows: readonly ReviewRow[];
   userDetails: ReadonlyMap<string, UserDataLike>;
   fetchSubmission?: SubmissionFetcher;
 }) {
   const {format, quest, rows, userDetails, fetchSubmission} = options;
+  const campaignId = normalizeReviewId(options.campaignTypeId);
+  const questId = Number(quest.quest_id);
+  // Validate the entire selection before resolving even the first evidence reference.
+  if (!campaignId || !Number.isSafeInteger(questId) || questId < 0 ||
+      rows.some(row => normalizeReviewId(row.campaign_type_id) !== campaignId || Number(row.quest_id) !== questId)) {
+    throw new Error("Submission does not belong to this campaign and quest.");
+  }
   const fetchCache = new Map<string, ReturnType<SubmissionFetcher>>();
   const cachedFetch: SubmissionFetcher | undefined = fetchSubmission ? id => {
     if (!fetchCache.has(id)) fetchCache.set(id, fetchSubmission(id));
@@ -121,14 +139,15 @@ export async function buildReviewExport(options: {
   // Keep export fetching bounded instead of opening every relay request at once.
   for (let index = 0; index < rows.length; index += 4) {
     prepared.push(...await Promise.all(rows.slice(index, index + 4).map(async row => {
-      const user = parseSubmissionUserInfo(userDetails.get(row.userTypeId));
+      const name = reviewContributorName(row.userTypeId, userDetails.get(row.userTypeId));
       const resolved = await resolveSubmissionContent(row.submission_content, cachedFetch);
-      const timestamp = Number(row.submission_timestamp);
-      return {row, name: user.name, timestamp: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : "", responses: buildQuestResponseEntries(quest, resolved.resolvedContent), sources: resolved.events.map(event => event.error ? `${event.neventId} (${event.error})` : event.neventId).join("\n")};
+      const timestamp = new Date(Number(row.submission_timestamp));
+      return {row, name, timestamp: Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : "", responses: buildQuestResponseEntries(quest, resolved.resolvedContent), sources: resolved.events.map(event => event.error ? `${event.neventId} (${event.error})` : event.neventId).join("\n")};
     })));
   }
-  const title = quest.metadata.title || `Quest ${quest.quest_id}`;
-  const filename = `${options.campaignTitle || "campaign"}-quest-${quest.quest_id}-submissions`.replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "");
+  const questNumber = options.questNumber ?? questId;
+  const title = quest.metadata.title || `Quest ${questNumber}`;
+  const filename = `${options.campaignTitle || "campaign"}-quest-${questNumber}-submissions`.replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "");
   if (format === "csv") {
     const headers = ["Campaign", "Campaign type ID", "Quest", "User type ID", "Contributor", "Status", "Submitted at (UTC)", "Responses", "Nostr evidence"];
     const records = prepared.map(item => [options.campaignTitle, options.campaignTypeId, title, item.row.userTypeId, item.name, item.row.status === "approved" ? "Approved" : "Pending review", item.timestamp, item.responses.map(response => `${response.title}: ${response.response.trim() || "-"}`).join("\n\n"), item.sources]);

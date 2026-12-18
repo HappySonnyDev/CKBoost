@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom";
-import {act,fireEvent,render,screen,waitFor} from "@testing-library/react";
+import {act,fireEvent,render,screen,waitFor,within} from "@testing-library/react";
 import type {ReactNode} from "react";
 import {AdminRewards,type AdminRewardsProps} from "../admin-rewards";
 import {AdminRewardPeriodForm,type AdminRewardPeriodFormProps} from "../admin-rewards-period-form";
@@ -12,7 +12,193 @@ const res=<T,>(data:T|null)=>({data,loading:false,error:null});
 function props():AdminRewardsProps{const f=rewardsFixture();return{scopeKey:"qa-admin",access:"allowed",accessError:null,tab:"achievements",achievement:f.achievement,period:null,achievements:res([f.achievement]),periods:res(null),registryAvailable:false,registryUnavailableReason:"Registry final deployment pending",metadata:res("A real published description."),provenance:res({proofs:new Map(),unavailableReason:"Claim transaction not proven"}),users:res(new Map()),currentLockHash:f.scope.lockHash,network:"testnet",bonusDays:"7",bonusPoints:"5",bonusOperation:{phase:"idle",transactionHash:null,error:null},onSaveBonus:jest.fn().mockResolvedValue(undefined),onConnect:jest.fn(),onRetryAccess:jest.fn(),onRetryAchievements:jest.fn(),onRetryPeriods:jest.fn(),onRetryMetadata:jest.fn(),onRetryProvenance:jest.fn()};}
 function formProps():AdminRewardPeriodFormProps{return{scopeKey:"qa-admin",access:"allowed",accessError:null,assets:res([{id:"ckb",kind:"ckb",symbol:"CKB",decimals:8}]),registryAvailable:true,registryUnavailableReason:null,registryLoading:false,registryError:null,operation:{phase:"idle",transactionHash:null,error:null},onSave:jest.fn().mockResolvedValue({transactionHash:"0xconfirmed"}),onRetry:jest.fn(),onRetryConfiguration:jest.fn(),onConnect:jest.fn()};}
 beforeEach(()=>jest.clearAllMocks());
+
+describe("Leaderboard prize pool drafts",()=>{
+  it("keeps the form's two-digit hours in the registered period details",()=>{
+    const period:NonNullable<AdminRewardsProps["period"]>={
+      id:"qa",name:"QA December",timeZone:"Asia/Shanghai",
+      startAtMs:new Date(2026,11,18,8).getTime(),endAtMs:new Date(2026,11,18,17).getTime(),
+      totalAmount:"20",asset:{id:"points",symbol:"Points",kind:"points",decimals:0},tiers:[],
+      eligibility:{minimumPoints:"1",minimumApprovedQuests:0,verification:"none"}
+    };
+    render(<AdminRewards {...props()} tab="leaderboard" registryAvailable period={period} periods={res([period])}/>);
+    const details=within(screen.getByRole("region",{name:"Reward period details"}));
+    expect(details.getByText(/^Schedule \(UTC[+-]\d\d:\d\d\)$/)).toBeVisible();
+    expect(details.getByText("Dec 18, 2026, 08:00 - Dec 18, 2026, 17:00")).toBeVisible();
+  });
+  const scroll=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"scrollIntoView");
+  beforeAll(()=>{HTMLElement.prototype.scrollIntoView=jest.fn();});
+  afterAll(()=>{
+    if(scroll)Object.defineProperty(HTMLElement.prototype,"scrollIntoView",scroll);
+    else Reflect.deleteProperty(HTMLElement.prototype,"scrollIntoView");
+  });
+  const points={id:"0x"+"1".repeat(64),kind:"points" as const,symbol:"Points",decimals:0};
+  const udt={id:"0x"+"2".repeat(64),kind:"udt" as const,symbol:"QAUDT",decimals:0};
+  const amount=()=>screen.getByLabelText(/Total prize pool/);
+  const fill=(value:string)=>fireEvent.change(amount(),{target:{value}});
+  const choose=async(name:string|RegExp)=>{
+    fireEvent.keyDown(screen.getByRole("combobox",{name:"Reward asset"}),{key:"ArrowDown"});
+    fireEvent.click(await screen.findByRole("option",{name}));
+  };
+  const submit=()=>fireEvent.click(screen.getByRole("button",{name:"Add reward period"}));
+  const fractional=/fractional base-unit reward/;
+
+  it("focuses each invalid date input and associates the corresponding error",async()=>{
+    const p=formProps();
+    render(<AdminRewardPeriodForm {...p}/>);
+    fireEvent.change(screen.getByLabelText(/Period name/),{target:{value:"Invalid dates"}});
+    fill("500");
+    const start=screen.getByLabelText("Start time",{selector:"input"});
+    const end=screen.getByLabelText("End time",{selector:"input"});
+    submit();
+    await waitFor(()=>expect(start).toHaveFocus());
+    expect(start).toHaveAttribute("aria-invalid","true");
+    expect(start).toHaveAccessibleDescription(/unambiguous start time/);
+    fireEvent.change(start,{target:{value:"2026-11-02T00:00"}});
+    expect(start).not.toHaveAttribute("aria-invalid");
+    expect(start).not.toHaveAttribute("aria-describedby");
+    fireEvent.change(end,{target:{value:"2026-11-01T00:00"}});
+    submit();
+    await waitFor(()=>expect(end).toHaveFocus());
+    expect(end).toHaveAttribute("aria-invalid","true");
+    expect(end).toHaveAccessibleDescription("End time must be after start time.");
+    fireEvent.change(end,{target:{value:"2026-11-03T00:00"}});
+    expect(end).not.toHaveAttribute("aria-invalid");
+    expect(end).not.toHaveAttribute("aria-describedby");
+    expect(p.onSave).not.toHaveBeenCalled();
+  });
+
+  it("uses two-digit reward period hours without dropping the UTC offset",()=>{
+    const p=formProps();
+    render(<AdminRewardPeriodForm {...p}/>);
+    for (const [label,hour] of [["Start time","00"],["End time","09"]]) {
+      const field=screen.getByLabelText(label,{selector:"input"});
+      fireEvent.change(field,{target:{value:`2026-11-02T${hour}:00`}});
+      expect(field.title).toMatch(new RegExp(`, ${hour}:00 \\(UTC[+-]\\d{2}:\\d{2}\\)$`));
+    }
+  });
+
+  it("keeps the pool amount per asset and submits only the selected denomination",async()=>{
+    const p=formProps();
+    p.assets.data!.push(points,udt);
+    render(<AdminRewardPeriodForm {...p}/>);
+    fireEvent.change(screen.getByLabelText(/Period name/),{target:{value:"Three choices"}});
+    fireEvent.change(screen.getByLabelText("Start time",{selector:"input"}),{target:{value:"2026-12-01T10:00"}});
+    fireEvent.change(screen.getByLabelText("End time",{selector:"input"}),{target:{value:"2026-12-02T10:00"}});
+    fill("1");
+    await choose("Points");
+    expect(amount()).toHaveValue("");
+    fill("1");submit();
+    expect(await screen.findAllByText(fractional)).toHaveLength(4);
+    expect(p.onSave).not.toHaveBeenCalled();
+    fill("100");
+    expect(screen.queryByText(fractional)).toBeNull();
+    expect(screen.getByText("40 Points")).toBeVisible();
+    await choose("QAUDT");
+    expect(amount()).toHaveValue("");
+    fill("200");
+    await choose("Points");
+    expect(amount()).toHaveValue("100");
+    await choose("CKB");
+    expect(amount()).toHaveValue("1");
+    expect(screen.getByText("0.4 CKB")).toBeVisible();
+    await choose("QAUDT");
+    expect(amount()).toHaveValue("200");
+    submit();
+    await waitFor(()=>expect(p.onSave).toHaveBeenCalledTimes(1));
+    expect(p.onSave).toHaveBeenCalledWith(expect.objectContaining({asset:udt,totalAmount:"200"}));
+  });
+
+  it("clears only stale precision errors, retaining invalid percentages and unrelated errors",async()=>{
+    const p=formProps();
+    p.assets.data!.push(points);
+    render(<AdminRewardPeriodForm {...p}/>);
+    await choose("Points");
+    fill("1");
+    fireEvent.change(screen.getByLabelText(/1st place share/),{target:{value:"101"}});
+    submit();
+    expect(await screen.findAllByText(fractional)).toHaveLength(3);
+    await choose("CKB");
+    expect(screen.queryByText(fractional)).toBeNull();
+    expect(screen.getByText(/positive share/)).toBeVisible();
+    expect(screen.getByText(/period name of/)).toBeVisible();
+    await choose("Points");
+    fill("0.5");submit();
+    expect(await screen.findByText(/at most 0 decimal/)).toBeVisible();
+    await choose("CKB");
+    expect(screen.queryByText(/at most 0 decimal/)).toBeNull();
+    expect(amount()).toHaveAttribute("aria-invalid","false");
+    expect(p.onSave).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes same-symbol scripts and drops all amounts on wallet change",async()=>{
+    const p=formProps();
+    p.assets.data!.push(udt,{...udt,id:"0x"+"3".repeat(64)});
+    const {rerender}=render(<AdminRewardPeriodForm {...p}/>);
+    await choose(/QAUDT.*222222/);fill("500");
+    await choose(/QAUDT.*333333/);
+    expect(amount()).toHaveValue("");
+    fill("250");
+    await choose(/QAUDT.*222222/);
+    expect(amount()).toHaveValue("500");
+    rerender(<AdminRewardPeriodForm {...p} scopeKey="other-admin"/>);
+    await choose(/QAUDT.*222222/);
+    expect(amount()).toHaveValue("");
+    expect(p.onSave).not.toHaveBeenCalled();
+  });
+});
+
 describe("Rewards truthful UI and explicit actions",()=>{
+ it("uses the built-in description only for known achievements without metadata",()=>{
+  const p=props(), base={...p.achievement!,metadataNeventId:""};
+  const win={...base,title:"First Quest Win",classification:"first-quest-win" as const};
+  const display=(achievement:typeof base,metadata:AdminRewardsProps["metadata"]={data:null,loading:false,error:null})=>
+    <AdminRewards {...p} achievement={achievement} achievements={res([achievement])} metadata={metadata}/>;
+  const {rerender}=render(display(win));
+  const fallback="Awarded when you win your first quest.";
+  expect(screen.getByText(fallback)).toBeInTheDocument();
+  rerender(display(win,res("A published win description.")));
+  expect(screen.queryByText(fallback)).toBeNull();
+  expect(screen.getByText("A published win description.")).toBeInTheDocument();
+  rerender(display(win,{data:null,loading:false,error:"Unable to read metadata"}));
+  expect(screen.getByRole("alert")).toHaveTextContent("Unable to read metadata");
+  expect(screen.queryByText(fallback)).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Retry"}));
+  expect(p.onRetryMetadata).toHaveBeenCalledTimes(1);
+  rerender(display(base));
+  expect(screen.getByText("Recognizes the first quest response submitted on CKBoost.")).toBeInTheDocument();
+  rerender(display({...base,classification:"other",title:"Custom badge"}));
+  expect(screen.getByText("Description unavailable.")).toBeInTheDocument();
+ });
+ it("retains one set of sort and transaction controls when claims reflow",()=>{
+  const p=props(),first={...p.achievement!.claims[0],name:"Zoe"};
+  const second={...first,id:"second",name:"Ada",grantedAt:first.grantedAt!-1000};
+  const hash=`0x${"ab".repeat(32)}` as const;
+  const achievement={...p.achievement!,claims:[first,second]};
+  p.provenance=res({proofs:new Map([[first.id,{transactionHash:hash,confirmedAt:1795600000000,blockNumber:"10"}]]),unavailableReason:null});
+  render(<AdminRewards {...p} achievement={achievement} achievements={res([achievement])}/>);
+  const details=within(screen.getByRole("region",{name:"Published achievement details"}));
+  const rows=()=>details.getAllByRole("row").slice(1);
+  expect(rows()).toHaveLength(2);
+  expect(rows()[0]).toHaveTextContent("Zoe");
+  fireEvent.click(details.getByRole("button",{name:"User"}));
+  expect(rows()[0]).toHaveTextContent("Ada");
+  expect(within(rows()[0]).queryByRole("link")).toBeNull();
+  expect(within(rows()[1]).getByRole("link",{name:/View claim transaction for Zoe/}))
+    .toHaveAttribute("href",`https://testnet.explorer.nervos.org/transaction/${hash}`);
+  expect(details.getAllByRole("button",{name:/Copy claim/})).toHaveLength(1);
+  const dateSort=details.getByRole("button",{name:"Claimed (local)"});
+  fireEvent.click(dateSort);
+  fireEvent.click(dateSort);
+  expect(rows()[0]).toHaveTextContent("Zoe");
+  expect(within(rows()[0]).getAllByRole("cell")).toHaveLength(3);
+ });
+ it("selects the win illustration for the published First Quest Win registry entry",()=>{
+  const p=props(),achievement={...p.achievement!,title:"First Quest Win",classification:"first-quest-win" as const};
+  render(<AdminRewards {...p} achievement={achievement} achievements={res([achievement])}/>);
+  expect(screen.getByRole("heading",{name:achievement.title}).parentElement?.querySelector("img"))
+    .toHaveAttribute("src","/assets/revamp/reward-first-win.svg");
+ });
  it("distinguishes checking storage from unavailable storage and preserves entries when the read completes",()=>{
   const p=formProps();p.registryAvailable=null;p.registryLoading=true;
   const view=render(<AdminRewardPeriodForm {...p}/>);
@@ -69,4 +255,49 @@ describe("Rewards truthful UI and explicit actions",()=>{
   await waitFor(()=>expect(mockPush).toHaveBeenCalledWith(`/revamp/admin/rewards?${new URLSearchParams({tab:"leaderboard",period:original.id})}`));
   expect(p.onSave).toHaveBeenCalledTimes(2);expect(jest.mocked(p.onSave).mock.calls[1][0]).toEqual(original);
  });
+});
+
+it("never resubmits while waiting or after confirmation, and only checks the saved hash on timeout",async()=>{
+  const p=formProps(),hash="0x"+"7".repeat(64);
+  const check=jest.fn().mockResolvedValue({periodId:"original-period",transactionHash:hash});
+  p.onCheckConfirmation=check;
+  const display=(phase:"confirming"|"error"|"confirmed")=><AdminRewardPeriodForm {...p} operation={{phase,transactionHash:hash,error:phase==="error"?"Timed out":null}}/>;
+  const {rerender}=render(display("confirming"));
+  const form=screen.getByLabelText(/Period name/).closest("form")!;
+  expect(screen.getByText(hash)).toBeVisible();
+  expect(screen.getByText(/Waiting for six confirmations/)).toBeVisible();
+  expect(screen.queryByText(/in your wallet/)).not.toBeInTheDocument();
+  fireEvent.submit(form);
+  rerender(display("error"));
+  fireEvent.submit(form);
+  expect(check).not.toHaveBeenCalled();
+  expect(screen.getByLabelText(/Period name/)).toBeDisabled();
+  const button=screen.getByRole("button",{name:"Check confirmation"});
+  fireEvent.click(button);fireEvent.click(button);
+  await waitFor(()=>expect(mockPush).toHaveBeenCalledWith("/revamp/admin/rewards?tab=leaderboard&period=original-period"));
+  rerender(display("confirmed"));
+  fireEvent.submit(form);
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(p.onSave).not.toHaveBeenCalled();
+});
+
+it("restores only the matching wallet's pending period, with its original zone, amounts and shares",()=>{
+  const p=formProps();
+  const saved={...p,periodInput:{
+    id:"pending",name:"Dual allocation",asset:p.assets.data![0],timeZone:"Asia/Shanghai",
+    startAtMs:1797343200000,endAtMs:1797408000000,totalAmount:"100000000",
+    tiers:[4000,2500,1525,1975].map((shareBps,i)=>({fromRank:i+1,toRank:i===3?10:i+1,shareBps})),
+    eligibility:{minimumPoints:"1",minimumApprovedQuests:0,verification:"none" as const}
+  },operation:{phase:"error" as const,transactionHash:"0x"+"7".repeat(64),error:"Timed out"}};
+  const {rerender}=render(<AdminRewardPeriodForm {...saved}/>);
+  rerender(<AdminRewardPeriodForm {...p} scopeKey="other-admin"/>);
+  expect(screen.getByLabelText(/Period name/)).toHaveValue("");
+  expect(screen.queryByText("Check confirmation")).toBeNull();
+  rerender(<AdminRewardPeriodForm {...saved}/>);
+  expect(screen.getByLabelText(/Period name/)).toHaveValue("Dual allocation");
+  expect(screen.getByLabelText("End time",{selector:"input"})).toHaveValue("2026-12-16T16:00");
+  expect(screen.getByLabelText(/Total prize pool/)).toHaveValue("1");
+  expect(screen.getByLabelText(/3rd place share/)).toHaveValue("15.25");
+  expect(screen.getByLabelText(/3rd place share/)).toBeDisabled();
+  expect(p.onSave).not.toHaveBeenCalled();
 });

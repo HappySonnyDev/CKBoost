@@ -31,7 +31,7 @@ export function saveCreationDraft(key:string,id:string,model:CreationModel,expli
 }
 export function discardCreationChanges(key:string,id:string,storage?:Storage) {
   const store=readCreationStore(key,storage);
-  store.drafts=store.drafts.flatMap(record=>record.id!==id?[record]:record.saved?[{...record,autosaved:cloneCreation(record.saved),updatedAt:Date.now()}]:[]);
+  store.drafts=store.drafts.flatMap(record=>record.id!==id?[record]:record.saved?[{...record,title:record.saved.title.trim()||"Untitled campaign",autosaved:cloneCreation(record.saved),updatedAt:Date.now()}]:[]);
   write(key,store,storage);
 }
 export function removeCreationDraft(key:string,id:string,storage?:Storage) {

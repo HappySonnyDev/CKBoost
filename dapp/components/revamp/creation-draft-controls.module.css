@@ -1,0 +1,40 @@
+.more[data-size="icon"] { flex: 0 0 40px; }
+.moreIcon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: url("/assets/revamp/creation-more.svg") center / contain no-repeat;
+}
+.menu {
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  width: min(256px, calc(100vw - 16px));
+  border: 1px solid var(--ckb-border-subtle);
+  border-radius: 8px;
+  background: var(--ckb-background-raised);
+  color: var(--ckb-text-primary);
+  font-size: 14px;
+  line-height: 20px;
+}
+.menu [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 8px 0 16px;
+  cursor: pointer;
+}
+.menu [data-highlighted] { background: var(--ckb-background-subtle); outline: none; }
+.menu [data-disabled] { color: var(--ckb-action-on-disabled); cursor: default; }
+.form, .name { display: flex; flex-direction: column; min-width: 0; gap: 24px; }
+.name { gap: 8px; font-size: 12px; line-height: 16px; font-weight: 500; }
+.actions { display: flex; justify-content: flex-end; gap: 16px; flex-wrap: wrap; }
+
+@media (max-width: 559px) {
+  .form { gap: 20px; }
+  .actions { gap: 8px; }
+  .actions > button { flex-grow: 1; }
+}

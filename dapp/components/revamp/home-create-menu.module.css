@@ -33,10 +33,10 @@
   padding: 24px;
   border: 1px solid var(--ckb-border-strong);
 }
-.modal > * { flex: none; }
+.modal > * { flex: none; min-width: 0; }
 .heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
-.heading h2 { font-size: 18px; font-weight: 700; line-height: 24px; }
-.heading button { flex: none; cursor: pointer; }
+.heading h2 { min-width: 0; font-size: 18px; font-weight: 700; line-height: 24px; }
+.heading button { flex: none; cursor: pointer; padding: 0; }
 .heading button span { display: block; width: 24px; height: 24px; background: currentColor; mask: url('/assets/revamp/home-template-close.svg') center / contain no-repeat; }
 .modal p, .templates small { color: var(--ckb-text-secondary); }
 .templates { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
@@ -52,6 +52,7 @@
 }
 .templates input {
   flex: none;
+  margin: 0;
   appearance: none;
   width: 20px;
   height: 20px;
@@ -60,5 +61,9 @@
 }
 .templates input:checked { background-image: url('/assets/revamp/home-radio-selected.svg'); }
 .templates label strong { display: block; margin-bottom: 4px; font-size: 16px; line-height: 24px; }
+.templates label > span { min-width: 0; overflow-wrap: anywhere; }
 .templates small { display: block; font-size: 12px; line-height: 16px; }
 .modal > :last-child { align-self: flex-end; }
+@media (max-width: 559px) {
+  .modal { padding: 20px; gap: 20px; }
+}

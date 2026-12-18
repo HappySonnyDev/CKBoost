@@ -4,14 +4,53 @@ import { COMMUNITY_RELEASE } from "@/lib/ckb/community-release-pins.mjs";
 export const MEMBER_LOCK = "0x36495d2ce662042a50ff73e1be89227fa05ea044d84b954041e119d4a11e338b";
 export const QA_TELEGRAM_PAGE = "/revamp/qa/telegram";
 
-export function qaTelegramEnabled() {
-  const runtime = getIsolatedRuntime();
+function matchesQaRelease(runtime: ReturnType<typeof getIsolatedRuntime>) {
   return Boolean(runtime?.schema === "ckboost-isolated-testnet-runtime/v6" &&
     runtime.network === "testnet" && runtime.protocol.typeHash === COMMUNITY_RELEASE.protocolHash &&
     runtime.profileHash === COMMUNITY_RELEASE.profileHash && COMMUNITY_RELEASE.verified &&
     runtime.communityAuthorization?.releaseId === COMMUNITY_RELEASE.releaseId &&
     runtime.revisionHash === "0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7" &&
     runtime.communityAuthorization.revisionHash === runtime.revisionHash);
+}
+
+export function qaTelegramEnabled() {
+  return matchesQaRelease(getIsolatedRuntime());
+}
+
+/** Navigation only. A preview can send the member to the existing QA page,
+ * but cannot obtain proofs or sign QA verification transactions itself. */
+export function tippingVerificationHref(
+  origin: string,
+  lockHash: string | null,
+  scope: { network: string; protocolHash: string } | null,
+) {
+  if (!lockHash || !scope?.protocolHash || !origin) return null;
+  try {
+    const runtime = getIsolatedRuntime();
+    if (runtime === null) {
+      // Next sets both public values explicitly for a non-isolated build.
+      // Missing flags, stale QA pins or a QA port must never enable the live bot.
+      return process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "0" &&
+        process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_RUNTIME_PROFILE === "" &&
+        scope.protocolHash !== COMMUNITY_RELEASE.protocolHash &&
+        !["9004", "9005", "9014"].includes(new URL(origin).port) ? "/identity" : null;
+    }
+    if (!matchesQaRelease(runtime) || scope.network !== "testnet" ||
+        scope.protocolHash !== COMMUNITY_RELEASE.protocolHash || lockHash !== MEMBER_LOCK) return null;
+    switch (origin) {
+      case "http://localhost:9004":
+      case "http://127.0.0.1:9004":
+        return QA_TELEGRAM_PAGE;
+      case "http://localhost:9014":
+        return `http://localhost:9004${QA_TELEGRAM_PAGE}` as const;
+      case "http://127.0.0.1:9014":
+        return `http://127.0.0.1:9004${QA_TELEGRAM_PAGE}` as const;
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
 }
 
 export function isLocalQa() {

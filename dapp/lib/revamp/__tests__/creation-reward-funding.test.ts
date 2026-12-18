@@ -45,6 +45,43 @@ function fixture(){
   return {runtime,actor,protocol,plain,tokenCells,client,signer,storage,values,lives,parents,key,header,add,quests,build};
 }
 beforeEach(()=>{jest.clearAllMocks();mockRuntime=null;});
+test("rejects a one-shannon shortfall during preparation before building funding outputs",async()=>{
+  const f=fixture(),quest={id:1,rewards:[{id:1,asset:"ckb",amount:"72.99999999",count:"1"}]};
+  await expect(prepareCreationRewardFunding(f.signer,f.protocol,[quest],()=>true,undefined,f.storage)).rejects.toThrow(/73 tCKB/);
+  expect(f.signer.signTransaction).not.toHaveBeenCalled();
+});
+test("the native minimum matches the actual untyped funding output with empty data",async()=>{
+  const f=fixture(),native=f.quests[0].rewards![0];
+  native.amount="73";native.count="1";
+  const {tx}=await f.build(),output=tx.outputs[1];
+  expect(output.lock.args).toBe(tx.outputs[0].type!.hash());
+  expect(output.type).toBeUndefined();
+  expect(tx.outputsData[1]).toBe("0x");
+  expect(C.CellOutput.from({lock:output.lock},tx.outputsData[1]).capacity).toBe(73n*CKB);
+  expect(output.capacity).toBe(73n*CKB);
+  expect(tx.outputs[2].type?.hash()).toBe(QA_UDT_TOKEN_TYPE_HASH);
+  expect(C.bytesFrom(tx.outputsData[2])).toHaveLength(16);
+});
+test("two 63 tCKB quests share one native funding output beside separate QAUDT funding",async()=>{
+  const f=fixture(),native={id:1,asset:"ckb",amount:"63",count:"1"};
+  const {tx,protectedIndices}=await f.build([
+    {id:1,rewards:[native,f.quests[0].rewards![1]]},
+    {id:2,rewards:[native]},
+  ]);
+  expect(protectedIndices).toEqual([1,2,3]);
+  expect(tx.outputs[1].capacity).toBe(126n*CKB);
+  expect(tx.outputs[1].type).toBeUndefined();
+  expect(C.numLeFromBytes(tx.outputsData[2])).toBe(60n);
+});
+test("zero native funding preserves the 63 tCKB payout and creates only QAUDT funding and change",async()=>{
+  const f=fixture(),native=f.quests[0].rewards![0];
+  native.amount="63";native.count="0";
+  const {tx,protectedIndices}=await f.build();
+  expect(CampaignData.decode(tx.outputsData[0]).quests[0].rewards_on_completion[0].ckb_amount).toBe(63n*CKB);
+  expect(protectedIndices).toEqual([1,2]);
+  expect(protectedIndices.map(i=>tx.outputs[i].type?.hash())).toEqual([QA_UDT_TOKEN_TYPE_HASH,QA_UDT_TOKEN_TYPE_HASH]);
+  expect(C.numLeFromBytes(tx.outputsData[1])).toBe(60n);
+});
 test("one campaign launch funds exact native+UDT totals and returns all tokens to the same wallet",async()=>{
   const f=fixture(),{p,tx,protectedIndices}=await f.build();expect(protectedIndices).toEqual([1,2,3]);expect(tx.outputs[1].capacity).toBe(2000n*CKB);expect(tx.outputs[1].lock.args).toBe(tx.outputs[0].type!.hash());expect(tx.outputs[2].lock.eq(tx.outputs[1].lock)).toBe(true);expect(C.numLeFromBytes(tx.outputsData[2])).toBe(60n);expect(C.numLeFromBytes(tx.outputsData[3])).toBe(40n);expect(tx.outputs[3].lock.eq(f.actor)).toBe(true);expect(tx.inputs).toHaveLength(3);expect(tx.cellDeps.some(d=>d.outPoint.eq(QA_UDT_CODE_PIN.outPoint))).toBe(true);expect(f.signer.signTransaction).not.toHaveBeenCalled();
   await p.funding.guardSigner(f.signer).sendTransaction(tx);expect(f.client.sendTransactionNoCache).toHaveBeenCalledTimes(1);

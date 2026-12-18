@@ -91,10 +91,35 @@ export function useProfileWorkspace() {
     staleTime: 30_000, refetchOnWindowFocus: false, retry: shouldRetryDiscovery,
     queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = currentScope.current; await assertCurrent(captured); const result = await readProfileCampaigns(scope!, identity!, signal); await assertCurrent(captured); return result;}, signal, 25_000),
   });
+  const includeTaskClaims = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && scope?.network === "testnet" && rewardsRequested;
   const rewardsQuery = useQuery({
     queryKey: [...key, "rewards"], enabled: Boolean(scope && rewardsRequested), staleTime: 30_000, refetchOnWindowFocus: false, retry: false,
-    queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = currentScope.current; await assertCurrent(captured); const result = await readProfileRewards(scope!, signal); await assertCurrent(captured); return result;}, signal),
+    queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = currentScope.current; await assertCurrent(captured); const result = await readProfileRewards(scope!, signal); await assertCurrent(captured); return result;}, signal, includeTaskClaims ? 35_000 : 20_000),
   });
+  const taskClaimsQuery = useQuery({
+    queryKey: [...key, "task-claims"], enabled: includeTaskClaims, staleTime: 30_000, refetchOnWindowFocus: false, retry: false,
+    queryFn: ({signal}) => withProfileDeadline(async signal => {
+      const captured = currentScope.current;
+      await assertCurrent(captured);
+      const {readTaskClaimHistory} = await import("./profile-task-history");
+      const history = await readTaskClaimHistory(scope!, signal);
+      await assertCurrent(captured);
+      return history;
+    }, signal, 45_000),
+  });
+  const taskClaimHistory = includeTaskClaims ? resource(taskClaimsQuery, true) : undefined;
+  const winnerClaimsQuery = useQuery({
+    queryKey: [...key, "winner-claims"], enabled: includeTaskClaims, staleTime: 30_000, refetchOnWindowFocus: false, retry: false,
+    queryFn: ({signal}) => withProfileDeadline(async signal => {
+      const captured = currentScope.current;
+      await assertCurrent(captured);
+      const {readWinnerClaimHistory} = await import("./profile-winner-history");
+      const history = await readWinnerClaimHistory(scope!, signal);
+      await assertCurrent(captured);
+      return history;
+    }, signal, 45_000),
+  });
+  const winnerClaimHistory = includeTaskClaims ? resource(winnerClaimsQuery, true) : undefined;
   const points = resource(pointsQuery, Boolean(scope));
   const campaignResource = resource(campaignsQuery, campaignsEnabled);
   const campaigns: ProfileResource<{participated: ProfileCampaignRow[];created: ProfileCampaignRow[]}> = {...campaignResource, data: campaignResource.data ? {participated: campaignResource.data.participated, created: campaignResource.data.created} : null};
@@ -142,13 +167,14 @@ export function useProfileWorkspace() {
   const error = protocolError ?? configuration.error ?? (scopeQuery.error ? message(scopeQuery.error) : null) ?? (identityQuery.error ? message(identityQuery.error) : null);
   const status: ProfileStatus = !signer ? "disconnected" : error ? "error" : !scope || !identity ? "loading" : !identity.userCell ? "no-user" : "ready";
   return {status, error, identity, scope, roleLabel: scope ? profileRoleLabel(scope, campaignResource.data?.reviewerAssigned) : null,
-    points, campaigns, activities, rewards, approvedPoints: campaignResource.data?.approvedPoints ?? null,
+    points, campaigns, activities, rewards, taskClaimHistory, winnerClaimHistory, approvedPoints: campaignResource.data?.approvedPoints ?? null,
     approvedPointsLabel: "Current approved quest Points, including unclaimed rewards; not spendable wallet balance.",
     rewardsLabel: "Positive Points changes within up to 20 matching wallet transactions; not complete earnings history.",
     nameOperation: nameOperation?.scopeKey === operationKey ? nameOperation : null,
     onConnect: open, onRetry: () => {setRevision(value => value + 1); void refreshProtocolData().catch(() => {});},
     onRetryPoints: () => {void pointsQuery.refetch();}, onRetryCampaigns: () => {void campaignsQuery.refetch();}, onRetryActivities: () => {void campaignsQuery.refetch();},
-    onRetryRewards: () => {setRewardsRequested(true); void rewardsQuery.refetch();},
+    onRetryRewards: () => {setRewardsRequested(true); void rewardsQuery.refetch(); if (includeTaskClaims) void taskClaimsQuery.refetch();},
+    onRetryWinnerHistory: () => {if (includeTaskClaims) void winnerClaimsQuery.refetch();},
     onTabChange: (tab: "campaigns" | "activities" | "rewards") => {if (tab === "rewards") setRewardsRequested(true);}, onSaveName,
   };
 }

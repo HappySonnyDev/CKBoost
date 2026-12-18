@@ -2,7 +2,7 @@ import "@testing-library/jest-dom";
 import { randomUUID } from "node:crypto";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { newCreationModel, newCreationQuest } from "@/lib/revamp/creation-model";
-import { saveCreationTemplate } from "@/lib/revamp/creation-store";
+import { saveCreationDraft, saveCreationTemplate } from "@/lib/revamp/creation-store";
 import { HomeCreateMenu } from "../home-create-menu";
 import { RevampThemeProvider } from "../theme";
 
@@ -23,9 +23,10 @@ describe("homepage campaign creation", () => {
   beforeEach(() => localStorage.clear());
 
   it("goes straight to creation when this account has no templates", () => {
+    saveCreationDraft("account-1", "existing", newCreationModel(), true);
     saveCreationTemplate("account-2", "Private", newCreationModel());
     render(menu());
-    expect(screen.getByRole("link", {name:"Create campaign"})).toHaveAttribute("href", "/revamp/campaigns/new");
+    expect(screen.getByRole("link", {name:"Create campaign"})).toHaveAttribute("href", "/revamp/campaigns/new#blank");
     expect(screen.queryByRole("button", {name:"Create campaign"})).not.toBeInTheDocument();
   });
 
@@ -53,5 +54,21 @@ describe("homepage campaign creation", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByText("Private")).not.toBeInTheDocument();
     expect(screen.getByRole("link", {name:"Create campaign"})).toBeInTheDocument();
+  });
+
+  it("keeps focus inside the chooser and returns it to Create campaign on Escape", async () => {
+    saveCreationTemplate("account-1", "Build on CKB Campaign", newCreationModel());
+    render(menu());
+    const trigger = await openChooser();
+    const close = screen.getByRole("button", {name:"Close modal"});
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, {key:"Tab", shiftKey:true});
+    const apply = screen.getByRole("link", {name:"Use template"});
+    expect(apply).toHaveFocus();
+    fireEvent.keyDown(apply, {key:"Tab"});
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, {key:"Escape"});
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

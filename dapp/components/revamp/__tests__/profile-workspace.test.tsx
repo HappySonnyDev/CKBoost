@@ -1,7 +1,9 @@
 import "@testing-library/jest-dom";
 import {act, fireEvent, render, screen, within} from "@testing-library/react";
 import type {ReactNode} from "react";
-import {ProfileWorkspace, type ProfileResource, type ProfileWorkspaceProps} from "../profile-workspace";
+import {RevampThemeProvider} from "../theme";
+import Link from "next/link";
+import {ProfileWorkspace, profileClaimedBadges, type ProfileResource, type ProfileWorkspaceProps} from "../profile-workspace";
 
 jest.mock("next/link", () => ({__esModule: true, default: ({children, href}: {children: ReactNode; href: string}) => <a href={href}>{children}</a>}));
 
@@ -30,7 +32,7 @@ describe("pure profile workspace", () => {
 
   it("uses the real known-badge assets while unknown claimed badges keep their names", () => {
     const props = fixture(); props.achievements = resource([{id: "telegram", name: "Telegram Verification"}, {id: "custom", name: "Community contributor"}]);
-    render(<ProfileWorkspace {...props} />);
+    render(<RevampThemeProvider><ProfileWorkspace {...props} /></RevampThemeProvider>);
     expect(screen.getByRole("img", {name: "Telegram Verification"})).toHaveAttribute("src", "/assets/revamp/profile-telegram-64.svg");
     expect(screen.getByText("Community contributor")).toBeInTheDocument(); expect(screen.queryByRole("img", {name: "First Submission"})).not.toBeInTheDocument();
   });
@@ -91,6 +93,31 @@ describe("pure profile workspace", () => {
     fireEvent.click(screen.getByRole("button", {name: "Retry"})); expect(props.onRetryRewards).toHaveBeenCalledTimes(1);
   });
 
+  it("lets a new wallet save Yuqi and keeps the editor open for blank input", async () => {
+    const props = fixture(), save = jest.fn().mockResolvedValue(undefined);
+    render(<ProfileWorkspace {...props} status="no-user" identity={{...props.identity!, userTypeId: null, displayName: null}} onSaveName={save} />);
+    editName("   ");
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter a display name");
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole("textbox", {name: "Display name"}), {target: {value: " Yuqi "}});
+    fireEvent.click(screen.getByRole("button", {name: "Save name"}));
+    expect(await screen.findByRole("heading", {name: "Yuqi"})).toBeInTheDocument();
+    expect(save).toHaveBeenCalledWith("Yuqi");
+  });
+
+  it("explains missing QA verification before requesting a name or signature", () => {
+    const props = fixture(), save = jest.fn();
+    render(<ProfileWorkspace {...props} status="no-user" identity={{...props.identity!, userTypeId: null, displayName: null}} onSaveName={save} nameSaveUnavailable />);
+    const edit = screen.getByRole("button", {name: "Edit display name"});
+    fireEvent.click(edit);
+    expect(screen.getByText(/needs a profile verification service/)).toBeVisible();
+    expect(screen.getByText(/submit your first quest/)).toBeVisible();
+    expect(screen.queryByRole("button", {name: "Save name"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name: "Close"}));
+    expect(edit).toHaveFocus();
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("updates a name only after the actual save promise confirms and prevents duplicate saves", async () => {
     const pending = deferred(), props = fixture(); props.onSaveName = jest.fn(() => pending.promise); render(<ProfileWorkspace {...props} />);
     editName("  Confirmed Builder  "); fireEvent.click(screen.getByRole("button", {name: "Save name"}));
@@ -132,6 +159,64 @@ describe("pure profile workspace", () => {
     rerender(<ProfileWorkspace {...props} status="no-user" identity={{...props.identity!, userTypeId: null, displayName: null, lastActiveAt: null}} />); expect(screen.getByText(/No on-chain profile yet/)).toBeInTheDocument(); expect(screen.getByText("Not created yet")).toBeInTheDocument(); expect(screen.queryByRole("button", {name: "Copy user type ID"})).not.toBeInTheDocument();
   });
 
+  it("merges verified task claims with Points and session receipts once per transaction, including after reload", () => {
+    const props = fixture();
+    const claim = {id, transactionHash: id, campaignId: id, campaignTitle: "Mixed rewards", amount: 1n,
+      explorerUrl: `https://pudge.explorer.nervos.org/transaction/${id}`, occurredAt: 123000};
+    const ckb = `0x${"23".repeat(32)}`, udt = `0x${"34".repeat(32)}`;
+    props.rewards = resource([{...claim, campaignTitle: "Points received"}]);
+    props.confirmedClaims = [{...claim, campaignTitle: "Quest reward claimed", occurredAt: null}];
+    props.taskClaimHistory = resource([
+      {...claim, assetLabel: "points"},
+      {...claim, id: ckb, transactionHash: ckb, amount: 10000000000n, assetLabel: "tCKB", amountLabel: "100 tCKB", explorerUrl: null},
+      {...claim, id: udt, transactionHash: udt, assetLabel: "QAUDT", explorerUrl: null},
+    ]);
+    const {unmount} = render(<ProfileWorkspace {...props} />);
+    function checkRows() {
+      fireEvent.click(screen.getByRole("tab", {name: /Rewards/}));
+      const history = within(screen.getByRole("table", {name: "Reward history"}));
+      expect(history.getAllByRole("row")).toHaveLength(4);
+      expect(history.getAllByText("Mixed rewards")).toHaveLength(3);
+      for (const label of ["+100 tCKB", "+1 point", "+1 QAUDT"]) expect(history.getByText(label)).toBeInTheDocument();
+    }
+    checkRows();
+    unmount();
+    render(<ProfileWorkspace {...props} confirmedClaims={undefined} />);
+    checkRows();
+  });
+
+  it("keeps ranked and unranked winner rewards separate from task claims, including on partial failures", () => {
+    const props = fixture();
+    const tx = (byte: string, label: string) => {
+      const hash = "0x" + byte.repeat(32);
+      return {id: hash, transactionHash: hash, campaignId: id, campaignTitle: "Mixed rewards", amount: 5n,
+        explorerUrl: "https://pudge.explorer.nervos.org/transaction/" + hash,
+        occurredAt: 1712300000000, rewardLabel: label, assetLabel: "QAUDT"};
+    };
+    const winner = tx("56", "1st place · Winner reward");
+    const unranked = {...tx("78", "Unranked · Winner reward"), amount: 100000000n, amountLabel: "1 tCKB", assetLabel: "tCKB"};
+    props.rewards = resource([]);
+    props.taskClaimHistory = resource([tx("34", "")]);
+    props.winnerClaimHistory = resource([winner, unranked, winner]);
+    props.onRetryWinnerHistory = jest.fn();
+    const {rerender} = render(<ProfileWorkspace {...props} />);
+    fireEvent.click(screen.getByRole("tab", {name: "Rewards"}));
+    const history = within(screen.getByRole("table", {name: "Reward history"}));
+    expect(history.getAllByRole("row")).toHaveLength(4);
+    const time = history.getByText(/1st place · Winner reward/).closest("time");
+    expect(time).toHaveAttribute("datetime", new Date(winner.occurredAt).toISOString());
+    expect(time).toHaveAttribute("title", expect.stringMatching(/UTC[+-]/));
+    expect(time).toHaveAttribute("aria-label", expect.stringMatching(/UTC[+-].*1st place · Winner reward/));
+    expect(time).toHaveTextContent(/2024 · 1st place · Winner reward/);
+    expect(history.getByText(/Unranked · Winner reward/).closest("tr")).toHaveTextContent("+1 tCKB");
+    expect(history.getByText(/Quest reward/)).toBeInTheDocument();
+    rerender(<ProfileWorkspace {...props} winnerClaimHistory={{loading:false, error:"Winner history unavailable", data:null}} />);
+    expect(history.getAllByRole("row")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", {name:"Retry winner rewards"}));
+    expect(props.onRetryWinnerHistory).toHaveBeenCalledTimes(1);
+    expect(props.onRetryRewards).not.toHaveBeenCalled();
+  });
+
   it("renders supplied rewards and claim actions but never promotes unsafe explorer links", () => {
     const props = fixture(); props.rewards = resource([{id: "reward-one", campaignId: null, campaignTitle: "Points received", amount: 1n, transactionHash: id, explorerUrl: "javascript:alert(1)", occurredAt: Date.parse("2026-11-18T01:18:00Z")}]); props.rewardsActions = <button>Open actual claims</button>;
     const {rerender} = render(<ProfileWorkspace {...props} />); fireEvent.click(screen.getByRole("tab", {name: "Rewards"}));
@@ -158,7 +243,7 @@ describe("pure profile workspace", () => {
     ]};
     const {rerender} = render(<ProfileWorkspace {...props} />);
     fireEvent.click(screen.getByRole("tab", {name: "Rewards"}));
-    const list = within(screen.getByRole("tabpanel")).getAllByRole("listitem");
+    const list = within(screen.getByRole("table", {name: "Reward history"})).getAllByRole("row").slice(1);
     expect(list).toHaveLength(4);
     expect(list[0]).toHaveTextContent("Mixed payout");
     expect(list[0]).toHaveTextContent("+1 Point");
@@ -174,5 +259,124 @@ describe("pure profile workspace", () => {
     expect(screen.getByText("+1 point")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", {name: "Retry community tips"}));
     expect(props.tipHistory.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps claims separate from history and copies the full ID of the selected transaction", async () => {
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {configurable: true, value: {writeText}});
+    const props = fixture();
+    const tx = `0x${"4b".repeat(32)}`;
+    props.rewardsActions = <Link href="/profile">Manage reward claims</Link>;
+    props.rewardsDescription = "Positive Points changes within up to 20 matching wallet transactions.";
+    props.rewards = resource([
+      {id: "recent", campaignTitle: "Points received", campaignId: null, amount: 9007199254740993n, transactionHash: tx,
+        explorerUrl: `https://testnet.explorer.nervos.org/transaction/${tx}`, occurredAt: Date.UTC(2026, 11, 16, 8, 14)},
+      {id: "other", campaignTitle: "Build on CKB", campaignId: "a/b", amount: 1n, transactionHash: id, explorerUrl: "https://user:pass@example.com/", occurredAt: null},
+    ]);
+    render(<ProfileWorkspace {...props} />);
+    fireEvent.click(screen.getByRole("tab", {name: "Rewards"}));
+    expect(screen.getByRole("heading", {name: "Available to claim"})).toBeInTheDocument();
+    expect(screen.getByRole("link", {name: "Manage reward claims"})).toHaveAttribute("href", "/profile");
+    expect(screen.queryByText(/caught up|all claimed/i)).not.toBeInTheDocument();
+    const history = within(screen.getByRole("table", {name: "Reward history"}));
+    expect(history.getAllByRole("columnheader").map(h => h.textContent)).toEqual(["Source", "Rewards", "Transaction ID"]);
+    expect(history.queryByRole("link", {name: "Points received"})).not.toBeInTheDocument();
+    expect(history.getByRole("link", {name: "Build on CKB"})).toHaveAttribute("href", "/revamp/campaign/a%2Fb");
+    expect(history.getByText("+9,007,199,254,740,993 points")).toBeInTheDocument();
+    expect(history.getByText(/UTC[+-]/)).toBeInTheDocument();
+    expect(history.getAllByRole("link", {name: /View on explorer/})).toHaveLength(1);
+    expect(history.getByTitle(tx)).toHaveTextContent("0x4b4b4b…4b4b4b");
+    await act(async () => fireEvent.click(history.getByRole("button", {name: "Copy transaction ID for Points received"})));
+    expect(writeText).toHaveBeenCalledWith(tx);
+    expect(screen.getByText("Transaction ID copied.")).toBeInTheDocument();
+    const info = history.getByRole("button", {name: "About reward history"});
+    fireEvent.click(info);
+    expect(info).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById(info.getAttribute("aria-controls")!)).toHaveTextContent(props.rewardsDescription);
+    fireEvent.keyDown(info, {key: "Escape"});
+    expect(info).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("never infers a claim state or fabricates a reference from an incomplete or empty history", () => {
+    const props = fixture();
+    props.rewards = resource([{id, campaignTitle: "", campaignId: null, amount: -1n, transactionHash: null, explorerUrl: null, occurredAt: null}]);
+    props.rewardsActions = <Link href="/profile">Manage reward claims</Link>;
+    const {rerender} = render(<ProfileWorkspace {...props}/>);
+    fireEvent.click(screen.getByRole("tab", {name: "Rewards"}));
+    expect(screen.getByText("Source unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Time unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Transaction reference unavailable")).toBeInTheDocument();
+    expect(screen.getByText("-1 points")).toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: /Copy transaction ID/})).not.toBeInTheDocument();
+    rerender(<ProfileWorkspace {...props} rewards={resource([])} />);
+    expect(screen.getByText("No reward transactions yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/caught up|all claimed|nothing to claim/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("confirmed badge history", () => {
+  const first = {id:"registry:1", title:"First Submission", claimed:true, claimedAt:Date.UTC(2026,11,16,7,48),
+    classification:"first-submission" as const, metadataNeventId:"", description:null, image:{kind:"none" as const}, claimable:false};
+  const telegram = {...first, id:"registry:0", title:"Telegram Verification", classification:"telegram-verification" as const, claimedAt:null};
+
+  it("uses the same milestone order as Claimed without merging or reordering custom badges", () => {
+    const custom = {...first, id:"extra-a", title:"Contribution", classification:"other" as const};
+    const badges = profileClaimedBadges([custom, first, {...custom, id:"extra-b"}, telegram]);
+    expect(badges.map(b => b.id)).toEqual([telegram.id, first.id, "extra-a", "extra-b"]);
+    expect(badges[0].claimedAt).toBeNull();
+    expect(badges[1].claimedAt).toBe(first.claimedAt);
+  });
+
+  it("uses First Quest Win artwork and adds a separately verified earned time to an open history", () => {
+    const win = {...first, id:"registry:2", title:"First Quest Win", classification:"first-quest-win" as const};
+    const props = fixture();
+    const view = (earnedAt?:number) => <RevampThemeProvider><ProfileWorkspace {...props}
+      achievements={resource(profileClaimedBadges([first, {...win, earnedAt}]))}/></RevampThemeProvider>;
+    const {rerender} = render(view());
+    const button = screen.getByRole("button",{name:"View First Quest Win badge"});
+    expect(button.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.png");
+    fireEvent.click(button);
+    const dialog = screen.getByRole("dialog",{name:win.title});
+    expect(dialog.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.png");
+    expect(dialog).toHaveTextContent("Awarded when you win your first quest.");
+    expect(within(dialog).queryByText("Earned")).not.toBeInTheDocument();
+    rerender(view(Date.UTC(2026,10,19)));
+    expect(within(dialog).getByText("Earned").nextElementSibling).toHaveTextContent(/Nov.*2026/);
+    expect(within(dialog).getByText("Claimed").nextElementSibling).toHaveTextContent(/Dec.*2026/);
+  });
+
+  it("only opens confirmed history, without estimating a separate earned time or publishing another action", async () => {
+    const props = fixture();
+    props.achievements = resource(profileClaimedBadges([first, {...telegram, claimed:false}]));
+    const connected = (data: ProfileWorkspaceProps) => <RevampThemeProvider><ProfileWorkspace {...data}/></RevampThemeProvider>;
+    const {rerender} = render(connected(props));
+    expect(screen.queryByRole("img", {name:telegram.title})).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", {name:"View First Submission badge"});
+    fireEvent.click(trigger);
+    const dialog = within(await screen.findByRole("dialog", {name:first.title}));
+    expect(dialog.getByText("Claimed").nextElementSibling).toHaveTextContent(/2026.*\(UTC[+-]\d\d:\d\d\)/);
+    expect(dialog.queryByText("Earned")).not.toBeInTheDocument();
+    expect(dialog.queryByRole("button")).not.toBeInTheDocument();
+    rerender(connected({...props, identity:{...props.identity!, lockHash:"other-user"}}));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"View First Submission badge"}));
+    rerender(connected({...props, achievements:{...props.achievements, loading:true}}));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", {name:first.title})).not.toBeInTheDocument();
+  });
+
+  it("shows a single read-only badge with missing time and no claim link on a public profile", async () => {
+    const props = fixture();
+    props.achievements = resource(profileClaimedBadges([telegram, first]));
+    render(<RevampThemeProvider><ProfileWorkspace {...props} publicView/></RevampThemeProvider>);
+    expect(screen.queryByRole("link",{name:"View claimable badges"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"View First Submission badge"}));
+    fireEvent.click(screen.getByRole("button", {name:"View Telegram Verification badge"}));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    const dialog = await screen.findByRole("dialog",{name:telegram.title});
+    expect(within(dialog).getByText("Unavailable")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Earned")).not.toBeInTheDocument();
+    fireEvent.keyDown(dialog,{key:"Escape"});
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

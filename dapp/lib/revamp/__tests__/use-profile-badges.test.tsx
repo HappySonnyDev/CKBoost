@@ -47,6 +47,21 @@ it("clears old-wallet results immediately and ignores a late previous wallet res
   expect(result.current.definitionsStatus).toBeNull();
 });
 
+it("keeps an equivalent profile read and stops checking a disconnected wallet", async () => {
+  const pending = deferred<ProfileBadgeResult>(), wallet = signer(), initialProps = scope();
+  connected(wallet);
+  jest.mocked(readProfileBadges).mockReturnValueOnce(pending.promise);
+  const { result, rerender } = renderHook(useProfileBadges, { initialProps });
+  await waitFor(() => expect(readProfileBadges).toHaveBeenCalledTimes(1));
+  rerender({ ...initialProps, identity: scope().identity });
+  expect(wallet.getRecommendedAddressObj).toHaveBeenCalledTimes(1);
+  connected(undefined);
+  rerender(initialProps);
+  await act(async () => pending.resolve(response("Stale badge")));
+  expect(wallet.getRecommendedAddressObj).toHaveBeenCalledTimes(1);
+  expect(result.current.badges).toEqual([]);
+});
+
 it("rejects an account changed in the same signer object while the read was pending", async () => {
   const pending = deferred<ProfileBadgeResult>(), wallet = signer();
   connected(wallet); jest.mocked(readProfileBadges).mockReturnValue(pending.promise);

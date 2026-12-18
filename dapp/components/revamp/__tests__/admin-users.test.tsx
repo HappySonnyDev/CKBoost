@@ -65,4 +65,118 @@ describe("Admin Users working presentation", () => {
   it("hides every data and mutation control when the actual wallet loses Admin access", () => {
     const workspace = adminUsersPresentationFixture(); workspace.access = "denied"; mount(<AdminUsersWorkspace workspace={workspace} />); expect(screen.getByText("Admin access required")).toBeInTheDocument(); expect(screen.queryByRole("table")).not.toBeInTheDocument(); expect(screen.queryByRole("button", {name: "Change access"})).not.toBeInTheDocument();
   });
+  it("opens only confirmed badges, keeps the two dates independent, and resets the dialog for another target", () => {
+    const workspace = adminUsersPresentationFixture();
+    const [telegram, first] = workspace.badges.data!.badges;
+    const view = (state: typeof workspace) => <RevampThemeProvider><AdminUserProfile workspace={state} /></RevampThemeProvider>;
+    const {rerender} = render(view(workspace));
+    const trigger = screen.getByRole("button", {name:"View First Submission badge"});
+    fireEvent.click(trigger);
+    const panel = within(screen.getByRole("dialog", {name:"First Submission"}));
+    expect(panel.getByText("Recognizes the first quest response submitted on CKBoost.")).toBeInTheDocument();
+    expect(panel.getByText("Claimed")).toBeInTheDocument();
+    expect(panel.getByText("Earned")).toBeInTheDocument();
+    expect(panel.getByText("Unavailable")).toBeInTheDocument();
+    expect(panel.getAllByText(/2026.*\(UTC[+-]\d\d:\d\d\)/)).toHaveLength(1);
+    expect(panel.queryByRole("button")).not.toBeInTheDocument();
+    fireEvent.keyDown(document, {key:"Escape"});
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"View Telegram Verification badge"}));
+    expect(screen.getByRole("dialog", {name:"Telegram Verification"})).toHaveTextContent("Recognizes a verified Telegram account");
+    rerender(view({...workspace, target:workspace.visible[1], badges:{...workspace.badges, data:{...workspace.badges.data!,
+      badges:[{...telegram, claimed:false}, {...first, classification:"other", title:"Custom badge"}]}}}));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name:/View .* badge/})).not.toBeInTheDocument();
+    expect(screen.getByText("Custom badge")).toBeInTheDocument();
+  });
+  it("shows a verified First Quest Win with its independent publication and claim dates", () => {
+    const workspace = adminUsersPresentationFixture();
+    const first = workspace.badges.data!.badges[1];
+    workspace.badges.data!.badges = [first, {...first,id:"registry:2",title:"First Quest Win",
+      classification:"first-quest-win", claimedAt:Date.UTC(2026,11,16), earnedAt:Date.UTC(2026,10,19)}];
+    mount(<AdminUserProfile workspace={workspace} />);
+    const trigger = screen.getByRole("button",{name:"View First Quest Win badge"});
+    expect(trigger.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.png");
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog",{name:"First Quest Win"});
+    expect(dialog.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.png");
+    expect(dialog).toHaveTextContent("Awarded when you win your first quest.");
+    expect(within(dialog).getByText("Earned").nextElementSibling).toHaveTextContent(/Nov.*2026/);
+    expect(within(dialog).getByText("Claimed").nextElementSibling).toHaveTextContent(/Dec.*2026/);
+  });
+  it("orders observed events by time, keeping unverified times and current review status distinct", () => {
+    const workspace = adminUsersPresentationFixture();
+    workspace.target = workspace.visible[3];
+    const [telegram, first] = workspace.badges.data!.badges;
+    const accepted = workspace.campaigns.data!.activities[0];
+    workspace.badges.data!.badges = [{...telegram, claimed:false}, {...first, claimedAt:accepted.submittedAt! + 1_000}];
+    mount(<AdminUserProfile workspace={workspace} />);
+    fireEvent.keyDown(screen.getByRole("tab", {name:"Campaigns"}), {key:"ArrowRight"});
+    expect(screen.getByRole("tab", {name:"Activities"})).toHaveFocus();
+    const panel = within(screen.getByRole("tabpanel", {name:"Activities"}));
+    const events = panel.getAllByRole("listitem");
+    expect(events.map(event => event.querySelector("strong")?.textContent)).toEqual([
+      "Badge claimed", "Quest submitted", "Quest submitted", "Joined CKBoost", "Telegram verified",
+    ]);
+    expect(events[0]).toHaveTextContent("First Submission");
+    expect(events[0].querySelector("time")).toHaveAttribute("datetime", new Date(accepted.submittedAt! + 1_000).toISOString());
+    expect(events[1]).toHaveTextContent("Approved");
+    expect(within(events[1]).getByRole("link")).toHaveAttribute("href", `/revamp/campaign/${accepted.campaignId}?tab=quests`);
+    expect(events[4]).toHaveTextContent("Time unavailable");
+    expect(panel.queryByText(/Telegram Verification|Quest approved|First quest submitted|Points earned|Tip received/)).not.toBeInTheDocument();
+  });
+  it("uses mouse hover only for previews and lets a click pin the badge until dismissed", async () => {
+    mount(<AdminUserProfile workspace={adminUsersPresentationFixture()} />);
+    const trigger = screen.getByRole("button", {name:"View First Submission badge"});
+    const tab = screen.getByRole("tab", {name:"Campaigns"});
+    const enter = (type: string) => {
+      const event = new MouseEvent("pointerover", {bubbles:true});
+      Object.defineProperty(event, "pointerType", {value:type});
+      fireEvent(trigger, event);
+    };
+    tab.focus();
+    enter("touch");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    enter("mouse");
+    expect(screen.getByRole("dialog", {name:"First Submission"})).toBeInTheDocument();
+    expect(tab).toHaveFocus();
+    fireEvent.pointerOut(trigger);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    enter("mouse");
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", {name:"First Submission"})).toBeInTheDocument();
+    fireEvent.keyDown(document, {key:"Escape"});
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+  it("hides stale or invalid claim times and clears the popover when access or the data changes", () => {
+    const workspace = adminUsersPresentationFixture();
+    workspace.badges.data!.badges = [{...workspace.badges.data!.badges[1], claimedAt:NaN}];
+    const view = () => <RevampThemeProvider><AdminUserProfile workspace={workspace} /></RevampThemeProvider>;
+    const {rerender} = render(view());
+    fireEvent.click(screen.getByRole("tab", {name:"Activities"}));
+    expect(screen.getByText("Badge claimed").closest("li")).toHaveTextContent("Time unavailable");
+    fireEvent.click(screen.getByRole("button", {name:"View First Submission badge"}));
+    expect(within(screen.getByRole("dialog")).getAllByText("Unavailable")).toHaveLength(2);
+    workspace.badges.loading = true;
+    rerender(view());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByText("Badge claimed")).not.toBeInTheDocument();
+    workspace.badges.loading = false;
+    workspace.badges.error = "Indexer unavailable";
+    workspace.onRetryBadges = jest.fn();
+    rerender(view());
+    const region = within(screen.getByRole("region", {name:"Achievements"}));
+    fireEvent.click(region.getByRole("button", {name:"Retry"}));
+    expect(workspace.onRetryBadges).toHaveBeenCalledTimes(1);
+    expect(region.queryByText("No claimed platform badges.")).not.toBeInTheDocument();
+    workspace.badges.error = null;
+    rerender(view());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"View First Submission badge"}));
+    expect(screen.getByRole("dialog", {name:"First Submission"})).toBeInTheDocument();
+    workspace.access = "denied";
+    rerender(view());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByText("Badge claimed")).not.toBeInTheDocument();
+  });
 });

@@ -18,18 +18,39 @@
 .snapshot code, .recipient code, .transaction code { display: block; overflow-wrap: anywhere; white-space: normal; font-size: 12px; line-height: 18px; }
 .snapshot code { color: var(--ckb-text-secondary); margin-top: 4px; }
 .totals { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 16px; border: 1px solid var(--ckb-border-subtle); border-radius: 8px; }
+.totals > div { min-width: 0; display: flex; flex-direction: column; justify-content: space-between; }
 .totals dd { margin-top: 4px; font-size: 16px; line-height: 24px; font-weight: 700; }
 .notice .totals { margin-top: 12px; }
 .tableHeading { display: flex; flex-direction: column; gap: 4px; }
-.tableScroll { max-width: 100%; min-width: 0; overflow-x: auto; }
-.table { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 620px; }
-.table th { font-size: 12px; line-height: 16px; text-align: left; font-weight: 400; color: var(--ckb-text-muted); padding: 8px 12px 8px 0; }
+.ranking { min-width: 0; container: settlement-ranking / inline-size; }
+.rowLabel { display: none; }
+.table { border-collapse: collapse; table-layout: fixed; width: 100%; }
+.table th { overflow-wrap: anywhere; font-size: 12px; line-height: 16px; text-align: left; font-weight: 400; color: var(--ckb-text-muted); padding: 8px 12px 8px 0; }
 .table th:first-child { width: 44px; }
 .table th:nth-child(2) { width: 42%; }
 .table th:nth-child(3), .table th:nth-child(4) { width: 88px; }
 .table td { border-top: 1px solid var(--ckb-border-subtle); vertical-align: top; padding: 12px 12px 12px 0; overflow-wrap: anywhere; }
 .table th:last-child, .table td:last-child { padding-right: 0; }
 .table td:last-child { color: var(--ckb-accent-text); }
+@container settlement-ranking (max-width: 620px) {
+  .table, .table tbody { display: block; }
+  .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3,minmax(0,1fr));
+    gap: 12px 8px;
+    padding-block: 16px;
+    border-top: 1px solid var(--ckb-border-subtle);
+  }
+  .table td { min-width: 0; padding: 0; border-top: 0; }
+  .table td:first-child, .table td:nth-child(2) { grid-column: 1 / -1; }
+  .table td:first-child { display: flex; align-items: baseline; gap: 6px; font-weight: 700; }
+  .rowLabel { display: block; color: var(--ckb-text-muted); font-weight: 400; font-size: 12px; line-height: 16px; }
+  .table td:not(:first-child) .rowLabel { margin-bottom: 4px; }
+}
+@container settlement-ranking (max-width: 320px) {
+  .table td:nth-child(n+3) .rowLabel { min-height: 32px; }
+}
 .recipient { min-width: 0; }
 .recipient details { margin-top: 4px; color: var(--ckb-text-muted); font-size: 12px; line-height: 18px; }
 .recipient details span { display: block; margin-top: 4px; }
@@ -45,6 +66,6 @@
 .transaction > span { font-weight: 700; }
 .transaction p { font-size: 12px; line-height: 18px; color: var(--ckb-text-secondary); }
 .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
-.pagination { display: flex; justify-content: flex-end; align-items: center; gap: 12px; font-size: 12px; }
+.pagination { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; font-size: 12px; }
 .panel :is(summary, [tabindex="0"]):focus-visible { outline: 2px solid var(--ckb-brand-text); outline-offset: 3px; }
 @media(max-width:600px) { .snapshot > div { grid-template-columns: minmax(0,1fr); gap: 4px; } .totals { padding: 12px; gap: 12px; } .totals dd { font-size: 14px; line-height: 20px; } .actions { justify-content: flex-start; } .heading { gap: 8px; } }

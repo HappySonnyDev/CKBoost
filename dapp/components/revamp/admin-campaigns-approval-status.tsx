@@ -1,5 +1,59 @@
 "use client";
 import type {useAdminCampaignsApproval} from "@/lib/revamp/use-admin-campaigns-approval";
+import {CreationModal} from "./creation-modal";
 import {RevampButton} from "./ui";
 import styles from "./admin-campaigns.module.css";
-export function AdminCampaignApprovalStatus({approval,network}:{approval:ReturnType<typeof useAdminCampaignsApproval>;network?:"mainnet"|"testnet"}){const op=approval.operation,endpoint=network==="mainnet"?"https://explorer.nervos.org":"https://pudge.explorer.nervos.org";return <>{op&&<section role={op.phase==="error"?"alert":"status"} className={op.phase==="error"?styles.error:styles.transaction}><strong>{op.phase==="checking"?"Checking the current protocol and campaign…":op.phase==="signing"?"Confirm campaign approval in your wallet":op.phase==="broadcasting"?"Broadcasting the signed approval…":op.phase==="confirming"?"Approval submitted · checking confirmation":op.phase==="confirmed"?"Campaign approval confirmed":"Campaign approval needs attention"}</strong>{op.error&&<p>{op.error}</p>}{op.transactionHash&&<a href={`${endpoint}/transaction/${op.transactionHash}`} target="_blank" rel="noreferrer">{op.transactionHash}</a>}</section>}{approval.pending.length>0&&<section className={styles.transaction} aria-label="Saved campaign approvals"><p>A submitted approval requires a status check before another approval can be sent.</p>{approval.pending.map(receipt=><div className={styles.pendingReceipt} key={receipt.transactionHash}><span title={receipt.campaignId}>Campaign {receipt.campaignId.slice(0,10)}…{receipt.campaignId.slice(-6)}</span><a href={`${endpoint}/transaction/${receipt.transactionHash}`} target="_blank" rel="noreferrer">View transaction</a><RevampButton size="small" variant="secondary" disabled={approval.busy} onClick={()=>void approval.check(receipt)}>Check confirmation</RevampButton></div>)}</section>}</>;}
+
+type Approval = ReturnType<typeof useAdminCampaignsApproval>;
+
+export function approvalTriggerId(campaignId: string) {
+  return `approve-campaign-${campaignId}`;
+}
+
+export function AdminCampaignApprovalStatus({approval, network, approvedCampaignId}: {approval: Approval; network?: "mainnet" | "testnet"; approvedCampaignId?: string}) {
+  const {plan, operation: op, pending, busy} = approval;
+  const endpoint = network === "mainnet" ? "https://explorer.nervos.org" : "https://pudge.explorer.nervos.org";
+  const current = pending.find(receipt => receipt.transactionHash === op?.transactionHash);
+  const remaining = pending.filter(receipt => receipt.transactionHash !== current?.transactionHash);
+  const pendingRow = (receipt: Approval["pending"][number]) => (
+    <div className={styles.pendingReceipt} key={receipt.transactionHash}>
+      <span title={receipt.campaignId}>Campaign {receipt.campaignId.slice(0,10)}…{receipt.campaignId.slice(-6)}</span>
+      <a href={`${endpoint}/transaction/${receipt.transactionHash}`} target="_blank" rel="noreferrer">View transaction</a>
+      <RevampButton size="small" variant="secondary" disabled={busy} onClick={() => void approval.check(receipt)}>Check confirmation</RevampButton>
+    </div>
+  );
+  return <>
+    {plan && network === "testnet" && !approval.writeUnavailableReason && !pending.length && !busy &&
+      <CreationModal open title="Approve campaign?" onClose={approval.cancel}
+        returnFocusId={approvalTriggerId(plan.campaignId)}
+        description="This will list the campaign publicly on CKB Testnet. Review the campaign and administrator wallet before signing.">
+        <dl className={styles.reviewFacts}>
+          <div><dt>Campaign</dt><dd>{plan.campaignTitle}</dd></div>
+          <div><dt>Campaign ID</dt><dd><code>{plan.campaignId}</code></dd></div>
+          <div><dt>Administrator lock hash</dt><dd><code>{plan.actorLockHash}</code></dd></div>
+          <div><dt>Protocol</dt><dd><code>{plan.protocolHash}</code></dd></div>
+        </dl>
+        <div className={styles.reviewButtons}>
+          <RevampButton variant="secondary" onClick={approval.cancel}>Cancel</RevampButton>
+          <RevampButton onClick={() => void approval.approve(plan)}>Continue to wallet</RevampButton>
+        </div>
+      </CreationModal>}
+    {op && <section role={op.phase === "error" ? "alert" : "status"} className={op.phase === "error" ? styles.error : styles.transaction}>
+      <strong>{op.phase === "checking" ? "Checking the current protocol and campaign…" :
+        op.phase === "signing" ? "Confirm campaign approval in your wallet" :
+        op.phase === "broadcasting" ? "Broadcasting the signed approval…" :
+        op.phase === "confirming" ? "Approval submitted · checking confirmation" :
+        op.phase === "waiting" ? "Awaiting confirmation" :
+        op.phase === "confirmed" ? (approvedCampaignId === op.campaignId ? "Approval receipt" : "Campaign approval confirmed") :
+        "Campaign approval needs attention"}</strong>
+      {op.detail && <p>{op.detail}</p>}
+      {op.error && <p>{op.error}</p>}
+      {current ? pendingRow(current) : op.transactionHash &&
+        <a href={`${endpoint}/transaction/${op.transactionHash}`} target="_blank" rel="noreferrer">{op.transactionHash}</a>}
+    </section>}
+    {remaining.length > 0 && <section className={styles.transaction} aria-label="Saved campaign approvals">
+      <p>Check the saved approval before sending another one.</p>
+      {remaining.map(pendingRow)}
+    </section>}
+  </>;
+}

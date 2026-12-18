@@ -9,8 +9,8 @@ import {readProfileIdentity,withProfileDeadline,type ProfileReadScope} from "./p
 import {personalTipScope,personalTipAssets} from "./personal-tip-transactions";
 import {readProtocolAdminRegistry,type AdminRegistrySnapshot} from "./admin-registry-service";
 import {decodeAdminRegistry} from "./admin-registry-model";
-import {readAdminTipCapability,makeAdminTipExecutionPolicy} from "./admin-tipping-capability";
-import {adminTipId,readProtocolTip,readProtocolTipTransactionInputs,validateAdminTipDraft,type AdminTipDraft,type AdminTipRow} from "./admin-tipping-model";
+import {communityDeploymentError,readAdminTipCapability,makeAdminTipExecutionPolicy} from "./admin-tipping-capability";
+import {adminTipId,tipExpirationTag,readProtocolTip,readProtocolTipTransactionInputs,validateAdminTipDraft,type AdminTipDraft,type AdminTipRow} from "./admin-tipping-model";
 import {parseRewardAmount} from "./admin-rewards-model";
 import {createWorkflowSignedAction} from "./reward-workflow-signed-action";
 import {workflowCellJson} from "./reward-workflow-code";
@@ -19,26 +19,6 @@ import type {WorkflowDeploymentCell} from "./reward-workflow-deployment";
 export type CommunityTipAction="create"|"reject"|"resubmit";
 export interface CommunityTipDraft extends AdminTipDraft {expirationSeconds:string;descriptionNevent?:string}
 const check:(v:unknown,m:string)=>asserts v=(v,m)=>{if(!v)throw new Error(m);};
-// The v6 Admin capability reader authenticates the reviewed executable bytes
-// against the canonical deployment and exact indexed and live outputs. Bind
-// this workflow's own pins first, without downloading those large cells again.
-function communityDeploymentError(scope:ProfileReadScope):string|null {
- const r=getIsolatedRuntime(),proof=r?.communityAuthorization;
- if(!release.verified||r?.schema!=="ckboost-isolated-testnet-runtime/v6"||r.network!=="testnet"||
-    r.profileHash!==release.profileHash||r.protocol.typeHash!==release.protocolHash||
-    scope.protocolHash!==release.protocolHash||scope.network!=="testnet"||scope.client.addressPrefix!=="ckt"||
-    !proof||proof.releaseId!==release.releaseId||!r.revisionHash||proof.revisionHash!==r.revisionHash)
-  return "The community proposal workflow requires the reviewed independent QA contract upgrade.";
- const fields={ckboostTippingType:"ckb_boost_tipping_type_code_hash",ckboostFundingLock:"ckb_boost_funding_lock_code_hash",ckboostProtocolLock:"ckb_boost_protocol_lock_code_hash"} as const;
- for(const name of ["ckboostTippingType","ckboostFundingLock","ckboostProtocolLock"] as const){
-  const expected=release.codes[name],code=r.current.testnet[name];
-  if(!expected||!code||code.dataHash!==expected.dataHash||code.contractSize!==expected.byteLength||
-     code.transactionHash!==proof.transactionHash||code.typeHash!==ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes[fields[name]])||
-     !proof.codes.some(c=>c.name===name&&c.transactionHash===code.transactionHash&&c.index===code.index&&c.typeHash===code.typeHash&&c.dataHash===code.dataHash))
-   return "The independent QA community proposal contract upgrade is awaiting deployment confirmation.";
- }
- return null;
-}
 export async function readCommunityTipCapability(scope:ProfileReadScope,signal?:AbortSignal){
  const reason=communityDeploymentError(scope);
  if(reason)return {available:false,reason};
@@ -52,16 +32,14 @@ async function buildCommunityTipData(scope:ProfileReadScope,draft:CommunityTipDr
  const identity=await readProfileIdentity(scope);check(identity.userCell&&identity.verifiedTelegram,"Verify your Telegram identity before submitting a community proposal.");
  const assets=personalTipAssets(scope),points={id:"points",kind:"points" as const,symbol:"Points",decimals:0},all=[points,...assets],errors=validateAdminTipDraft(draft,all);check(!Object.keys(errors).length,Object.values(errors)[0]);
  check(registry.available&&registry.data,"The current proposal policy is unavailable.");
- check(/^\d{1,10}$/.test(draft.expirationSeconds),"Choose a proposal expiration within the platform policy.");
- const duration=BigInt(draft.expirationSeconds),maximum=BigInt(registry.data.tipping.expirationSeconds);
- check(duration<=31_536_000n&&(maximum===0n||duration>0n&&duration<=maximum),"Choose a proposal expiration within the platform policy.");
+ const expirationTag=tipExpirationTag(draft.expirationSeconds,registry.data.tipping.expirationSeconds);
  const recipient=await ccc.Address.fromString(draft.recipient.trim(),scope.client);check(!draft.descriptionNevent||/^nevent1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(draft.descriptionNevent),"The saved description reference is invalid.");
- const data:TippingDataLike={target_lock_hash:recipient.script.hash(),proposer_lock_hash:scope.lockHash,supporter_lock_hashes:[],metadata:{contribution_title:draft.title.trim(),short_description:draft.summary.trim(),long_description:draft.descriptionNevent??"",contribution_type_tags:[`ckboost:expiration-seconds:${duration}`],creation_timestamp:now},rewards:{points_amount:0n,ckb_amount:0n,udt_assets:[],nft_assets:[]},status:"created",granted_at:0n};
+ const data:TippingDataLike={target_lock_hash:recipient.script.hash(),proposer_lock_hash:scope.lockHash,supporter_lock_hashes:[],metadata:{contribution_title:draft.title.trim(),short_description:draft.summary.trim(),long_description:draft.descriptionNevent??"",contribution_type_tags:[expirationTag],creation_timestamp:now},rewards:{points_amount:0n,ckb_amount:0n,udt_assets:[],nft_assets:[]},status:"created",granted_at:0n};
  for(const r of draft.rewards){const asset=all.find(a=>a.id===r.assetId)!,amount=parseRewardAmount(r.amount,asset.decimals,true);if(asset.kind==="points")data.rewards.points_amount=amount;else if(asset.kind==="ckb")data.rewards.ckb_amount=amount;else if(amount>0n)data.rewards.udt_assets.push({udt_script:asset.typeScript!,amount});}
  check(ccc.numFrom(data.rewards.ckb_amount)<=0xffffffffffffffffn,"The requested CKB reward exceeds the maximum cell capacity.");
  return {data,user:identity.userCell};
 }
-export interface CommunityTipPrepared {schema:"ckboost-community-tip-prepared/v1";profileHash:string;campaignTypeId:ccc.Hex;actorLockHash:ccc.Hex;action:CommunityTipAction;transactionHash:ccc.Hex;transactionHex:ccc.Hex;dataHex:ccc.Hex;stateIndex:number;previous:WorkflowDeploymentCell|null;protocol:WorkflowDeploymentCell;registry:WorkflowDeploymentCell;user:WorkflowDeploymentCell|null;inputs:WorkflowDeploymentCell[];feeShannons:string;storageShannons:string}
+export interface CommunityTipPrepared {schema:"ckboost-community-tip-prepared/v1";profileHash:string;campaignTypeId:ccc.Hex;actorLockHash:ccc.Hex;action:CommunityTipAction;transactionHash:ccc.Hex;transactionHex:ccc.Hex;dataHex:ccc.Hex;stateIndex:number;previous:WorkflowDeploymentCell|null;protocol:WorkflowDeploymentCell;registry:WorkflowDeploymentCell;user:WorkflowDeploymentCell|null;inputs:WorkflowDeploymentCell[];feeShannons:string;storageShannons:string;expiresAt?:number|null}
 export interface CommunityTipReceipt extends Omit<CommunityTipPrepared,"schema">{schema:"ckboost-community-tip-receipt/v1";phase:"signed"|"broadcast-attempted"}
 export async function prepareCommunityTipAction(scope:ProfileReadScope,signer:ccc.Signer,action:CommunityTipAction,options:{draft?:CommunityTipDraft;row?:AdminTipRow;reason?:string;expectedActor?:ccc.Hex}):Promise<CommunityTipPrepared>{
  const fresh=await personalTipScope(scope,signer);
@@ -112,18 +90,20 @@ export async function prepareCommunityTipAction(scope:ProfileReadScope,signer:cc
  });
  await handler.updateTipping(data,ccc.Transaction.from({cellDeps:user?[{outPoint:user.outPoint,depType:"code"}]:[]}));check(captured,"No unsigned proposal transaction was returned.");const tx:ccc.Transaction=captured,indices=tx.outputs.flatMap((o,i)=>o.type?.codeHash===type.codeHash?[i]:[]);check(indices.length===1,"The proposal state output is ambiguous.");const index=indices[0],cell=ccc.Cell.from({outPoint:{txHash:tx.hash(),index},cellOutput:tx.outputs[index],outputData:tx.outputsData[index]}),id=adminTipId(fresh,cell);check(id,"The proposal identity is invalid.");
  const inputs=await readProtocolTipTransactionInputs(fresh,tx),fee=inputs.reduce((n,c)=>n+c.cellOutput.capacity,0n)-tx.getOutputsCapacity(),value:CommunityTipPrepared={schema:"ckboost-community-tip-prepared/v1",profileHash:release.profileHash,campaignTypeId:id,actorLockHash:fresh.lockHash,action,transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes()),dataHex:ccc.hexFrom(TippingData.encode(data)),stateIndex:index,previous:row?workflowCellJson(row.cell):null,protocol:workflowCellJson(fresh.protocolCell),registry:workflowCellJson(registry.cell!),user:user?workflowCellJson(user):null,inputs:inputs.map(workflowCellJson),feeShannons:fee.toString(),storageShannons:(tx.outputs[index].capacity-(row?.cell.cellOutput.capacity??0n)).toString()};
- validateCommunityTipAction(value);
+ const {expiresAt}=validateCommunityTipAction(value);
+ if(action==="reject")check(expiresAt===row?.expiresAt,"The proposal deadline changed. Reload before reviewing.");
  // Verify the exact serialized preview through the same wallet path used at sign time.
  const checked=await signer.prepareTransaction(ccc.Transaction.fromBytes(value.transactionHex));
  check(checked.hash()===value.transactionHash,"Wallet preparation changed the proposal. Refresh the preview before signing.");
- return value;
+ return {...value,expiresAt};
 }
 export function validateCommunityTipAction(value:CommunityTipPrepared|CommunityTipReceipt){
  const r=getIsolatedRuntime();check(r&&r.network==="testnet"&&r.profileHash===release.profileHash&&r.protocol.typeHash===release.protocolHash&&value.profileHash===r.profileHash,"Community proposal writes are confined to the exact independent QA profile.");const tx=ccc.Transaction.fromBytes(value.transactionHex),index=value.stateIndex,actor=value.actorLockHash,previous=value.previous?ccc.Cell.from(value.previous):null,inputs=value.inputs.map(c=>ccc.Cell.from(c));
  check(tx.version===0n&&tx.toBytes().length<200_000&&Number.isSafeInteger(index)&&index>=0&&index<tx.outputs.length&&tx.outputs.length===tx.outputsData.length&&new Set(tx.inputs.map(i=>ccc.hexFrom(i.toBytes()))).size===tx.inputs.length&&tx.inputs.every(i=>i.since===0n)&&tx.hash()===value.transactionHash&&tx.inputs.length===inputs.length&&tx.outputsData[index]===value.dataHex&&inputs.every((c,i)=>tx.inputs[i].previousOutput.eq(c.outPoint))&&inputs.filter(c=>previous&&c.outPoint.eq(previous.outPoint)).length===(previous?1:0),"The proposal transaction, state or inputs changed.");
  check(inputs.filter(c=>!previous||!c.outPoint.eq(previous.outPoint)).every(c=>c.cellOutput.lock.hash()===actor&&!c.cellOutput.type&&c.outputData==="0x"),"Only the signing wallet's plain capacity can fund this action.");
  const data=TippingData.decode(value.dataHex),protocol=ccc.Cell.from(value.protocol),type=tx.outputs[index]?.type,registry=ccc.Cell.from(value.registry),configuration=ProtocolData.decode(protocol.outputData);
- check(protocol.cellOutput.type?.eq(r.protocol.typeScript)&&ccc.hexFrom(ProtocolData.encode(configuration))===protocol.outputData&&registry.cellOutput.type?.hash()===release.registryTypeHash&&registry.cellOutput.lock.eq(registry.cellOutput.type)&&decodeAdminRegistry(registry.outputData).protocolTypeHash===release.protocolHash,"The complete QA protocol or policy registry changed.");
+ const policy=decodeAdminRegistry(registry.outputData);
+ check(protocol.cellOutput.type?.eq(r.protocol.typeScript)&&ccc.hexFrom(ProtocolData.encode(configuration))===protocol.outputData&&registry.cellOutput.type?.hash()===release.registryTypeHash&&registry.cellOutput.lock.eq(registry.cellOutput.type)&&policy.protocolTypeHash===release.protocolHash,"The complete QA protocol or policy registry changed.");
  check(type&&type.hashType==="type"&&type.codeHash===r.current.testnet.ckboostTippingType!.typeHash&&ccc.hexFrom(ConnectedTypeID.decode(type.args).connected_key)===r.protocol.typeHash&&ccc.hexFrom(ConnectedTypeID.decode(type.args).type_id)===value.campaignTypeId&&ccc.hexFrom(TippingData.encode(data))===value.dataHex,"The proposal has a different complete QA identity.");
  const lock=ccc.Script.from({codeHash:r.current.testnet.ckboostProtocolLock!.typeHash,hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:data.proposer_lock_hash,connected_key:release.protocolHash}))}),occupied=ccc.CellOutput.from({lock,type},value.dataHex).capacity,minimum=previous&&previous.cellOutput.capacity>occupied?previous.cellOutput.capacity:occupied;
  check(tx.outputs[index].lock.eq(lock)&&tx.outputs[index].capacity===minimum&&value.storageShannons===(minimum-(previous?.cellOutput.capacity??0n)).toString(),"The proposal owner lock or reviewed storage changed.");
@@ -147,16 +127,48 @@ export function validateCommunityTipAction(value:CommunityTipPrepared|CommunityT
    check(before.status==="created"&&data.status.startsWith("rejected:")&&data.status.slice(9).trim()&&data.status.slice(9).length<=1000&&ccc.hexFrom(TippingData.encode({...data,status:before.status}))===previous.outputData,"The rejection changes unrelated proposal fields or lacks a reason.");
   }else check(value.action==="resubmit"&&before.status.startsWith("rejected:")&&before.status.slice(9).trim()&&actor===ccc.hexFrom(before.proposer_lock_hash)&&data.status==="created","Invalid original-proposer resubmission.");
  }else check(value.action==="create"&&ccc.hashTypeId(tx.inputs[0],index)===value.campaignTypeId&&ccc.hexFrom(data.proposer_lock_hash)===actor&&data.status==="created","Invalid proposal creation.");
- return {tx};
+ // A rejection preserves the original creation time and metadata. Legacy
+ // proposals without an expiry tag use the reviewed registry. A resubmission
+ // starts a new term from its own output, independent of the rejected input.
+ let expiresAt:number|null=null;
+ if(value.schema==="ckboost-community-tip-prepared/v1"||value.phase==="signed"){
+  const prefix="ckboost:expiration-seconds:";
+  const tags=data.metadata.contribution_type_tags.filter(t=>t.startsWith(prefix));
+  const maximum=policy.tipping.expirationSeconds;
+  const seconds=tags[0]?.slice(prefix.length)??maximum;
+  const requireTag=value.schema==="ckboost-community-tip-prepared/v1"&&value.action!=="reject";
+  check(tags.length<=1&&(!requireTag||tags.length===1)&&/^\d{1,10}$/.test(seconds),"The proposal expiration is missing or ambiguous.");
+  if(tags.length)tipExpirationTag(seconds,maximum);
+  if(BigInt(seconds)>0n){
+   // The contract accepts legacy Unix seconds as well as milliseconds.
+   const timestamp=data.metadata.creation_timestamp;
+   const created=timestamp>=946684800n&&timestamp<=4102444800n?timestamp*1000n:timestamp;
+   check(created>=946684800000n&&created<=4102444800000n,"Invalid proposal creation time.");
+   expiresAt=Number(created+BigInt(seconds)*1000n);
+   check(Number.isSafeInteger(expiresAt)&&expiresAt<=8_640_000_000_000_000,"Invalid proposal deadline.");
+  }
+  // Saved receipts may have a missing, null or stale deadline. Only the
+  // validated output and registry above determine whether a send is allowed.
+  if(value.schema==="ckboost-community-tip-prepared/v1")check(value.expiresAt===undefined||value.expiresAt===expiresAt,"The reviewed proposal deadline changed.");
+ }
+ return {tx,expiresAt};
 }
 async function freshAction(signer:ccc.Signer,value:CommunityTipPrepared|CommunityTipReceipt,guard:()=>boolean){
- check(guard(),"The wallet or operation changed.");const {tx}=validateCommunityTipAction(value),protocol=ccc.Cell.from(value.protocol),scope=await personalTipScope({client:signer.client,protocolCell:protocol,protocolHash:release.protocolHash as ccc.Hex,network:"testnet"} as ProfileReadScope,signer);check(scope.lockHash===value.actorLockHash&&(await readCommunityTipCapability(scope)).available,"The wallet or reviewed QA contract changed.");
+ check(guard(),"The wallet or operation changed.");
+ const {tx,expiresAt}=validateCommunityTipAction(value);
+ const expiredMessage=value.action==="reject"?"This proposal has expired. No rejection can be submitted."
+  :value.schema==="ckboost-community-tip-receipt/v1"?"This signed proposal has expired. Keep its receipt and check confirmation."
+  :"This proposal preview has expired. Refresh the preview before signing.";
+ const checkDeadline=()=>check(expiresAt===null||Date.now()<expiresAt,expiredMessage);
+ checkDeadline();
+ const protocol=ccc.Cell.from(value.protocol),scope=await personalTipScope({client:signer.client,protocolCell:protocol,protocolHash:release.protocolHash as ccc.Hex,network:"testnet"} as ProfileReadScope,signer);check(scope.lockHash===value.actorLockHash&&(await readCommunityTipCapability(scope)).available,"The wallet or reviewed QA contract changed.");
  await Promise.all([...value.inputs,value.protocol,value.registry,...(value.user?[value.user]:[])].map(async snapshot=>{
   const c=ccc.Cell.from(snapshot),live=await withProfileDeadline(()=>scope.client.getCellLiveNoCache(c.outPoint,true,true));
   check(live?.outPoint.eq(c.outPoint)&&live.cellOutput.eq(c.cellOutput)&&live.outputData===c.outputData,"A reviewed proposal prerequisite or input changed.");
  }));
  const wallet=await signer.getRecommendedAddressObj();
  check(guard()&&signer.client===scope.client&&wallet.script.hash()===value.actorLockHash,"The wallet or operation changed.");
+ checkDeadline();
  return tx;
 }
 export const communityTipTransport=createWorkflowSignedAction<CommunityTipPrepared,CommunityTipReceipt>({receiptSchema:"ckboost-community-tip-receipt/v1",key:(id,actor)=>`ckboost:community-tip:${release.profileHash}:${id}:${actor}`,label:"Community tip proposal",validate:validateCommunityTipAction,fresh:freshAction,receipt:(value,signedHex)=>({...value,schema:"ckboost-community-tip-receipt/v1",phase:"signed",transactionHex:signedHex})});

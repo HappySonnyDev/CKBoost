@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useCallback, useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import type { ProfileBadge } from "@/lib/revamp/profile-badges";
+import { badgeArtwork, claimedMilestones } from "@/lib/revamp/badge-presentation";
 import { RevampButton } from "./ui";
 import styles from "./profile-badges.module.css";
 
@@ -12,14 +13,21 @@ export interface ProfileBadgesProps {
   loading: boolean;
   error: string | null;
   eligibilityUnavailableReason: string | null;
+  telegramPending?: boolean;
+  firstSubmissionPending?: boolean;
   definitionsStatus: "not-configured" | "ready" | null;
   badges: ProfileBadge[];
   onConnect: () => void;
   onRetry: () => void;
   firstSubmissionReviewHref?: string;
+  onClaimed?: () => void;
+  claimActions?: {
+    badgeId: string; classification: "first-quest-win" | "telegram-verification" | "first-submission";
+    render: (onConfirmed: () => void, renderInfo: (description?: string) => ReactNode) => ReactNode;
+  }[];
 }
 
-function ClaimedIcon() {
+export function ClaimedIcon() {
   const id = `badge-check-${useId().replaceAll(":", "")}`;
   const background = [25, 25, 39], foreground = [74, 222, 128];
   const transfer = (channel: number) => ({ type: "linear" as const, slope: 255 / (foreground[channel] - background[channel]), intercept: -background[channel] / (foreground[channel] - background[channel]) });
@@ -29,7 +37,8 @@ function ClaimedIcon() {
   </defs><rect width="16" height="16" fill="currentColor" mask={`url(#${id}-mask)`} /></svg>;
 }
 
-function claimedDate(timestamp: number) {
+export function claimedDate(timestamp: number | null) {
+  if (!timestamp || timestamp < 0 || !Number.isFinite(new Date(timestamp).getTime())) return null;
   const date = new Date(timestamp), offset = -date.getTimezoneOffset();
   const timezone = `UTC${offset < 0 ? "-" : "+"}${String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0")}:${String(Math.abs(offset) % 60).padStart(2, "0")}`;
   return `${new Intl.DateTimeFormat("en-US", {year:"numeric", month:"short", day:"numeric", hour:"2-digit", minute:"2-digit", hour12:false}).format(date)} (${timezone})`;
@@ -37,17 +46,31 @@ function claimedDate(timestamp: number) {
 
 /** The view distinguishes unknown eligibility from an eligible list of zero. */
 export function ProfileBadges(props: ProfileBadgesProps) {
+  // Reset the selected tab before rendering another wallet's data.
+  return <ScopedBadges key={props.scopeKey} {...props} />;
+}
+
+const subscribeToClient = () => () => {};
+
+function ScopedBadges(props: ProfileBadgesProps) {
   const [tab, setTab] = useState<"claimable" | "claimed">("claimable");
-  const [mounted, setMounted] = useState(false);
+  // Format a claim with the viewer's time zone only after hydration.
+  const mounted = useSyncExternalStore(subscribeToClient, () => true, () => false);
   const uid = useId();
-  useEffect(() => setMounted(true), []);
-  useEffect(() => setTab("claimable"), [props.scopeKey]);
-  const claimed = props.badges.filter(badge => badge.claimed);
+  // Preserve the wallet scope and active tab while only the badge data reloads.
+  const refresh = props.onClaimed;
+  const showConfirmed = useCallback(() => {
+    setTab("claimed");
+    refresh?.();
+    document.getElementById(`${uid}-claimed`)?.focus();
+  }, [refresh, uid]);
+  const claimed = claimedMilestones(props.badges);
   const claimable = props.badges.filter(badge => !badge.claimed && badge.claimable === true);
-  const eligibilityUnknown = props.badges.some(badge => !badge.claimed && badge.claimable === null);
+  const pending = props.badges.filter(badge => !badge.claimed && badge.claimable === null);
   const rows = tab === "claimed" ? claimed : claimable;
   const ready = props.connected && !props.loading && !props.error && props.definitionsStatus === "ready";
-  const unknown = Boolean(props.eligibilityUnavailableReason || eligibilityUnknown);
+  const unknown = Boolean(props.eligibilityUnavailableReason || pending.length);
+  const claimableCount = unknown && !claimable.length ? "—" : claimable.length;
   return <main id="revamp-main" className={styles.main}>
     <div className={styles.container}>
       <nav className={styles.breadcrumb} aria-label="Breadcrumb"><Link prefetch={false} href="/revamp/profile">My profile</Link><span className={styles.chevron} aria-hidden="true" /><span aria-current="page">Badges</span></nav>
@@ -59,19 +82,43 @@ export function ProfileBadges(props: ProfileBadgesProps) {
             event.preventDefault();
             const next = event.key === "Home" ? "claimable" : event.key === "End" ? "claimed" : index === 0 ? "claimed" : "claimable";
             setTab(next); document.getElementById(`${uid}-${next}`)?.focus();
-          }}>{value === "claimable" ? "Claimable" : "Claimed"} ({!ready || value === "claimable" && unknown ? "—" : value === "claimable" ? claimable.length : claimed.length})</button>)}
+          }}>{value === "claimable" ? "Claimable" : "Claimed"} <span>({!ready ? "—" : value === "claimable" ? claimableCount : claimed.length})</span></button>)}
         </div>
         <div role="tabpanel" id={`${uid}-list`} aria-labelledby={`${uid}-${tab}`} aria-busy={props.loading} className={styles.list}>
           {props.loading ? <p role="status" className={styles.notice}>Loading badges…</p> : props.error ? <div role="alert" className={styles.error}><p>{props.error}</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></div> : props.definitionsStatus === "not-configured" ? <section className={styles.empty}><h2>No badges are configured for this protocol yet.</h2><p>Published badge definitions will appear here.</p></section> : props.definitionsStatus !== "ready" ? <section className={styles.empty}><h2>Badge definitions unavailable</h2><p>Load this protocol’s badge definitions before viewing claims.</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></section> : !props.badges.length ? <section className={styles.empty}><h2>No badges published</h2><p>No published badge definitions are available for this protocol.</p></section> : <>
-            {tab === "claimable" && unknown && <div className={styles.notice} role="status">
-              {props.firstSubmissionReviewHref ? <><p>First Submission eligibility is checked during claim review. This QA claim requires administrator approval and your wallet signature.</p><Link prefetch={false} href={props.firstSubmissionReviewHref} className={styles.textLink}>Review First Submission</Link></> : <p>Badge eligibility is unavailable for this environment.</p>}
-              <p>Claimed records are available in the Claimed tab.</p><RevampButton variant="secondary" size="small" onClick={props.onRetry}>Retry badges</RevampButton>
-            </div>}
-            {rows.map(badge => <article key={badge.id} className={styles.card}>
-              {badge.classification !== "other" && <img src={`/assets/revamp/profile-${badge.classification === "telegram-verification" ? "telegram" : "first-submission"}-80.svg`} width="80" height="80" alt="" />}
-              <div className={styles.information}><h2>{badge.title}</h2><p>{badge.description || (badge.claimed ? badge.claimedAt && mounted ? `Claimed · ${claimedDate(badge.claimedAt)}` : "This badge has been claimed." : "Claim availability is being verified.")}</p></div>
-              {badge.claimed ? <span className={styles.claimed}><ClaimedIcon />Claimed</span> : <RevampButton disabled title="Badge claiming is unavailable in this environment.">Claim badge</RevampButton>}
-            </article>)}
+            {rows.map(badge => {
+              const date = badge.claimed && mounted ? claimedDate(badge.claimedAt) : null;
+              const { classification } = badge;
+              const verified = classification === "first-quest-win" || classification === "telegram-verification";
+              const action = !badge.claimed && badge.claimable === true
+                ? props.claimActions?.find(item => item.badgeId === badge.id && item.classification === classification)
+                : undefined;
+              const detail = badge.claimed
+                ? date ? `Claimed · ${date}` : "This badge has been claimed."
+                : badge.description || (classification !== "other" ? badgeArtwork[classification].description : "Claim availability is being verified.");
+              const renderInfo = (description = detail) =>
+                <div className={styles.information}><h2>{badge.title}</h2><p>{description}</p></div>;
+              return <article key={badge.id} className={styles.card}>
+                {classification !== "other" && <img src={badgeArtwork[classification].card} width="80" height="80" alt="" />}
+                {action ? action.render(showConfirmed, renderInfo) : <>
+                  {renderInfo()}
+                  {badge.claimed ? <span className={styles.claimed}><ClaimedIcon />Claimed</span> :
+                    verified ? <span>Eligible</span> : <RevampButton disabled title="Badge claiming is unavailable in this environment.">Claim badge</RevampButton>}
+                </>}
+              </article>;
+            })}
+            {tab === "claimable" && unknown && (props.telegramPending ?
+              <p className={styles.notice} role="status">Checking Telegram badge eligibility…</p> :
+              props.firstSubmissionPending ? <p className={styles.notice} role="status">Checking First Submission eligibility…</p> :
+              <div className={styles.notice} role="status">
+              {props.firstSubmissionReviewHref && pending.some(badge => badge.classification === "first-submission") ?
+                <><p>First Submission eligibility is checked during claim review. This QA claim requires administrator approval and your wallet signature.</p><Link prefetch={false} href={props.firstSubmissionReviewHref} className={styles.textLink}>Review First Submission</Link></> :
+                pending.length === 1 ? <p>Eligibility for {pending[0].title} could not be verified.</p> :
+                claimable.length ? <p>Eligibility for other badges could not be verified.</p> :
+                <p>Badge eligibility is unavailable for this environment.</p>}
+              {!claimable.length && <p>Claimed records are available in the Claimed tab.</p>}
+              <RevampButton variant="secondary" size="small" onClick={props.onRetry}>Retry badges</RevampButton>
+            </div>)}
             {!rows.length && !(tab === "claimable" && unknown) && <section className={styles.empty}><h2>{tab === "claimable" ? "You’re all caught up" : "No claimed badges yet"}</h2><p>{tab === "claimable" ? "You’ve claimed every badge you’re currently eligible for." : "Your claimed platform badges will appear here."}</p>{tab === "claimable" && <button type="button" className={styles.textLink} onClick={() => {setTab("claimed"); document.getElementById(`${uid}-claimed`)?.focus();}}>View claimed badges</button>}</section>}
           </>}
         </div>

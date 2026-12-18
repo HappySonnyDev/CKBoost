@@ -5,7 +5,16 @@ import Link from "next/link";
 import { RevampAlert, RevampButton, RevampIcon, RevampInput, RevampSelect, RevampSwitch, RevampTag, RevampText, RevampTextarea } from "./ui";
 import { useRevampTheme } from "./theme";
 import { radii, spacing, tagTones, themeTokens, typography, type TypographyVariant } from "./tokens";
+import { SnackbarButton, useRevampSnackbar } from "./snackbar";
+import snackbarStyles from "./snackbar.module.css";
 import styles from "./revamp.module.css";
+
+const snackbarExamples = [
+  { tone: "success", message: "Submission approved." },
+  { tone: "warning", message: "Reward funding is running low." },
+  { tone: "error", message: "Approval failed. Try again." },
+  { tone: "info", message: "Waiting for wallet confirmation." },
+] as const;
 
 const colorSamples = [
   "background-canvas", "background-surface", "background-raised", "background-subtle",
@@ -24,6 +33,7 @@ function Section({ id, number, title, description, children }: {id: string; numb
 
 export function DesignSystemPreview() {
   const { theme, toggleTheme } = useRevampTheme();
+  const { show, snackbar } = useRevampSnackbar();
   const [feedback, setFeedback] = useState("Choose a button to try its interaction.");
   const [difficulty, setDifficulty] = useState("all");
   const [enabled, setEnabled] = useState(true);
@@ -56,7 +66,7 @@ export function DesignSystemPreview() {
         <div className={styles.row}><RevampTag tone="green" pill>{theme === "dark" ? "Dark" : "Light"} mode</RevampTag><span className={styles.muted}>Isolated preview · The current homepage stays unchanged.</span></div>
       </div>
       <nav aria-label="Design system sections" className={styles.sectionNav}>
-        {[['colors','Colors'],['typography','Typography'],['geometry','Spacing & radius'],['buttons','Buttons'],['fields','Form controls'],['tags','Tags'],['feedback','Feedback']].map(([id,label]) => <a key={id} href={`#${id}`}>{label}</a>)}
+        {[['colors','Colors'],['typography','Typography'],['geometry','Spacing & radius'],['buttons','Buttons'],['fields','Form controls'],['tags','Tags'],['feedback','Feedback'],['snackbars','Snackbars']].map(([id,label]) => <a key={id} href={`#${id}`}>{label}</a>)}
       </nav>
 
       <Section id="colors" number="01" title="Semantic colors" description="The same roles resolve to different values in each theme.">
@@ -84,6 +94,12 @@ export function DesignSystemPreview() {
         <div className={styles.panel}>
           <div className={styles.row}>{(['primary','secondary'] as const).map(variant => <RevampButton key={variant} variant={variant} onClick={() => setFeedback(`${variant[0].toUpperCase() + variant.slice(1)} action selected.`)}>{variant[0].toUpperCase() + variant.slice(1)}</RevampButton>)}</div>
           <div className={styles.row}>{(['small','default','large'] as const).map((size, index) => <RevampButton key={size} variant="secondary" size={size} onClick={() => setFeedback(`${[32,40,48][index]}px button selected.`)}>{[32,40,48][index]}px button</RevampButton>)}<RevampButton disabled>Disabled</RevampButton><RevampButton loading>Loading</RevampButton></div>
+          <div className={styles.row}>
+            <RevampButton intent="danger" onClick={() => setFeedback("Delete preview selected.")}>Delete</RevampButton>
+            <RevampButton intent="danger" variant="secondary" onClick={() => setFeedback("Remove preview selected.")}>Remove</RevampButton>
+            <RevampButton intent="danger" variant="secondary" disabled>Disabled</RevampButton>
+            <RevampButton intent="danger" variant="secondary" loading>Removing</RevampButton>
+          </div>
           <p className={styles.interactionFeedback} role="status" aria-live="polite">{feedback}</p>
         </div>
       </Section>
@@ -115,6 +131,17 @@ export function DesignSystemPreview() {
       <Section id="feedback" number="07" title="Feedback" description="Functional colors remain distinct in both modes.">
         <div className={styles.twoColumns}><RevampAlert tone="success">Success · Your changes have been saved.</RevampAlert><RevampAlert tone="warning">Warning · Review the details before continuing.</RevampAlert><RevampAlert tone="error">Error · Something needs your attention.</RevampAlert><RevampAlert tone="info">Info · You can explore campaigns before connecting a wallet.</RevampAlert></div>
       </Section>
+      <Section id="snackbars" number="08" title="Snackbars" description="Select an example to preview it. Click the notification or press Escape to dismiss it.">
+        <div className={snackbarStyles.variants}>
+          {snackbarExamples.map(({ tone }) => <SnackbarButton key={tone} tone={tone} message="Status message"
+            label={`Show ${tone} status`} onClick={() => show(tone, "Status message")} />)}
+        </div>
+        <div className={snackbarStyles.examples}>
+          {snackbarExamples.map(({ tone, message }) => <SnackbarButton key={tone} tone={tone} message={message}
+            label={`Show ${tone} example · ${message}`} onClick={() => show(tone, message)} />)}
+        </div>
+      </Section>
+      {snackbar}
     </main>
     <footer className={styles.footer}><span>© {new Date().getFullYear()} CKBoost</span><div className={styles.row}><a href="https://www.figma.com/design/nxsPSskHMjrxLYW8AWTf5N/CKBoost-Redesign?node-id=0-1" target="_blank" rel="noreferrer">Figma source ↗</a><Link href="/">Current site</Link></div></footer>
   </>;

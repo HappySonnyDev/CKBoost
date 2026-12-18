@@ -1,14 +1,15 @@
 import "@testing-library/jest-dom";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useHomeCampaigns } from "@/lib/revamp/use-home-campaigns";
-import { useOrganizerCreationScope } from "@/lib/revamp/use-organizer-access";
+import { useHomeScopes } from "@/lib/revamp/use-organizer-access";
 import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
 import { RevampHomePage } from "../home-page";
 
 const mockParams = new URLSearchParams();
-jest.mock("next/navigation", () => ({usePathname: () => "/revamp", useSearchParams: () => mockParams}));
+const mockPush = jest.fn();
+jest.mock("next/navigation", () => ({usePathname: () => "/revamp", useSearchParams: () => mockParams, useRouter: () => ({push: mockPush})}));
 jest.mock("@/lib/revamp/use-home-campaigns", () => ({useHomeCampaigns: jest.fn()}));
-jest.mock("@/lib/revamp/use-organizer-access", () => ({useOrganizerCreationScope: jest.fn()}));
+jest.mock("@/lib/revamp/use-organizer-access", () => ({useHomeScopes: jest.fn()}));
 jest.mock("../site-shell", () => ({RevampSiteHeader: () => <header />, RevampSiteFooter: () => <footer />}));
 jest.mock("../campaign-card", () => ({RevampCampaignCard: ({campaign}: {campaign: CampaignDisplay}) => <article>{campaign.title}</article>}));
 // Radix keyboard/portal behavior is exercised by select.test.tsx; here retain
@@ -16,8 +17,11 @@ jest.mock("../campaign-card", () => ({RevampCampaignCard: ({campaign}: {campaign
 jest.mock("../ui", () => ({
   RevampIcon: () => null,
   RevampInput: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
-  RevampButton: ({children, asChild, variant, size, ...props}: any) => asChild ? children : <button {...props}>{children}</button>,
-  RevampSelect: ({label, value, onValueChange, options}: any) => <select aria-label={label} value={value} onChange={event => onValueChange(event.target.value)}>{options.map((option: any) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>,
+  RevampButton: ({children, asChild, variant, size, ...props}: React.ButtonHTMLAttributes<HTMLButtonElement> &
+    {asChild?:boolean; variant?:string; size?:string}) => asChild ? children : <button data-variant={variant} data-size={size} {...props}>{children}</button>,
+  RevampSelect: ({label, value, onValueChange, options}: {
+    label:string; value:string; onValueChange:(next:string)=>void; options:{value:string; label:string}[];
+  }) => <select aria-label={label} value={value} onChange={event => onValueChange(event.target.value)}>{options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>,
 }));
 
 const campaigns = [
@@ -33,7 +37,9 @@ function snapshot(overrides: Partial<ReturnType<typeof useHomeCampaigns>> = {}) 
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/revamp");
-  jest.mocked(useOrganizerCreationScope).mockReturnValue(null);
+  sessionStorage.clear();
+  mockPush.mockClear();
+  jest.mocked(useHomeScopes).mockReturnValue({creationScope:null, searchScope:"user-a"});
   snapshot();
 });
 
@@ -97,7 +103,63 @@ it("distinguishes a settled empty list, a pending list, and a failed list", () =
 it("exposes the new creation route only when the fresh authorization hook permits it", () => {
   const view = render(<RevampHomePage />);
   expect(screen.queryByRole("link", {name:"Create campaign"})).not.toBeInTheDocument();
-  jest.mocked(useOrganizerCreationScope).mockReturnValue("current-organizer");
+  jest.mocked(useHomeScopes).mockReturnValue({creationScope:"current-organizer", searchScope:"user-a"});
   view.rerender(<RevampHomePage />);
-  expect(screen.getByRole("link", {name:"Create campaign"})).toHaveAttribute("href", "/revamp/campaigns/new");
+  expect(screen.getByRole("link", {name:"Create campaign"})).toHaveAttribute("href", "/revamp/campaigns/new#blank");
+});
+
+it("only saves submitted searches, replays a recent filter, and hides it on account changes", () => {
+  const view = render(<RevampHomePage />);
+  const input = screen.getByRole("searchbox");
+  fireEvent.focus(input);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  fireEvent.change(input, {target:{value:"  tutorial  "}});
+  expect(screen.getAllByRole("option", {name:/tutorial/})).toHaveLength(2);
+  expect(sessionStorage.getItem("user-a")).toBeNull();
+  fireEvent.keyDown(input, {key:"Enter", isComposing:true});
+  expect(sessionStorage.getItem("user-a")).toBeNull();
+  fireEvent.keyDown(input, {key:"Enter"});
+  expect(sessionStorage.getItem("user-a")).toBe('["tutorial"]');
+  fireEvent.click(screen.getByRole("button", {name:"Clear search text"}));
+  expect(screen.getByRole("listbox", {name:"Recent searches"})).toBeVisible();
+  fireEvent.click(screen.getByRole("option", {name:"tutorial"}));
+  expect(input).toHaveValue("tutorial");
+  expect(mockPush).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name:"Clear search text"}));
+  jest.mocked(useHomeScopes).mockReturnValue({creationScope:null, searchScope:"user-b"});
+  view.rerender(<RevampHomePage />);
+  expect(screen.queryByRole("listbox")).toBeNull();
+});
+
+it("uses the filtered cards, handles Escape, blur and arrow wrapping, and opens the selected campaign", () => {
+  render(<RevampHomePage />);
+  const input = screen.getByRole("searchbox");
+  fireEvent.change(screen.getByRole("combobox", {name:"Status"}), {target:{value:"active"}});
+  fireEvent.change(input, {target:{value:"tutorial"}});
+  expect(screen.getByRole("listbox", {name:"Matching campaigns"})).toBeVisible();
+  expect(screen.queryByRole("option", {name:"Completed tutorial"})).toBeNull();
+  fireEvent.keyDown(input, {key:"Escape"});
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(input).toHaveValue("tutorial");
+  fireEvent.keyDown(input, {key:"ArrowDown"});
+  expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", {name:"Fiber tutorial"}).id);
+  fireEvent.blur(input);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  fireEvent.keyDown(input, {key:"ArrowUp"});
+  fireEvent.keyDown(input, {key:"Enter"});
+  expect(mockPush).toHaveBeenCalledWith("/revamp/campaign/0x01");
+});
+
+it("keeps matches usable if storage is unavailable or malformed", () => {
+  sessionStorage.setItem("user-a", "invalid");
+  render(<RevampHomePage />);
+  const input = screen.getByRole("searchbox");
+  fireEvent.focus(input);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  fireEvent.change(input, {target:{value:"Fiber"}});
+  const write = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+  try {
+    fireEvent.click(screen.getByRole("option", {name:"Fiber tutorial"}));
+    expect(mockPush).toHaveBeenCalledWith("/revamp/campaign/0x01");
+  } finally { write.mockRestore(); }
 });

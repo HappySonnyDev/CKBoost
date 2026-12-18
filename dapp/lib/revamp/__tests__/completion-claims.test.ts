@@ -8,8 +8,8 @@ import {verifyOriginalClaimPins} from "../completion-claim-code";
 import {qaCompletionTokenDependency} from "../qa-completion-token";
 import {QA_UDT_CODE_PIN,QA_UDT_TYPE_SCRIPT} from "../qa-udt-setup";
 import {UserService} from "@/lib/services/user-service";
-import {readCompletionClaims,prepareCompletionClaim,validateCompletionClaim,describeCompletionClaim,signCompletionClaim,broadcastCompletionClaim,readCompletionClaimReceipt,checkCompletionClaim} from "../completion-claims";
-let mockRuntime:any;
+import {readCompletionClaims,prepareCompletionClaim,validateCompletionClaim,describeCompletionClaim,signCompletionClaim,broadcastCompletionClaim,readCompletionClaimReceipt,checkCompletionClaim,hasArchivedCompletionClaim} from "../completion-claims";
+let mockRuntime: ReturnType<typeof rewardQaFixture>["runtime"] | null;
 jest.mock("@ckb-ccc/connector-react",()=>({...jest.requireActual("@ckb-ccc/core"),ccc:jest.requireActual("@ckb-ccc/core")}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime}));
 jest.mock("@/lib/ckb/deployment-manager",()=>({deploymentManager:{getCurrentNetwork:()=>"testnet",getContractCodeHash:(_n:string,key:string)=>mockRuntime?.current.testnet[key]?.typeHash,getContractOutPoint:(_n:string,key:string)=>{const p=mockRuntime?.current.testnet[key];return p?{txHash:p.transactionHash,index:p.index}:null;},getCurrentDeployment:(_n:string,key:string)=>mockRuntime?.current.testnet[key]}}));
@@ -19,8 +19,8 @@ jest.mock("../creation-authorization",()=>({...jest.requireActual("../creation-a
 jest.mock("../completion-claim-code",()=>({verifyOriginalClaimPins:jest.fn()}));
 jest.mock("../qa-completion-token",()=>({qaCompletionTokenDependency:jest.fn()}));
 jest.mock("@/lib/pending-transactions",()=>({registerPendingTransaction:jest.fn()}));
-function fixture(){
- const actor=ccc.Script.from({codeHash:"0xf329effd1c475a2978453c8600e1eaf0bc2087ee093c3ee64cc96ec6847752cb",hashType:"type",args:"0x121eed0a14e8cc8d5f81e2a82abc4e8f70bc772d4400"}),f=rewardQaFixture(actor);mockRuntime=f.runtime;f.plain.cellOutput.capacity=2000n*CKB;
+function fixture(args:ccc.Hex="0x121eed0a14e8cc8d5f81e2a82abc4e8f70bc772d4400"){
+ const actor=ccc.Script.from({codeHash:"0xf329effd1c475a2978453c8600e1eaf0bc2087ee093c3ee64cc96ec6847752cb",hashType:"type",args}),f=rewardQaFixture(actor);mockRuntime=f.runtime;f.plain.cellOutput.capacity=2000n*CKB;
  const points=ccc.Script.from({codeHash:f.runtime.current.testnet.ckboostPointsUdt!.typeHash,hashType:"type",args:f.runtime.protocol.typeHash}),qaudt=ccc.Script.from(QA_UDT_TYPE_SCRIPT),lock=ccc.Script.from({codeHash:f.runtime.claimablePool.typeHash,hashType:"type",args:h(77)});
  const pools=[points,qaudt].map((type,i)=>ccc.Cell.from({outPoint:{txHash:h(20+i),index:0},cellOutput:{lock,type},outputData:encodeClaimablePoolData([{claimantLockHash:actor.hash(),amount:i===0?1n:100n}])}));
  const wallets:ccc.Cell[]=[ccc.Cell.from({outPoint:{txHash:h(30),index:0},cellOutput:{lock:actor,type:points},outputData:ccc.hexFrom(ccc.numToBytes(3n,16))})],known=new Map<ccc.Hex,ccc.ClientTransactionResponse>();
@@ -54,7 +54,140 @@ test("a changed pool or fee input is checked again before the wallet and at raw 
 test("one durable receipt precedes one raw send, and uncertainty cannot re-sign or resend",async()=>{
  const f=fixture(),p=await f.preview();await signCompletionClaim(f.signer,p,()=>true,f.storage);f.rawSend.mockImplementation(async()=>{expect(readCompletionClaimReceipt(p.actorLockHash,f.storage)?.phase).toBe("broadcast-attempted");throw Error("lost ACK");});await expect(broadcastCompletionClaim(f.signer,p.actorLockHash,()=>true,f.storage)).rejects.toThrow("lost ACK");await expect(broadcastCompletionClaim(f.signer,p.actorLockHash,()=>true,f.storage)).rejects.toThrow(/no unsubmitted/i);await expect(signCompletionClaim(f.signer,p,()=>true,f.storage)).rejects.toThrow(/already saved/);expect(f.rawSend).toHaveBeenCalledTimes(1);
 });
+test("the continuation shortcut requires the matching confirmed archive for this claimant", async () => {
+ const f=fixture(),p=await f.preview(),r=await signCompletionClaim(f.signer,p,()=>true,f.storage);
+ expect(hasArchivedCompletionClaim(r.actorLockHash,r.transactionHash,f.storage)).toBe(false);
+ f.known.set(r.transactionHash,{transaction:ccc.Transaction.fromBytes(r.transactionHex),status:"committed",
+   blockHash:h(90),blockNumber:100n} as ccc.ClientTransactionResponse);
+ Object.assign(f.client,{getTipHeader:async()=>({number:105n})});
+ await checkCompletionClaim(f.client,r,()=>true,f.storage);
+ expect(hasArchivedCompletionClaim(r.actorLockHash,r.transactionHash,f.storage)).toBe(true);
+ expect(hasArchivedCompletionClaim(h(45),r.transactionHash,f.storage)).toBe(false);
+ expect(hasArchivedCompletionClaim(r.actorLockHash,h(45),f.storage)).toBe(false);
+ expect(readCompletionClaimReceipt(r.actorLockHash,f.storage)).toBeNull();
+});
 test("only six canonical confirmations archive the active claim; later checks are idempotent",async()=>{
  const f=fixture(),p=await f.preview(),r=await signCompletionClaim(f.signer,p,()=>true,f.storage),tx=ccc.Transaction.fromBytes(r.transactionHex);f.known.set(r.transactionHash,{transaction:tx,status:"committed",blockHash:h(90),blockNumber:100n}as ccc.ClientTransactionResponse);Object.assign(f.client,{getTipHeader:async()=>({number:104n})});expect((await checkCompletionClaim(f.client,r,()=>true,f.storage)).status).toBe("pending");expect(readCompletionClaimReceipt(r.actorLockHash,f.storage)).not.toBeNull();Object.assign(f.client,{getTipHeader:async()=>({number:105n})});expect((await checkCompletionClaim(f.client,r,()=>true,f.storage)).status).toBe("confirmed");expect(readCompletionClaimReceipt(r.actorLockHash,f.storage)).toBeNull();expect((await checkCompletionClaim(f.client,r,()=>true,f.storage)).status).toBe("confirmed");
 });
 test("reading both original reward groups never prepares, signs or submits",async()=>{const f=fixture(),v=await readCompletionClaims(f.signer);expect(v.points.totalAmount).toBe(1n);expect(v.qaudt.totalAmount).toBe(100n);expect(f.prepare).not.toHaveBeenCalled();expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();});
+
+function addNative(f:ReturnType<typeof fixture>,amount=100n*CKB,other=0n){
+ const outputData=encodeClaimablePoolData([
+  {claimantLockHash:f.actorHash,amount},
+  ...(other?[{claimantLockHash:h(222),amount:other}]:[])
+ ]);
+ const pool=ccc.Cell.from({outPoint:{txHash:h(89),index:f.pools.length},cellOutput:{lock:f.pools[0].cellOutput.lock},outputData});
+ pool.cellOutput.capacity+=amount+other;
+ f.pools.push(pool);f.sync();
+ return pool;
+}
+
+test("a connected QA EVM wallet can review 100 tCKB without spending other entries, token cells or pool storage",async()=>{
+ const f=fixture("0x12000000000000000000000000000000000000000100"),pool=addNative(f,100n*CKB,8n*CKB);
+ const original=jest.spyOn(UserService.prototype,"buildClaimablePoolBatchTransaction");
+ const p=await prepareCompletionClaim(f.signer,"ckb"),v=validateCompletionClaim(p);
+ expect(original).toHaveBeenCalledTimes(1);original.mockRestore();
+ expect(p).toMatchObject({amountUnits:String(100n*CKB),newStorageShannons:"0",feeShannons:"100000",wallet:null});
+ expect(describeCompletionClaim(p)).toMatchObject({amount:"100",asset:"tCKB",poolCount:1});
+ expect(v.tx.inputs).toHaveLength(2);
+ expect(v.tx.inputs[1].previousOutput.eq(f.plain.outPoint)).toBe(true);
+ expect(v.tx.outputs[0].capacity).toBe(pool.cellOutput.capacity-100n*CKB);
+ expect(decodeClaimablePoolData(v.tx.outputsData[0])).toEqual({remainingAmount:8n*CKB,entries:[{claimantLockHash:h(222),amount:8n*CKB}]});
+ expect(v.tx.outputs[1].eq({lock:f.actor,capacity:100n*CKB})).toBe(true);
+ expect(v.tx.outputsData.slice(1)).toEqual(["0x","0x"]);
+ expect(v.tx.outputs[2].eq({lock:f.actor,capacity:f.plain.cellOutput.capacity-100_000n})).toBe(true);
+ expect(BigInt(p.walletAfterUnits)-BigInt(p.walletBeforeUnits)).toBe(100n*CKB-100_000n);
+ expect(verifyOriginalClaimPins).toHaveBeenCalledWith(f.client,[v.poolPin],expect.any(Function));
+ expect(v.tx.cellDeps[0].outPoint.eq(v.poolPin.outPoint)).toBe(true);
+ expect(v.tx.cellDeps.some(d=>d.outPoint.eq(QA_UDT_CODE_PIN.outPoint))).toBe(false);
+ expect(qaCompletionTokenDependency).not.toHaveBeenCalled();
+ expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test("sub-minimum CKB pays the exact wallet top-up and preserves shannon precision",async()=>{
+ const f=fixture(),amount=CKB+1n;addNative(f,amount);
+ const p=await prepareCompletionClaim(f.signer,"ckb"),v=validateCompletionClaim(p);
+ const minimum=ccc.CellOutput.from({lock:f.actor},"0x").capacity;
+ expect(describeCompletionClaim(p).amount).toBe("1.00000001");
+ expect(v.tx.outputs[1].capacity).toBe(minimum);
+ expect(p.newStorageShannons).toBe(String(minimum-amount));
+ expect(v.tx.outputs[2].capacity).toBe(f.plain.cellOutput.capacity-(minimum-amount)-100_000n);
+});
+
+test("native pool index query excludes unrelated token pools before the 128-cell bound",async()=>{
+ const f=fixture(),pool=addNative(f),find=f.client.findCells;
+ const nativeQueries:Parameters<ccc.Client["findCells"]>[0][]=[];
+ f.client.findCells=async function*(query){
+  if(query.scriptSearchMode==="prefix"&&!query.filter?.script){
+   nativeQueries.push(query);
+   if(!query.filter?.scriptLenRange)for(let n=0;n<173;n++)yield f.pools[0];
+   yield pool;
+   return;
+  }
+  yield* find(query);
+ };
+ const loaded=await readCompletionClaims(f.signer);
+ expect(nativeQueries).toMatchObject([{filter:{scriptLenRange:[0,1],outputDataLenRange:[68,0xffffffff]}}]);
+ expect(loaded.ckb.totalAmount).toBe(100n*CKB);
+ expect(loaded.points.totalAmount).toBe(1n);
+ expect(loaded.qaudt.totalAmount).toBe(100n);
+});
+
+test("an over-budget search reports an error instead of returning a partial balance",async()=>{
+ const f=fixture(),pool=addNative(f),find=f.client.findCells;
+ f.client.findCells=async function*(query){
+  if(query.scriptSearchMode==="prefix"&&!query.filter?.script){
+   for(let n=0;n<129;n++)yield pool;
+   return;
+  }
+  yield* find(query);
+ };
+ await expect(readCompletionClaims(f.signer)).rejects.toThrow(/scan limit/);
+});
+
+test("omitting the selection claims all by asset, an explicit subset pins both hash and index",async()=>{
+ const f=fixture(),first=addNative(f),second=addNative(f,9n*CKB);
+ const all=await prepareCompletionClaim(f.signer,"ckb");
+ expect(all.pools).toHaveLength(2);expect(all.amountUnits).toBe(String(109n*CKB));
+ const selected=[second.outPoint],pending=prepareCompletionClaim(f.signer,"ckb",undefined,selected);
+ selected[0]=first.outPoint;
+ const p=await pending;
+ expect(p.pools).toHaveLength(1);expect(p.amountUnits).toBe(String(9n*CKB));
+ expect(validateCompletionClaim(p).tx.inputs[0].previousOutput.eq(second.outPoint)).toBe(true);
+});
+
+test("a single token pool remains selectable across different approvers",async()=>{
+ const f=fixture(),pool=f.pools[0].clone();
+ pool.outPoint.txHash=h(99);pool.cellOutput.lock.args=h(70);
+ f.pools.push(pool);f.sync();
+ await expect(f.preview()).rejects.toThrow(/different approvers/);
+ const p=await prepareCompletionClaim(f.signer,"points",undefined,[pool.outPoint]);
+ expect(p.pools).toHaveLength(1);expect(p.pools[0].outPoint.txHash).toBe(h(99));
+});
+
+test.each(["empty","duplicate","another asset","missing","wrong wallet","insufficient backing","changed client","foreign account"])("invalid selection or context fails closed before wallet interaction: %s",async mode=>{
+ const f=fixture(),pool=addNative(f),selected=[pool.outPoint];
+ if(mode==="empty")selected.pop();
+ if(mode==="duplicate")selected.push(pool.outPoint.clone());
+ if(mode==="another asset")selected.push(f.pools[0].outPoint);
+ if(mode==="missing")selected.push(ccc.OutPoint.from({txHash:h(99),index:5}));
+ if(mode==="wrong wallet")pool.outputData=encodeClaimablePoolData([{claimantLockHash:h(11),amount:CKB}]);
+ if(mode==="insufficient backing")pool.cellOutput.capacity--;
+ if(mode==="changed client")Object.assign(f.client,{url:"https://another.invalid"});
+ if(mode==="foreign account")Object.assign(f.signer,{getRecommendedAddressObj:jest.fn().mockResolvedValueOnce({script:f.actor}).mockResolvedValue({script:f.points})});
+ await expect(prepareCompletionClaim(f.signer,"ckb",undefined,selected)).rejects.toThrow();
+ expect(f.prepare).not.toHaveBeenCalled();expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test("a native receipt can be recovered, and a forged equal-fee payout cannot pass reconstruction",async()=>{
+ const f=fixture();addNative(f);
+ const p=await prepareCompletionClaim(f.signer,"ckb"),tx=ccc.Transaction.fromBytes(p.transactionHex);
+ tx.outputs[0].capacity++;tx.outputs[1].capacity--;
+ expect(()=>validateCompletionClaim({...p,transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes())})).toThrow();
+ const receipt=await signCompletionClaim(f.signer,p,()=>true,f.storage);
+ expect(readCompletionClaimReceipt(f.actorHash,f.storage)).toEqual(receipt);
+ expect(readCompletionClaimReceipt(h(45),f.storage)).toBeNull();
+ f.lives.delete(f.point(f.pools[2].outPoint));
+ await expect(broadcastCompletionClaim(f.signer,f.actorHash,()=>true,f.storage)).rejects.toThrow(/spent/);
+ expect(f.rawSend).not.toHaveBeenCalled();
+});

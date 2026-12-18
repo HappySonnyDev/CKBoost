@@ -58,6 +58,31 @@ it.each(["normal", "QA"])("preserves exact successful response and protocol scop
   expect(mockFind).toHaveBeenCalledWith(expect.objectContaining({ scriptSearchMode: "exact", script: expect.objectContaining({ codeHash: mockCode, args: expectedProtocol }) }), "desc", 20);
 });
 
+it.each([["QA", 4], ["normal", 1]] as const)("bounds parallel reads in %s and preserves indexer order", async (mode, expectedPeak) => {
+  if (mode === "QA") mockIsolated = { protocol: { typeScript: mockQaProtocol } };
+  const hashes = ["61", "62", "63", "64", "65"].map(byte => addTransaction(byte).match.txHash);
+  let active = 0, peak = 0;
+  for (const hash of hashes) mockGet.mockImplementationOnce(async key => {
+    peak = Math.max(peak, ++active);
+    if (hash === hashes[0]) await new Promise(resolve => setTimeout(resolve, 5));
+    else await Promise.resolve();
+    active--;
+    return mockResponses.get(key);
+  });
+  const result = await invoke();
+  expect(result.statusCode).toBe(200);
+  expect(peak).toBe(expectedPeak);
+  expect(result.body.transactions.map((row: Match) => row.txHash)).toEqual(hashes);
+});
+
+it("keeps the entire QA batch unavailable if one transaction input is unresolved", async () => {
+  mockIsolated = { protocol: { typeScript: mockQaProtocol } };
+  addTransaction("71");
+  addTransaction("72").getCell.mockResolvedValue(undefined);
+  addTransaction("73");
+  expect(await invoke()).toEqual({statusCode: 500, body: {error: expect.stringContaining("fully resolved")}});
+});
+
 it("does not present a zero-net consolidation as received Points", async () => {
   addTransaction("41", 100n, 100n);
   expect(await invoke()).toMatchObject({ statusCode: 200, body: { transactions: [] } });

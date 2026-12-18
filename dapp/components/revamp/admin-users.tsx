@@ -1,11 +1,15 @@
 "use client";
 
-import {useEffect, useRef, useState, type ReactNode} from "react";
+import {useRef, useState, type ReactNode} from "react";
 import Link from "next/link";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {RevampButton, RevampInput, RevampSelect, RevampTag} from "./ui";
 import {useRevampTheme} from "./theme";
+import {ProfileBadgeHistory} from "./profile-badge-history";
+import {claimedDate} from "./profile-badges";
+import type {ProfileBadge} from "@/lib/revamp/profile-badges";
+import {badgeArtwork} from "@/lib/revamp/badge-presentation";
 import type {useAdminUsers} from "@/lib/revamp/use-admin-users";
 import type {AdminAccessPlan, AdminUserRecord, AdminUserRole, AdminUserVerification} from "@/lib/revamp/admin-users-model";
 import styles from "./admin-users.module.css";
@@ -29,7 +33,10 @@ function Access({workspace, children}: {workspace: AdminUsersState; children: Re
   return <section className={styles.access}><h2>{workspace.access === "disconnected" ? "Connect an Admin wallet" : workspace.access === "denied" ? "Admin access required" : workspace.access === "error" ? "Unable to check access" : "Checking Admin access…"}</h2><p>{workspace.error || (workspace.access === "denied" ? "The connected wallet is not a platform Admin in the current protocol." : "Users are scoped to the current CKBoost protocol.")}</p>{workspace.access === "disconnected" ? <RevampButton onClick={workspace.onConnect}>Connect wallet</RevampButton> : workspace.access !== "checking" && <RevampButton variant="secondary" onClick={workspace.onRetry}>Retry access check</RevampButton>}</section>;
 }
 function Copy({value, label}: {value: string; label: string}) {
-  const [feedback, setFeedback] = useState(""); const operation = useRef(0); useEffect(() => {operation.current++; setFeedback("");}, [value]);
+  return <ScopedCopy key={value} value={value} label={label} />;
+}
+function ScopedCopy({value, label}: {value: string; label: string}) {
+  const [feedback, setFeedback] = useState(""); const operation = useRef(0);
   return <><button type="button" className={styles.copyButton} aria-label={`Copy ${label}`} onClick={async () => {const current = ++operation.current; try {await navigator.clipboard.writeText(value); if (operation.current === current) setFeedback(`${label} copied`);} catch {if (operation.current === current) setFeedback("Copy failed. Select and copy the full value.");}}}><Icon name="copy" /></button><span className={styles.srOnly} role="status">{feedback}</span></>;
 }
 function Modal({open, title, description, onClose, children, busy = false}: {open: boolean; title: string; description: string; onClose: () => void; children: ReactNode; busy?: boolean}) {
@@ -73,10 +80,12 @@ function SortHeader({workspace, field, children, title}: {
   </th>;
 }
 export function AdminUsersWorkspace({workspace}: {workspace: AdminUsersState}) {
+  const identity = `${workspace.protocolTypeHash}:${workspace.viewerLockHash}`;
+  return <ScopedDirectory key={identity} identity={identity} workspace={workspace} />;
+}
+function ScopedDirectory({workspace, identity}: {workspace: AdminUsersState; identity: string}) {
   const [accessWallet, setAccessWallet] = useState<string | null>(null), [verify, setVerify] = useState<AdminUserRecord | null>(null);
   const waitingForDates = workspace.sort.field === "joined" && !!workspace.filteredCount && !workspace.joined.data;
-  const identity = `${workspace.protocolTypeHash}:${workspace.viewerLockHash}`;
-  useEffect(() => {setAccessWallet(null); setVerify(null);}, [identity]);
   return <Access workspace={workspace}><section className={styles.directory} aria-label="User directory"><h2>Users {workspace.users.data ? `(${workspace.users.data.length})` : ""}</h2><div className={styles.filters}><div className={styles.filterGroup}><div className={styles.search}><Icon name="search" /><input aria-label="Search users by name or wallet" placeholder="Search by name or CKT address…" value={workspace.search} onChange={event => workspace.onSearch(event.target.value)} /></div><RevampSelect label="Filter users by role" value={workspace.role} displayValue={`Role: ${workspace.role === "all" ? "All" : labels[workspace.role]}`} onValueChange={value => workspace.onRole(value as AdminUserRole | "all")} options={[{value: "all", label: "All roles"}, ...Object.entries(labels).map(([value, label]) => ({value, label}))]} /><RevampSelect label="Filter users by verification" value={workspace.verification} displayValue={`Verification: ${{all: "All", telegram: "Telegram", manual: "Manual", unverified: "Unverified"}[workspace.verification]}`} onValueChange={value => workspace.onVerification(value as AdminUserVerification)} options={[{value: "all", label: "All verification statuses"}, {value: "telegram", label: "Telegram"}, {value: "manual", label: "Manual"}, {value: "unverified", label: "Unverified"}]} /></div><RevampButton onClick={() => setAccessWallet("")}>Change access</RevampButton></div>
     <ResourceNotice resource={workspace.users} label="users" retry={workspace.onRetry} />
     {workspace.sort.field === "joined" && <ResourceNotice resource={workspace.joined} label="verified join dates" retry={workspace.onRetryDates} />}
@@ -94,20 +103,127 @@ export function AdminUsersWorkspace({workspace}: {workspace: AdminUsersState}) {
   </section>{accessWallet !== null && <AccessModal key={`${identity}:${accessWallet}`} workspace={workspace} wallet={accessWallet} onClose={() => setAccessWallet(null)} />}{verify && <VerifyModal key={`${identity}:${verify.id}`} workspace={workspace} record={verify} onClose={() => setVerify(null)} />}</Access>;
 }
 
+function currentData<T>({data, loading, error}: {data: T | null; loading: boolean; error: string | null}) {
+  return loading || error ? null : data;
+}
+
+function AdminBadges({workspace}: {workspace: AdminUsersState}) {
+  const registry = currentData(workspace.badges);
+  const claimed = registry?.definitionsStatus === "ready" ? registry.badges.filter(badge => badge.claimed) : [];
+  return <section className={styles.achievements} aria-label="Achievements">
+    <h3>Achievements</h3>
+    <ResourceNotice resource={workspace.badges} label="badges" retry={workspace.onRetryBadges} />
+    {registry && !claimed.length && <p className={styles.note}>
+      {registry.definitionsStatus === "not-configured" ? "No platform badges configured." : "No claimed platform badges."}
+    </p>}
+    {!!claimed.length && <ClaimedBadges key={claimed.map(badge => badge.id).join(",")} claimed={claimed} />}
+  </section>;
+}
+
+function ClaimedBadges({claimed}: {claimed: readonly ProfileBadge[]}) {
+  const [active, setActive] = useState<string | null>(null);
+  return <div>{claimed.map(badge => {
+    if (badge.classification === "other") return <RevampTag key={badge.id}>{badge.title}</RevampTag>;
+    const artwork = badgeArtwork[badge.classification];
+    // A receiver proves a claim. A retained submission or Telegram flag
+    // does not independently establish when the badge was earned.
+    return <ProfileBadgeHistory key={badge.id} name={badge.title}
+      src={artwork.profile}
+      artworkSrc={artwork.admin}
+      earnedIcon="/assets/revamp/admin-users-badge-earned.svg"
+      description={badge.description || artwork.description}
+      claimedLabel={claimedDate(badge.claimedAt) ?? "Unavailable"}
+      earnedLabel={claimedDate(badge.earnedAt ?? null) ?? "Unavailable"}
+      openOnHover open={active === badge.id}
+      onOpenChange={open => setActive(current => open ? badge.id : current === badge.id ? null : current)}
+    />;
+  })}</div>;
+}
+
+type ActivityEvent = {id: string; kind: "quest" | "badge" | "user"; title: string; detail: string; at: number | null;
+  campaignId?: string; status?: "approved" | "pending"};
+
+function AdminActivities({workspace, record}: {workspace: AdminUsersState; record: AdminUserRecord}) {
+  const campaigns = currentData(workspace.campaigns);
+  const badges = currentData(workspace.badges);
+  const joined = currentData(workspace.joined)?.[record.id];
+  // Retained submissions may have been edited or re-submitted. Their current
+  // review state is not a dated approval, a first submission or a Points event.
+  const events: ActivityEvent[] = (campaigns?.activities ?? []).map(row => ({
+    kind: "quest", id: `quest:${row.id}`, title: "Quest submitted",
+    detail: `${row.campaignTitle} · ${row.questTitle || `Quest ${row.questId}`}`,
+    at: row.submittedAt, campaignId: row.campaignId, status: row.status,
+  }));
+  if (badges?.definitionsStatus === "ready") {
+    for (const badge of badges.badges) if (badge.claimed) {
+      events.push({kind: "badge", id: `badge:${badge.id}`, title: "Badge claimed", detail: badge.title, at: badge.claimedAt});
+    }
+  }
+  if (record.telegram) events.push({kind: "user", id: "telegram", title: "Telegram verified", detail: "Telegram connected to this account", at: null});
+  if (joined?.at && !joined.error) events.push({kind: "user", id: "joined", title: "Joined CKBoost", detail: "Account created", at: joined.at});
+  for (const event of events) if (!event.at || event.at < 0 || !Number.isFinite(new Date(event.at).getTime())) event.at = null;
+  events.sort((a, b) => (b.at ?? 0) - (a.at ?? 0) || a.id.localeCompare(b.id));
+  const shortDate = new Intl.DateTimeFormat("en-US", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"});
+  return <div role="tabpanel" id="admin-user-activities" aria-labelledby="admin-user-tab-activities" className={`${styles.detailPanel} ${styles.activityPanel}`}>
+    <h3>Activity history</h3>
+    <ResourceNotice resource={workspace.campaigns} label="activities" retry={workspace.onRetryCampaigns} />
+    <ResourceNotice resource={workspace.joined} label="registration date" retry={workspace.onRetryDates} />
+    <ErrorNotice error={joined?.error ?? null} retry={workspace.onRetryDates} />
+    {!badges && <p className={styles.note}>{workspace.badges.loading ? "Loading badge activity…" : "Badge activity is unavailable."}</p>}
+    {events.length ? <ol className={styles.events}>{events.map(event => <li key={event.id}>
+      <span className={styles.activityIcon} data-kind={event.kind} aria-hidden="true" />
+      <div>
+        <strong>{event.title}</strong>
+        <div className={styles.activityDetail}>
+          {event.campaignId ? <Link prefetch={false} href={`/revamp/campaign/${event.campaignId}?tab=quests`}>{event.detail}</Link> : event.detail}
+          {event.status && <> · <span>{event.status === "approved" ? "Approved" : "Under review"}</span></>}
+        </div>
+      </div>
+      {event.at ? <time title={claimedDate(event.at) ?? undefined} dateTime={new Date(event.at).toISOString()}>{shortDate.format(event.at)}</time>
+        : <span className={styles.missingTime}>Time unavailable</span>}
+    </li>)}</ol> : campaigns && badges && joined && !joined.error && <p className={styles.empty}>No activity yet.</p>}
+  </div>;
+}
+
+const profileTabs = ["campaigns", "activities", "rewards"] as const;
 export function AdminUserProfile({workspace}: {workspace: AdminUsersState}) {
+  const scope = `${workspace.protocolTypeHash}:${workspace.viewerLockHash}:${workspace.target?.id}`;
+  return <ScopedUserProfile key={scope} workspace={workspace} scope={scope} />;
+}
+
+function ScopedUserProfile({workspace, scope}: {workspace: AdminUsersState; scope: string}) {
   const [tab, setTab] = useState<"campaigns" | "activities" | "rewards">("campaigns"), [campaignTab, setCampaignTab] = useState<"participated" | "created">("participated");
   const [accessWallet, setAccessWallet] = useState<string | null>(null), [verifying, setVerifying] = useState(false);
-  const record = workspace.target, scope = `${workspace.protocolTypeHash}:${workspace.viewerLockHash}:${record?.id}`;
-  useEffect(() => {setAccessWallet(null); setVerifying(false); setTab("campaigns"); setCampaignTab("participated");}, [scope]);
+  const record = workspace.target;
   const campaignRows = workspace.campaigns.data?.[campaignTab], activities = workspace.campaigns.data?.activities;
-  return <Access workspace={workspace}><nav className={styles.breadcrumb} aria-label="Breadcrumb"><Link prefetch={false} href="/revamp/admin/users">Users</Link><span aria-hidden="true">›</span><span>{record?.displayName || "User profile"}</span></nav><ResourceNotice resource={workspace.users} label="profile" retry={workspace.onRetry} />{workspace.users.data && !record && <p className={styles.empty}>This exact User type is not live in the current protocol.</p>}
-    {record && <div className={styles.profile}><aside className={styles.sidebar}><div className={styles.cover} data-role={record.role}><img alt="" src={`/assets/revamp/admin-users-cover-${record.role === "platform-admin" ? "admin" : record.role}.svg`} /></div><span className={styles.largeAvatar}>{initials(record.displayName)}</span><div className={styles.identity}><h2>{record.displayName || "Unnamed member"}</h2><p>Last active · {date(record.lastActiveAt, true)} (local time)</p><Verification record={record} /><div className={styles.profileRole}><span>Role</span><button type="button" className={styles.roleButton} onClick={() => setAccessWallet(record.address)} aria-label="Change this user's access">{labels[record.role]}<Icon name="caret" /></button></div></div>
+  return <Access workspace={workspace}><nav className={styles.breadcrumb} aria-label="Breadcrumb"><Link prefetch={false} href="/revamp/admin">Platform admin</Link><span aria-hidden="true">›</span><Link prefetch={false} href="/revamp/admin/users">Users</Link><span aria-hidden="true">›</span><span>{record?.displayName || "User profile"}</span></nav><ResourceNotice resource={workspace.users} label="profile" retry={workspace.onRetry} />{workspace.users.data && !record && <p className={styles.empty}>This exact User type is not live in the current protocol.</p>}
+    {record && <div className={styles.profile}><aside className={styles.sidebar}><div className={styles.cover} data-role={record.role}><img alt="" src={`/assets/revamp/admin-users-cover-${record.role === "platform-admin" ? "admin" : record.role}.svg`} /></div><span className={styles.largeAvatar}>{initials(record.displayName)}</span><div className={styles.identity}><h2>{record.displayName || "Unnamed member"}</h2><p>Last active · {claimedDate(record.lastActiveAt) ?? "Unavailable"}</p><Verification record={record} /><div className={styles.profileRole}><span>Role</span><button type="button" className={styles.roleButton} onClick={() => setAccessWallet(record.address)} aria-label="Change this user's access">{labels[record.role]}<Icon name="caret" /></button></div></div>
       <div className={styles.profileTotals}><span>Spendable Points</span><strong>{number(workspace.points.data)}</strong><ResourceNotice resource={workspace.points} label="Points" retry={workspace.onRetryPoints} /><dl><div><dt>Participated</dt><dd>{number(workspace.campaigns.data?.participated.length)}</dd></div><div><dt>Created</dt><dd>{number(workspace.campaigns.data?.created.length)}</dd></div><div><dt>Quests</dt><dd>{number(activities?.length)}</dd></div></dl></div>
-      <div className={styles.identifiers}><div><label>Wallet address <Copy value={record.address} label="wallet address" /></label><p>{record.address}</p></div><div><label>User type ID <Copy value={record.id} label="user type ID" /></label><p>{record.id}</p></div><div><label>Joined</label><p className={styles.normal} title={workspace.joined.data?.[record.id]?.error ?? undefined}>{date(workspace.joined.data?.[record.id]?.at ?? null, true)}</p></div></div><RevampButton variant="secondary" size="small" onClick={() => setVerifying(true)}>Verify identity</RevampButton>
-      <section className={styles.achievements}><h3>Achievements</h3><ResourceNotice resource={workspace.badges} label="badges" retry={workspace.onRetryBadges} /><div>{workspace.badges.data?.badges.filter(badge => badge.claimed).map(badge => <span key={badge.id} title={badge.title}>{badge.classification === "telegram-verification" || badge.classification === "first-submission" ? <img width={64} height={64} alt={badge.title} src={`/assets/revamp/profile-${badge.classification === "telegram-verification" ? "telegram" : "first-submission"}-64.svg`} /> : <RevampTag>{badge.title}</RevampTag>}</span>)}</div>{workspace.badges.data && !workspace.badges.data.badges.some(badge => badge.claimed) && <p className={styles.note}>No claimed platform badges.</p>}</section>
-    </aside><section className={styles.profileContent}><div className={styles.tabs} role="tablist" aria-label="User profile sections">{(["campaigns", "activities", "rewards"] as const).map(value => <button key={value} role="tab" aria-selected={tab === value} aria-controls={`admin-user-${value}`} onClick={() => {setTab(value); workspace.onTabChange(value);}}>{value[0].toUpperCase() + value.slice(1)}</button>)}</div>
-      {tab === "campaigns" && <div role="tabpanel" id="admin-user-campaigns"><div className={styles.segments}>{(["participated", "created"] as const).map(value => <button key={value} aria-pressed={campaignTab === value} onClick={() => setCampaignTab(value)}>{value === "participated" ? "Participated" : "Created"} ({number(workspace.campaigns.data?.[value].length)})</button>)}</div><div className={styles.detailPanel}><ResourceNotice resource={workspace.campaigns} label="campaigns" retry={workspace.onRetryCampaigns} />{campaignRows && (campaignRows.length ? <div className={styles.tableScroll}><table className={styles.campaignTable}><thead><tr><th>Campaign</th><th>Quests submitted</th><th>Points earned</th></tr></thead><tbody>{campaignRows.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${row.id}`}>{row.title}</Link></td><td>{number(row.questsSubmitted)}</td><td className={styles.accent}>{number(row.pointsEarned)}</td></tr>)}</tbody></table></div> : <p className={styles.empty}>No {campaignTab} campaigns.</p>)}<p className={styles.note}>Current accepted quest awards, including unclaimed Points. These are separate from spendable wallet balance.</p></div></div>}
-      {tab === "activities" && <div role="tabpanel" id="admin-user-activities" className={styles.detailPanel}><h3>Contribution activity</h3><p className={styles.note}>Submission records with their current review status.</p><ResourceNotice resource={workspace.campaigns} label="activities" retry={workspace.onRetryCampaigns} />{activities && (activities.length ? <div className={styles.tableScroll}><table className={styles.activityTable}><thead><tr><th>Campaign / Quest</th><th>Submitted (local time)</th><th>Current status</th></tr></thead><tbody>{activities.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${row.campaignId}?tab=quests`}>{row.campaignTitle} · {row.questTitle || `Quest ${row.questId}`}</Link></td><td>{date(row.submittedAt, true)}</td><td><RevampTag pill tone={row.status === "approved" ? "green" : "amber"}>{row.status === "approved" ? "Approved" : "Under review"}</RevampTag></td></tr>)}</tbody></table></div> : <p className={styles.empty}>No retained submissions.</p>)}</div>}
-      {tab === "rewards" && <div role="tabpanel" id="admin-user-rewards" className={styles.detailPanel}><h3>Points transactions</h3><p className={styles.note}>Positive Points changes within up to 20 matching wallet transactions; not complete earnings history. Campaign provenance is unknown.</p><ResourceNotice resource={workspace.rewards} label="rewards" retry={workspace.onRetryRewards} />{workspace.rewards.data && (workspace.rewards.data.length ? <ul className={styles.rewards}>{workspace.rewards.data.map(row => <li key={row.id}><div><strong>Positive wallet Points change</strong><span className={styles.accent}>+{number(row.amount)} Points</span></div><p>{date(row.occurredAt, true)} · {row.transactionHash && <a href={row.explorerUrl ?? undefined} target="_blank" rel="noreferrer">{short(row.transactionHash)}</a>}</p></li>)}</ul> : <p className={styles.empty}>No positive Points changes in the returned transactions.</p>)}</div>}
+      <div className={styles.identifiers}><div><label>Wallet address <Copy value={record.address} label="wallet address" /></label><p>{record.address}</p></div><div><label>User type ID <Copy value={record.id} label="user type ID" /></label><p>{record.id}</p></div></div>
+      <AdminBadges workspace={workspace} />
+      <div className={styles.adminTools}>
+        <div><span>Joined</span>
+          <p title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading ? "Loading…" : date(currentData(workspace.joined)?.[record.id]?.at ?? null, true)}</p>
+        </div>
+        <RevampButton variant="secondary" size="small" onClick={() => setVerifying(true)}>Verify identity</RevampButton>
+      </div>
+    </aside><section className={styles.profileContent}>
+      <div className={styles.tabs} role="tablist" aria-label="User profile sections">
+        {profileTabs.map((value, index) => <button key={value} type="button" role="tab" id={`admin-user-tab-${value}`}
+          aria-selected={tab === value} tabIndex={tab === value ? 0 : -1} aria-controls={`admin-user-${value}`}
+          onClick={() => {setTab(value); workspace.onTabChange(value);}}
+          onKeyDown={event => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === "Home" ? 0 : event.key === "End" ? profileTabs.length - 1
+              : (index + (event.key === "ArrowRight" ? 1 : -1) + profileTabs.length) % profileTabs.length;
+            const button = document.getElementById(`admin-user-tab-${profileTabs[next]}`);
+            button?.focus();
+            button?.click();
+          }}>{value[0].toUpperCase() + value.slice(1)}</button>)}
+      </div>
+      {tab === "campaigns" && <div role="tabpanel" id="admin-user-campaigns" aria-labelledby="admin-user-tab-campaigns"><div className={styles.segments}>{(["participated", "created"] as const).map(value => <button key={value} aria-pressed={campaignTab === value} onClick={() => setCampaignTab(value)}>{value === "participated" ? "Participated" : "Created"} ({number(workspace.campaigns.data?.[value].length)})</button>)}</div><div className={styles.detailPanel}><ResourceNotice resource={workspace.campaigns} label="campaigns" retry={workspace.onRetryCampaigns} />{campaignRows && (campaignRows.length ? <div className={styles.tableScroll}><table className={styles.campaignTable}><thead><tr><th>Campaign</th><th>Quests submitted</th><th>Points earned</th></tr></thead><tbody>{campaignRows.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${row.id}`}>{row.title}</Link></td><td>{number(row.questsSubmitted)}</td><td className={styles.accent}>{number(row.pointsEarned)}</td></tr>)}</tbody></table></div> : <p className={styles.empty}>No {campaignTab} campaigns.</p>)}<p className={styles.note}>Current accepted quest awards, including unclaimed Points. These are separate from spendable wallet balance.</p></div></div>}
+      {tab === "activities" && <AdminActivities workspace={workspace} record={record} />}
+      {tab === "rewards" && <div role="tabpanel" id="admin-user-rewards" aria-labelledby="admin-user-tab-rewards" className={styles.detailPanel}><h3>Points transactions</h3><p className={styles.note}>Positive Points changes within up to 20 matching wallet transactions; not complete earnings history. Campaign provenance is unknown.</p><ResourceNotice resource={workspace.rewards} label="rewards" retry={workspace.onRetryRewards} />{workspace.rewards.data && (workspace.rewards.data.length ? <ul className={styles.rewards}>{workspace.rewards.data.map(row => <li key={row.id}><div><strong>Positive wallet Points change</strong><span className={styles.accent}>+{number(row.amount)} Points</span></div><p>{date(row.occurredAt, true)} · {row.transactionHash && <a href={row.explorerUrl ?? undefined} target="_blank" rel="noreferrer">{short(row.transactionHash)}</a>}</p></li>)}</ul> : <p className={styles.empty}>No positive Points changes in the returned transactions.</p>)}</div>}
     </section></div>}{accessWallet !== null && <AccessModal key={scope} workspace={workspace} wallet={accessWallet} onClose={() => setAccessWallet(null)} />}{verifying && record && <VerifyModal key={scope} workspace={workspace} record={record} onClose={() => setVerifying(false)} />}</Access>;
 }

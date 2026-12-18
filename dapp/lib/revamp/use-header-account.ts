@@ -89,6 +89,10 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
     }
   }, [protocolCell]);
 
+  // Some connectors keep the signer object when the wallet changes accounts.
+  // Subscribe again after each replacement, including switches back to the first account.
+  useEffect(() => signer?.onReplaced?.(() => setRevision(value => value + 1)), [signer, revision]);
+
   useEffect(() => {
     if (!signer) return;
     let cancelled = false;

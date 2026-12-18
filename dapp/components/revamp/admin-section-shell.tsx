@@ -20,7 +20,7 @@ export function AdminSectionShell({title, description, activeTab, children}: {
         <span className={styles.adminLabel}>Platform Admin</span><h1>{title}</h1><p>{description}</p>
       </div><img src="/assets/revamp/admin-rabbit.svg" width="151" height="83" alt="" className={styles.rabbit} /></div>
     </header>
-    <div className={styles.container}>
+    <div className={styles.container} data-section={activeTab}>
       <nav className={styles.tabs} aria-label="Admin navigation">{ADMIN_NAVIGATION.map(tab => <Link key={tab.id} href={tab.href} prefetch={false} aria-current={activeTab === tab.id ? "page" : undefined}>{tab.label}</Link>)}</nav>
       {children}
     </div>

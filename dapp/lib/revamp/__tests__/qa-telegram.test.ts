@@ -1,7 +1,7 @@
 /** @jest-environment-options {"url":"http://localhost:9004/"} */
 import { getIsolatedRuntime } from "@/lib/ckb/isolated-runtime.mjs";
 import { COMMUNITY_RELEASE } from "@/lib/ckb/community-release-pins.mjs";
-import { isLocalQa, MEMBER_LOCK, readTelegramProof } from "../qa-telegram";
+import { isLocalQa, MEMBER_LOCK, readTelegramProof, tippingVerificationHref } from "../qa-telegram";
 
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:jest.fn()}));
 const revisionHash = "0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7";
@@ -19,7 +19,7 @@ beforeEach(()=>{
   global.fetch = fetchProof;
   fetchProof.mockReset();
 });
-afterEach(()=>{global.fetch = original;});
+afterEach(()=>{global.fetch = original;jest.restoreAllMocks();});
 const send = (body:unknown) => fetchProof.mockResolvedValue({ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>body});
 test("the public deployment cannot query the local verification helper",async()=>{
   for (const r of [null,{...runtime, network:"mainnet"},{...runtime,revisionHash:"changed"},
@@ -38,4 +38,51 @@ test("reads only a current verification bound to the exact QA contributor",async
     send({...proof,...change});
     await expect(readTelegramProof()).rejects.toThrow("invalid or has expired");
   }
+});
+
+const qaScope = {network:"testnet",protocolHash:COMMUNITY_RELEASE.protocolHash};
+test.each(["localhost","127.0.0.1"])("the %s preview only links to the existing isolated workspace",host=>{
+  expect(tippingVerificationHref(`http://${host}:9004`, MEMBER_LOCK,qaScope)).toBe("/revamp/qa/telegram");
+  expect(tippingVerificationHref(`http://${host}:9014`, MEMBER_LOCK,qaScope)).toBe(`http://${host}:9004/revamp/qa/telegram`);
+  expect(fetchProof).not.toHaveBeenCalled();
+});
+
+test("no verification destination for untrusted QA origins, other wallets or mismatched pins",()=>{
+  const origin="http://localhost:9014";
+  for (const other of ["https://localhost:9014","http://localhost:9005","http://localhost.example:9014","https://example.org"]) {
+    expect(tippingVerificationHref(other,MEMBER_LOCK,qaScope)).toBeNull();
+  }
+  expect(tippingVerificationHref(origin,null,qaScope)).toBeNull();
+  expect(tippingVerificationHref(origin,"other",qaScope)).toBeNull();
+  expect(tippingVerificationHref(origin,MEMBER_LOCK,null)).toBeNull();
+  expect(tippingVerificationHref(origin,MEMBER_LOCK,{...qaScope,network:"mainnet"})).toBeNull();
+  expect(tippingVerificationHref(origin,MEMBER_LOCK,{...qaScope,protocolHash:"other"})).toBeNull();
+  for(const change of [{profileHash:"other"},{schema:"old"},{revisionHash:"changed"},{communityAuthorization:null}]) {
+    (getIsolatedRuntime as jest.Mock).mockReturnValue({...runtime,...change});
+    expect(tippingVerificationHref(origin,MEMBER_LOCK,qaScope)).toBeNull();
+  }
+  expect(fetchProof).not.toHaveBeenCalled();
+});
+
+test("only explicit non-isolated builds without a QA scope can use the live identity route",()=>{
+  const scope={network:"testnet",protocolHash:"public"};
+  const origin="https://example.org";
+  const env = {...process.env,NEXT_PUBLIC_CKBOOST_ISOLATED_QA:"0",NEXT_PUBLIC_CKBOOST_ISOLATED_RUNTIME_PROFILE:""};
+  jest.replaceProperty(process,"env",env);
+  (getIsolatedRuntime as jest.Mock).mockReturnValue(null);
+  expect(tippingVerificationHref(origin,"user",scope)).toBe("/identity");
+  expect(tippingVerificationHref(origin,"user",qaScope)).toBeNull();
+  for(const port of ["9004","9005","9014"]) {
+    expect(tippingVerificationHref(`http://localhost:${port}`,"user",scope)).toBeNull();
+  }
+  (getIsolatedRuntime as jest.Mock).mockImplementationOnce(()=>{throw Error("bad profile");});
+  expect(tippingVerificationHref(origin,"user",scope)).toBeNull();
+  env.NEXT_PUBLIC_CKBOOST_ISOLATED_RUNTIME_PROFILE="stale";
+  expect(tippingVerificationHref(origin,"user",scope)).toBeNull();
+  env.NEXT_PUBLIC_CKBOOST_ISOLATED_RUNTIME_PROFILE="";
+  for (const flag of ["1","", "invalid"]) {
+    env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=flag;
+    expect(tippingVerificationHref(origin,"user",scope)).toBeNull();
+  }
+  expect(fetchProof).not.toHaveBeenCalled();
 });

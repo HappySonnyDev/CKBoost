@@ -249,3 +249,21 @@ test("has a 30-second total deadline even when an uncached transport never settl
     pending.resolve(undefined); await Promise.resolve(); await Promise.resolve(); expect(f.pages).toHaveBeenCalledTimes(1);
   } finally { jest.useRealTimers(); }
 });
+
+test("First Quest Win may only share the unique registered submission state", async () => {
+  const f = fixture();
+  await expect(f.read({requireFirstWin: true})).rejects.toThrow(/First Quest Win/);
+  const win = {achievement_title: "First Quest Win", achievement_metadata: "", receiver_user_record_vec: []};
+  const both = f.state(f.definition.cellOutput, ccc.hexFrom(AchievementDataVec.encode([
+    ...AchievementDataVec.decode(f.definition.outputData), win,
+  ])));
+  f.setDefinitionRows([both]);
+  await expect(f.read({requireFirstWin: true})).resolves.toMatchObject({eligibility:{eligible:true}});
+  const other = f.state({lock:f.ownerLock, type: {...f.definition.cellOutput.type!,args:connected(h(301))}, capacity: ccc.fixedPointFrom(1000)},
+    ccc.hexFrom(AchievementDataVec.encode([win])));
+  f.protocolUpdate(protocol => {protocol.protocol_config.achievement_type_hashes.push(other.cellOutput.type!.hash());});
+  for (const first of [both, f.definition]) {
+    f.setDefinitionRows([first, other]);
+    await expect(f.read({requireFirstWin: true})).rejects.toThrow(/must be published once/);
+  }
+});

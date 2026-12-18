@@ -15,6 +15,28 @@ test("rejects duplicate/unavailable assets, token fractions, invalid counts, tot
   [{id:1,asset:"ckb",amount:"62.99999999",count:"1"}],
 ])expect(summarizeCreationRewards([{id:1,rewards:rows}],assets).valid).toBe(false);});
 test("zero upfront submissions preserve the fixed reward without promising funded balance",()=>{const s=summarizeCreationRewards([{id:1,rewards:[{id:1,asset:"qaudt",amount:"3",count:"0"}]}],assets);expect(s.valid).toBe(true);expect(s.totals.get("qaudt")).toBe(0n);const script={codeHash:`0x${"12".repeat(32)}` as const,hashType:"type" as const,args:"0x" as const};expect(creationQuestRewardAssets(1,s,new Map([["qaudt",script]]))).toEqual([{points_amount:0n,ckb_amount:0n,nft_assets:[],udt_assets:[{udt_script:script,amount:3n}]}]);});
+test.each(["63","72.99999999"])("flags %s tCKB upfront on the count field before review",amount=>{
+  const model=newCreationModel(),quest=model.quests[0];
+  quest.rewards=[{id:7,asset:"ckb",amount,count:"1"}];
+  const errors=validateCreation(model,assets);
+  expect(errors[`quest.${quest.id}.reward.7.count`]).toMatch(/73 tCKB/);
+  expect(errors[`quest.${quest.id}.reward.7.amount`]).toBeUndefined();
+});
+test("rechecks the combined native minimum after removal without counting QAUDT or zero-funded rows",()=>{
+  const native={id:1,asset:"ckb",amount:"63",count:"1"};
+  const mixed={id:1,rewards:[{...native,count:"0"},{id:2,asset:"qaudt",amount:"100",count:"1"}]};
+  const funded={id:2,rewards:[native]};
+  const combined=summarizeCreationRewards([mixed,funded,{id:3,rewards:[native]}],assets);
+  expect(combined.valid).toBe(true);
+  expect(combined.totals.get("ckb")).toBe(12600000000n);
+  const remaining=summarizeCreationRewards([mixed,funded],assets);
+  expect(remaining.errors).toEqual({"quest.2.reward.1.count":expect.stringMatching(/73 tCKB/)});
+  expect(summarizeCreationRewards([mixed,{id:2,rewards:[{...native,count:"2"}]}],assets).valid).toBe(true);
+  const deferred=summarizeCreationRewards([mixed],assets);
+  expect(deferred.valid).toBe(true);
+  expect(deferred.totals.get("ckb")).toBe(0n);
+  expect(deferred.totals.get("qaudt")).toBe(100n);
+});
 test("reward drafts and templates retain only settings, remain scoped, and do not retain original funds or reviewers",()=>{
   const model=newCreationModel();model.title="Funded template";model.staff=[`0x${"33".repeat(32)}`];model.quests[0].rewards=quests[0].rewards;
   const key=creationStorageKey({network:"testnet",protocol:`0x${"11".repeat(32)}`,wallet:`0x${"22".repeat(32)}`});

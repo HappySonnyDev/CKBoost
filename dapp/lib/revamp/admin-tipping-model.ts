@@ -8,7 +8,7 @@ import {encodeAdminRegistry,registryHash,type AdminTipSettings} from "./admin-re
 import {formatRewardAmount,parseRewardAmount,type AdminRewardsAsset} from "./admin-rewards-model";
 import {udtRegistry} from "@/lib/services/udt-registry";
 import {coalesceDiscoveryRead,runDiscoveryRequest} from "./discovery-loader";
-import {declaredAdminTipCapability,ADMIN_TIP_PAIRING_REQUIRED} from "./admin-tipping-capability";
+import {communityDeploymentError,declaredAdminTipCapability,ADMIN_TIP_PAIRING_REQUIRED} from "./admin-tipping-capability";
 import type {AdminTipCapability} from "./admin-tipping-capability";
 import type {AdminRegistrySnapshot} from "./admin-registry-service";
 
@@ -21,7 +21,8 @@ export interface AdminTipRow extends AdminTippingRecord {
 }
 export interface AdminTipPool {ckb:bigint;udts:Array<{asset:AdminRewardsAsset;amount:bigint;precisionKnown:boolean}>;cells:ccc.Cell[]}
 export interface AdminTipHistory {id:string;kind:"created"|"approved"|"endorsed"|"granted"|"rejected"|"resubmitted";data?:ReturnType<typeof TippingData.decode>;actorLockHash:ccc.Hex|null;at:number;transactionHash:ccc.Hex}
-export interface AdminTipDraft {title:string;recipient:string;summary:string;rewards:Array<{assetId:string;amount:string}>}
+export interface AdminTipDraft {title:string;recipient:string;summary:string;rewards:Array<{assetId:string;amount:string}>;expirationSeconds?:string}
+export interface AdminTipAuthorization {registry:AdminRegistrySnapshot;capability:AdminTipCapability}
 export interface AdminTipSettingsDraft {expirationDays:string;approverLockHashes:string[];thresholdsCkb:string[]}
 export const ADMIN_TIP_REGISTRY_UPGRADE_REQUIRED=ADMIN_TIP_PAIRING_REQUIRED;
 /** Declaration is only a prerequisite. Writes additionally verify every live
@@ -86,7 +87,7 @@ export function assertProtocolTipActorSpend(scope:ProfileReadScope,transaction:c
   if(!ownInputs.some(cell=>!cell.cellOutput.type&&cell.outputData==="0x")||ownInputs.reduce((sum,cell)=>sum+cell.cellOutput.capacity,0n)<=ownOutputs.reduce((sum,output)=>sum+output.capacity,0n))throw new Error("The transaction does not prove this wallet's signed native capacity spend.");
 }
 /** Confirmation-only public evidence reader; it grants no permission to fund. */
-function tipPoolLock(scope:ProfileReadScope) {
+export function tipPoolLock(scope:ProfileReadScope) {
   return ccc.Script.from({codeHash:ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes.ckb_boost_funding_lock_code_hash),hashType:"type",args:scope.protocolHash});
 }
 export function minimumTipDeposit(scope:ProfileReadScope):bigint {
@@ -208,10 +209,30 @@ export function validateAdminTipDraft(draft:AdminTipDraft,assets:readonly AdminR
   if(!positive)errors.rewards="Add at least one reward with an amount greater than zero.";
   return errors;
 }
-export async function makeAdminTipData(scope:ProfileReadScope,draft:AdminTipDraft,now=Date.now()):Promise<TippingDataLike> {
+/** Only the community-v2 policy reads a proposal-level expiration tag. */
+export function canChooseAdminTipExpiration(scope:ProfileReadScope,{registry,capability}:AdminTipAuthorization):boolean {
+  const {manifest}=capability,{cell,data}=registry;
+  return Boolean(isOverviewAdmin(scope)&&capability.available&&manifest&&manifest.protocolTypeHash===scope.protocolHash&&
+    registry.available&&cell&&data&&data.protocolTypeHash===scope.protocolHash&&
+    cell.cellOutput.type?.hash()===manifest.registryTypeHash&&cell.cellOutput.lock.eq(cell.cellOutput.type!)&&
+    communityDeploymentError(scope)===null&&encodeAdminRegistry(data)===cell.outputData);
+}
+export function tipExpirationTag(seconds:string,maximumSeconds:string):string {
+  const invalid="Choose a proposal expiration within the platform policy.";
+  if(typeof seconds!=="string"||!/^\d{1,10}$/.test(seconds))throw new Error(invalid);
+  const duration=BigInt(seconds),maximum=BigInt(maximumSeconds);
+  if(duration>31_536_000n||maximum!==0n&&(duration===0n||duration>maximum))throw new Error(invalid);
+  return `ckboost:expiration-seconds:${duration}`;
+}
+export function adminTipExpirationTag(scope:ProfileReadScope,seconds:string,authorization?:AdminTipAuthorization):string {
+  if(!authorization||!canChooseAdminTipExpiration(scope,authorization))throw new Error("Proposal expiration requires the verified independent QA community upgrade and its current policy.");
+  return tipExpirationTag(seconds,authorization.registry.data!.tipping.expirationSeconds);
+}
+export async function makeAdminTipData(scope:ProfileReadScope,draft:AdminTipDraft,now=Date.now(),authorization?:AdminTipAuthorization):Promise<TippingDataLike> {
   assertTippingAdmin(scope);const assets=adminTipAssets(scope),errors=validateAdminTipDraft(draft,assets);if(Object.keys(errors).length)throw new Error(Object.values(errors)[0]);
+  const tags=draft.expirationSeconds===undefined?[]:[adminTipExpirationTag(scope,draft.expirationSeconds,authorization)];
   const address=await ccc.Address.fromString(draft.recipient.trim(),scope.client);
-  const result:TippingDataLike={target_lock_hash:address.script.hash(),proposer_lock_hash:scope.lockHash,supporter_lock_hashes:[],metadata:{contribution_title:draft.title.trim(),short_description:draft.summary.trim(),long_description:"",contribution_type_tags:[],creation_timestamp:BigInt(now)},rewards:{points_amount:0n,ckb_amount:0n,udt_assets:[],nft_assets:[]},status:"created",granted_at:0n};
+  const result:TippingDataLike={target_lock_hash:address.script.hash(),proposer_lock_hash:scope.lockHash,supporter_lock_hashes:[],metadata:{contribution_title:draft.title.trim(),short_description:draft.summary.trim(),long_description:"",contribution_type_tags:tags,creation_timestamp:BigInt(now)},rewards:{points_amount:0n,ckb_amount:0n,udt_assets:[],nft_assets:[]},status:"created",granted_at:0n};
   for(const reward of draft.rewards){const asset=assets.find(asset=>asset.id===reward.assetId)!,amount=parseRewardAmount(reward.amount,asset.decimals,true);if(!amount)continue;if(asset.kind==="points")result.rewards.points_amount=amount;else if(asset.kind==="ckb")result.rewards.ckb_amount=amount;else result.rewards.udt_assets.push({udt_script:asset.typeScript!,amount});}
   return result;
 }

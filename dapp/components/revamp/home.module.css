@@ -14,11 +14,17 @@
 .heading > span { color: var(--ckb-text-secondary); font-size: 16px; line-height: 24px; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-bottom: 16px; }
 .search { position: relative; width: 320px; flex-shrink: 0; }
-.search > span { position: absolute; left: 12px; top: 11px; color: var(--ckb-text-muted); pointer-events: none; }
-.search .searchInput { padding-inline: 38px; }
+.search > span { position: absolute; left: 12px; top: 11px; color: var(--ckb-text-primary); pointer-events: none; }
+.search .searchInput { padding-inline: 37px; font-size: 16px; line-height: 24px; }
+.search .searchInput::placeholder { color: var(--ckb-text-muted); }
+.search .searchInput:hover { background: var(--ckb-background-hover); border-color: var(--ckb-border-subtle); }
+.search input.searchInput:focus { background: var(--ckb-background-surface); border: 2px solid var(--ckb-focus-ring); padding: 6px 36px; outline: none; box-shadow: none; }
+.suggestions { position: absolute; z-index: 10; inset: calc(100% + 4px) 0 auto; padding-block: 7px; background: var(--ckb-background-raised); border: 1px solid var(--ckb-border-subtle); border-radius: 8px; overflow-wrap: anywhere; }
+.suggestions > div:first-child { padding: 4px 11px; color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; }
+.suggestions [role="option"] { padding: 6px 11px; font-size: 14px; line-height: 20px; color: var(--ckb-text-primary); cursor: pointer; }
+.suggestions [role="option"]:hover, .suggestions [aria-selected="true"] { background: var(--ckb-background-hover); }
 .searchInput::-webkit-search-cancel-button { appearance: none; }
-.resetSearch { position: absolute; inset: 0 0 0 auto; display: grid; width: 38px; place-items: center; cursor: pointer; color: var(--ckb-text-muted); }
-.resetSearch:hover { color: var(--ckb-text-primary); }
+.resetSearch { position: absolute; inset: 0 0 0 auto; display: grid; width: 38px; place-items: center; cursor: pointer; color: var(--ckb-text-primary); }
 .resetSearch > span { width: 14px; height: 14px; background: currentColor; mask: url("/assets/revamp/home-clear-search.svg") center no-repeat; }
 .filters { display: flex; gap: 16px; }
 .filters .filterTrigger { width: 200px; padding: 8px 8px 8px 16px; font-size: 14px; line-height: 20px; font-weight: 700; }

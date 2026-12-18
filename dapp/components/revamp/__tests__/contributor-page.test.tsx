@@ -41,7 +41,7 @@ function snapshot(phase: Phase, submitted: number[], accepted: number[] = [], ov
   const quests = [0, 7].map(id => ({
     quest_id: id, accepted_submission_user_type_ids: accepted.includes(id) ? [viewerId] : [],
   }));
-  jest.mocked(useContributorCampaign).mockReturnValue({
+  const state = {
     campaign: {
       typeId: campaignId, title: "Test", rules: [], categories: [], difficulty: "easy", quests,
       staff_lock_hash_vec: [], endorser_lock_hash: viewerId,
@@ -58,7 +58,9 @@ function snapshot(phase: Phase, submitted: number[], accepted: number[] = [], ov
       ]},
     },
     signer: {}, eligible: true, quests, contentErrors: {}, ...overrides,
-  } as unknown as CampaignState);
+  } as unknown as CampaignState;
+  jest.mocked(useContributorCampaign).mockReturnValue(state);
+  return state;
 }
 
 beforeEach(() => {
@@ -68,6 +70,39 @@ beforeEach(() => {
 
 const page = <ContributorCampaignPage campaignTypeId={campaignId}/>;
 const action = () => within(screen.getByRole("complementary", {name: "Campaign details"})).getByRole("button");
+
+it("uses the verified organizer for Created by and ignores legacy endorsement placeholders", () => {
+  const hash = (letter: string) => "0x" + letter.repeat(64);
+  const connected = (id: string) => "0x4c0000000c0000002c000000" + id.slice(2) + hash("9").slice(2);
+  const owner = hash("f");
+  const base = snapshot("active", []);
+  const state = {
+    ...base,
+    campaign: {
+      ...base.campaign, endorserName: "Unnamed Endorser",
+      cell: {cellOutput: {
+        lock: {hashType: "type", codeHash: hash("3"), args: connected(owner)},
+        type: {hashType: "type", codeHash: hash("4"), args: connected(campaignId)},
+      }},
+    },
+    protocolCell: {cellOutput: {type: {hash: () => hash("9")}, lock: {hashType: "type"}}},
+    protocol: {
+      ...base.protocol,
+      protocol_config: {admin_lock_hash_vec: [], script_code_hashes: {
+        ckb_boost_campaign_type_code_hash: hash("4"), ckb_boost_protocol_lock_code_hash: hash("3"),
+      }},
+      endorsers_whitelist: [
+        {endorser_lock_hash: viewerId, endorser_name: "Different endorser"},
+        {endorser_lock_hash: owner, endorser_name: "  "},
+      ],
+    },
+  } as unknown as CampaignState;
+  jest.mocked(useContributorCampaign).mockReturnValue(state);
+  render(page);
+  expect(screen.getByText("Unnamed organizer")).toHaveAttribute("title", "Organizer lock hash: " + owner);
+  expect(screen.queryByText("Unnamed Endorser")).not.toBeInTheDocument();
+  expect(screen.queryByText("Different endorser")).not.toBeInTheDocument();
+});
 
 it.each<[Phase, number[], number[], string, string, number]>([
   ["upcoming", [], [], "View quests", "secondary", 0],

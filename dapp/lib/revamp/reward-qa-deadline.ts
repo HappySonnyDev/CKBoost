@@ -4,6 +4,7 @@ import {CampaignData,type CampaignDataLike} from "ssri-ckboost/types";
 import {registerPendingTransaction} from "@/lib/pending-transactions";
 import {readCreationAuthorization,type CreationAuthorizationSnapshot} from "./creation-authorization";
 import {assertCreationEditDeployment} from "./creation-deployment";
+import {assertCampaignCanReopen,CampaignConcludedError} from "./campaign-reopen-check";
 import {createCreationCampaignService} from "./creation-service";
 import {assertRewardQaRuntime,assertRewardQaScope,REWARD_QA_PROFILE} from "./reward-qa-scope";
 import {saveRewardQaDeadlineReceipt,readRewardQaDeadlineReceipt,type RewardQaReceiptStorage} from "./reward-qa-receipt";
@@ -20,7 +21,7 @@ export function buildRewardQaDeadlineData(data:CampaignDataLike,newEndSeconds:st
  check(/^[1-9]\d{0,15}$/.test(newEndSeconds),"Enter a complete whole-second deadline.");
  const end=BigInt(newEndSeconds),old=ccc.numFrom(data.ending_time),now=BigInt(nowSeconds);
  check(end>old&&end>ccc.numFrom(data.starting_time)&&end>now&&end<=BigInt(Number.MAX_SAFE_INTEGER),"The new deadline must be after the current deadline, start time and current time.");
- check(ccc.numFrom(data.status)<5n,"A concluded campaign cannot be reopened by extending its deadline.");
+ if(ccc.numFrom(data.status)>=5n)throw new CampaignConcludedError("A concluded campaign cannot be reopened by extending its deadline.");
  return {...data,ending_time:end,metadata:{...data.metadata,last_updated:now},quests:data.quests.map(quest=>({...quest,completion_deadline:ccc.numFrom(quest.completion_deadline)===old?end:quest.completion_deadline}))};
 }
 function authority(snapshot:CreationAuthorizationSnapshot){
@@ -69,7 +70,12 @@ export async function submitRewardQaDeadline(signer:ccc.Signer,review:RewardQaDe
   const current=()=>check(isCurrent(),"The connected wallet or page changed. Reopen this deadline review.");
   const fresh=async()=>{
    current();assertRewardQaRuntime();const snapshot=await readCreationAuthorization(signer,review.campaignTypeId,isCurrent);current();assertRewardQaDeadlineUnchanged(review,snapshot);
-   for(const cell of [snapshot.protocolCell,snapshot.campaignCell!]){const live=await signer.client.getCellLiveNoCache(cell.outPoint,true,true);current();check(live&&live.cellOutput.eq(cell.cellOutput)&&live.outputData===cell.outputData,"The reviewed QA state is no longer live. Refresh and review again.");}
+   if(ccc.numFrom(snapshot.campaignData!.ending_time)<=BigInt(Math.floor(Date.now()/1000))){
+    await assertCampaignCanReopen(snapshot,isCurrent);
+    current();
+   }else{
+    for(const cell of [snapshot.protocolCell,snapshot.campaignCell!]){const live=await signer.client.getCellLiveNoCache(cell.outPoint,true,true);current();check(live&&live.cellOutput.eq(cell.cellOutput)&&live.outputData===cell.outputData,"The reviewed QA state is no longer live. Refresh and review again.");}
+   }
    return snapshot;
   };
   check(!readRewardQaDeadlineReceipt(review.signerLockHash,review.campaignTypeId,storage),"A deadline transaction was already submitted. Check its status before starting another update.");

@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { CreationWorkspace } from "../creation-workspace";
 import { publishCreation } from "@/lib/revamp/creation-publish";
 import { creationStorageKey, readCreationStore, saveCreationDraft, saveCreationTemplate } from "@/lib/revamp/creation-store";
@@ -17,9 +17,10 @@ const mockProtocol={protocolCell:{cellOutput:{type:{hash:()=>mockProtocolHash}}}
 const mockPending={pendingTransactions:[] as {txHash:string;status:string}[],register:jest.fn(),refresh:jest.fn(),explorerBaseUrl:"https://example.com/tx/"};
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{useSigner:()=>mockSigner,useCcc:()=>({client:mockClient,open:mockOpen}),hexFrom:(value:string)=>value}}));
 jest.mock("@/lib/revamp/creation-access",()=>({useCreationAuthorization:()=>{
-  const React=require("react");
+  const React=jest.requireActual<typeof import("react")>("react");
+  const current=mockSigner;
   const [resolved,setResolved]=React.useState(null as null|{signer:typeof mockSigner;hash:string});
-  React.useEffect(()=>{let cancelled=false;if(mockSigner){const current=mockSigner;current.getRecommendedAddressObj().then(address=>{if(!cancelled)setResolved({signer:current,hash:address.script.hash()});});}return()=>{cancelled=true;};},[mockSigner]);
+  React.useEffect(()=>{let cancelled=false;if(current){current.getRecommendedAddressObj().then(address=>{if(!cancelled)setResolved({signer:current,hash:address.script.hash()});});}return()=>{cancelled=true;};},[current]);
   const snapshot=resolved&&resolved.signer===mockSigner?{...mockProtocol,lockHash:resolved.hash,capabilities:{canCreateCampaign:mockProtocol.protocolData.protocol_config.admin_lock_hash_vec.includes(resolved.hash),canEditCampaign:false}}:undefined;
   return {snapshot,loading:Boolean(mockSigner&&!snapshot),error:undefined};
 }}));
@@ -30,6 +31,7 @@ jest.mock("@/hooks/use-nostr-storage",()=>({useNostrStorage:()=>({storeCampaignC
 jest.mock("@/hooks/use-campaign-cover-image",()=>({useCampaignCoverImage:()=>({src:null,isLoading:false})}));
 jest.mock("@/lib/revamp/campaign-rewards",()=>({buildCampaignRewards:()=>[]}));
 jest.mock("@/lib/revamp/creation-publish",()=>({publishCreation:jest.fn()}));
+jest.mock("@/lib/revamp/reward-qa-deadline", () => ({reviewRewardQaDeadline: jest.fn(), submitRewardQaDeadline: jest.fn()}));
 jest.mock("@/lib/ckb/campaign-cells",()=>({fetchCampaignByTypeId:jest.fn()}));
 jest.mock("@/lib/ckb/deployment-manager",()=>({deploymentManager:{getCurrentNetwork:()=>"testnet"}}));
 jest.mock("next/navigation",()=>({useRouter:()=>({push:mockPush})}));
@@ -37,6 +39,10 @@ jest.mock("../site-shell",()=>({RevampSiteShell:({children}:{children:React.Reac
 jest.mock("../theme",()=>({useRevampTheme:()=>({portalContainer:document.body,theme:"dark"})}));
 
 describe("organizer workspace account and draft behavior",()=>{
+  // Radix scrolls the focused option into view when the difficulty menu opens.
+  const scrollIntoView = HTMLElement.prototype.scrollIntoView;
+  beforeAll(() => { HTMLElement.prototype.scrollIntoView = jest.fn(); });
+  afterAll(() => { HTMLElement.prototype.scrollIntoView = scrollIntoView; });
   beforeAll(()=>Object.defineProperty(crypto,"randomUUID",{configurable:true,value:()=>"new-draft-id"}));
   describe("homepage campaign creation", () => {
     const key = creationStorageKey({network:"testnet", protocol:mockProtocolHash, wallet:mockAdmin});
@@ -54,6 +60,11 @@ describe("organizer workspace account and draft behavior",()=>{
       render(<CreationWorkspace/>);
       await waitFor(() => expect(screen.getByLabelText("Campaign title")).toHaveValue("New campaign"));
       expect(screen.getByText("Template applied")).toBeInTheDocument();
+      expect(screen.queryByText("Add at least 1 quest to launch")).toBeNull();
+      expect(screen.getByRole("button",{name:"Launch campaign"})).toBeDisabled();
+      fireEvent.click(screen.getByRole("button",{name:"Dismiss template notice"}));
+      expect(screen.queryByText("Template applied")).toBeNull();
+      expect(screen.getByText("Add at least 1 quest to launch")).toBeInTheDocument();
       expect(screen.queryByText("Campaign drafts")).not.toBeInTheDocument();
       expect(window.location.hash).toBe("");
       expect(readCreationStore(key).drafts).toEqual(store.drafts);
@@ -68,12 +79,21 @@ describe("organizer workspace account and draft behavior",()=>{
     it("starts blank even with an existing draft", async () => {
       saveCreationDraft(key, "prior", {...newCreationModel(), title:"Prior campaign"}, true);
       window.history.replaceState({}, "", "/revamp/campaigns/new#blank");
+      mockRewardsEnabled=true;
       mockSigner=mockAdminSigner;
       render(<CreationWorkspace/>);
       await waitFor(() => expect(screen.getByLabelText("Campaign title")).toBeEnabled());
       expect(screen.getByLabelText("Campaign title")).toHaveValue("");
       expect(screen.queryByText("Campaign drafts")).not.toBeInTheDocument();
       expect(readCreationStore(key).drafts[0].title).toBe("Prior campaign");
+      expect(screen.getByLabelText("Campaign difficulty")).toHaveTextContent("Select difficulty");
+      expect(screen.getByRole("button",{name:"Draft history"})).toBeEnabled();
+      expect(screen.getByRole("button",{name:"More actions"})).toBeEnabled();
+      expect(screen.getByText("To be set")).toBeInTheDocument();
+      expect(screen.getByRole("button",{name:"Launch campaign"})).toBeDisabled();
+      fireEvent.click(screen.getByRole("button",{name:"Add at least 1 quest to launch"}));
+      expect(screen.getByRole("tab",{name:"Quests"})).toHaveAttribute("aria-selected","true");
+      expect(publishCreation).not.toHaveBeenCalled();
     });
 
     it("does not apply a choice from another wallet", async () => {
@@ -88,6 +108,28 @@ describe("organizer workspace account and draft behavior",()=>{
     });
   });
   beforeEach(()=>{localStorage.clear();jest.clearAllMocks();mockSigner=undefined;mockRewardsEnabled=false;mockPending.pendingTransactions=[];});
+
+  it("names the quest before deletion, defaults to cancel and removes only the chosen quest", async () => {
+    mockSigner=mockAdminSigner;
+    render(<CreationWorkspace/>);
+    await waitFor(()=>expect(screen.getByLabelText("Campaign title")).toBeEnabled());
+    fireEvent.click(screen.getByRole("tab",{name:"Quests"}));
+    fireEvent.change(screen.getByLabelText("Quest 1 title"),{target:{value:"Keep me"}});
+    fireEvent.click(screen.getByRole("button",{name:"Add quest"}));
+    fireEvent.change(screen.getByLabelText("Quest 2 title"),{target:{value:"Advanced route analysis"}});
+    const request = () => fireEvent.click(screen.getAllByRole("button",{name:"Delete quest"})[1]);
+    request();
+    expect(screen.getByRole("dialog",{name:"Delete Quest 2?"})).toHaveAccessibleDescription(/Advanced route analysis/);
+    const cancel = screen.getByRole("button",{name:"Keep quest"});
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(cancel,{key:"Escape"});
+    expect(screen.getByLabelText("Quest 2 title")).toHaveValue("Advanced route analysis");
+    request();
+    fireEvent.click(screen.getByRole("button",{name:"Delete quest"}));
+    expect(screen.queryByLabelText("Quest 2 title")).toBeNull();
+    expect(screen.getByLabelText("Quest 1 title")).toHaveValue("Keep me");
+    expect(publishCreation).not.toHaveBeenCalled();
+  });
   it("shows a read-only Figma form and connect action to visitors",()=>{
     render(<CreationWorkspace/>);
     expect(screen.getByRole("heading",{name:"Create campaign"})).toBeInTheDocument();
@@ -110,7 +152,7 @@ describe("organizer workspace account and draft behavior",()=>{
     mockSigner=mockAdminSigner;render(<CreationWorkspace/>);
     await screen.findByRole("dialog",{name:"Campaign drafts"});
     expect(screen.getByRole("textbox",{name:"Campaign title",hidden:true})).toHaveValue("");
-    fireEvent.click(screen.getByRole("button",{name:"Resume draft"}));
+    fireEvent.click(screen.getByRole("button",{name:"Resume editing"}));
     expect(await screen.findByRole("dialog",{name:"Resume this draft?"})).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:"Confirm replacement"}));
     await waitFor(()=>expect(screen.getByRole("textbox",{name:"Campaign title"})).toHaveValue("Saved onboarding"));
@@ -119,12 +161,34 @@ describe("organizer workspace account and draft behavior",()=>{
     mockSigner=mockAdminSigner;render(<CreationWorkspace/>);
     const title=screen.getByRole("textbox",{name:"Campaign title"});await waitFor(()=>expect(title).toBeEnabled());
     fireEvent.change(title,{target:{value:"My new campaign"}});
-    const categories=screen.getByRole("textbox",{name:"Campaign categories"});
+    fireEvent.click(screen.getByRole("button",{name:"Campaign categories"}));
+    const categories=await screen.findByRole("combobox",{name:"Search categories"});
     fireEvent.change(categories,{target:{value:"Development,"}});expect(categories).toHaveValue("Development,");
     fireEvent.change(categories,{target:{value:"Development, Education"}});
+    fireEvent.keyDown(categories,{key:"Enter"});
     const key=creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockAdmin});
     await waitFor(()=>expect(readCreationStore(key).drafts[0]?.autosaved).toMatchObject({title:"My new campaign",categories:["Development","Education"]}),{timeout:1600});
     expect(readCreationStore(creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockOutsider})).drafts).toEqual([]);
+  });
+  it("only offers current wallet template categories and drops a pending search when switching wallets",async()=>{
+    const local=creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockAdmin});
+    const other=creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockOutsider});
+    saveCreationTemplate(local,"Mine",{...newCreationModel(),categories:["Interoperability"]});
+    saveCreationTemplate(other,"Theirs",{...newCreationModel(),categories:["Other wallet"]});
+    mockSigner=mockAdminSigner;
+    const view=render(<CreationWorkspace/>);
+    await waitFor(()=>expect(screen.getByRole("button",{name:"Campaign categories"})).toBeEnabled());
+    fireEvent.click(screen.getByRole("button",{name:"Campaign categories"}));
+    expect(await screen.findByRole("option",{name:"Interoperability"})).toBeVisible();
+    expect(screen.queryByRole("option",{name:"Other wallet"})).toBeNull();
+    fireEvent.change(screen.getByRole("combobox",{name:"Search categories"}),{target:{value:"uncommitted text"}});
+    mockSigner=mockOutsiderSigner;
+    view.rerender(<CreationWorkspace/>);
+    expect(screen.queryByRole("combobox",{name:"Search categories"})).toBeNull();
+    expect(screen.getByRole("button",{name:"Campaign categories"})).toBeDisabled();
+    await screen.findByText("Only a currently authorized Organizer or platform admin can create campaigns.");
+    expect(readCreationStore(local).drafts).toHaveLength(0);
+    expect(readCreationStore(other).drafts).toHaveLength(0);
   });
   it("flushes an authorized draft on unmount before the autosave debounce expires",async()=>{
     mockSigner=mockAdminSigner;const view=render(<CreationWorkspace/>);
@@ -147,6 +211,8 @@ describe("organizer workspace account and draft behavior",()=>{
   it("keeps an explicit saved draft after wallet rejection and never shows confirmed success",async()=>{
     mockSigner=mockAdminSigner;jest.mocked(publishCreation).mockRejectedValueOnce(new Error("Wallet rejected the signature"));render(<CreationWorkspace/>);
     const title=screen.getByRole("textbox",{name:"Campaign title"});await waitFor(()=>expect(title).toBeEnabled());
+    fireEvent.keyDown(screen.getByLabelText("Campaign difficulty"), {key:"ArrowDown"});
+    fireEvent.click(await screen.findByRole("option", {name:"Easy"}));
     for(const [label,value] of [["Campaign title","Ready campaign"],["Campaign summary","Summary"],["Full description","Instructions"],["Start time","2026-11-18T09:00"],["End time","2026-12-18T09:00"]])fireEvent.change(screen.getByLabelText(label),{target:{value}});
     fireEvent.click(screen.getByRole("tab",{name:"Quests"}));fireEvent.change(screen.getByRole("textbox",{name:"Quest 1 title"}),{target:{value:"First quest"}});
     fireEvent.click(screen.getByRole("button",{name:"Launch campaign"}));await waitFor(()=>expect(publishCreation).toHaveBeenCalledTimes(1));
@@ -178,12 +244,50 @@ describe("organizer workspace account and draft behavior",()=>{
     expect(screen.getByLabelText("Start time")).toHaveValue("2026-11-18T04:00");
     expect(screen.getByText(/UTC-05:00.*America\/New_York/)).toBeInTheDocument();
   });
+  it("quotes the range per approval separately from totals, checks pooled capacity and removes stale rewards", async()=>{
+    mockSigner=mockAdminSigner;
+    mockRewardsEnabled=true;
+    const key=creationStorageKey({network:"testnet",protocol:mockProtocolHash,wallet:mockAdmin});
+    const asset="0xb904a80d4e2dd2f27d9a22cf151e33657e1e628ad724821a3f6b12744fe2669e";
+    const model=newCreationModel();
+    const first={...model.quests[0],title:"One",points:"100",rewards:[
+      {id:1,asset:"ckb",amount:"100",count:"20"},{id:2,asset,amount:"5",count:"20"}
+    ]};
+    const second={...first,id:2,title:"Two",rewards:[{id:1,asset,amount:"10",count:"10"}]};
+    const template=saveCreationTemplate(key,"Mixed",{...model,quests:[first,second],nextQuestId:3});
+    window.history.replaceState({}, "", "/revamp/campaigns/new#template="+template.id);
+    render(<CreationWorkspace/>);
+    await screen.findByText("Template applied");
+    fireEvent.click(screen.getByRole("tab",{name:"Quests"}));
+    expect(screen.getByRole("button",{name:"More actions"})).toBeEnabled();
+    const card=within(screen.getByRole("article",{name:"Live campaign preview"}));
+    expect(await card.findByText("5–10 QAUDT")).toBeInTheDocument();
+    expect(card.getByText("100 Points")).toBeInTheDocument();
+    const summary=screen.getByRole("region",{name:"Upfront funding"});
+    expect(summary).toHaveTextContent("2,000 tCKB");
+    expect(summary).toHaveTextContent("200 QAUDT");
+    fireEvent.click(screen.getByLabelText("Remove quest 2 reward 1"));
+    expect(card.getByText("5 QAUDT")).toBeInTheDocument();
+    expect(summary).not.toHaveTextContent("200 QAUDT");
+    fireEvent.change(screen.getByLabelText("Quest 1 reward 1 amount"),{target:{value:"63"}});
+    fireEvent.change(screen.getByLabelText("Quest 1 reward 1 upfront submissions"),{target:{value:"1"}});
+    expect(screen.getAllByText(/Fund at least 73 tCKB/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button",{name:"Fund & Launch"})).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Quest 1 reward 1 upfront submissions"),{target:{value:"2"}});
+    expect(screen.queryByText(/Fund at least 73 tCKB/)).not.toBeInTheDocument();
+    expect(summary).toHaveTextContent("126 tCKB");
+    expect(publishCreation).not.toHaveBeenCalled();
+    window.history.replaceState({}, "", "/");
+  });
+
   it("keeps funding controls absent from the default creation flow",async()=>{
     mockSigner=mockAdminSigner;render(<CreationWorkspace/>);await waitFor(()=>expect(screen.getByRole("textbox",{name:"Campaign title"})).toBeEnabled());fireEvent.click(screen.getByRole("tab",{name:"Quests"}));expect(screen.queryByRole("button",{name:"Add token reward"})).not.toBeInTheDocument();
   });
   it("reviews exact upfront totals before passing reward settings to the existing publisher",async()=>{
     mockSigner=mockAdminSigner;mockRewardsEnabled=true;jest.mocked(publishCreation).mockResolvedValueOnce(hash("d"));render(<CreationWorkspace/>);
     await waitFor(()=>expect(screen.getByRole("textbox",{name:"Campaign title"})).toBeEnabled());
+    fireEvent.keyDown(screen.getByLabelText("Campaign difficulty"), {key:"ArrowDown"});
+    fireEvent.click(await screen.findByRole("option", {name:"Easy"}));
     for(const [label,value]of [["Campaign title","QA funded creation"],["Campaign summary","Summary"],["Full description","Instructions"],["Start time","2026-12-07T09:00"],["End time","2026-12-18T09:00"]])fireEvent.change(screen.getByLabelText(label),{target:{value}});
     fireEvent.click(screen.getByRole("tab",{name:"Quests"}));fireEvent.change(screen.getByLabelText("Quest 1 title"),{target:{value:"QA quest"}});fireEvent.click(screen.getByRole("button",{name:"Add token reward"}));fireEvent.change(screen.getByLabelText("Quest 1 reward 1 upfront submissions"),{target:{value:"20"}});
     expect(screen.getAllByText("2,000 tCKB").length).toBeGreaterThan(0);fireEvent.click(screen.getByRole("button",{name:"Fund & Launch"}));expect(screen.getByRole("dialog",{name:"Review campaign funding"})).toBeInTheDocument();expect(publishCreation).not.toHaveBeenCalled();

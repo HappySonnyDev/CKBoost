@@ -1,18 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ccc } from "@ckb-ccc/connector-react";
 import type { CampaignDataLike, QuestDataLike, UserDataLike } from "ssri-ckboost/types";
 import { useNostrFetch } from "@/hooks/use-nostr-fetch";
-import { parseSubmissionUserInfo, resolveSubmissionContent, type ResolvedSubmissionContent } from "@/lib/utils/submission-export";
-import { buildReviewExport, buildReviewQueue, getScopedReviewCounts, reconcileReviewSelection, resolveReviewQuestContent, unsupportedReviewRewardReason, type ReviewRow, type ReviewStatus } from "@/lib/revamp/submission-review";
-import { formatCampaignSchedule } from "@/lib/revamp/campaign-discovery";
+import { resolveSubmissionContent, type ResolvedSubmissionContent } from "@/lib/utils/submission-export";
+import { buildReviewExport, buildReviewQueue, getScopedReviewCounts, normalizeReviewId, reconcileReviewSelection, resolveReviewQuestContent, reviewContributorName, unsupportedReviewRewardReason, type ReviewRow, type ReviewStatus } from "@/lib/revamp/submission-review";
+import { buildCampaignRewards, type CampaignRewardDisplay } from "@/lib/revamp/campaign-rewards";
 import { cellToCampaignDisplay } from "@/lib/utils/campaign-utils";
-import { useSubmissionReview, type ReviewApprovalState } from "@/lib/revamp/use-submission-review";
+import { useSubmissionReview, type ReviewApprovalState, type ReviewDataset } from "@/lib/revamp/use-submission-review";
+import { readReviewApprovalTime } from "@/lib/revamp/contributor-approval-time";
+import { startReviewFunding, takeReviewFundingSelection } from "@/lib/revamp/submission-review-feedback";
+import { useRevampSnackbar } from "./snackbar";
 import {reviewerPermissionsEnabled} from "@/lib/revamp/reviewer-access-code";
 import {formatCreationReward} from "@/lib/revamp/creation-rewards";
+import {ReviewFundingDialog} from "./review-funding-dialog";
 import { RevampButton, RevampIcon, RevampSelect, RevampTag } from "./ui";
 import { useRevampTheme } from "./theme";
 import { RevampSiteShell } from "./site-shell";
@@ -21,61 +25,164 @@ import { CampaignHero } from "./contributor-header";
 import { SubmissionNostrEvidence, SubmissionResponseFields } from "./submission-evidence";
 import styles from "./submission-review.module.css";
 
-const timeLabel = (value: unknown) => {
-  const ms = Number(value);
-  return Number.isFinite(ms) && ms > 0 ? formatCampaignSchedule(ms) : "-";
-};
-const offsetOf = (value: unknown) => {
-  const ms = Number(value);
+// The header and the footer describe different chain events. Each uses the
+// viewer's local time zone at that instant, including any daylight saving.
+const reviewTime = (value: unknown) => {
+  const ms = new Date(Number(value)).getTime();
   if (!Number.isFinite(ms) || ms <= 0) return null;
-  const offset = new Intl.DateTimeFormat("en-US", {timeZoneName: "longOffset"}).formatToParts(ms).find(part => part.type === "timeZoneName")?.value.replace(/^GMT/, "UTC");
-  return offset === "UTC" ? "UTC+00:00" : offset ?? null;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit",
+    hourCycle: "h23", timeZoneName: "longOffset",
+  }).formatToParts(ms);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === type)?.value;
+  const zone = part("timeZoneName")?.replace(/^GMT/, "UTC");
+  const offset = zone === "UTC" ? "UTC+00:00" : zone;
+  if (!offset || !/^UTC[+-]\d{2}:\d{2}$/.test(offset)) return null;
+  return {date: `${part("month")} ${part("day")}, ${part("year")}`, clock: `${part("hour")}:${part("minute")}`, offset};
 };
 const shorten = (id: string) => id.length > 24 ? `${id.slice(0, 10)}…${id.slice(-8)}` : id;
-const readName = (id: string, user?: UserDataLike) => {
-  const name = parseSubmissionUserInfo(user).name;
-  return name && name !== "Anonymous" ? name : shorten(id);
-};
+const countLabel = (amount: number | string, unit: "participant" | "submission" | "point") =>
+  `${amount} ${unit}${String(amount) === "1" ? "" : "s"}`;
 
-function ReviewEvidence({row, quest, index, user, busy, approvedAt, onApprove, canApprove=true}: {
+type QueueSort = {field: "contributor" | "submitted"; direction: "ascending" | "descending"};
+
+function SubmissionQueue({rows, users, selectedKey, sort, onSort, onSelect}: {
+  rows: ReviewRow[]; users: ReadonlyMap<string, UserDataLike>; selectedKey: string;
+  sort?: QueueSort; onSort: (field: QueueSort["field"]) => void; onSelect: (key: string) => void;
+}) {
+  const sortDescription = useId();
+  // Only reorder the displayed rows. Selection, approval and export use the original queue.
+  const entries = rows.map(row => ({row, name: reviewContributorName(row.userTypeId, users.get(row.userTypeId)), time: reviewTime(row.submission_timestamp)}));
+  const sharedOffset = entries.every(item => item.time?.offset === entries[0].time?.offset) ? entries[0]?.time?.offset : null;
+  if (sort) {
+    entries.sort((a, b) => {
+      const compared = sort.field === "contributor"
+        ? a.name.localeCompare(b.name, "en", {numeric: true, sensitivity: "base"})
+        : Number(a.row.submission_timestamp) - Number(b.row.submission_timestamp);
+      return sort.direction === "ascending" ? compared : -compared;
+    });
+  }
+  function heading(field: QueueSort["field"], label: string) {
+    const direction = sort?.field === field ? sort.direction : undefined;
+    return <button type="button" onClick={() => onSort(field)} aria-pressed={Boolean(direction)}
+      aria-label={field === "contributor" ? "Sort by contributor" : "Sort by submission time"}
+      aria-describedby={direction ? sortDescription : undefined} data-direction={direction}>
+      <span>{label}</span><span className={styles.sortIcon} aria-hidden="true"/>
+    </button>;
+  }
+  return <div className={styles.queue}>
+    {sort && <span id={sortDescription} hidden>Sorted {sort.direction}</span>}
+    <div className={styles.tableHeading}>
+      {heading("contributor", "Contributor")}
+      {heading("submitted", sharedOffset ? `Submitted at (${sharedOffset})` : "Submitted at")}
+    </div>
+    <ul className={styles.rowList} aria-label="Contributors">{entries.map(({row, name, time}) => <li key={row.key}>
+      <button type="button" className={`${styles.submissionRow} ${selectedKey === row.key ? styles.selectedRow : ""}`}
+        aria-pressed={selectedKey === row.key} onClick={() => onSelect(row.key)}>
+        <code title={row.userTypeId}>{name}</code>
+        <span>{time ? `${time.date}, ${time.clock}${sharedOffset ? "" : " " + time.offset}` : "-"}</span>
+      </button>
+    </li>)}</ul>
+  </div>;
+}
+
+function ApprovalTime({dataset, questId, userTypeId, approvedAt}: {
+  dataset?: ReviewDataset; questId: number; userTypeId: string; approvedAt?: number;
+}) {
+  const confirmed = reviewTime(approvedAt);
+  const needsHistory = !confirmed && dataset?.context.capabilities.canViewSubmissions && reviewerPermissionsEnabled();
+  const request = useMemo(() => needsHistory && dataset ? {dataset, questId, userTypeId} : null,
+    [needsHistory, dataset, questId, userTypeId]);
+  const [history, setHistory] = useState<{request: typeof request; time?: number} | null>(null);
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    // Avoid starting an RPC chain for rows passed over while navigating.
+    const timer = setTimeout(() => {
+      void readReviewApprovalTime(request.dataset, request.questId, request.userTypeId, controller.signal)
+        .then(time => { if (!controller.signal.aborted) setHistory({request, time}); });
+    }, 150);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [request]);
+  if (request && history?.request !== request) return <>Checking approval time…</>;
+  const approved = confirmed ?? (request ? reviewTime(history?.time) : null);
+  return <>{approved ? `${approved.date} at ${approved.clock} ${approved.offset}` : "Approval time unavailable"}</>;
+}
+
+function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, approvedAt, historyDataset, onApprove, canApprove=true, rewardDisplay}: {
   row: ReviewRow; quest: QuestDataLike; index: number; user?: UserDataLike;
+  historyDataset?: ReviewDataset;
+  signing: boolean;
+  retryApproval?: boolean;
+  rewardDisplay?: CampaignRewardDisplay;
   busy: boolean; approvedAt?: number; onApprove: () => void;canApprove?:boolean;
 }) {
   const {fetchSubmission} = useNostrFetch();
-  const [resolved, setResolved] = useState<ResolvedSubmissionContent | null>(null);
-  const [resolvedQuest, setResolvedQuest] = useState<QuestDataLike | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const submitted = reviewTime(row.submission_timestamp);
+  // Use the on-chain quest for amounts. Resolved content supplies only the prompts and title.
+  const assets = useMemo(() => buildCampaignRewards({quests:[quest]}, rewardDisplay)
+    .filter(reward => reward.kind !== "points"), [quest, rewardDisplay]);
   const [retry, setRetry] = useState(0);
+  const request = useMemo(() => ({content: row.submission_content, quest, fetchSubmission, retry}),
+    [row.submission_content, quest, fetchSubmission, retry]);
+  const [evidence, setEvidence] = useState<{
+    request: typeof request; resolved?: ResolvedSubmissionContent; resolvedQuest?: QuestDataLike; error: string | null;
+  } | null>(null);
+  // A refresh can change the proof without changing the contributor or timestamp.
+  const current = evidence?.request === request ? evidence : null;
+  const {resolved, resolvedQuest, error = null} = current ?? {};
+  const loading = !current;
   useEffect(() => {
     let cancelled = false;
-    setLoading(true); setResolved(null); setResolvedQuest(null); setError(null);
-    Promise.all([resolveSubmissionContent(row.submission_content, fetchSubmission), resolveReviewQuestContent(quest, fetchSubmission)]).then(([result, requirements]) => {
+    Promise.all([resolveSubmissionContent(request.content, request.fetchSubmission),
+      resolveReviewQuestContent(request.quest, request.fetchSubmission)]).then(([result, requirements]) => {
       if (cancelled) return;
-      setResolved(result); setResolvedQuest(requirements);
-      if (result.events.some(event => event.error)) setError("Some Nostr evidence could not be loaded. Retry before approving.");
-    }).catch(failure => {if (!cancelled) setError(failure instanceof Error ? failure.message : "Unable to load evidence.");})
-      .finally(() => {if (!cancelled) setLoading(false);});
+      setEvidence({request, resolved:result, resolvedQuest:requirements,
+        error:result.events.some(event => event.error) ? "Some Nostr evidence could not be loaded. Retry before approving." : null});
+    }).catch(failure => {
+      if (!cancelled) setEvidence({request, error:failure instanceof Error ? failure.message : "Unable to load evidence."});
+    });
     return () => {cancelled = true;};
-  }, [row.key, row.submission_timestamp, row.submission_content, quest, fetchSubmission, retry]);
+  }, [request]);
 
   return <div className={styles.evidence} aria-label="Selected submission details">
     <div className={styles.detailHeading}>
-      <div className={styles.detailTitle}><h3 title={row.userTypeId}>{readName(row.userTypeId, user)}</h3><RevampTag pill tone={row.status === "pending" ? "amber" : "green"}>{row.status === "pending" ? "Pending review" : "Approved"}</RevampTag></div>
-      <p>Quest {index + 1} · Submitted {timeLabel(row.submission_timestamp)}</p>
+      <div className={styles.detailTitle}><h3 title={row.userTypeId}>{reviewContributorName(row.userTypeId, user)}</h3><RevampTag pill tone={row.status === "pending" ? "amber" : "green"}>{row.status === "pending" ? "Pending review" : "Approved"}</RevampTag></div>
+      <p>Quest {index + 1} · {submitted ? `Submitted ${submitted.date} · ${submitted.clock} ${submitted.offset}` : "Submission time unavailable"}</p>
     </div>
     {loading ? <div className={styles.evidenceLoading} role="status">Loading submitted evidence…</div> : <>
-      {resolvedQuest && <SubmissionResponseFields quest={resolvedQuest} content={resolved?.resolvedContent ?? ""} heading={<div className={styles.responseHeading}><span>Quest {index + 1}</span><strong>{resolvedQuest.metadata.title}</strong><span className={styles.points}><FigmaIcon name="trophy" size={20} />{String(quest.points)} points</span></div>} />}
+      {resolvedQuest && <SubmissionResponseFields quest={resolvedQuest} content={resolved?.resolvedContent ?? ""} heading={
+        <div className={styles.responseHeading}>
+          <span>Quest {index + 1}</span>
+          <strong>{resolvedQuest.metadata.title}</strong>
+          <span className={styles.rewards} role="group" aria-label="Quest rewards">
+            <span><FigmaIcon name="trophy" size={18}/>{countLabel(String(quest.points), "point")}</span>
+            {assets.map(asset => <span key={asset.key}>
+              <FigmaIcon name={asset.kind === "ckb" ? "ckb" : "udt"} size={16}/>{asset.amount} {asset.label}
+            </span>)}
+          </span>
+        </div>
+      } />}
       <SubmissionNostrEvidence events={resolved?.events ?? []} loading={loading} error={error} onRetry={() => setRetry(value => value + 1)} />
     </>}
     <div className={styles.detailActions}>{row.status === "pending" && canApprove
-      ? <RevampButton variant="secondary" disabled={busy || loading || Boolean(error) || Boolean(unsupportedReviewRewardReason(quest))} aria-describedby={unsupportedReviewRewardReason(quest) ? `review-quest-${Number(quest.quest_id)}-unsupported` : undefined} onClick={onApprove}>Approve</RevampButton>
-      : row.status === "approved" ? <p className={styles.approvedNote}>Approved on-chain{approvedAt ? ` · ${timeLabel(approvedAt)}` : " · Approval time unavailable"}</p>:<p className={styles.approvedNote}>View access · Approval requires Edit permission.</p>}
+      ? <RevampButton variant={signing ? "primary" : "secondary"} loading={signing}
+          disabled={busy || loading || Boolean(error) || Boolean(unsupportedReviewRewardReason(quest))}
+          aria-describedby={unsupportedReviewRewardReason(quest) ? `review-quest-${Number(quest.quest_id)}-unsupported` : undefined}
+          onClick={onApprove}>{signing ? "Awaiting signature…" : retryApproval ? "Retry approval" : "Approve"}</RevampButton>
+      : row.status === "approved" ? <p className={styles.approvedNote}>Quest {index + 1} approved · <ApprovalTime
+          dataset={historyDataset} questId={Number(quest.quest_id)} userTypeId={row.userTypeId} approvedAt={approvedAt} />
+        </p>:<p className={styles.approvedNote}>View access · Approval requires Edit permission.</p>}
     </div>
   </div>;
 }
 
-function ApprovalProgress({approval, explorerBaseUrl, onCheck,canFund=false}: {approval: ReviewApprovalState; explorerBaseUrl: string; onCheck: () => void;canFund?:boolean}) {
+function ApprovalProgress({approval, explorerBaseUrl, onCheck, data, onTopUp}: {
+  approval: ReviewApprovalState; explorerBaseUrl: string; onCheck: () => void;
+  data: ReviewDataset; onTopUp: () => void;
+}) {
+  const funding = approval.phase === "error" && approval.funding?.needsFunding &&
+    data.context.capabilities.canEditCampaign ? approval.funding : null;
   const title = {
     checking: "Checking current review access and responses…", signing: "Confirm approval in your wallet",
     confirming: "Approval broadcast · Waiting for confirmation", pending: "Approval is still awaiting confirmation",
@@ -83,7 +190,17 @@ function ApprovalProgress({approval, explorerBaseUrl, onCheck,canFund=false}: {a
   }[approval.phase];
   return <section className={styles.transaction} role={approval.phase === "error" ? "alert" : "status"}>
     <div><strong>{title}</strong>{approval.message && <p>{approval.message}</p>}</div>
-    {approval.phase==="error"&&approval.funding?.needsFunding&&canFund&&<div><ul>{approval.funding.assets.filter(asset=>BigInt(asset.shortfall)>0n).map(asset=><li key={asset.symbol}>{asset.symbol}: required {formatCreationReward(BigInt(asset.required),asset.decimals)}, available {formatCreationReward(BigInt(asset.available),asset.decimals)}. Suggested deposit: {formatCreationReward(BigInt(asset.suggested),asset.decimals)} {asset.symbol}.</li>)}</ul><p>The deposit funds the campaign. It does not approve a submission until you return and approve it.</p><RevampButton asChild variant="secondary"><Link href={approval.funding.topupHref}>Top up missing rewards</Link></RevampButton></div>}
+    {funding && (funding.plan
+      ? <ReviewFundingDialog key={data.context.lockHash + funding.campaignTypeId + approval.questId}
+          plan={funding.plan} actor={data.context.lockHash} signer={data.signer}
+          campaignTypeId={funding.campaignTypeId} onTopUp={onTopUp}/>
+      : <div>
+          <ul>{funding.assets.filter(asset => BigInt(asset.shortfall) > 0n).map(asset => <li key={asset.symbol}>
+            {asset.symbol}: required {formatCreationReward(BigInt(asset.required), asset.decimals)}, available {formatCreationReward(BigInt(asset.available), asset.decimals)}.
+            Suggested deposit: {formatCreationReward(BigInt(asset.suggested), asset.decimals)} {asset.symbol}.
+          </li>)}</ul>
+          <RevampButton asChild variant="secondary"><Link href={funding.topupHref} onNavigate={onTopUp}>Top up missing rewards</Link></RevampButton>
+        </div>)}
     {approval.txHash && <a href={`${explorerBaseUrl}${approval.txHash}`} target="_blank" rel="noopener noreferrer">{shorten(approval.txHash)} ↗</a>}
     {approval.phase === "pending" && <RevampButton size="small" variant="secondary" onClick={onCheck}>Check confirmation</RevampButton>}
   </section>;
@@ -96,12 +213,22 @@ export function SubmissionReviewPage({campaignTypeId}: {campaignTypeId: string})
   return <RevampSiteShell><main id="revamp-main" className={styles.main}>
     {!data || review.access !== "allowed" ? <div className={styles.accessState}>
       <Link href={`/revamp/campaign/${campaignTypeId}`}>← Back to campaign</Link>
-      <h1>{review.access === "disconnected" ? "Connect your wallet to review submissions" : review.access === "denied" ? "Review access required" : review.access === "error" ? "Unable to load submissions" : "Checking campaign review access…"}</h1>
-      <p>{review.access === "denied" ? "Only platform administrators, this campaign's current authorized Organizer owner, or currently assigned reviewers can review its submissions." : review.error ?? "Review access is checked for the currently connected wallet."}</p>
+      {review.access === "invited" ? <>
+        <h1>Reviewer invitation pending</h1>
+        <p>Accept your invitation with this wallet before you can view or export submissions.</p>
+        <RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View invitation</Link></RevampButton>
+      </> : <>
+        <h1>{review.access === "disconnected" ? "Connect your wallet to review submissions" : review.access === "denied" ? "Review access required" : review.access === "error" ? "Unable to load submissions" : "Checking campaign review access…"}</h1>
+        <p>{review.access === "denied" ? "Only platform administrators, this campaign's current authorized Organizer owner, or currently assigned reviewers can review its submissions." : review.error ?? "Review access is checked for the currently connected wallet."}</p>
+      </>}
       {review.access === "disconnected" ? <RevampButton onClick={() => open()}>Connect wallet</RevampButton> : review.access === "error" ? <RevampButton onClick={() => void review.refresh(true)}>Try again</RevampButton> : null}
     </div> : <SubmissionReviewWorkspace key={`${campaignTypeId}:${data.context.lockHash}`} campaignTypeId={campaignTypeId} review={review} campaign={data.campaignData} />}
   </main></RevampSiteShell>;
 }
+
+// A refetch may temporarily unmount the workspace while preserving its receipt.
+// Announce each outcome once, even if the same receipt reappears after loading.
+const announced = new WeakSet<NonNullable<ReviewApprovalState["feedback"]>>();
 
 export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   campaignTypeId: string;
@@ -109,26 +236,49 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   campaign: CampaignDataLike;
 }) {
   const data = review.dataset!;
+  const {show, clear, snackbar} = useRevampSnackbar();
+  const feedback = review.approval?.feedback;
+  const count = review.approval?.userTypeIds.length ?? 0;
+  useEffect(() => {
+    if (!feedback || feedback.actorLockHash !== data.context.lockHash ||
+        feedback.campaignTypeId !== campaignTypeId.toLowerCase()) return clear();
+    if (announced.has(feedback)) return;
+    announced.add(feedback);
+    switch (feedback.result) {
+      case "approved":
+        show("success", count === 1 ? "1 submission approved." : `${count} submissions approved.`);
+        break;
+      case "canceled": show("warning", "Approval canceled in wallet."); break;
+      case "funded-canceled": show("warning", "Funds added. Approval canceled."); break;
+      case "rejected": show("error", "Approval transaction failed."); break;
+    }
+  }, [feedback, count, data.context.lockHash, campaignTypeId, show, clear]);
   const {portalContainer} = useRevampTheme();
   const {fetchSubmission} = useNostrFetch();
   const [questFilter, setQuestFilter] = useState("all");
   const [status, setStatus] = useState<ReviewStatus>("pending");
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const [selected, setSelected] = useState<Record<number, string | null>>({});
+  const [restored, setRestored] = useState<ReturnType<typeof takeReviewFundingSelection> & {dataset:ReviewDataset}>();
+  const [sorts, setSorts] = useState<Partial<Record<number, QueueSort>>>({});
   const [exporting, setExporting] = useState<number | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const heroCampaign = useMemo(() => cellToCampaignDisplay(data.context.campaignCell), [data.context.campaignCell]);
   const queue = useMemo(() => buildReviewQueue(campaign.quests, data.submissions), [campaign.quests, data.submissions]);
   const visibleQuests = campaign.quests.filter(quest => questFilter === "all" || String(Number(quest.quest_id)) === questFilter);
+  const selectedIndex = campaign.quests.findIndex(quest => String(Number(quest.quest_id)) === questFilter);
   const questSignature = visibleQuests.map(quest => String(quest.quest_id)).join(",");
   const counts = getScopedReviewCounts(queue, questFilter);
   const busy = review.busy || (review.approval ? ["checking", "signing", "confirming", "pending"].includes(review.approval.phase) : false);
+  const signing = review.approval?.phase === "signing" ? review.approval : null;
+  const inlineSigning = signing && status === "pending" && data.context.capabilities.canReviewSubmissions &&
+    expandedId === signing.questId && visibleQuests.some(quest => Number(quest.quest_id) === signing.questId);
 
   useEffect(() => {const interval = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(interval);}, []);
 
   useEffect(() => {
-    setExpanded(visibleQuests.length === 1 ? new Set([Number(visibleQuests[0].quest_id)]) : new Set());
+    setExpandedId(visibleQuests.length === 1 ? Number(visibleQuests[0].quest_id) : null);
   // IDs and filter define the expansion default; refreshing response data does not collapse a card.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [questSignature, questFilter]);
@@ -141,70 +291,149 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queue, questSignature, status]);
 
-  const exportQuest = useCallback(async (quest: QuestDataLike, format: "csv" | "markdown") => {
+  useEffect(() => {
+    if (!reviewerPermissionsEnabled() || review.refreshing || review.approval || review.access !== "allowed") return;
+    const viewer = {actorLockHash:data.context.lockHash, campaignTypeId:campaignTypeId.toLowerCase()};
+    const selection = takeReviewFundingSelection(data.signer, viewer, questId => {
+      if (!data.context.capabilities.canReviewSubmissions || !data.context.capabilities.canEditCampaign ||
+          data.campaignTypeId.toLowerCase() !== viewer.campaignTypeId) return [];
+      return (queue.byQuest.get(questId) ?? []).filter(row => row.status === "pending" &&
+        Number(row.quest_id) === questId && normalizeReviewId(row.campaign_type_id) === viewer.campaignTypeId);
+    });
+    if (!selection) return;
+    setStatus("pending");
+    setQuestFilter(String(selection.questId));
+    setExpandedId(selection.questId);
+    setSelected({[selection.questId]:selection.key});
+    setRestored({...selection, dataset:data});
+  }, [campaignTypeId, data, queue, review.access, review.approval, review.refreshing]);
+
+  const toggleQuest = (id: number) => {
+    if (expandedId === id && questFilter !== "all" && campaign.quests.length > 1) {
+      setQuestFilter("all");
+    }
+    setExpandedId(previous => previous === id ? null : id);
+  };
+
+  function sortQuest(id: number, field: QueueSort["field"]) {
+    setSorts(previous => {
+      const current = previous[id];
+      const direction = current?.field === field && current.direction === "ascending" ? "descending" : "ascending";
+      return {...previous, [id]: {field, direction}};
+    });
+  }
+
+  const {authorizeExport} = review;
+  const exportQuest = useCallback(async (quest: QuestDataLike, questNumber: number, format: "csv" | "markdown") => {
     const questId = Number(quest.quest_id);
     setExporting(questId); setExportError(null);
     try {
-      await review.authorizeExport();
-      const requirements = await resolveReviewQuestContent(quest, fetchSubmission);
-      const output = await buildReviewExport({format, campaignTitle: campaign.metadata.title, campaignTypeId, quest: requirements, rows: queue.byQuest.get(questId) ?? [], userDetails: data.userDetails, fetchSubmission});
-      await review.authorizeExport();
+      await authorizeExport();
+      const rows = queue.byQuest.get(questId) ?? [];
+      // An empty export only needs the on-chain title. No evidence or field labels are involved.
+      const requirements = rows.length ? await resolveReviewQuestContent(quest, fetchSubmission) : quest;
+      const output = await buildReviewExport({format, campaignTitle: campaign.metadata.title, campaignTypeId, quest: requirements, questNumber, rows, userDetails: data.userDetails, fetchSubmission});
+      await authorizeExport();
       const url = URL.createObjectURL(new Blob([output.content], {type: output.mimeType}));
       const link = document.createElement("a"); link.href = url; link.download = output.filename;
       document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (failure) {setExportError(failure instanceof Error ? failure.message : "Export failed.");}
     finally {setExporting(null);}
-  }, [campaign.metadata.title, campaignTypeId, queue, data.userDetails, fetchSubmission,review.authorizeExport]);
+  }, [campaign.metadata.title, campaignTypeId, queue, data.userDetails, fetchSubmission, authorizeExport]);
 
   const isApproved = data.context.capabilities.isApproved;
   return <>
-    <CampaignHero campaign={heroCampaign} now={now} platformApproved={isApproved} banner={<><strong>Campaign results</strong><span>{queue.totals.participants} participants · {queue.totals.submissions} submissions</span></>} />
+    {snackbar}
+    <CampaignHero campaign={heroCampaign} now={now} platformApproved={isApproved} banner={<><strong>Campaign results</strong><span>{countLabel(queue.totals.participants, "participant")} · {countLabel(queue.totals.submissions, "submission")}</span></>} />
     <section className={styles.workspace} aria-label="Campaign submission review">
       <nav className={styles.tabs} aria-label="Campaign pages"><Link href={`/revamp/campaign/${campaignTypeId}`}>Overview</Link><Link href={`/revamp/campaign/${campaignTypeId}?tab=quests`}>Quests ({campaign.quests.length})</Link><Link href={`/revamp/campaign/${campaignTypeId}/review`} aria-current="page">Submissions</Link></nav>
       <div className={styles.toolbar}>
-        <div className={styles.questSelect}><RevampSelect label="Quest" value={questFilter} onValueChange={value => {setQuestFilter(value); setSelected({});}} options={[{value: "all", label: "All quests"}, ...campaign.quests.map((quest, index) => ({value: String(Number(quest.quest_id)), label: `Quest ${index + 1}: ${quest.metadata.title}`}))]} /></div>
+        <div className={styles.questSelect}>
+          <RevampSelect label="Quest" value={questFilter} triggerClassName={styles.questTrigger} contentClassName={styles.questOptions}
+            displayValue={selectedIndex >= 0 ? `Quest ${selectedIndex + 1}` : undefined}
+            onValueChange={value => {setQuestFilter(value); setSelected({});}}
+            options={[{value: "all", label: "All quests"}, ...campaign.quests.map((quest, index) => ({value: String(Number(quest.quest_id)), label: `Quest ${index + 1}: ${quest.metadata.title}`}))]} />
+        </div>
         <RevampButton variant="secondary" className={status === "pending" ? styles.activeFilter : undefined} aria-pressed={status === "pending"} onClick={() => {setStatus("pending"); setSelected({});}}>Pending review ({counts.pending})</RevampButton>
         <RevampButton variant="secondary" className={status === "approved" ? styles.activeFilter : undefined} aria-pressed={status === "approved"} onClick={() => {setStatus("approved"); setSelected({});}}>Approved ({counts.approved})</RevampButton>
-        <RevampButton variant="secondary" className={styles.refresh} loading={review.refreshing} disabled={busy} onClick={() => void review.refresh()}>Refresh</RevampButton>
+        <div className={styles.tools}>
+          {reviewerPermissionsEnabled() && data.context.capabilities.canEditCampaign &&
+            <Link href={`/revamp/campaign/${campaignTypeId}/funding`}>Top up campaign rewards →</Link>}
+          <RevampButton variant="secondary" loading={review.refreshing} disabled={busy} onClick={() => void review.refresh()}>Refresh</RevampButton>
+        </div>
       </div>
       {review.error && <p role="alert" className={styles.error}>{review.error}</p>}
       {exportError && <p role="alert" className={styles.error}>{exportError}</p>}
-      {review.approval && <ApprovalProgress approval={review.approval} explorerBaseUrl={review.explorerBaseUrl} onCheck={() => void review.checkConfirmation()} canFund={data.context.capabilities.canEditCampaign} />}
-      {reviewerPermissionsEnabled()&&data.context.capabilities.canEditCampaign&&<p><Link href={`/revamp/campaign/${campaignTypeId}/funding`}>Top up campaign rewards →</Link></p>}
+      {restored?.dataset === data && !review.approval && status === "pending" && expandedId === restored.questId &&
+        selected[restored.questId] === restored.key && <p role="status">
+          {restored.confirmed && "Deposit confirmed. "}
+          {restored.count === 1 ? "Review this submission again before approving." : "Review these submissions again before approving."}
+        </p>}
+      {inlineSigning && <span className="sr-only" role="status">Confirm approval in your wallet</span>}
+      {review.approval && !inlineSigning && <ApprovalProgress approval={review.approval} explorerBaseUrl={review.explorerBaseUrl}
+        onCheck={() => void review.checkConfirmation()} data={data}
+        onTopUp={() => {
+          if (review.approval) startReviewFunding(data.signer, {
+            actorLockHash:data.context.lockHash, campaignTypeId:campaignTypeId.toLowerCase(),
+            questId:review.approval.questId, userTypeIds:review.approval.userTypeIds,
+          }, selected[review.approval.questId]);
+        }} />}
       <div className={styles.questCards}>{visibleQuests.map(quest => {
         const questId = Number(quest.quest_id);
         const index = campaign.quests.indexOf(quest);
         const allRows = queue.byQuest.get(questId) ?? [];
         const pendingRows = allRows.filter(row => row.status === "pending");
+        const retryIds = review.approval?.questId === questId && review.approval.phase === "error" &&
+          (feedback?.result === "funded-canceled" || feedback?.result === "rejected") &&
+          feedback.actorLockHash === data.context.lockHash && feedback.campaignTypeId === campaignTypeId
+          ? review.approval.userTypeIds : [];
         const rows = allRows.filter(row => row.status === status);
         const currentRow = rows.find(row => row.key === selected[questId]) ?? rows[0];
-        const isExpanded = expanded.has(questId);
+        const isExpanded = expandedId === questId;
         const unsupported = unsupportedReviewRewardReason(quest);
-        const offsets = rows.map(row => offsetOf(row.submission_timestamp));
-        const sharedOffset = offsets.length && offsets.every(value => value && value === offsets[0]) ? offsets[0] : null;
         return <article className={styles.questCard} key={questId}>
           <div className={styles.questHeader}>
-            <button className={styles.questSummary} aria-expanded={isExpanded} aria-controls={`review-quest-${questId}`} onClick={() => setExpanded(previous => {const next = new Set(previous); if (next.has(questId)) next.delete(questId); else next.add(questId); return next;})}>
+            <button className={styles.questSummary} aria-expanded={isExpanded} aria-controls={isExpanded ? `review-quest-${questId}` : undefined} onClick={() => toggleQuest(questId)}>
               <span className={styles.disclosure} aria-hidden="true" style={{"--review-icon": `url('/assets/revamp/review-${isExpanded ? "collapse" : "expand"}.svg')`} as CSSProperties} />
               <span><strong>Quest {index + 1} · {quest.metadata.title}</strong><small>{pendingRows.length} pending · {allRows.length - pendingRows.length} approved</small></span>
             </button>
             {isExpanded && <div className={styles.questActions}>
               <DropdownMenu.Root><DropdownMenu.Trigger asChild><RevampButton variant="secondary" disabled={exporting !== null} className={styles.exportButton}><span aria-hidden className={styles.exportIcon} />{exporting === questId ? "Exporting…" : `Export Quest ${index + 1}`}<RevampIcon name="caret-down" /></RevampButton></DropdownMenu.Trigger>
-                <DropdownMenu.Portal container={portalContainer ?? undefined}><DropdownMenu.Content className={styles.exportMenu} sideOffset={4} align="end"><DropdownMenu.Item onSelect={() => void exportQuest(quest, "csv")}>CSV</DropdownMenu.Item><DropdownMenu.Item onSelect={() => void exportQuest(quest, "markdown")}>Markdown</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal>
+                <DropdownMenu.Portal container={portalContainer ?? undefined}>
+                  <DropdownMenu.Content className={styles.exportMenu} sideOffset={4} align="end">
+                    <DropdownMenu.Item onSelect={() => void exportQuest(quest, index + 1, "csv")}>CSV</DropdownMenu.Item>
+                    <DropdownMenu.Item onSelect={() => void exportQuest(quest, index + 1, "markdown")}>Markdown</DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
               </DropdownMenu.Root>
-              {status === "pending" && data.context.capabilities.canReviewSubmissions && pendingRows.length > 0 && <RevampButton disabled={busy || Boolean(unsupported)} aria-describedby={unsupported ? `review-quest-${questId}-unsupported` : undefined} className={styles.batchButton} onClick={() => void review.approve(questId, pendingRows)}>Approve {pendingRows.length} submission{pendingRows.length === 1 ? "" : "s"}</RevampButton>}
+              {status === "pending" && data.context.capabilities.canReviewSubmissions && pendingRows.length > 0 &&
+                <RevampButton disabled={busy || Boolean(unsupported)}
+                  aria-describedby={unsupported ? `review-quest-${questId}-unsupported` : undefined}
+                  className={styles.batchButton} onClick={() => void review.approve(questId, pendingRows)}>
+                  {signing?.questId === questId ? "Awaiting wallet signature…" :
+                    retryIds.length > 1 && retryIds.length === pendingRows.length && pendingRows.every(row => retryIds.includes(row.userTypeId))
+                      ? `Retry approval · ${countLabel(pendingRows.length, "submission")}` : `Approve ${countLabel(pendingRows.length, "submission")}`}
+                </RevampButton>}
             </div>}
           </div>
           {isExpanded && unsupported && <p className={styles.error} id={`review-quest-${questId}-unsupported`}>{unsupported}</p>}
-          {isExpanded && <div id={`review-quest-${questId}`} className={styles.split}>
-            <div className={styles.queue}>
-              <div className={styles.tableHeading}><span>Contributor</span><span>Submitted at{sharedOffset ? ` (${sharedOffset})` : ""}</span></div>
-              {rows.length ? <ul className={styles.rowList}>{rows.map(row => <li key={row.key}><button className={`${styles.submissionRow} ${currentRow?.key === row.key ? styles.selectedRow : ""}`} aria-pressed={currentRow?.key === row.key} onClick={() => setSelected(previous => ({...previous, [questId]: row.key}))}>
-                <code title={row.userTypeId}>{readName(row.userTypeId, data.userDetails.get(row.userTypeId))}</code><span>{sharedOffset ? timeLabel(row.submission_timestamp).replace(/ \(UTC[^)]+\)$/, "") : timeLabel(row.submission_timestamp)}</span>
-              </button></li>)}</ul> : <div className={styles.empty}><strong>{status === "pending" ? "No pending submissions" : "No approved submissions"}</strong>{status === "pending" && <button onClick={() => {setStatus("approved"); setSelected({});}}>View approved submissions</button>}</div>}
-            </div>
-            {currentRow ? <ReviewEvidence key={`${currentRow.key}:${String(currentRow.submission_timestamp)}`} row={currentRow} quest={quest} index={index} user={data.userDetails.get(currentRow.userTypeId)} busy={busy} canApprove={data.context.capabilities.canReviewSubmissions} approvedAt={review.approvalTimes[currentRow.key]} onApprove={() => void review.approve(questId, [currentRow])} /> : <div className={styles.emptyDetail}><p>{status === "pending" ? "Select another quest or view approved submissions." : "No approved response is available for this quest."}</p></div>}
-          </div>}
+          {isExpanded && (currentRow ? <div id={`review-quest-${questId}`} className={styles.split}>
+            <SubmissionQueue rows={rows} users={data.userDetails} selectedKey={currentRow.key} sort={sorts[questId]}
+              onSort={field => sortQuest(questId, field)}
+              onSelect={key => setSelected(previous => ({...previous, [questId]: key}))}/>
+            <ReviewEvidence key={`${currentRow.key}:${String(currentRow.submission_timestamp)}`} row={currentRow} quest={quest} index={index}
+              user={data.userDetails.get(currentRow.userTypeId)} rewardDisplay={data.rewardDisplay} busy={busy}
+              signing={signing?.questId === questId && signing.userTypeIds.includes(currentRow.userTypeId)}
+              retryApproval={retryIds.length === 1 && retryIds[0] === currentRow.userTypeId}
+              canApprove={data.context.capabilities.canReviewSubmissions} approvedAt={review.approvalTimes[currentRow.key]}
+              historyDataset={review.access === "allowed" && !review.refreshing ? data : undefined}
+              onApprove={() => void review.approve(questId, [currentRow])} />
+          </div> : <div id={`review-quest-${questId}`} className={styles.empty}>
+            <strong>{status === "pending" ? "No pending submissions" : "No approved submissions"}</strong>
+            <button type="button" onClick={() => {setStatus(status === "pending" ? "approved" : "pending"); setSelected({});}}>
+              {status === "pending" ? "View approved submissions" : "View pending submissions"}
+            </button>
+          </div>)}
         </article>;
       })}</div>
       {!visibleQuests.length && <div className={styles.empty}>This campaign has no quests to review.</div>}

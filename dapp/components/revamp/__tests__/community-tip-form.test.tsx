@@ -1,14 +1,17 @@
 import React from "react";
 import {act, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
+import {neventEncode} from "nostr-tools/nip19";
 import {RevampThemeProvider} from "../theme";
 import {CommunityTipFormPage} from "../community-tip-form";
 import {usePublicTipping} from "@/lib/revamp/use-public-tipping";
 import {getIsolatedRuntime, type IsolatedRuntimeConfig} from "@/lib/ckb/isolated-runtime.mjs";
+import * as comments from "@/lib/revamp/qa-proposal-description";
 import release from "@/config/community-tipping-release.json";
 import {
   communityTipTransport,
   confirmCommunityTipAction,
+  validateCommunityTipAction,
   prepareCommunityTipAction,
   readCommunityTipCapability,
   type CommunityTipPrepared,
@@ -18,13 +21,19 @@ import {
 const mockPush = jest.fn(),
   mockSigner = {signMessage: jest.fn()},
   mockPublish = jest.fn();
+jest.mock("@/lib/revamp/qa-proposal-description", () => ({
+  ProposalDraftMismatch: jest.requireActual("@/lib/revamp/qa-proposal-description").ProposalDraftMismatch,
+  localProposalEventId: jest.requireActual("@/lib/revamp/qa-proposal-description").localProposalEventId,
+  authorizeProposalComments: jest.fn(), storeProposalDescription: jest.fn(),
+  qaProposalStorageEnabled: jest.fn(), readProposalDescription: jest.fn(),
+}));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: React.PropsWithChildren) => <>{children}</>}));
 jest.mock("../contributor-popover", () => ({ContributorPopover: () => null}));
 jest.mock("next/navigation", () => ({useRouter: () => ({push: mockPush})}));
 jest.mock("next/link", () => ({
   __esModule: true,
-  default: ({children, prefetch, ...props}: React.PropsWithChildren<{prefetch?: boolean; href: string}>) => (
-    <a {...props}>{children}</a>
+  default: ({children, href}: React.PropsWithChildren<{prefetch?: boolean; href: string}>) => (
+    <a href={href}>{children}</a>
   ),
 }));
 jest.mock("@ckb-ccc/connector-react", () => ({
@@ -40,6 +49,7 @@ jest.mock("@/lib/revamp/community-tipping-transactions", () => ({
   readCommunityTipCapability: jest.fn(),
   prepareCommunityTipAction: jest.fn(),
   confirmCommunityTipAction: jest.fn(),
+  validateCommunityTipAction: jest.fn(),
   communityTipTransport: {read: jest.fn(), sign: jest.fn(), broadcast: jest.fn(), archiveConfirmed: jest.fn()},
 }));
 
@@ -61,6 +71,8 @@ const asset = {id: "ckb", kind: "ckb", symbol: "CKB", decimals: 8};
 const state = {
   account: {lockHash: actor, isConnected: true},
   verifiedTelegram: true,
+  verificationStatus: "verified",
+  verificationHref: null,
   scope,
   assets: [asset],
   people: new Map(),
@@ -110,8 +122,8 @@ function mount(tipId?: string) {
 function fill(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), {target: {value}});
 }
-async function preview() {
-  const button = screen.getByRole("button", {name: "Submit for review"});
+async function preview(name = "Submit for review") {
+  const button = screen.getByRole("button", {name});
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   return screen.findByRole("button", {name: "Continue to wallet"});
@@ -131,6 +143,7 @@ beforeEach(() => {
   jest.mocked(getIsolatedRuntime).mockReturnValue(runtime);
   jest.mocked(readCommunityTipCapability).mockResolvedValue({available: true, reason: null});
   jest.mocked(prepareCommunityTipAction).mockResolvedValue(prepared);
+  jest.mocked(validateCommunityTipAction).mockReturnValue({expiresAt: null} as ReturnType<typeof validateCommunityTipAction>);
   transport.read.mockReturnValue(null);
   transport.sign.mockResolvedValue(signed);
   transport.broadcast.mockResolvedValue(attempted);
@@ -167,6 +180,47 @@ test("a QA proposal uses only its on-chain summary and requires explicit transac
   expect(transport.broadcast).toHaveBeenCalledWith(mockSigner, id, actor, expect.any(Function));
 });
 
+test("a previous request with no receipt is identifiable but is never replayed", async () => {
+  localStorage.setItem(lastKey, id);
+  const rerender = mount();
+  expect(await screen.findByText(/No receipt was saved/)).toBeInTheDocument();
+  expect(screen.getByText(id)).toBeInTheDocument();
+  expect(screen.queryByText("Review saved transaction")).toBeNull();
+  rerender({rows: [rejected]});
+  expect(screen.getByText(/View previous proposal/)).toHaveAttribute("href", `/revamp/tipping/${id}`);
+  rerender({account: {isConnected: true, lockHash: other}});
+  expect(screen.queryByText("Previous proposal ID")).toBeNull();
+  expect(transport.sign).not.toHaveBeenCalled();
+  expect(transport.broadcast).not.toHaveBeenCalled();
+});
+
+test("reports wallet dispatch only after preflight and clears it on a failed request", async () => {
+  const canLeave = () => window.dispatchEvent(new Event("beforeunload", {cancelable: true}));
+  let dispatch!: () => void;
+  let reject!: (e: Error) => void;
+  transport.sign.mockImplementationOnce((_signer, _prepared, _guard, _storage, onRequest) =>
+    new Promise((_resolve, fail) => { dispatch = onRequest!; reject = fail; }));
+  mount();
+  const button = await create();
+  expect(screen.getByText(prepared.transactionHash)).toBeInTheDocument();
+  expect(canLeave()).toBe(true);
+  fireEvent.click(button);
+  expect(await screen.findByText(/Checking the transaction before/)).toBeVisible();
+  expect(canLeave()).toBe(false);
+  expect(screen.queryByText(/Waiting for your wallet/)).toBeNull();
+  act(() => dispatch());
+  expect(screen.getByText(/Waiting for your wallet/)).toBeVisible();
+  expect(canLeave()).toBe(false);
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(transport.sign).toHaveBeenCalledTimes(1);
+  await act(async () => reject(new Error("Wallet disconnected")));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Wallet disconnected");
+  expect(canLeave()).toBe(true);
+  expect(screen.queryByText(/Waiting for your wallet/)).toBeNull();
+  expect(transport.broadcast).not.toHaveBeenCalled();
+});
+
 test("resubmission fills in a late recipient without resetting edits or copying the old metadata reference", async () => {
   setState({selected: rejected});
   jest.mocked(prepareCommunityTipAction).mockResolvedValue({...prepared, action: "resubmit"});
@@ -175,7 +229,7 @@ test("resubmission fills in a late recipient without resetting edits or copying 
   rerender({selected: rejected, people: new Map([[other, {address}]])});
   expect(screen.getByLabelText("Recipient CKB address")).toHaveValue(address);
   expect(screen.getByLabelText("Contribution summary")).toHaveValue("Revised");
-  await preview();
+  await preview("Resubmit for review");
   expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "resubmit", {
     draft: {
       title: "Original",
@@ -206,7 +260,9 @@ test("resubmission preserves points and one week through empty native select cha
   expect(screen.getByRole("combobox", {name: "Reward 1 asset"})).toHaveTextContent("Points");
   expect(screen.getByRole("combobox", {name: "Proposal expiration"})).toHaveTextContent("1 week");
   fill("Contribution summary", "Added profile transaction hash");
-  await preview();
+  await preview("Resubmit for review");
+  expect(screen.getByText("Requested reward · 1 Point")).toBeInTheDocument();
+  expect(screen.getByText("Proposal expiration · 1 week")).toBeInTheDocument();
   expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "resubmit", {
     row: proposal,
     expectedActor: actor,
@@ -220,6 +276,193 @@ test("resubmission preserves points and one week through empty native select cha
   });
   expect(transport.sign).not.toHaveBeenCalled();
   expect(transport.broadcast).not.toHaveBeenCalled();
+});
+
+describe("rejected local QA descriptions on the regular edit route", () => {
+  const local = jest.mocked(comments);
+  const original = neventEncode({id: "ab".repeat(32)});
+  const replacement = neventEncode({id: "cd".repeat(32)});
+  const row = {
+    ...rejected, recipient: {...rejected.recipient, address},
+    data: {metadata: {...rejected.data.metadata, long_description: original}},
+  };
+  beforeEach(() => {
+    setState({selected: row, rows: [row]});
+    local.qaProposalStorageEnabled.mockReturnValue(true);
+    local.readProposalDescription.mockReturnValue(row.summary);
+    jest.mocked(prepareCommunityTipAction).mockResolvedValue({...prepared, action: "resubmit"});
+  });
+  async function review() {
+    const submit = screen.getByRole("button", {name: "Resubmit for review"});
+    await waitFor(() => expect(submit).toBeEnabled());
+    await act(async () => {fireEvent.click(submit);});
+  }
+
+  test("refreshes an expired unsigned preview while retaining the verified local event", async () => {
+    const expiresAt = Date.now() + 60_000;
+    const renewedAt = expiresAt + 3_600_000;
+    jest.mocked(prepareCommunityTipAction)
+      .mockResolvedValueOnce({...prepared, action: "resubmit", expiresAt})
+      .mockResolvedValueOnce({...prepared, action: "resubmit", expiresAt: renewedAt});
+    mount(id);
+    await review();
+    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
+    const next = await screen.findByRole("button", {name: "Continue to wallet"});
+    expect(next).toBeEnabled();
+    expect(screen.getByText(/ UTC$/)).toHaveAttribute("datetime", new Date(expiresAt).toISOString());
+    const clock = jest.spyOn(Date, "now").mockReturnValue(expiresAt);
+    try {
+      fireEvent(document, new Event("visibilitychange"));
+      expect(next).toBeDisabled();
+      expect(screen.getByRole("alert")).toHaveTextContent("preview has expired");
+      fireEvent.click(next);
+      fireEvent.click(screen.getByRole("button", {name: "Refresh preview"}));
+      expect(await screen.findByRole("button", {name: "Continue to wallet"})).toBeEnabled();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText(/ UTC$/)).toHaveAttribute("datetime", new Date(renewedAt).toISOString());
+      expect(prepareCommunityTipAction).toHaveBeenCalledTimes(2);
+      expect(prepareCommunityTipAction).toHaveBeenLastCalledWith(scope, mockSigner, "resubmit", {
+        row, expectedActor: actor, draft: expect.objectContaining({descriptionNevent: original}),
+      });
+      expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+      expect(transport.sign).not.toHaveBeenCalled();
+      expect(transport.broadcast).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
+
+  test("rechecks the deadline at click time even when the tab timer has not fired", async () => {
+    const expiresAt = Date.now() + 60_000;
+    jest.mocked(prepareCommunityTipAction).mockResolvedValue({...prepared, action:"resubmit", expiresAt});
+    mount(id);
+    await review();
+    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
+    const next = await screen.findByRole("button", {name: "Continue to wallet"});
+    const clock = jest.spyOn(Date, "now").mockReturnValue(expiresAt + 1);
+    try {
+      fireEvent.click(next);
+      expect(await screen.findByRole("alert")).toHaveTextContent("preview has expired");
+      expect(next).toBeDisabled();
+      expect(transport.sign).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
+
+  test("reuses its own matching event, rechecks it at signing and never silently falls back", async () => {
+    mount(id);
+    await review();
+    const next = await screen.findByRole("button", {name: "Review transaction"});
+    expect(local.readProposalDescription).toHaveBeenCalledWith(original, {actor, draft: {
+      title: row.title, summary: row.summary, recipient: address, rewards: [{assetId: "ckb", amount: "100"}],
+      expirationSeconds: "2592000",
+    }});
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    fireEvent.click(next);
+    const sign = await screen.findByRole("button", {name: "Continue to wallet"});
+    expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "resubmit", {
+      expectedActor: actor, row, draft: expect.objectContaining({descriptionNevent: original}),
+    });
+    local.readProposalDescription.mockImplementation(() => {throw new Error("Missing original record");});
+    fireEvent.click(sign);
+    expect(await screen.findByText("Missing original record")).toBeInTheDocument();
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("ignores pasted outer whitespace when verifying a revision and restores focus on cancel", async () => {
+    mount(id);
+    fill("Proposal title", " " + row.title + " ");
+    fill("Recipient CKB address", " " + address + "\n");
+    const pasted = "\n" + row.summary + "\n ";
+    fill("Contribution summary", pasted);
+    await review();
+    await screen.findByRole("button", {name: "Review transaction"});
+    expect(local.readProposalDescription).toHaveBeenCalledWith(original, {actor,
+      draft: expect.objectContaining({title: row.title, summary: row.summary, recipient: address}),
+    });
+    fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
+    await waitFor(() => expect(screen.getByRole("button", {name: "Resubmit for review"})).toHaveFocus());
+    expect(screen.getByLabelText("Contribution summary")).toHaveValue(pasted);
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+  });
+
+  test("keeps the paragraph and link together in the new authorization and resubmission", async () => {
+    const summary = row.summary + "\n\nhttps://example.org/qa";
+    local.readProposalDescription.mockImplementation((reference) => {
+      if (reference !== replacement) throw new comments.ProposalDraftMismatch();
+      return summary;
+    });
+    local.authorizeProposalComments.mockResolvedValue({actor, draftHash: hash("6")});
+    local.storeProposalDescription.mockResolvedValue({text: summary, reference: replacement});
+    mount(id);
+    fill("Contribution summary", " " + summary + "\n");
+    await review();
+    fireEvent.click(await screen.findByRole("button", {name: "Sign new version"}));
+    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
+    await screen.findByRole("button", {name: "Continue to wallet"});
+    expect(local.authorizeProposalComments).toHaveBeenCalledWith(mockSigner, actor,
+      expect.objectContaining({summary}), expect.any(Function));
+    expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "resubmit", {
+      expectedActor: actor, row, draft: expect.objectContaining({descriptionNevent: replacement, summary}),
+    });
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("editing a reward requires explicit authorization and only the new verified event enters review", async () => {
+    local.readProposalDescription.mockImplementation((reference) => {
+      if (reference !== replacement) throw new comments.ProposalDraftMismatch();
+      return row.summary;
+    });
+    local.authorizeProposalComments.mockResolvedValue({actor, draftHash: hash("6")});
+    local.storeProposalDescription.mockResolvedValue({text: row.summary, reference: replacement});
+    mount(id);
+    fill("Reward 1 amount", "101");
+    await review();
+    expect(await screen.findByText(/This draft has changed/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(original)).toBeInTheDocument();
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", {name: "Sign new version"}));
+    await screen.findByRole("button", {name: "Review transaction"});
+    expect(local.authorizeProposalComments).toHaveBeenCalledWith(mockSigner, actor,
+      expect.objectContaining({rewards: [{assetId: "ckb", amount: "101"}]}), expect.any(Function));
+    fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
+    await review();
+    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
+    await screen.findByRole("button", {name: "Continue to wallet"});
+    expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
+    expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "resubmit", {
+      expectedActor: actor, row, draft: expect.objectContaining({descriptionNevent: replacement, rewards: [{assetId: "ckb", amount: "101"}]}),
+    });
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("a missing record cannot be dropped, and a pending receipt wins over replacement", async () => {
+    local.readProposalDescription.mockImplementation(() => {throw new Error("Missing original record");});
+    mount(id);
+    await review();
+    expect(await screen.findByText("Missing original record")).toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Continue to wallet"})).toBeNull();
+    transport.read.mockReturnValue({...attempted, action: "resubmit"});
+    fireEvent.click(screen.getByRole("button", {name: "Sign new version"}));
+    expect(await screen.findByRole("button", {name: "Check confirmation"})).toBeEnabled();
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    expect(transport.sign).not.toHaveBeenCalled();
+  });
+
+  test("unavailable local QA storage blocks replacement without losing the reference", async () => {
+    local.qaProposalStorageEnabled.mockReturnValue(false);
+    mount(id);
+    await review();
+    expect(await screen.findByRole("button", {name: "Sign new version"})).toBeDisabled();
+    expect(screen.getByText(original)).toBeInTheDocument();
+    expect(local.readProposalDescription).not.toHaveBeenCalled();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+  });
 });
 
 test.each([
@@ -236,7 +479,7 @@ test.each([
   jest.mocked(prepareCommunityTipAction).mockResolvedValue({...prepared, action: "resubmit"});
   mount(id);
   expect(screen.getByRole("combobox", {name: "Proposal expiration"})).toHaveTextContent(label);
-  await preview();
+  await preview("Resubmit for review");
   expect(prepareCommunityTipAction).toHaveBeenCalledWith(
     scope, mockSigner, "resubmit", expect.objectContaining({draft: expect.objectContaining({expirationSeconds: expected})})
   );
@@ -273,15 +516,56 @@ test("rejects mismatched network even if the build profile matches", () => {
   expect(screen.getByRole("button", {name: "Submit for review"})).toBeDisabled();
   expect(readCommunityTipCapability).not.toHaveBeenCalled();
 });
+test("edit read failure and unavailable proposal are distinct from an unauthorized wallet", async () => {
+  const refresh = jest.fn();
+  const proposal = {...rejected, rejectionReason: "Add a verification link."};
+  setState({selected: proposal, error: new Error("timeout"), refresh});
+  const rerender = mount(id);
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not load the proposal.");
+  expect(screen.queryByLabelText("Proposal title")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "Retry"}));
+  expect(refresh).toHaveBeenCalledTimes(1);
+  rerender({refresh});
+  expect(screen.getByRole("alert")).toHaveTextContent("unavailable in the current protocol");
+  rerender({selected: proposal});
+  expect(screen.getByRole("heading", {name: "Edit tip proposal"})).toBeVisible();
+  expect(screen.getByText(proposal.rejectionReason)).toBeVisible();
+  expect(screen.getByLabelText("Proposal title")).toHaveValue(proposal.title);
+  expect(screen.getByRole("link", {name: "Cancel"})).toHaveAttribute("href", `/revamp/tipping/${id}`);
+  await waitFor(() => expect(screen.getByRole("button", {name: "Resubmit for review"})).toBeEnabled());
+  expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+  expect(transport.sign).not.toHaveBeenCalled();
+});
+
+test("a failed refresh blocks signing a previously reviewed edit", async () => {
+  const proposal = {...rejected, recipient: {lockHash: other, address}};
+  setState({selected: proposal});
+  jest.mocked(prepareCommunityTipAction).mockResolvedValue({...prepared, action: "resubmit"});
+  const rerender = mount(id);
+  const sign = await preview("Resubmit for review");
+  rerender({selected: proposal, error: new Error("stale proposal")});
+  expect(sign).toBeDisabled();
+  fireEvent.click(sign);
+  expect(transport.sign).not.toHaveBeenCalled();
+});
+
 test("only the original verified proposer can resubmit a rejected proposal", () => {
   setState({selected: rejected, account: {isConnected: true, lockHash: other}});
   const rerender = mount(id);
   expect(screen.getByRole("alert")).toHaveTextContent(/Only the original/);
-  rerender({selected: rejected, verifiedTelegram: false});
-  expect(screen.getByRole("link", {name: /Verify identity/})).toHaveAttribute("href", "/revamp/profile/badges");
-  rerender({selected: rejected, verifiedTelegram: false, verificationHref: "/qa/verification"});
-  expect(screen.getByRole("link", {name: /Verify identity/})).toHaveAttribute("href", "/qa/verification");
-  const button = screen.getByRole("button", {name: "Submit for review"});
+  const retryVerification = jest.fn();
+  const unverified = {selected: rejected, verifiedTelegram: false, verificationStatus: "unverified", retryVerification};
+  rerender(unverified);
+  expect(screen.queryByRole("link", {name: /Verify identity|local QA verification/})).toBeNull();
+  expect(screen.getByText(/Switch to a Telegram-verified QA wallet/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name:"Check verification"}));
+  expect(retryVerification).toHaveBeenCalledTimes(1);
+  rerender({...unverified, verificationHref: "/revamp/qa/telegram"});
+  expect(screen.getByRole("link", {name: /local QA verification/})).toHaveAttribute("href", "/revamp/qa/telegram");
+  expect(global.fetch).not.toHaveBeenCalled();
+  rerender({...unverified, verificationHref: "/identity"});
+  expect(screen.getByRole("link", {name: /Verify identity/})).toHaveAttribute("href", "/identity");
+  const button = screen.getByRole("button", {name: "Resubmit for review"});
   expect(button).toBeDisabled();
   fireEvent.submit(button.closest("form")!);
   expect(prepareCommunityTipAction).not.toHaveBeenCalled();
@@ -300,12 +584,59 @@ test("a prepared transaction for the wrong wallet is never offered for signing",
   jest.mocked(prepareCommunityTipAction).mockResolvedValue({...prepared, action: "resubmit", actorLockHash: other});
   setState({selected: {...rejected, recipient: {lockHash: other, address}}});
   mount(id);
-  const submit = screen.getByRole("button", {name: "Submit for review"});
+  const submit = screen.getByRole("button", {name: "Resubmit for review"});
   await waitFor(() => expect(submit).toBeEnabled());
   fireEvent.click(submit);
   expect(await screen.findByRole("alert")).toHaveTextContent(/wallet or proposal changed/);
   expect(screen.queryByRole("button", {name: "Continue to wallet"})).toBeNull();
   expect(transport.sign).not.toHaveBeenCalled();
+});
+
+test.each(["create", "resubmit"] as const)("expired signed %s can only check the original receipt", async action => {
+  const receipt = {...signed, action, expiresAt: null};
+  localStorage.setItem(lastKey, id);
+  transport.read.mockReturnValue(receipt);
+  jest.mocked(validateCommunityTipAction).mockReturnValue({expiresAt: Date.now() - 10} as ReturnType<typeof validateCommunityTipAction>);
+  mount(action === "resubmit" ? id : undefined);
+  expect(await screen.findByRole("alert")).toHaveTextContent("signed proposal has expired");
+  expect(validateCommunityTipAction).toHaveBeenCalledWith(receipt);
+  expect(screen.queryByRole("button", {name: "Submit saved signature"})).toBeNull();
+  jest.mocked(confirmCommunityTipAction).mockResolvedValue(true);
+  fireEvent.click(screen.getByRole("button", {name: "Check confirmation"}));
+  await waitFor(() => expect(transport.archiveConfirmed).toHaveBeenCalledWith(scope.client, receipt, expect.any(Function)));
+  expect(transport.sign).not.toHaveBeenCalled();
+  expect(transport.broadcast).not.toHaveBeenCalled();
+});
+
+test("a receipt with an unverifiable deadline does not enable sending", async () => {
+  localStorage.setItem(lastKey, id);
+  transport.read.mockReturnValue(signed);
+  jest.mocked(validateCommunityTipAction).mockImplementation(() => { throw Error("Invalid deadline"); });
+  mount();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not verify the saved proposal deadline");
+  expect(screen.queryByRole("button", {name: "Submit saved signature"})).toBeNull();
+  expect(screen.getByRole("button", {name: "Check confirmation"})).toBeEnabled();
+  expect(transport.broadcast).not.toHaveBeenCalled();
+});
+
+test("expiry during wallet approval saves the receipt but never sends it", async () => {
+  const expiresAt = Date.now() + 60_000;
+  jest.mocked(prepareCommunityTipAction).mockResolvedValue({...prepared, expiresAt});
+  jest.mocked(validateCommunityTipAction).mockReturnValue({expiresAt} as ReturnType<typeof validateCommunityTipAction>);
+  mount();
+  const button = await create();
+  const clock = jest.spyOn(Date, "now");
+  try {
+    transport.sign.mockImplementationOnce(async () => {
+      clock.mockReturnValue(expiresAt);
+      return signed;
+    });
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("signed proposal has expired");
+    expect(screen.getByRole("button", {name: "Check confirmation"})).toBeEnabled();
+    expect(transport.sign).toHaveBeenCalledTimes(1);
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  } finally { clock.mockRestore(); }
 });
 
 test("recovered signatures are never automatically sent, and attempted sends stay check-only after a timeout", async () => {
@@ -342,7 +673,27 @@ test("on edit the proposal ID wins over an unrelated pointer and its old creatio
   await waitFor(() => expect(transport.archiveConfirmed).toHaveBeenCalledWith(scope.client, attempted, expect.any(Function)));
   expect(localStorage.getItem(lastKey)).toBe(other);
   expect(mockPush).toHaveBeenCalledWith(`/revamp/tipping/${id}`);
+  expect(screen.getByRole("link", {name: "View proposal"})).toHaveAttribute("href", `/revamp/tipping/${id}`);
+  expect(screen.getByRole("link", {name: "View proposal"})).toHaveFocus();
+  expect(screen.queryByRole("button", {name: "Resubmit for review"})).toBeNull();
   expect(transport.sign).not.toHaveBeenCalled();
+});
+
+test("after confirmation the creation form stays locked during navigation and has a direct fallback", async () => {
+  const rerender = mount();
+  fireEvent.click(await create());
+  jest.mocked(confirmCommunityTipAction).mockResolvedValue(true);
+  fireEvent.click(await screen.findByRole("button", {name: "Check confirmation"}));
+  const href = `/revamp/tipping/${id}`;
+  expect(await screen.findByRole("link", {name: "View proposal"})).toHaveAttribute("href", href);
+  expect(mockPush).toHaveBeenCalledWith(href);
+  rerender({loading: true});
+  rerender({loading: false});
+  expect(screen.queryByRole("button", {name: "Submit for review"})).toBeNull();
+  expect(screen.queryByRole("button", {name: "Check confirmation"})).toBeNull();
+  expect(screen.getByRole("link", {name: "View proposal"})).toHaveAttribute("href", href);
+  expect(transport.sign).toHaveBeenCalledTimes(1);
+  expect(transport.broadcast).toHaveBeenCalledTimes(1);
 });
 
 test("a submitted resubmission remains checkable after the proposal becomes pending", async () => {
@@ -392,4 +743,355 @@ test("an unreadable pending receipt blocks a replacement until recovery succeeds
   fireEvent.click(screen.getByRole("button", {name: "Retry recovery"}));
   expect(await screen.findByRole("button", {name: "Check confirmation"})).toBeEnabled();
   expect(transport.sign).not.toHaveBeenCalled();
+});
+
+test("checking and failed identity reads preserve the draft and cannot prepare a proposal", async () => {
+  const retryVerification = jest.fn();
+  const rerender = mount();
+  const submit = screen.getByRole("button", {name: "Submit for review"});
+  await waitFor(() => expect(submit).toBeEnabled());
+  fill("Proposal title", "Keep this title");
+  rerender({verificationStatus: "checking"});
+  expect(screen.getByText("Checking Telegram verification…")).toBeInTheDocument();
+  expect(screen.queryByRole("link", {name: /Verify identity/})).toBeNull();
+  expect(submit).toBeDisabled();
+  fireEvent.submit(submit.closest("form")!);
+  rerender({verificationStatus: "error", retryVerification});
+  expect(screen.queryByRole("link", {name: /Verify identity/})).toBeNull();
+  expect(submit).toBeDisabled();
+  fireEvent.submit(submit.closest("form")!);
+  fireEvent.click(screen.getByRole("button", {name: "Retry verification"}));
+  expect(retryVerification).toHaveBeenCalledTimes(1);
+  rerender({});
+  expect(submit).toBeEnabled();
+  expect(screen.getByLabelText("Proposal title")).toHaveValue("Keep this title");
+  expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+});
+
+test("verification errors prevent signing an open review and allow a retry in the dialog", async () => {
+  const retryVerification = jest.fn();
+  const rerender = mount();
+  const wallet = await create();
+  rerender({verificationStatus: "error", retryVerification});
+  expect(wallet).toBeDisabled();
+  fireEvent.click(wallet);
+  expect(transport.sign).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Retry verification"}));
+  expect(retryVerification).toHaveBeenCalledTimes(1);
+  rerender({});
+  expect(wallet).toBeEnabled();
+});
+
+test("a signed receipt remains checkable if verification fails, without enabling submission", async () => {
+  localStorage.setItem(lastKey, id);
+  transport.read.mockReturnValue(signed);
+  setState({verificationStatus: "error", retryVerification: jest.fn()});
+  mount();
+  const submit = await screen.findByRole("button", {name: "Submit saved signature"});
+  expect(submit).toBeDisabled();
+  fireEvent.click(submit);
+  expect(transport.broadcast).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", {name: "Check confirmation"})).toBeEnabled();
+});
+
+function qaRegistry(expirationSeconds = "2592000", typeHash = release.registryTypeHash) {
+  return {
+    available: true,
+    data: {protocolTypeHash: release.protocolHash, tipping: {expirationSeconds}},
+    cell: {cellOutput: {type: {hash: () => typeHash}}},
+  };
+}
+function expirationSelect() {
+  return screen.getByRole("combobox", {name: "Proposal expiration"}).closest("form")!.querySelectorAll("select")[1];
+}
+
+test("a new independent QA proposal can explicitly request one hour without changing the default", async () => {
+  setState({registry: qaRegistry()});
+  mount();
+  await waitFor(() => expect(expirationSelect().querySelector('option[value="3600"]')).toHaveTextContent("1 hour · QA"));
+  const trigger = screen.getByRole("combobox", {name: "Proposal expiration"});
+  expect(trigger).toHaveTextContent("1 month");
+  fireEvent.change(expirationSelect(), {target: {value: "3600"}});
+  expect(trigger).toHaveTextContent("1 hour · QA");
+  expect(expirationSelect().querySelectorAll('option[value="3600"]')).toHaveLength(1);
+  fill("Proposal title", "Expiry check");
+  fill("Recipient CKB address", address);
+  fill("Contribution summary", "Verify the two-vote threshold");
+  fill("Reward 1 amount", "1000");
+  await preview();
+  expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "create", expect.objectContaining({
+    draft: expect.objectContaining({expirationSeconds:"3600", rewards:[{assetId:"ckb",amount:"1000"}]}),
+  }));
+  expect(screen.getByText("Proposal expiration · 1 hour · QA")).toBeInTheDocument();
+  expect(transport.sign).not.toHaveBeenCalled();
+  expect(transport.broadcast).not.toHaveBeenCalled();
+});
+
+test("the QA shortcut requires a live matching registry and sufficient policy duration", async () => {
+  const rerender = mount();
+  await waitFor(() => expect(screen.getByRole("button", {name:"Submit for review"})).toBeEnabled());
+  expect(expirationSelect().querySelector('option[value="3600"]')).toBeNull();
+  rerender({registry:qaRegistry("2592000", other)});
+  expect(expirationSelect().querySelector('option[value="3600"]')).toBeNull();
+  rerender({registry:qaRegistry(),settingsError:new Error("stale policy")});
+  expect(expirationSelect().querySelector('option[value="3600"]')).toBeNull();
+  rerender({registry:qaRegistry("0")});
+  expect(expirationSelect().querySelector('option[value="3600"]')).toHaveTextContent("1 hour · QA");
+  rerender({registry:qaRegistry("1800")});
+  expect(expirationSelect().querySelector('option[value="3600"]')).toBeNull();
+});
+
+test("editing a rejected proposal does not add the one-hour QA shortcut", async () => {
+  setState({registry:qaRegistry(), selected:rejected});
+  mount(id);
+  await waitFor(() => expect(screen.getByRole("button", {name:"Resubmit for review"})).toBeEnabled());
+  expect(expirationSelect().querySelector('option[value="3600"]')).toBeNull();
+});
+
+test("the one-hour shortcut is absent outside the isolated QA deployment", () => {
+  jest.mocked(getIsolatedRuntime).mockReturnValue(null);
+  setState({registry:qaRegistry()});
+  mount();
+  expect(expirationSelect().querySelector('option[value="3600"]')).toBeNull();
+  expect(readCommunityTipCapability).not.toHaveBeenCalled();
+});
+
+test("long expiration options follow the current proposal policy and clamp when it changes", async () => {
+  const policy = (expirationSeconds: string) => ({registry: {data: {tipping: {expirationSeconds}}}});
+  setState(policy("0"));
+  const rerender = mount();
+  const trigger = screen.getByRole("combobox", {name: "Proposal expiration"});
+  const options = () => trigger.closest("form")!.querySelectorAll("select")[1];
+  expect(options().querySelector('option[value="5184000"]')).toBeInTheDocument();
+  fireEvent.change(options(), {target: {value: "15552000"}});
+  expect(trigger).toHaveTextContent("6 months");
+  rerender(policy("5184000"));
+  expect(trigger).toHaveTextContent("2 months");
+  expect(options().querySelector('option[value="15552000"], option[value="0"]')).toBeNull();
+  rerender(policy("604800"));
+  expect(trigger).toHaveTextContent("1 week");
+  expect(options().querySelector('option[value="5184000"]')).toBeNull();
+  await waitFor(() => expect(screen.getByRole("button", {name: "Submit for review"})).toBeEnabled());
+  expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+});
+
+test("resubmission keeps a custom saved duration selectable after changes", async () => {
+  const selected = {...rejected, data: {metadata: {contribution_type_tags: ["ckboost:expiration-seconds:432000"]}}};
+  setState({selected, registry: {data: {tipping: {expirationSeconds: "604800"}}}});
+  mount(id);
+  const trigger = screen.getByRole("combobox", {name: "Proposal expiration"});
+  const options = () => trigger.closest("form")!.querySelectorAll("select")[1];
+  expect(trigger).toHaveTextContent("5 days");
+  fireEvent.change(options(), {target: {value: "604800"}});
+  expect(trigger).toHaveTextContent("1 week");
+  fireEvent.change(options(), {target: {value: "432000"}});
+  expect(trigger).toHaveTextContent("5 days");
+  await waitFor(() => expect(screen.getByRole("button", {name: "Resubmit for review"})).toBeEnabled());
+  expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+});
+
+test("changing the reward asset never carries the old numeric amount into a new unit", async () => {
+  mount();
+  const field = screen.getByLabelText("Reward 1 amount");
+  const select = field.closest("form")!.querySelector("select")!;
+  fill("Reward 1 amount", "1500");
+  expect(field).toHaveValue("1,500");
+  fireEvent.change(select, {target: {value: "points"}});
+  expect(field).toHaveValue("");
+  fill("Reward 1 amount", "1");
+  expect(field).toHaveValue("1");
+  fireEvent.change(select, {target: {value: "ckb"}});
+  expect(field).toHaveValue("");
+  await waitFor(() => expect(screen.getByRole("button", {name: "Submit for review"})).toBeEnabled());
+  expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+});
+
+test("reward rows keep exact grouped values, prevent duplicate assets and preserve the remaining amount", async () => {
+  mount();
+  const first = screen.getByLabelText("Reward 1 amount");
+  fireEvent.focus(first);
+  fill("Reward 1 amount", "1,500.00000001");
+  expect(first).toHaveValue("1500.00000001");
+  fireEvent.blur(first);
+  expect(first).toHaveValue("1,500.00000001");
+  const add = screen.getByRole("button", {name: "Add reward"});
+  fireEvent.click(add);
+  expect(add).toBeDisabled();
+  expect(screen.getByRole("combobox", {name: "Reward 2 asset"})).toHaveTextContent("Points");
+  const second = first.closest("form")!.querySelectorAll("select")[1];
+  fireEvent.change(second, {target: {value: "ckb"}});
+  expect(screen.getByRole("combobox", {name: "Reward 2 asset"})).toHaveTextContent("Points");
+  fill("Reward 2 amount", "45");
+  fireEvent.click(screen.getByRole("button", {name: "Remove reward 1"}));
+  expect(add).toBeEnabled();
+  expect(screen.getByRole("combobox", {name: "Reward 1 asset"})).toHaveTextContent("Points");
+  expect(screen.getByLabelText("Reward 1 amount")).toHaveValue("45");
+  fireEvent.click(screen.getByRole("button", {name: "Remove reward 1"}));
+  const submit = screen.getByRole("button", {name: "Submit for review"});
+  await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.click(submit);
+  expect(screen.getByText(/Add at least one reward/)).toBeInTheDocument();
+  expect(screen.getByRole("link", {name: "Cancel"})).toHaveAttribute("href", "/revamp/tipping");
+  expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+  expect(transport.sign).not.toHaveBeenCalled();
+});
+
+test("malformed group separators and missing fields have inline errors and cannot reach review", async () => {
+  mount();
+  fill("Reward 1 amount", "1,50");
+  const submit = screen.getByRole("button", {name: "Submit for review"});
+  await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.click(submit);
+  expect(screen.getByLabelText("Reward 1 amount")).toHaveValue("1,50");
+  expect(screen.getByLabelText("Reward 1 amount")).toHaveAccessibleDescription("Enter a valid non-negative decimal amount.");
+  for (const label of ["Proposal title", "Recipient CKB address", "Contribution summary", "Reward 1 amount"]) {
+    const field = screen.getByLabelText(label);
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(document.getElementById(field.getAttribute("aria-describedby")!)).toHaveAttribute("role", "alert");
+  }
+  expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+  expect(transport.sign).not.toHaveBeenCalled();
+});
+
+describe("isolated proposal comments", () => {
+  const local = jest.mocked(comments);
+  const authorization = {actor, draftHash: hash("6")};
+  const description = {text: "Local content", reference: "nevent1abc"};
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/revamp/tipping/new?qaComments=local");
+    local.qaProposalStorageEnabled.mockReturnValue(true);
+    local.authorizeProposalComments.mockResolvedValue(authorization);
+    local.storeProposalDescription.mockResolvedValue(description);
+    local.readProposalDescription.mockReturnValue(description.text);
+  });
+  afterEach(() => window.history.replaceState(null, "", "/"));
+  async function localReview() {
+    const changeAccount = mount();
+    fill("Proposal title", "QA local");
+    fill("Recipient CKB address", address);
+    fill("Contribution summary", description.text);
+    fill("Reward 1 amount", "100");
+    const start = screen.getByRole("button", {name: "Submit for review"});
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+    const sign = await screen.findByRole("button", {name:"Sign comments request"});
+    return {changeAccount, sign};
+  }
+
+  test("reopens a saved description without a second comments request, then requires separate transaction review", async () => {
+    const {sign, changeAccount} = await localReview();
+    changeAccount({rows: []});
+    fireEvent.click(sign);
+    await screen.findByRole("button", {name: "Review transaction"});
+    fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
+    fireEvent.click(screen.getByRole("button", {name: "Submit for review"}));
+    expect(screen.getByLabelText("Local Nostr event ID")).toHaveValue(description.reference);
+    fireEvent.click(screen.getByRole("button", {name: "Verify saved description"}));
+    const review = await screen.findByRole("button", {name: "Review transaction"});
+    expect(local.readProposalDescription).toHaveBeenCalledWith(description.reference, {
+      actor, draft: expect.objectContaining({title: "QA local", summary: description.text, recipient: address}),
+    });
+    expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
+    expect(local.storeProposalDescription).toHaveBeenCalledTimes(1);
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    fireEvent.click(review);
+    const wallet = await screen.findByRole("button", {name: "Continue to wallet"});
+    localStorage.setItem(lastKey, other);
+    transport.read.mockReturnValue({...attempted, campaignTypeId: other});
+    fireEvent.click(wallet);
+    expect(await screen.findByRole("button", {name: "Check confirmation"})).toBeEnabled();
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("an entered event ID cannot bypass proposal loading, draft checks or an existing proposal", async () => {
+    const {changeAccount} = await localReview();
+    fireEvent.click(screen.getByText("Resume with a saved description"));
+    fill("Local Nostr event ID", description.reference);
+    const verify = screen.getByRole("button", {name: "Verify saved description"});
+    fireEvent.click(verify);
+    expect(await screen.findByText(/Wait for existing proposals/)).toBeInTheDocument();
+    changeAccount({rows: []});
+    local.readProposalDescription.mockImplementationOnce(() => {throw new Error("Cannot verify draft");});
+    fireEvent.click(verify);
+    expect(await screen.findByText("Cannot verify draft")).toBeInTheDocument();
+    changeAccount({rows: [{...rejected, data: {metadata: {long_description: description.reference}}}]});
+    fireEvent.click(verify);
+    expect(await screen.findByText(/already attached/)).toBeInTheDocument();
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    expect(transport.sign).not.toHaveBeenCalled();
+  });
+
+  test("requires two independent reviews, and never signs after a failed local re-read", async () => {
+    const {sign} = await localReview();
+    expect(screen.getByText("Requested reward · 100 CKB")).toBeInTheDocument();
+    expect(screen.getByText("Proposal expiration · 1 month")).toBeInTheDocument();
+    fireEvent.click(sign);
+    const review = await screen.findByRole("button", {name:"Review transaction"});
+    expect(screen.getByText("Requested reward · 100 CKB")).toBeInTheDocument();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    expect(local.storeProposalDescription).toHaveBeenCalledWith(authorization, expect.any(Function));
+    fireEvent.click(review);
+    const wallet = await screen.findByRole("button", {name:"Continue to wallet"});
+    expect(screen.getByText("Verified local Nostr event")).toBeInTheDocument();
+    expect(screen.getByText("Proposal expiration · 1 month")).toBeInTheDocument();
+    expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "create", expect.objectContaining({
+      draft:expect.objectContaining({descriptionNevent:description.reference,summary:description.text}),
+    }));
+    expect(transport.sign).not.toHaveBeenCalled();
+    local.readProposalDescription.mockReturnValue("unexpected");
+    fireEvent.click(wallet);
+    expect(await screen.findByText(/local description has changed/i)).toBeInTheDocument();
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test.each(["cancel", "switch"])("ignores an authorization returned after %s", async (action) => {
+    let finish!: (value: typeof authorization) => void;
+    local.authorizeProposalComments.mockReturnValue(new Promise(resolve => {finish = resolve;}));
+    const {changeAccount, sign} = await localReview();
+    fireEvent.click(sign);
+    const progress = await screen.findByRole("progressbar");
+    expect(progress).toHaveAttribute("aria-valuenow","0");
+    expect(screen.getByRole("region", {name: "Tip proposal progress"})).toHaveFocus();
+    if (action === "switch") changeAccount({account:{isConnected:true,lockHash:other}});
+    else fireEvent.click(screen.getByRole("button", {name:"Cancel"}));
+    await act(async () => finish(authorization));
+    expect(local.storeProposalDescription).not.toHaveBeenCalled();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Contribution summary")).toHaveValue(action === "switch" ? "" : description.text);
+  });
+
+  test("can cancel a pending write without advancing the proposal", async () => {
+    let finish!: (value: typeof description) => void;
+    local.storeProposalDescription.mockReturnValue(new Promise(resolve => {finish = resolve;}));
+    const {sign} = await localReview();
+    fireEvent.click(sign);
+    await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "1"));
+    fireEvent.click(screen.getByRole("button", {name:"Cancel"}));
+    await act(async () => finish(description));
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", {name: "Submit for review"})).toHaveFocus();
+  });
+
+  test("storage errors keep the draft and cannot fall back to a public relay or a transaction", async () => {
+    local.storeProposalDescription.mockRejectedValue(new Error("Local storage unavailable"));
+    const {sign} = await localReview();
+    fireEvent.click(sign);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Local storage unavailable");
+    fireEvent.click(screen.getByRole("button", {name:"Cancel"}));
+    expect(screen.getByLabelText("Proposal title")).toHaveValue("QA local");
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    expect(transport.sign).not.toHaveBeenCalled();
+  });
+
+  test("cannot opt in from an unrecognized origin", async () => {
+    local.qaProposalStorageEnabled.mockReturnValue(false);
+    const {sign} = await localReview();
+    expect(sign).toBeDisabled();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+  });
 });

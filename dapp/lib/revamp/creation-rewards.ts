@@ -7,6 +7,10 @@ export interface CreationRewardAsset {id:string;symbol:string;decimals:number;ma
 export interface CreationRewardQuest {id:number;rewards?:CreationRewardRow[]}
 export const CREATION_CKB:CreationRewardAsset={id:"ckb",symbol:"tCKB",decimals:8,max:(1n<<64n)-1n};
 export const CREATION_TOKEN_MAX=(1n<<128n)-1n;
+const SHANNONS_PER_CKB=100_000_000n;
+// One untyped, empty-data output holds all native funding. Its lock uses the
+// campaign script hash as args. Token outputs cover their own storage.
+const MIN_NATIVE_UPFRONT_CKB=8n+33n+32n; // capacity + lock code hash and hash type + args
 export function creationRewardUnits(text:string,asset:CreationRewardAsset):bigint {
   if(!Number.isInteger(asset.decimals)||asset.decimals<0||asset.decimals>18)throw Error("Unsupported asset precision.");
   const fraction=asset.decimals?`(?:\\.[0-9]{1,${asset.decimals}})?`:"";
@@ -34,9 +38,14 @@ export function summarizeCreationRewards(quests:CreationRewardQuest[],assets:Cre
       const count=BigInt(row.count),total=amount*count,aggregate=(totals.get(asset.id)??0n)+total;
       if(total>asset.max||aggregate>asset.max){errors[`${key}.amount`]="The combined upfront funding exceeds the asset limit.";continue;}
       // A native reward output must itself be spendable by a QA OmniLock wallet.
-      if(asset.id==="ckb"&&amount<63n*100_000_000n){errors[`${key}.amount`]="Each native CKB reward needs at least 63 tCKB to create the recipient’s cell.";continue;}
+      if(asset.id==="ckb"&&amount<63n*SHANNONS_PER_CKB){errors[`${key}.amount`]="Each native CKB reward needs at least 63 tCKB to create the recipient’s cell.";continue;}
       totals.set(asset.id,aggregate);rows.push({quest:quest.id,row:row.id,asset,amount,count,total});
     }
+  }
+  const nativeTotal=totals.get("ckb")??0n;
+  if(nativeTotal>0n&&nativeTotal<MIN_NATIVE_UPFRONT_CKB*SHANNONS_PER_CKB){
+    const funded=rows.find(row=>row.asset.id==="ckb"&&row.total>0n);
+    if(funded)errors[`quest.${funded.quest}.reward.${funded.row}.count`]=`Fund at least ${MIN_NATIVE_UPFRONT_CKB} tCKB across all quests, or set upfront submissions to zero to fund later.`;
   }
   return {errors,valid:Object.keys(errors).length===0,totals,rows};
 }

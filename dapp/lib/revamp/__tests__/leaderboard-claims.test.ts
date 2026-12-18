@@ -1,12 +1,19 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
-import {makeLeaderboardClaimLock,leaderboardClaimRecipient,readPublicLeaderboardSettlement,verifyLeaderboardClaimCode,type LeaderboardClaimPin} from "../leaderboard-claims";
-import {readProfilePages,type ProfileReadScope} from "../profile-model";
+import {
+  makeLeaderboardClaimLock, leaderboardClaimRecipient, readPublicLeaderboardSettlement,
+  verifyLeaderboardClaimCode, prepareLeaderboardClaim, signAndSubmitLeaderboardClaim,
+  readLeaderboardClaimReceipt, confirmLeaderboardClaim, type LeaderboardClaimPin,
+} from "../leaderboard-claims";
+import {makeProfileReadScope,readProfilePages,type ProfileReadScope} from "../profile-model";
+import {adminUsersFixture} from "./admin-users-fixtures";
+import {readDiscoveryProtocol} from "../discovery-cells";
 import {reviewedQaDeploymentReaders} from "../reviewed-qa-deployment";
 import {getRewardSettlementBinding,verifyRewardSettlementCode,type RewardSettlementBinding} from "../reward-settlement-binding";
-import {encodeRewardSettlementLedger,rewardSettlementPeriodKey} from "../reward-settlement-codec";
+import {encodeRewardSettlementLedger,rewardSettlementPeriodKey,rewardSettlementRequiredStorage} from "../reward-settlement-codec";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
 jest.mock("../reviewed-qa-deployment",()=>({reviewedQaDeploymentReaders:jest.fn()}));
+jest.mock("../discovery-cells",()=>({...jest.requireActual("../discovery-cells"),readDiscoveryProtocol:jest.fn()}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({...jest.requireActual("@/lib/ckb/isolated-runtime.mjs"),getIsolatedRuntime:jest.fn()}));
 jest.mock("../profile-model",()=>({...jest.requireActual("../profile-model"),readProfilePages:jest.fn()}));
 jest.mock("../reward-settlement-binding",()=>({...jest.requireActual("../reward-settlement-binding"),getRewardSettlementBinding:jest.fn(),verifyRewardSettlementCode:jest.fn()}));
@@ -55,57 +62,218 @@ it("uses the reviewed deployment read and still requires the live pin, exact out
   expect(client.getTransactionNoCache).not.toHaveBeenCalled();
 });
 
-it("marks an allocation claimed only when the payout output is spent on chain", async () => {
-  const recipient = ccc.Script.from({codeHash: h("6"), hashType: "type", args: h("7")});
+// Synthetic parents and independent plain fee inputs. No provider, RPC or keys.
+function dualAllocation() {
+  const {client,protocolCell,scope,address,targetAddress,lock:recipient,targetLock} = adminUsersFixture();
+  const {protocolHash} = scope;
   const code = `0x${"ab".repeat(80)}` as ccc.Hex;
   const deployment = ccc.Transaction.from({outputs: [{lock: recipient, type: pin.typeScript}], outputsData: [code]});
-  const deployedPin = {...pin, outPoint: {txHash: deployment.hash(), index: 0}, dataHash: ccc.hashCkb(code), byteLength: 80};
+  const deployedPin = {...pin, protocolHash, outPoint: {txHash: deployment.hash(), index: 0}, dataHash: ccc.hashCkb(code), byteLength: 80};
   const claimCode = ccc.Cell.from({outPoint: deployedPin.outPoint, cellOutput: deployment.outputs[0], outputData: code});
   const registryTypeScript = ccc.Script.from({...recipient, args: h("8")});
   const ledgerTypeScript = ccc.Script.from({...recipient, args: h("9")});
   const registryTypeHash = registryTypeScript.hash();
   const periodId = "qa-claim";
-  const fullLock = makeLeaderboardClaimLock(deployedPin, rewardSettlementPeriodKey(pin.protocolHash, registryTypeHash, periodId), recipient);
-  const amount = 30_000_000_000n;
+  const periodKey = rewardSettlementPeriodKey(protocolHash, registryTypeHash, periodId);
+  const payouts = [recipient,targetLock].map((lock,i)=>{
+    const fullLock = makeLeaderboardClaimLock(deployedPin,periodKey,lock);
+    const amount = i===0 ? 40_000_000n : 25_000_000n;
+    const storageCkbShannons = rewardSettlementRequiredStorage({assetKind:0,assetScript:null},{fullLock,amount});
+    return {rank:i+1, fullLock, amount, storageCkbShannons, outIndex:i+1};
+  });
   const ledgerData = encodeRewardSettlementLedger({
-    protocolHash: pin.protocolHash, registryTypeHash, revision: 1n,
+    protocolHash, registryTypeHash, revision: 1n,
     records: [{
       periodId, configHash: h("a"), evidenceHash: h("b"), anchorHash: h("c"), anchorHeight: 8n,
       anchorTimeMs: 2000n, startAtMs: 1000n, endAtMs: 2000n, assetKind: 0, assetScript: null,
-      totalAmount: amount, awardedAmount: amount, remainderAmount: 0n,
-      payouts: [{rank: 1, fullLock, amount, storageCkbShannons: 0n, outIndex: 1}],
+      totalAmount: 100_000_000n, awardedAmount: 65_000_000n, remainderAmount: 35_000_000n, payouts,
     }],
   });
   const settlement = ccc.Transaction.from({
-    outputs: [{lock: ledgerTypeScript, type: ledgerTypeScript}, {lock: fullLock, capacity: amount}],
-    outputsData: [ledgerData, "0x"],
+    outputs: [{lock: ledgerTypeScript, type: ledgerTypeScript},
+      ...payouts.map(p=>({lock:p.fullLock,capacity:p.amount+p.storageCkbShannons}))],
+    outputsData: [ledgerData, "0x", "0x"],
   });
-  const ledger = ccc.Cell.from({outPoint: {txHash: settlement.hash(), index: 0}, cellOutput: settlement.outputs[0], outputData: ledgerData});
-  const payout = ccc.Cell.from({outPoint: {txHash: settlement.hash(), index: 1}, cellOutput: settlement.outputs[1], outputData: "0x"});
-  let spentOnChain = false;
-  const client = {
-    getCellLiveNoCache: jest.fn(async (point: ccc.OutPointLike, _withData: boolean, includeTxPool: boolean) => {
-      const outPoint = ccc.OutPoint.from(point);
-      if (outPoint.eq(ledger.outPoint)) return ledger;
-      if (outPoint.eq(claimCode.outPoint)) return claimCode;
-      if (outPoint.eq(payout.outPoint)) return includeTxPool || spentOnChain ? undefined : payout;
-      throw new Error("Unexpected cell read");
-    }),
-    getTransactionNoCache: jest.fn(async () => ({transaction: settlement, status: "committed", blockNumber: 11n, blockHash: h("d")})),
+  const funds = ccc.Transaction.from({
+    outputs: [recipient,targetLock].map(lock=>({lock,capacity:100_000_000_000n})), outputsData:["0x","0x"],
+  });
+  const cell = (tx:ccc.Transaction,index:number)=>ccc.Cell.from({
+    outPoint:{txHash:tx.hash(),index},cellOutput:tx.outputs[index],outputData:tx.outputsData[index],
+  });
+  const ledger=cell(settlement,0), payout=cell(settlement,1), otherPayout=cell(settlement,2);
+  const all=[ledger,claimCode,payout,otherPayout,cell(funds,0),cell(funds,1)];
+  const find=(point:ccc.OutPointLike)=>all.find(c=>c.outPoint.eq(point));
+  const spent=new Set<ccc.Cell>(), reserved=new Set<ccc.Cell>();
+  const parents=new Map([settlement,funds].map(tx=>[tx.hash(),tx]));
+  const readParent=jest.fn(async(hash:ccc.Hex)=>{
+    const transaction=parents.get(hash);
+    return transaction ? {transaction,status:"committed",blockNumber:11n,blockHash:h("d")} : undefined;
+  });
+  const getLive=jest.fn(async(point:ccc.OutPointLike,_withData:boolean,includeTxPool:boolean)=>{
+    const found=find(point);
+    if(!found)throw new Error("Unexpected cell read");
+    return spent.has(found)||includeTxPool&&reserved.has(found)?undefined:found;
+  });
+  const send=jest.fn(async(tx:ccc.Transaction)=>tx.hash());
+  Object.assign(client,{
+    getKnownScript:jest.fn(async()=>({codeHash:h("e"),hashType:"type",cellDeps:[]})),
+    getCellLiveNoCache:getLive,getCell:jest.fn(async(point:ccc.OutPointLike)=>find(point)),
+    getTransaction:readParent,getTransactionNoCache:readParent,sendTransaction:send,
     getHeaderByNumberNoCache: jest.fn(async () => ({hash: h("d")})),
     getTipHeader: jest.fn(async () => ({number: 17n})),
-  };
-  const scope = {network: "testnet", protocolHash: pin.protocolHash, client} as unknown as ProfileReadScope;
-  const runtime = {schema: "ckboost-isolated-testnet-runtime/v6", profileHash: pin.profileHash, protocol: {typeHash: pin.protocolHash}, leaderboardClaim: deployedPin};
+  });
+  const runtime = {schema: "ckboost-isolated-testnet-runtime/v6", network:"testnet",profileHash: pin.profileHash, protocol: {typeHash: protocolHash}, leaderboardClaim: deployedPin};
+  jest.mocked(readDiscoveryProtocol).mockResolvedValue(protocolCell);
   jest.mocked(getIsolatedRuntime).mockReturnValue(runtime as unknown as ReturnType<typeof getIsolatedRuntime>);
   jest.mocked(getRewardSettlementBinding).mockReturnValue({ledgerTypeScript, registryTypeScript} as RewardSettlementBinding);
   jest.mocked(verifyRewardSettlementCode).mockResolvedValue(claimCode);
   jest.mocked(readProfilePages).mockResolvedValue([ledger]);
   jest.mocked(reviewedQaDeploymentReaders).mockReturnValue(new Map([[deployment.hash(), async () => ({transaction: deployment, blockNumber: 10n})]]));
 
-  await expect(readPublicLeaderboardSettlement(scope, periodId)).resolves.toMatchObject({claims: [{claimed: false}]});
-  spentOnChain = true;
-  await expect(readPublicLeaderboardSettlement(scope, periodId)).resolves.toMatchObject({claims: [{claimed: true}]});
-  const payoutReads = client.getCellLiveNoCache.mock.calls.filter(([point]) => payout.outPoint.eq(point));
+  function wallet(owner:ccc.Address,index:number){
+    const ownerScope=makeProfileReadScope(client,protocolCell,owner,"testnet");
+    const sign=jest.fn(async(tx:ccc.Transaction)=>{
+      const signed=tx.clone();
+      signed.witnesses=["0x","0x1234"];
+      return signed;
+    });
+    const signer={
+      client,getRecommendedAddressObj:jest.fn(async()=>owner),
+      findCells:async function*(){yield cell(funds,index);},
+      prepareTransaction:jest.fn(async(tx:ccc.Transaction)=>tx.clone()),
+      signOnlyTransaction:sign,
+    } as unknown as ccc.Signer;
+    const prepare=()=>prepareLeaderboardClaim(ownerScope,signer,periodId);
+    const saved=()=>readLeaderboardClaimReceipt(ownerScope,periodId,ownerScope.lockHash);
+    return {scope:ownerScope,signer,sign,prepare,saved};
+  }
+  return {periodId,payout,otherPayout,spent,reserved,getLive,send,parents,first:wallet(address,0),second:wallet(targetAddress,1)};
+}
+
+afterEach(()=>{localStorage.clear();jest.restoreAllMocks();});
+
+it("marks an allocation claimed only when the payout output is spent on chain", async () => {
+  const {first:{scope},periodId,payout,reserved,spent,getLive}=dualAllocation();
+  reserved.add(payout);
+  await expect(readPublicLeaderboardSettlement(scope, periodId)).resolves.toMatchObject({claims: [{claimed: false},{claimed:false}]});
+  spent.add(payout);
+  await expect(readPublicLeaderboardSettlement(scope, periodId)).resolves.toMatchObject({claims: [{claimed: true},{claimed:false}]});
+  const payoutReads = getLive.mock.calls.filter(([point]) => payout.outPoint.eq(point));
   expect(payoutReads).toEqual([[payout.outPoint, true, false], [payout.outPoint, true, false]]);
+});
+
+it("reports wallet only after validation, saves the signature before submit and broadcasts once",async()=>{
+  const {first,send,payout}=dualAllocation();
+  const prepared=await first.prepare(),phases:string[]=[];
+  expect(prepared.pool.outPoint.eq(payout.outPoint)).toBe(true);
+  expect(prepared.claim.payout.amount).toBe(40_000_000n);
+  expect(prepared.transaction.outputs[0].capacity).toBe(18_800_000_000n);
+  expect(prepared.transaction.outputs[0].lock.eq(first.scope.walletLock)).toBe(true);
+  send.mockImplementationOnce(async tx=>{
+    expect(first.saved()).toMatchObject({phase:"broadcast-attempted",transactionHex:ccc.hexFrom(tx.toBytes())});
+    return tx.hash();
+  });
+  const result=await signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared,phase=>{
+    phases.push(phase);
+    expect(send).not.toHaveBeenCalled();
+    if(phase==="wallet"){
+      expect(first.sign).not.toHaveBeenCalled();
+      expect(first.saved()).toBeNull();
+    }else{
+      expect(first.sign).toHaveBeenCalledTimes(1);
+      expect(first.saved()).toMatchObject({phase:"signed",transactionHash:prepared.transaction.hash()});
+    }
+  });
+  expect(phases).toEqual(["wallet","submit"]);
+  expect(first.saved()).toEqual(result);
+  await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared)).rejects.toThrow(/saved claim/);
+  expect(first.sign).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("blocks a changed fee before the wallet phase",async()=>{
+  const {first,send}=dualAllocation(),phase=jest.fn();
+  const prepared=await first.prepare();
+  await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,{...prepared,fee:prepared.fee+1n},phase))
+    .rejects.toThrow(/fee changed/);
+  expect(phase).not.toHaveBeenCalled();
+  expect(first.sign).not.toHaveBeenCalled();
+  expect(first.saved()).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("does not submit or persist a rejected signature and releases that owner's lock",async()=>{
+  const {first,send}=dualAllocation(),phase=jest.fn();
+  const prepared=await first.prepare();
+  first.sign.mockRejectedValueOnce(new Error("User rejected the signature"));
+  await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared,phase)).rejects.toThrow(/User rejected/);
+  expect(phase.mock.calls).toEqual([["wallet"]]);
+  expect(first.saved()).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  await signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("blocks the same owner concurrently while another claimant can sign and confirm independently",async()=>{
+  const {first,second,parents,send,otherPayout}=dualAllocation();
+  const a=await first.prepare(),b=await second.prepare();
+  expect(a.periodId).toBe(b.periodId);
+  expect(b.pool.outPoint.eq(otherPayout.outPoint)).toBe(true);
+  expect(b.claim.payout.amount).toBe(25_000_000n);
+  expect(b.transaction.outputs[0].lock.eq(second.scope.walletLock)).toBe(true);
+  expect(b.transaction.outputs[0].capacity).toBe(18_800_000_000n);
+  let release!:()=>void,opened!:()=>void;
+  const wait=new Promise<void>(resolve=>{release=resolve;});
+  const ready=new Promise<void>(resolve=>{opened=resolve;});
+  const mockSign=first.sign.getMockImplementation()!;
+  first.sign.mockImplementationOnce(async tx=>{opened();await wait;return mockSign(tx);});
+  const pending=signAndSubmitLeaderboardClaim(first.scope,first.signer,a);
+  await Promise.race([ready,pending]);
+  const duplicate=jest.fn();
+  try{
+    await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,a,duplicate)).rejects.toThrow(/in progress/);
+    expect(duplicate).not.toHaveBeenCalled();
+    expect(first.sign).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    await signAndSubmitLeaderboardClaim(second.scope,second.signer,b);
+    expect(second.saved()).toMatchObject({actor:b.actor,pool:{index:"0x2"}});
+    expect(first.saved()).toBeNull();
+  }finally{release();}
+  const receipt=await pending;
+  expect(receipt).toMatchObject({actor:a.actor,pool:{index:"0x1"}});
+  expect(send).toHaveBeenCalledTimes(2);
+  parents.set(receipt.transactionHash,ccc.Transaction.fromBytes(receipt.transactionHex));
+  await expect(confirmLeaderboardClaim(first.scope,receipt)).resolves.toBe(true);
+  expect(first.saved()).toBeNull();
+  expect(second.saved()?.transactionHash).toBe(b.transaction.hash());
+});
+
+it("stops before submit if the signed receipt cannot be stored",async()=>{
+  const {first,send}=dualAllocation(),phase=jest.fn();
+  const prepared=await first.prepare();
+  jest.spyOn(Storage.prototype,"setItem").mockImplementationOnce(()=>{throw new Error("Storage quota exceeded");});
+  await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared,phase)).rejects.toThrow(/quota/);
+  expect(phase.mock.calls).toEqual([["wallet"]]);
+  expect(first.sign).toHaveBeenCalledTimes(1);
+  expect(first.saved()).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("does not ask for a signature when another tab owns the claim lock",async()=>{
+  const {first,send}=dualAllocation(),phase=jest.fn();
+  const prepared=await first.prepare();
+  const descriptor=Object.getOwnPropertyDescriptor(navigator,"locks");
+  const request=jest.fn(async(_key:string,_options:LockOptions,callback:(lock:null)=>unknown)=>callback(null));
+  Object.defineProperty(navigator,"locks",{configurable:true,value:{request}});
+  try{
+    await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared,phase)).rejects.toThrow(/in progress/);
+    expect(request).toHaveBeenCalledWith(expect.stringContaining(prepared.actor),{ifAvailable:true},expect.any(Function));
+    expect(phase).not.toHaveBeenCalled();
+    expect(first.sign).not.toHaveBeenCalled();
+    expect(first.saved()).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  }finally{
+    if(descriptor)Object.defineProperty(navigator,"locks",descriptor);
+    else Reflect.deleteProperty(navigator,"locks");
+  }
 });

@@ -1,0 +1,353 @@
+.history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 24px;
+  background: var(--ckb-background-surface);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  container: history / inline-size;
+}
+.history h2,
+.confirmation h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 24px;
+}
+.event {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  padding: 8px 0;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  font-size: 14px;
+  line-height: 20px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.event:hover,
+.event:focus-visible {
+  background: var(--ckb-background-raised);
+}
+.event strong {
+  display: block;
+  font-weight: 700;
+}
+.event small,
+.event time,
+.address,
+.highlight > span,
+.detail dt {
+  display: block;
+  color: var(--ckb-text-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+.event time {
+  white-space: nowrap;
+}
+.badge,
+.avatar {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  align-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ckb-brand-text);
+  background: var(--ckb-brand-subtle);
+}
+.badge[data-kind="personal"] {
+  background: var(--ckb-status-warning-surface);
+}
+.badge[data-kind="approved"],
+.badge[data-kind="granted"] {
+  background: var(--ckb-tag-green-surface);
+}
+.badge[data-kind="endorsed"] {
+  background: var(--ckb-status-info-surface);
+}
+.badge[data-kind="rejected"] {
+  background: var(--ckb-status-error-surface);
+  color: var(--ckb-status-error-text);
+  font-size: 20px;
+}
+.reject {
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  mask: url("/assets/revamp/creation-close.svg") center / contain no-repeat;
+}
+.badge[data-kind="created"],
+.badge[data-kind="resubmitted"] {
+  background: var(--ckb-accent-subtle);
+}
+.edit {
+  width: 18px;
+  height: 18px;
+  background: var(--ckb-accent-text);
+  mask: url("/assets/revamp/admin-tip-edit.svg") center / contain no-repeat;
+}
+.confirmation,
+.highlight,
+.details {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.confirmation,
+.details,
+.footer {
+  flex: none;
+}
+.confirmation {
+  padding-top: 8px;
+  text-align: center;
+}
+.confirmation .edit {
+  width: 40px;
+  height: 40px;
+}
+.confirmation .badge {
+  width: 72px;
+  height: 72px;
+}
+.highlight {
+  background: var(--ckb-background-canvas);
+  padding: 12px 8px;
+  gap: 4px;
+  width: 100%;
+  border-radius: 8px;
+}
+.highlight > strong {
+  max-width: 100%;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 700;
+}
+.rewards {
+  max-width: 100%;
+}
+.rewards > span {
+  justify-content: center;
+  gap: 4px 16px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 32px;
+}
+.rewards > span > span {
+  white-space: normal;
+}
+.details {
+  align-items: stretch;
+  gap: 16px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+.detail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.detail dt {
+  flex: none;
+}
+.detail dd,
+.inline,
+.address,
+.highlight > span.address,
+.highlight > span.inline {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+.detail dd {
+  text-align: right;
+  margin: 0;
+}
+.detail dd a,
+.detail dd a img,
+.copy {
+  display: block;
+}
+.identifier {
+  line-height: 16px;
+}
+.detail dd a {
+  color: inherit;
+}
+.detail dd a:hover {
+  text-decoration: underline;
+}
+.copy:not(:has([role="alert"])) {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: var(--ckb-text-secondary);
+  mask: url("/assets/revamp/creation-copy.svg") center / contain no-repeat;
+}
+.copy {
+  border: 0;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 16px;
+}
+.copy:has([role="alert"]) {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  color: var(--ckb-status-error-text);
+}
+
+.transfer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+}
+.transfer dt {
+  color: var(--ckb-text-muted);
+  font: 24px/28px Inter, sans-serif;
+}
+.transfer dd,
+.party {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+}
+.party > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.footer {
+  display: flex;
+  justify-content: center;
+}
+.footer button {
+  min-width: 120px;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.detailPage .requested {
+  gap: 16px;
+}
+.detailPage .requested > span {
+  column-gap: 12px;
+}
+.detailPage .intro h2 {
+  font-size: 20px;
+  line-height: 28px;
+  margin-bottom: 4px;
+}
+.rejection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 16px 24px;
+  background: var(--ckb-status-error-surface);
+  overflow-wrap: anywhere;
+}
+.rejection > div { flex: 1 1 320px; min-width: 0; }
+.rejection strong {
+  display: block;
+  color: var(--ckb-status-error-text);
+  font-size: 16px;
+  line-height: 24px;
+}
+.rejection p {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ckb-text-secondary);
+  white-space: pre-wrap;
+}
+.detailPage .people > div > div {
+  gap: 8px;
+}
+.detailPage .people > div > div > button {
+  background: var(--ckb-brand-subtle);
+  color: var(--ckb-brand-text);
+}
+.detailPage .people > div > div > div {
+  gap: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+.detailPage .people small {
+  line-height: 16px;
+}
+.detailPage .people a[data-person-name] {
+  white-space: normal;
+}
+.detailPage .people > div {
+  min-width: 0;
+}
+.detailPage .personal h2 {
+  margin-bottom: 4px;
+}
+.detailPage time.urgent {
+  color: var(--ckb-status-error-text);
+}
+@container history (max-width:307px) {
+  .event {
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 2px 8px;
+  }
+  .event time {
+    grid-column: 2;
+  }
+}
+@media (max-width: 470px) {
+  .transfer {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .transfer dt {
+    justify-self: center;
+    transform: rotate(90deg);
+  }
+  .detail {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .detail dd {
+    text-align: left;
+  }
+  .highlight .inline {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .highlight strong,
+  .rewards > span {
+    font-size: 18px;
+    line-height: 24px;
+  }
+}

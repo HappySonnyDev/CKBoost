@@ -1,12 +1,16 @@
 "use client";
+import { CampaignPointsSummary } from "./campaign-points-summary";
+import { UnusedQuestFunding } from "./unused-quest-funding";
 
 import Link from "next/link";
 import { CheckCircle } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {reviewerPermissionsEnabled} from "@/lib/revamp/reviewer-access-code";
+import {REWARD_QA_PROTOCOL} from "@/lib/revamp/reward-qa-scope";
 import { contributorCapabilities, contributorQuestState } from "@/lib/revamp/contributor-data";
 import { useContributorCampaign, useContributorSubmit } from "@/lib/revamp/contributor-hooks";
+import { campaignOrganizerName } from "@/lib/revamp/campaign-labels";
 import { buildCampaignRewards } from "@/lib/revamp/campaign-rewards";
 import { formatCampaignSchedule, getCampaignProgress } from "@/lib/revamp/campaign-discovery";
 import { RevampSiteShell } from "./site-shell";
@@ -18,14 +22,18 @@ import { ContributorTransactionDock } from "./contributor-transaction";
 import { FigmaIcon } from "./figma-icon";
 import styles from "./contributor.module.css";
 
+const CampaignReopen = lazy(() => import("./campaign-reopen"));
+
 export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}) {
   const data=useContributorCampaign(campaignTypeId);
-  const submission=useContributorSubmit(data.reload);
+  const submission=useContributorSubmit(data.reload, {campaign:data.campaign, identity:data.identity});
   const params=useSearchParams(), pathname=usePathname(), router=useRouter();
   const tab=params.get("tab")==="quests" ? "quests" : "overview";
   const [expanded,setExpanded]=useState<number|null>(null),[now,setNow]=useState(Date.now);
   useEffect(()=>{const interval=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(interval);},[]);
   const {campaign, identity}=data;
+  const [confirmation,setConfirmation]=useState<{scope:string;end:number;until:number}|null>(null);
+  const rewards=useMemo(()=>campaign ? buildCampaignRewards(campaign,data.rewardDisplay) : [],[campaign,data.rewardDisplay]);
   const firstQuest=campaign?.quests[0] ? Number(campaign.quests[0].quest_id) : null;
   useEffect(()=>{setExpanded(firstQuest);},[campaignTypeId,firstQuest,identity?.lockHash]);
   // Count each current quest once, even if the user's response was revised
@@ -56,18 +64,42 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
     setExpanded(showOwn ? firstSubmitted : canStart ? firstRemaining ?? firstQuest : firstQuest);
     changeTab("quests");
   }
-  const rewards=buildCampaignRewards(campaign);
   const points=rewards.find(reward=>reward.kind==="points");
   const progress=getCampaignProgress(campaign,now);
+  const scope=campaignTypeId+":"+identity?.lockHash;
+  const qaEditor=accountReady && capabilities.isApproved && capabilities.canEditCampaign &&
+    reviewerPermissionsEnabled() && data.protocolCell?.cellOutput.type?.hash()===REWARD_QA_PROTOCOL;
+  const expired=qaEditor && capabilities.status==="completed";
+  const assets=rewards.filter(reward=>reward.kind!=="points");
+  const showFunding=process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA==="1" && expired && tab==="overview" &&
+    capabilities.roles.owner && !!identity && data.signer?.client.addressPrefix==="ckt" && assets.length>0;
+  const reopened=qaEditor && capabilities.submissionsOpen && confirmation?.scope===scope &&
+    confirmation.end===Date.parse(campaign.endDate) && now<confirmation.until;
+  const editorOverview=expired || reopened;
+  const schedule=(value:string)=>editorOverview ? formatCampaignSchedule(value,data.timeZone).replace(/, (\d):/,", 0$1:") : formatCampaignSchedule(value);
+  const deadline=qaEditor && identity && data.signer && !data.contentLoading && !data.descriptionError && <Suspense fallback={null}>
+    <CampaignReopen key={scope+":"+campaign.cell.outPoint.txHash+":"+campaign.cell.outPoint.index}
+      id={campaignTypeId} signer={data.signer} actor={identity.lockHash} cell={campaign.cell} expired={expired} timeZone={data.timeZone}
+      onRefresh={data.reload} onResolved={(confirmed,seconds)=>{
+        if(confirmed && expired) setConfirmation({scope,end:Number(seconds)*1000,until:Date.now()+15000});
+        data.reload();
+      }}/>
+  </Suspense>;
   return <RevampSiteShell><main id="revamp-main">
-    <CampaignHero campaign={campaign} now={now} platformApproved={capabilities.isApproved} actions={capabilities.canEditCampaign || capabilities.canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
-      {capabilities.canEditCampaign && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/edit`}>Edit campaign</Link></RevampButton>}
+    <CampaignHero campaign={campaign} now={now} platformApproved={capabilities.isApproved}
+      editHref={expired ? `/revamp/campaign/${campaignTypeId}/edit` : undefined} deadline={deadline} reopened={reopened} timeZone={data.timeZone}
+      actions={editorOverview ? undefined : capabilities.canEditCampaign || capabilities.canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
+      {(capabilities.canEditCampaign || capabilities.roles.reviewerView) && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/manage`}>Manage campaign</Link></RevampButton>}
       {capabilities.canViewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`}>{capabilities.canReviewSubmissions?"Review submissions":"View submissions"}</Link></RevampButton>}
       {reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerView||capabilities.roles.reviewerPending)&&<RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link></RevampButton>}
     </> : undefined}/>
-    <div className={styles.layout}>
+    <div className={editorOverview ? `${styles.layout} ${styles.editorLayout}` : styles.layout}>
       <div className={styles.main}>
-        <nav className={styles.tabs} aria-label="Campaign sections"><button className={`${styles.tab} ${tab==="overview"?styles.tabActive:""}`} aria-current={tab==="overview"?"page":undefined} onClick={()=>changeTab("overview")}>Overview</button><button className={`${styles.tab} ${tab==="quests"?styles.tabActive:""}`} aria-current={tab==="quests"?"page":undefined} onClick={()=>changeTab("quests")}>Quests ({campaign.quests.length})</button></nav>
+        <nav className={editorOverview ? `${styles.tabs} ${styles.editorTabs}` : styles.tabs} aria-label="Campaign sections">
+          <button className={`${styles.tab} ${tab==="overview"?styles.tabActive:""}`} aria-current={tab==="overview"?"page":undefined} onClick={()=>changeTab("overview")}>Overview</button>
+          <button className={`${styles.tab} ${tab==="quests"?styles.tabActive:""}`} aria-current={tab==="quests"?"page":undefined} onClick={()=>changeTab("quests")}>{editorOverview ? "Quests" : `Quests (${campaign.quests.length})`}</button>
+          {editorOverview && capabilities.canViewSubmissions && <Link className={styles.tab} href={`/revamp/campaign/${campaignTypeId}/review`}>Submissions</Link>}
+        </nav>
         {tab==="overview" ? <section className={styles.overview} aria-label="Campaign overview">
           <details className={styles.overviewSection} open><summary><img src="/assets/revamp/contributor-overview-caret.svg" alt="" width="24" height="24"/>Description</summary><div className={styles.overviewBody}>
             {data.contentLoading?<p role="status">Loading campaign details…</p>:data.descriptionError?<><p role="alert">{data.descriptionError}</p><RevampButton variant="secondary" size="small" onClick={data.reload}>Retry content</RevampButton></>:<ContributorRichText content={data.description || campaign.shortDescription}/>}
@@ -81,16 +113,22 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         </div>}
       </div>
       <aside className={styles.summaryColumn} aria-label="Campaign details"><div className={styles.sidebar}>
-        {points && <div className={styles.rewardTotal}><strong>{points.amount}</strong><span>Total points for this campaign</span></div>}
-        {rewards.filter(reward=>reward.kind!=="points").map(reward=><div className={styles.points} key={reward.key}><FigmaIcon name={reward.kind==="ckb"?"ckb":"udt"} size={16}/>{reward.amount} {reward.label}</div>)}
+        {showFunding ? <CampaignPointsSummary amount={points?.amount} assets={assets}/> : <>
+          {points && <CampaignPointsSummary amount={points.amount} />}
+          {assets.map(reward=><div className={styles.points} key={reward.key}><FigmaIcon name={reward.kind==="ckb"?"ckb":"udt"} size={16}/>{reward.amount} {reward.label}</div>)}
+        </>}
         <div className={styles.stats}><div><strong>{campaign.quests.length}</strong><span className={styles.label}>Total Quests</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.submissions : "—"}</strong><span className={styles.label}>Submissions</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.participants : "—"}</strong><span className={styles.label}>Participants</span></div></div>
         {data.stats?.error && <p className={styles.muted}>Statistics unavailable. <button onClick={data.reload}>Retry</button></p>}
         <div><div className={`${styles.label} ${styles.progressLabels}`}><span>Campaign progress</span><span>{progress}%</span></div><div className={styles.track} role="progressbar" aria-label="Elapsed campaign time" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span className={styles.fill} style={{width:`${progress}%`}}/></div></div>
-        <div className={styles.campaignMetadata}><div className={styles.dates}><div><span className={styles.label}>Start time</span><strong>{formatCampaignSchedule(campaign.startDate)}</strong></div><div><span className={styles.label}>End time</span><strong>{formatCampaignSchedule(campaign.endDate)}</strong></div></div>
-        <div className={styles.createdBy}><span className={styles.label}>Created by</span><strong>{campaign.endorserName || "Unknown organizer"}</strong></div>
-        </div></div>{tab==="overview" && <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>}
+        <div className={styles.campaignMetadata}><div className={styles.dates}><div><span className={styles.label}>Start time</span><strong>{schedule(campaign.startDate)}</strong></div><div><span className={styles.label}>End time</span><strong>{schedule(campaign.endDate)}</strong></div></div>
+        <div className={styles.createdBy}><span className={styles.label}>Created by</span><strong title={capabilities.ownerLockHash ? `Organizer lock hash: ${capabilities.ownerLockHash}` : undefined}>{campaignOrganizerName(data.protocol, capabilities.ownerLockHash)}</strong></div>
+        </div></div>
+        {showFunding && data.signer && identity && <UnusedQuestFunding
+          id={campaignTypeId} signer={data.signer} actor={identity.lockHash} cell={campaign.cell}/>}
+        {tab==="overview" && <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>}
       </aside>
     </div>
+    {reopened && <div role="status" className={styles.reopened}><i aria-hidden className={styles.reopenedIcon}/>Deadline extended. Submissions are open again.</div>}
     <ContributorTransactionDock submission={submission}/>
   </main></RevampSiteShell>;
 }

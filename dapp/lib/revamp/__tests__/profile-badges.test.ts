@@ -53,6 +53,22 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
+it("classifies First Quest Win without inferring eligibility or earned time from a title", async () => {
+  const {options, definitions, user} = fixture({claimed: true});
+  const rows = AchievementDataVec.decode(definitions.outputData);
+  rows.push({achievement_title: "First Quest Win", achievement_metadata: "", receiver_user_record_vec: []});
+  definitions.outputData = ccc.hexFrom(AchievementDataVec.encode(rows));
+  const unclaimed = await readProfileBadges(options);
+  expect(unclaimed.badges[1]).toMatchObject({classification:"first-quest-win", claimed:false, claimable:null});
+  expect(unclaimed.eligibilityUnavailableReason).toBe(BADGE_ELIGIBILITY_UNAVAILABLE);
+  rows[1].receiver_user_record_vec.push({receiver_user_type_hash: user.cellOutput.type!.hash(), granted_at: 1_797_420_000n});
+  definitions.outputData = ccc.hexFrom(AchievementDataVec.encode(rows));
+  const claimed = await readProfileBadges(options);
+  expect(claimed.badges[1]).toMatchObject({claimed:true, claimedAt:1_797_420_000_000, claimable:false});
+  expect(claimed.badges[1].earnedAt).toBeUndefined();
+  expect(claimed.eligibilityUnavailableReason).toBeNull();
+});
+
 it("uses actual current-protocol receiver records and normalizes a real 13-digit timestamp", async () => {
   const { options, client } = fixture({ claimed: true });
   const result = await readProfileBadges(options);

@@ -5,11 +5,14 @@ import {
 } from "ssri-ckboost/types";
 import { getIsolatedRuntime } from "@/lib/ckb/isolated-runtime.mjs";
 import type { ProfileReadScope } from "./profile-model";
+import type { QaFirstWinEligibility } from "./qa-first-win-eligibility";
+import type { QaTelegramBadgeProof } from "./qa-telegram-badge-eligibility";
 
-export const QA_ACHIEVEMENTS_PROFILE = "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06";
-export const QA_ACHIEVEMENTS_PROTOCOL = "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034";
-export const QA_ACHIEVEMENTS_OWNER = "0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192";
+import { QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL, QA_ACHIEVEMENTS_OWNER, QA_FIRST_WIN_REGISTRY } from "./qa-achievements-pins";
+export { QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL, QA_ACHIEVEMENTS_OWNER };
 export const FIRST_SUBMISSION_TITLE = "First Submission";
+export const FIRST_QUEST_WIN_TITLE = "First Quest Win";
+export const TELEGRAM_VERIFICATION_TITLE = "Telegram Verification";
 const ACHIEVEMENT_CODE = "0x7130876c4a85364fc964fd5677632b6c174d10bcd3bc9ab8323d66f709c99f98";
 const USER_CODE = "0xecc4b989dc3bfc2f80e22226d14b4b04257e8f4bf3d8298f80619b798e12cb2c";
 const PROTOCOL_LOCK_CODE = "0xe91b5a78463c293318331c21d372e031eb9ffad87b379fbe0563222fcdd28815";
@@ -39,6 +42,13 @@ export interface QaFirstSubmissionClaimOptions extends QaAchievementsOptions {
 export interface QaFirstSubmissionClaim {
   eligibility: QaFirstSubmissionEligibility; definitions: AchievementDataLike[];
   outputData: ccc.Hex; grantedAt: string;
+}
+export interface QaFirstWinClaimEligibility extends Omit<QaFirstSubmissionEligibility, "schema" | "reason"> {
+  schema: "ckboost-qa-first-quest-win-eligibility/v1";
+  reason: "eligible" | "already-claimed";
+}
+export interface QaTelegramBadgeClaimEligibility extends Omit<QaFirstWinClaimEligibility, "schema"> {
+  schema: "ckboost-qa-telegram-badge-eligibility/v1";
 }
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
@@ -135,6 +145,52 @@ export function validateQaAchievementDefinition(scope: ProfileReadScope, cell: c
   return { cell, definitions, typeHash, typeId: connected.typeId, dataHash: ccc.hashCkb(cell.outputData) };
 }
 
+/** The two original positions are immutable. Only the reviewed Telegram
+ * definition may follow them, with no arbitrary fourth entry. */
+export function validateQaFirstWinDefinition(scope: ProfileReadScope, cell: ccc.Cell): QaAchievementDefinition {
+  const definition = validateQaAchievementDefinition(scope, cell);
+  const registered = scope.protocol.protocol_config.achievement_type_hashes;
+  assert(registered.length === 1 && hash(registered[0]) === QA_FIRST_WIN_REGISTRY &&
+    definition.typeHash === QA_FIRST_WIN_REGISTRY, "First Quest Win requires the sole reviewed QA achievement registry.");
+  const entries = definition.definitions;
+  assert((entries.length === 2 || (entries.length === 3 && entries[2].achievement_title === TELEGRAM_VERIFICATION_TITLE)) &&
+    entries[0].achievement_title === FIRST_SUBMISSION_TITLE &&
+    entries[1].achievement_title === FIRST_QUEST_WIN_TITLE && entries.every(entry => entry.achievement_metadata === ""),
+  "The registered QA state must contain the reviewed First Submission and First Quest Win definitions.");
+  return definition;
+}
+
+export function validateQaTelegramDefinition(scope: ProfileReadScope, cell: ccc.Cell): QaAchievementDefinition {
+  const definition = validateQaFirstWinDefinition(scope, cell);
+  assert(definition.definitions.length === 3, "The QA Telegram Verification definition has not been published.");
+  return definition;
+}
+
+/** Reuse the canonical User snapshot. The Telegram entitlement comes from
+ * the independently verified QA profile update, never a submission count. */
+export function makeQaTelegramBadgeClaim(scope: ProfileReadScope, definitionCell: ccc.Cell, userCell: ccc.Cell,
+  grantedAt: ccc.NumLike, proof: QaTelegramBadgeProof, expected?: QaTelegramBadgeClaimEligibility) {
+  const identity = qaFirstSubmissionEligibility(scope, definitionCell, userCell);
+  const { definitions } = validateQaTelegramDefinition(scope, definitionCell);
+  assert(proof.eligible && proof.userTypeId === identity.userTypeId && proof.lockHash === identity.walletLockHash &&
+    Number.isSafeInteger(proof.earnedAt) && proof.earnedAt > 0, "Telegram Verification requires this contributor's verified QA profile.");
+  const seconds = ccc.numFrom(grantedAt);
+  assert(seconds > 0n && seconds <= UINT64_MAX && seconds >= BigInt(Math.floor(proof.earnedAt / 1000)),
+    "Telegram Verification grant time must not precede the verified profile.");
+  const records = definitions[2].receiver_user_record_vec;
+  assert(!records.some(row => hash(row.receiver_user_type_hash) === identity.userTypeHash),
+    "Telegram Verification has already been claimed by this contributor.");
+  const eligibility: QaTelegramBadgeClaimEligibility = {
+    ...identity, schema: "ckboost-qa-telegram-badge-eligibility/v1", claimed: false, eligible: true, reason: "eligible",
+  };
+  if (expected) for (const key of Object.keys(eligibility) as Array<keyof QaTelegramBadgeClaimEligibility>)
+    assert(eligibility[key] === expected[key], "Telegram Verification eligibility changed after review.");
+  records.push({ receiver_user_type_hash: identity.userTypeHash, granted_at: seconds });
+  const outputData = ccc.hexFrom(AchievementDataVec.encode(definitions));
+  dataWithinBudget(outputData);
+  return { eligibility, definitions, outputData, grantedAt: seconds.toString() };
+}
+
 /** First Submission means a current canonical UserData contains at least one
  * submission. It does not assert approval, Telegram verification or Points. */
 export function qaFirstSubmissionEligibility(scope: ProfileReadScope, definitionCell: ccc.Cell, userCell: ccc.Cell,
@@ -177,6 +233,35 @@ export function makeQaFirstSubmissionClaim(scope: ProfileReadScope, definitionCe
   const outputData = ccc.hexFrom(AchievementDataVec.encode(definitions));
   dataWithinBudget(outputData); options.assertCurrent?.();
   return { eligibility, definitions, outputData, grantedAt: timestamp.toString() };
+}
+
+/** This is the deterministic receiver delta. The transaction service must
+ * additionally prove the published award against live QA data before signing. */
+export function makeQaFirstWinClaim(scope: ProfileReadScope, definitionCell: ccc.Cell, userCell: ccc.Cell,
+  grantedAt: ccc.NumLike, proof: QaFirstWinEligibility, expected?: QaFirstWinClaimEligibility) {
+  // Reuse the canonical wallet, User and definition snapshots. The first
+  // submission's claimed flag is independent of the winner's entitlement.
+  const identity = qaFirstSubmissionEligibility(scope, definitionCell, userCell);
+  const { definitions } = validateQaFirstWinDefinition(scope, definitionCell);
+  assert(proof.eligible && proof.userTypeId === identity.userTypeId && proof.lockHash === identity.walletLockHash &&
+    proof.earnedAt != null && Number.isSafeInteger(proof.earnedAt) && proof.earnedAt > 0,
+  "First Quest Win requires this contributor's verified winning result.");
+  const seconds = ccc.numFrom(grantedAt);
+  assert(seconds > 0n && seconds <= UINT64_MAX && seconds >= BigInt(Math.floor(proof.earnedAt / 1000)),
+    "First Quest Win grant time must not precede the verified result.");
+  const records = definitions[1].receiver_user_record_vec;
+  const claimed = records.some(entry => hash(entry.receiver_user_type_hash) === identity.userTypeHash);
+  const eligibility: QaFirstWinClaimEligibility = {
+    ...identity, schema: "ckboost-qa-first-quest-win-eligibility/v1", claimed,
+    eligible: !claimed, reason: claimed ? "already-claimed" : "eligible",
+  };
+  assert(!claimed, "First Quest Win has already been claimed by this contributor.");
+  if (expected) for (const key of Object.keys(eligibility) as Array<keyof QaFirstWinClaimEligibility>)
+    assert(eligibility[key] === expected[key], "First Quest Win eligibility changed after review.");
+  records.push({ receiver_user_type_hash: identity.userTypeHash, granted_at: seconds });
+  const outputData = ccc.hexFrom(AchievementDataVec.encode(definitions));
+  dataWithinBudget(outputData);
+  return { eligibility, definitions, outputData, grantedAt: seconds.toString() };
 }
 
 export function validateQaFirstSubmissionClaim(scope: ProfileReadScope, before: ccc.Cell,

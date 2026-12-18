@@ -38,18 +38,24 @@
 .footer a:hover { color: var(--ckb-text-link); text-decoration: underline; }
 .skip { position: fixed; top: -100px; left: 16px; z-index: 100; padding: 8px 16px; background: var(--ckb-background-raised); border-radius: 8px; }
 .skip:focus { top: 8px; }
-@media (max-width: 1199px) {
+/* Allow for all four links and the full 128px Points label. */
+@media (max-width: 1279px) {
   .header { gap: 24px; padding-inline: 24px; }
   .navigation a { padding-inline: 12px; }
   .actions { gap: 8px; }
+}
+@media (max-width: 1199px) {
   .footer { padding-inline: 32px; }
 }
-@media (max-width: 899px) {
+@media (max-width: 1099px) {
   .header { flex-wrap: wrap; height: auto; gap: 0 16px; padding: 4px 16px 0; }
   .brand { order: 1; }
   .actions { order: 2; }
-  .navigation { order: 3; width: 100%; overflow-x: auto; padding-block: 4px; }
+  .navigation { order: 3; width: 100%; flex-wrap: wrap; padding-block: 4px; }
   .navigation a { flex: 1 0 auto; padding-inline: 12px; }
+}
+@media (max-width: 539px) {
+  .navigation:has(> a:nth-child(4)) a { flex: 1 1 calc(50% - 4px); padding-inline: 4px; }
 }
 @media (max-width: 479px) {
   .header .wallet { width: 40px; padding: 0; }

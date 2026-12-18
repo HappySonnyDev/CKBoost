@@ -92,6 +92,7 @@ async function readGrant(scope: ProfileReadScope, record: AdminTippingRecord, si
 
 export async function readProfileTipGrants(
   scope: ProfileReadScope, records: readonly AdminTippingRecord[], signal?: AbortSignal,
+  {includePointsOnly = false}: {includePointsOnly?: boolean} = {},
 ): Promise<{grants: ProfileTipGrant[]; incomplete: boolean}> {
   assertTippingProtocolScope(scope);
   if (signal?.aborted) throw discoveryAbortError();
@@ -99,7 +100,8 @@ export async function readProfileTipGrants(
   for (const record of records) {
     const {data, cell} = record;
     if (data.status !== "granted" || ccc.hexFrom(data.target_lock_hash) !== scope.lockHash ||
-        (!data.rewards.ckb_amount && !data.rewards.udt_assets.length) || adminTipId(scope, cell) !== record.id) continue;
+        (!data.rewards.ckb_amount && !data.rewards.udt_assets.length && !(includePointsOnly && data.rewards.points_amount)) ||
+        adminTipId(scope, cell) !== record.id) continue;
     candidates.set(cell.outPoint.txHash, record);
   }
   const pending = candidates.values(), grants: ProfileTipGrant[] = [];

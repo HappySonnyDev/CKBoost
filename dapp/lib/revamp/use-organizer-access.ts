@@ -14,7 +14,8 @@ function useOrganizerIdentity() {
   const [resolved, setResolved] = useState<{
     signer: typeof signer;
     protocolData: typeof protocolData;
-    wallet: string | null;
+    wallet: string;
+    allowed: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -27,26 +28,36 @@ function useOrganizerIdentity() {
         endorserLockHashes:protocolData.endorsers_whitelist.map(value=>ccc.hexFrom(value.endorser_lock_hash)),
         approvedCampaignTypeIds:protocolData.campaigns_approved.map(value=>ccc.hexFrom(value)),
       }}).canCreateCampaign;
-      if (!cancelled) setResolved({ signer, protocolData, wallet: allowed ? hash : null });
+      if (!cancelled) setResolved({ signer, protocolData, wallet: hash, allowed });
     }).catch(() => {
-      if (!cancelled) setResolved({ signer, protocolData, wallet: null });
+      if (!cancelled) setResolved(null);
     });
     return () => { cancelled = true; };
   }, [signer, protocolData, protocolLoading]);
 
-  if (!signer || protocolLoading || resolved?.signer !== signer ||
-      resolved.protocolData !== protocolData || !resolved.wallet) return null;
-  return { wallet: resolved.wallet, protocolCell };
+  if (protocolLoading || !protocolData) return null;
+  if (!signer) return { wallet: "guest", allowed: false, protocolCell };
+  if (resolved?.signer !== signer || resolved.protocolData !== protocolData || !resolved.wallet) return null;
+  return { wallet: resolved.wallet, allowed: resolved.allowed, protocolCell };
 }
 
 export function useOrganizerAccess() {
-  return Boolean(useOrganizerIdentity());
+  return useOrganizerIdentity()?.allowed ?? false;
+}
+
+// Share the existing wallet lookup without granting creation access to visitors.
+export function useHomeScopes() {
+  const identity = useOrganizerIdentity();
+  const protocol = identity?.protocolCell?.cellOutput.type?.hash().toLowerCase();
+  if (!identity || !protocol) return { creationScope: null, searchScope: null };
+  const network = deploymentManager.getCurrentNetwork();
+  const { wallet, allowed } = identity;
+  return {
+    creationScope: allowed ? creationStorageKey({ network, protocol, wallet }) : null,
+    searchScope: `ckboost:revamp:search:v1:${network}:${protocol}:${wallet}`,
+  };
 }
 
 export function useOrganizerCreationScope() {
-  const identity = useOrganizerIdentity();
-  const protocol = identity?.protocolCell?.cellOutput.type?.hash();
-  return identity && protocol ? creationStorageKey({
-    network: deploymentManager.getCurrentNetwork(), protocol, wallet: identity.wallet,
-  }) : null;
+  return useHomeScopes().creationScope;
 }

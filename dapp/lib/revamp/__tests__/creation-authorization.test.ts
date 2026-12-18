@@ -3,6 +3,8 @@ import { CampaignData, ProtocolData, type CampaignDataLike, type ProtocolDataLik
 import { fetchProtocolCell } from "@/lib/ckb/protocol-cells";
 import { fetchCampaignByTypeId } from "@/lib/ckb/campaign-cells";
 import { getCreationCapabilities, readCreationAuthorization } from "../creation-authorization";
+import { campaignReviewerInvitationError } from "../reviewer-invitation";
+import { changeCampaignReviewers, encodeCampaignReviewers, REVIEWER_QA_PROTOCOL } from "../reviewer-access";
 
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{hexFrom:(value:string)=>value}}));
 jest.mock("@/lib/ckb/protocol-cells",()=>({fetchProtocolCell:jest.fn()}));
@@ -15,6 +17,43 @@ const campaignCell={outputData:"fresh-campaign",cellOutput:{type:{codeHash:hash(
 const data={endorser_lock_hash:owner,staff_lock_hash_vec:[staff],starting_time:1,ending_time:2} as unknown as CampaignDataLike;
 function protocol(organizers=[owner,other]):ProtocolDataLike{return {protocol_config:{admin_lock_hash_vec:[admin],script_code_hashes:{ckb_boost_campaign_type_code_hash:hash("1"),ckb_boost_protocol_lock_code_hash:hash("2")}},campaigns_approved:[],endorsers_whitelist:organizers.map(endorser_lock_hash=>({endorser_lock_hash}))} as unknown as ProtocolDataLike;}
 const campaign={id:campaignId,cell:campaignCell,data};
+describe("independent QA reviewer invitations",()=>{
+  const qa = {
+    protocolCell: {cellOutput:{type:{hash:()=>REVIEWER_QA_PROTOCOL},lock:{hashType:"type"}}} as unknown as ccc.Cell,
+    protocolData: protocol(), lockHash: owner,
+  };
+  const existing = {
+    ...qa, campaignTypeId: campaignId, lockHash: admin,
+    campaignCell: {cellOutput:{
+      type:{codeHash:hash("1"),hashType:"type",args:args(campaignId, REVIEWER_QA_PROTOCOL)},
+      lock:{codeHash:hash("2"),hashType:"type",args:args(owner, REVIEWER_QA_PROTOCOL)},
+    }} as unknown as ccc.Cell,
+    campaignData: {...data, endorser_lock_hash:other},
+  };
+  const invite = (lock:string)=>changeCampaignReviewers([], [{lock,permission:"view"}]);
+  it("blocks only managers of this campaign on creation and edit",()=>{
+    for (const source of [qa, existing]) {
+      expect(campaignReviewerInvitationError(source, invite(admin))).toMatch(/already manages/);
+      expect(campaignReviewerInvitationError(source, invite(owner))).toMatch(/already manages/);
+      expect(campaignReviewerInvitationError(source, invite(other))).toBeNull();
+    }
+    expect(campaignReviewerInvitationError({...existing,protocolData:protocol([])},invite(owner))).toBeNull();
+  });
+  it.each([true,false])("keeps or removes an existing manager record (accepted %s), but rejects a new permission",accepted=>{
+    const before = encodeCampaignReviewers([{lock:admin,permission:"view",accepted}]);
+    const source = {...existing,campaignData:{...data,staff_lock_hash_vec:before}};
+    expect(campaignReviewerInvitationError(source,before)).toBeNull();
+    expect(campaignReviewerInvitationError(source,changeCampaignReviewers(before,[]))).toBeNull();
+    expect(campaignReviewerInvitationError(source,changeCampaignReviewers(before,[
+      {lock:admin,permission:"view"},{lock:other,permission:"edit"},
+    ]))).toBeNull();
+    expect(campaignReviewerInvitationError(source,changeCampaignReviewers(before,[{lock:admin,permission:"edit"}]))).toMatch(/already manages/);
+  });
+  it("leaves unversioned staff and unrelated protocols alone",()=>{
+    expect(campaignReviewerInvitationError(existing,[admin,owner])).toBeNull();
+    expect(campaignReviewerInvitationError({...qa,protocolCell},invite(admin))).toBeNull();
+  });
+});
 describe("fresh Organizer creation authority",()=>{
   beforeAll(()=>{jest.spyOn(ProtocolData,"decode");jest.spyOn(CampaignData,"decode");});
   beforeEach(()=>{jest.clearAllMocks();jest.mocked(fetchProtocolCell).mockResolvedValue(protocolCell);jest.mocked(fetchCampaignByTypeId).mockResolvedValue(campaignCell);jest.mocked(ProtocolData.decode).mockReturnValue(protocol() as never);jest.mocked(CampaignData.decode).mockReturnValue(data as never);});

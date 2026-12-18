@@ -1,25 +1,56 @@
 "use client";
 
 import Link from "next/link";
+import {useCallback, useState} from "react";
+import dynamic from "next/dynamic";
+import {ccc} from "@ckb-ccc/connector-react";
+import type {ProfileRewardRow} from "@/lib/revamp/profile-model";
+import type {CompletionClaimReceipt} from "@/lib/revamp/completion-claims";
 import { useProtocol } from "@/lib/providers/protocol-provider";
 import { useProfileWorkspace } from "@/lib/revamp/use-profile-workspace";
 import { useProfileBadges } from "@/lib/revamp/use-profile-badges";
-import { ProfileWorkspace, type ProfileClaimedBadge } from "./profile-workspace";
+import { ProfileWorkspace, profileClaimedBadges } from "./profile-workspace";
 import { RevampSiteShell } from "./site-shell";
 import { RevampButton } from "./ui";
 import { useProfileTipGrants } from "@/lib/revamp/use-profile-tip-grants";
 import { ProfileActivity } from "./profile-activity";
+import claimStyles from "./profile-task-claims.module.css";
+
+// Keep the panel stylesheet in the route even on a cold load of the wallet chunk.
+const TaskClaims = dynamic(() => import("./profile-task-claims").then(m => m.ProfileTaskClaims), {
+  ssr: false,
+  loading: () => <div className={claimStyles.panel} role="status">Loading task rewards…</div>,
+});
 
 export function ProfilePage() {
   const workspace = useProfileWorkspace();
+  const {scope} = workspace;
+  const qaClaims = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && scope?.network === "testnet";
+  const [claims, setClaims] = useState<{actor: string; count: number; history: ProfileRewardRow[]}>();
+  const actor = scope?.lockHash;
+  const updateCount = useCallback((count: number) => {
+    if (actor) setClaims(old => ({actor, count, history: old?.actor === actor ? old.history : []}));
+  }, [actor]);
+  function confirmed(receipt: CompletionClaimReceipt) {
+    if (receipt.actorLockHash !== actor) return;
+    const hash = receipt.transactionHash;
+    const amount = BigInt(receipt.amountUnits);
+    const row: ProfileRewardRow = {
+      id: hash, campaignId: null, campaignTitle: "Quest reward claimed", amount,
+      assetLabel: receipt.asset === "points" ? "points" : receipt.asset === "qaudt" ? "QAUDT" : "tCKB",
+      amountLabel: receipt.asset === "ckb" ? ccc.fixedPointToString(amount) + " tCKB" : undefined,
+      transactionHash: hash, explorerUrl: "https://pudge.explorer.nervos.org/transaction/" + hash, occurredAt: null,
+    };
+    setClaims(old => ({actor, count: 0, history: [row, ...(old?.actor === actor ? old.history : [])]}));
+    workspace.onRetryPoints();
+    workspace.onRetryRewards();
+  }
   const tips = useProfileTipGrants(workspace.scope);
   const { protocolCell } = useProtocol();
   const badges = useProfileBadges({ protocolCell, identity: workspace.identity });
-  const claimed: ProfileClaimedBadge[] = badges.badges.filter(badge => badge.claimed).map(badge => ({
-    id: badge.id,
-    name: badge.title,
-    kind: badge.classification === "telegram-verification" ? "telegram" : badge.classification === "first-submission" ? "first-submission" : undefined,
-  }));
+  const claimed = profileClaimedBadges(badges.badges);
+  const missingQaVerifier = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1"
+    && !process.env.NEXT_PUBLIC_API_AUTHENTICATOR_ADDRESS?.trim();
   async function saveName(name: string) {
     try { await workspace.onSaveName(name); }
     catch (error) {
@@ -34,8 +65,13 @@ export function ProfilePage() {
     onTabChange={tab => {workspace.onTabChange(tab); tips.onTabChange(tab);}}
     activitiesContent={workspace.scope?<ProfileActivity key={workspace.scope.lockHash} scope={workspace.scope} tipHistory={tips.history} submissions={workspace.activities.data??[]} badges={badges.badges}/>:undefined}
     onSaveName={saveName}
+    nameSaveUnavailable={missingQaVerifier}
     rewardsDescription={workspace.rewardsLabel}
-    rewardsActions={<RevampButton asChild size="small" variant="secondary"><Link prefetch={false} href="/profile">Manage reward claims</Link></RevampButton>}
+    claimsPanel={qaClaims && scope && <TaskClaims key={scope.lockHash} scope={scope} userId={workspace.identity?.userTypeId ?? null}
+      onCount={updateCount} onConfirmed={confirmed}/>}
+    claimCount={qaClaims && claims?.actor === actor ? claims?.count : undefined}
+    confirmedClaims={qaClaims && claims?.actor === actor ? claims?.history : undefined}
+    rewardsActions={!qaClaims && <RevampButton asChild size="small" variant="secondary"><Link prefetch={false} href="/profile">Manage reward claims</Link></RevampButton>}
     achievements={{ data: workspace.identity && !badges.isLoading && !badges.error ? claimed : null, loading: badges.isLoading, error: badges.error }}
     achievementDefinitionsStatus={badges.definitionsStatus}
     onRetryAchievements={badges.retry}

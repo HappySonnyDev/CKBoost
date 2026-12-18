@@ -3,6 +3,7 @@ import { AchievementDataVec, ConnectedTypeID, ProtocolData } from "ssri-ckboost/
 import { toAchievementEntries } from "@/lib/ckb/achievement-cells";
 import { normalizePermissionHash } from "./campaign-permissions";
 import { runDiscoveryRequest } from "./discovery-loader";
+import { classifyBadge, type BadgeClassification } from "./badge-presentation";
 
 export interface ProfileBadgeIdentity {
   address: string;
@@ -12,14 +13,16 @@ export interface ProfileBadgeIdentity {
 export interface ProfileBadge {
   id: string;
   title: string;
-  /** Metadata has not been fetched; do not infer a description or artwork from a title. */
+  /** External metadata is independent of the local design assets. */
   description: string | null;
   image: { kind: "none" };
-  classification: "first-submission" | "telegram-verification" | "other";
+  classification: BadgeClassification;
   metadataNeventId: string;
   claimed: boolean;
   /** Unix milliseconds. A receiver record proves claimed even if its date is invalid. */
   claimedAt: number | null;
+  /** Only a separately verified winning result establishes this time. */
+  earnedAt?: number | null;
   /** null means eligibility is unknown, rather than ineligible. */
   claimable: boolean | null;
 }
@@ -189,7 +192,7 @@ export async function readProfileBadges({ client, protocolCell, identity, isCurr
       title: entry.title,
       description: null,
       image: { kind: "none" },
-      classification: entry.title === "First Submission" ? "first-submission" : entry.title === "Telegram Verification" ? "telegram-verification" : "other",
+      classification: classifyBadge(entry.title),
       metadataNeventId: entry.metadataNeventId,
       claimed: Boolean(record),
       claimedAt: record ? grantedAtMilliseconds(record.granted_at) : null,

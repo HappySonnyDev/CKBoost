@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { ccc } from "@ckb-ccc/connector-react";
 import { useDiscovery } from "../discovery-provider";
-import { useOrganizerAccess, useOrganizerCreationScope } from "../use-organizer-access";
+import { useHomeScopes, useOrganizerAccess, useOrganizerCreationScope } from "../use-organizer-access";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {
   useSigner: jest.fn(), hexFrom: (value: string) => value,
@@ -54,6 +54,22 @@ describe("homepage creation access", () => {
     expect(result.current).toBeNull();
     await act(async () => pending.resolve(address(visitor)));
     expect(result.current).toBeNull();
+  });
+
+  it("isolates guest and visitor searches with one wallet lookup and no creation grant", async () => {
+    const state = protocol();
+    state.protocolCell = { cellOutput:{ type:{ hash:() => admin } } } as unknown as ccc.Cell;
+    const {result, rerender} = renderHook(() => useHomeScopes());
+    const prefix = `ckboost:revamp:search:v1:testnet:${admin}:`;
+    expect(result.current).toEqual({creationScope:null, searchScope:prefix + "guest"});
+    const pending = deferredAddress();
+    const current = signer(pending.promise);
+    jest.mocked(ccc.useSigner).mockReturnValue(current);
+    rerender();
+    expect(result.current).toEqual({creationScope:null, searchScope:null});
+    await act(async () => pending.resolve(address(visitor)));
+    expect(result.current).toEqual({creationScope:null, searchScope:prefix + visitor});
+    expect(current.getRecommendedAddressObj).toHaveBeenCalledTimes(1);
   });
 
   it("denies disconnected users and requires a resolved current admin address", async () => {

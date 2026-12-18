@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { buildQuestResponseEntries, type ResolvedSubmissionEvent } from "@/lib/utils/submission-export";
+import { contributorFieldKind } from "@/lib/revamp/contributor-model";
 import { decodeInlineEvidenceFile, type InlineEvidenceFile } from "@/lib/revamp/inline-evidence";
 import { RevampButton, RevampTag } from "./ui";
 import styles from "./submission-evidence.module.css";
@@ -14,15 +15,24 @@ export function safeEvidenceUrl(value: string): string | null {
 }
 
 function InlineEvidenceDownload({file}: {file: InlineEvidenceFile}) {
-  const [url, setUrl] = useState<string | null>(null);
+  const download = useRef<HTMLAnchorElement>(null);
+  const preview = useRef<HTMLImageElement>(null);
   useEffect(() => {
+    const link = download.current;
+    const image = preview.current;
+    if (!link) return;
     const objectUrl = URL.createObjectURL(new Blob([file.bytes], {type: file.mimeType}));
-    setUrl(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
+    link.href = objectUrl;
+    if (image) image.src = objectUrl;
+    return () => {
+      link.removeAttribute("href");
+      image?.removeAttribute("src");
+      URL.revokeObjectURL(objectUrl);
+    };
   }, [file]);
   return <div className={styles.answer}>
-    {url ? <a href={url} download={file.name}>{file.name} · Download file</a> : <span>{file.name}</span>}
-    {url && file.previewable && <img className={styles.image} src={url} alt={file.name} loading="lazy" />}
+    <a ref={download} download={file.name}>{file.name} · Download file</a>
+    {file.previewable && <img ref={preview} className={styles.image} alt={file.name} loading="lazy" />}
   </div>;
 }
 
@@ -57,6 +67,8 @@ export function SafeEvidenceValue({value, type = ""}: {value: string; type?: str
   return <div className={`${styles.answer} ${/text|textarea/i.test(type) ? styles.longAnswer : ""}`}>{text}</div>;
 }
 
+const fieldLabels = {link: "Link", text: "Text", file: "File", social: "Social"};
+
 export function SubmissionResponseFields({quest, content, heading, className}: {
   quest?: Parameters<typeof buildQuestResponseEntries>[0];
   content: string;
@@ -64,12 +76,33 @@ export function SubmissionResponseFields({quest, content, heading, className}: {
   className?: string;
 }) {
   const entries = buildQuestResponseEntries(quest, content);
-  return <section className={`${styles.card} ${className ?? ""}`} aria-label="Submitted responses">
+  return <section className={`${styles.card} ${styles.responses} ${className ?? ""}`} aria-label="Submitted responses">
     {heading}
-    {entries.length ? entries.map((entry, index) => <div className={styles.field} key={`${index}:${entry.title}`}>
-      <h4>{entry.title}</h4>
-      <SafeEvidenceValue value={entry.response} type={entry.type} />
-    </div>) : <p className={styles.muted}>No response content is available.</p>}
+    <h3>Subtask responses</h3>
+    {entries.length ? entries.map(({response}, index) => {
+      // Only the resolved campaign defines the questions. Submission metadata can
+      // contain different labels, instructions or additional unconfigured fields.
+      const task = quest?.sub_tasks?.[index];
+      const kind = contributorFieldKind(task ?? {});
+      const title = task ? task.title || `Subtask ${index + 1}` : quest?.sub_tasks?.length ? "Additional response" : "Response";
+      return <div role="group" aria-label={`Response ${index + 1}`} className={styles.field} key={index}>
+        <div className={styles.fieldHeader}>
+          <span className={styles.number} aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
+          <div className={styles.prompt}>
+            <div className={styles.fieldTitle}>
+              <h4>{title}</h4>
+              {task && <RevampTag className={styles.kind}>{fieldLabels[kind]}</RevampTag>}
+            </div>
+            {task?.description && <p>{task.description}</p>}
+            {task?.proof_required && <p>{task.proof_required}</p>}
+          </div>
+        </div>
+        <div className={styles.response} data-kind={kind}>
+          {response.trim() ? <SafeEvidenceValue value={response} type={task?.type}/> :
+            <span className={styles.answer}>No response submitted</span>}
+        </div>
+      </div>;
+    }) : <p className={styles.muted}>No response submitted</p>}
   </section>;
 }
 

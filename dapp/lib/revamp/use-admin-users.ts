@@ -12,6 +12,7 @@ import {shouldRetryDiscovery} from "./discovery-loader";
 import {isOverviewAdmin, type AdminResource} from "./admin-overview-model";
 import {makeProfileReadScope, readProfileCampaigns, readProfilePoints, readProfileRewards, withProfileDeadline, type ProfileReadScope} from "./profile-model";
 import {readProfileBadges} from "./profile-badges";
+import {useVerifiedWinBadges} from "./use-verified-win-badges";
 import {createContributorSigner} from "./contributor-transaction";
 import {observeAdminTransactionAttempt} from "./admin-pending-transaction";
 import {assertCreationEditDeployment} from "./creation-deployment";
@@ -93,6 +94,8 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     queryFn: ({signal}) => guarded(active => readProfilePoints(adminTargetProfile(scope!, target!).scope, active), signal)});
   const badgesQuery = useQuery({queryKey: [...key, "badges", targetKey], enabled: Boolean(allowed && target), retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => guarded(() => readProfileBadges({client: scope!.client, protocolCell: scope!.protocolCell, identity: target!, isCurrent: () => current.current.session === session}), signal)});
+  const badges = resource(badgesQuery, Boolean(allowed && target));
+  const verifiedBadges = useVerifiedWinBadges(badges.loading ? null : badges.data, scope?.client, scope?.protocolCell, target);
   const rewardsQuery = useQuery({queryKey: [...key, "rewards", targetKey], enabled: Boolean(allowed && target && rewardsRequested === rewardsKey), retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => guarded(active => readProfileRewards(adminTargetProfile(scope!, target!).scope, active), signal)});
   async function freshScope(captured = current.current): Promise<ProfileReadScope> {await guard(captured); const latest = await withProfileDeadline(signal => readDiscoveryProtocol(captured.scope!.client, captured.scope!.protocolCell.cellOutput.type!, signal)); await guard(captured); const address = await captured.signer!.getRecommendedAddressObj(); const fresh = makeProfileReadScope(captured.scope!.client, latest, address, captured.scope!.network); if (!isOverviewAdmin(fresh) || fresh.protocolHash !== captured.scope!.protocolHash) throw new Error("Admin access is no longer granted in this protocol."); return fresh;}
@@ -150,7 +153,7 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     visible, filteredCount: filtered?.length ?? null, page: actualPage, pageSize: ADMIN_USERS_PAGE_SIZE,
     search, role, verification, onSearch: (value: string) => {setSearch(value); setPage(0);}, onRole: (value: AdminUserRole | "all") => {setRole(value); setPage(0);}, onVerification: (value: AdminUserVerification) => {setVerification(value); setPage(0);}, onPage: setPage,
     joined, target, sort, onSort,
-    campaigns: resource(campaignsQuery, Boolean(allowed && target)), points: resource(pointsQuery, Boolean(allowed && target)), badges: resource(badgesQuery, Boolean(allowed && target)), rewards: resource(rewardsQuery, Boolean(allowed && target && rewardsRequested === rewardsKey)),
+    campaigns: resource(campaignsQuery, Boolean(allowed && target)), points: resource(pointsQuery, Boolean(allowed && target)), badges: {...badges, data:verifiedBadges ?? null}, rewards: resource(rewardsQuery, Boolean(allowed && target && rewardsRequested === rewardsKey)),
     manualAvailable: Boolean(allowed && registryQuery.data?.available), manualLoading: allowed && Boolean(registry) && (registryQuery.isPending || registryQuery.isFetching),
     manualUnavailableReason: registryQuery.error ? message(registryQuery.error) : registryQuery.data?.unavailableReason ?? "Manual verification requires the scoped Admin registry capability. It is not deployed for this protocol yet.",
     operation: operation?.key.startsWith(`${scope?.network}:${scope?.protocolHash}:${scope?.lockHash}:`) ? operation : null,

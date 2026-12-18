@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ccc } from "@ckb-ccc/connector-react";
 import { useProtocol } from "@/lib/providers/protocol-provider";
@@ -8,6 +8,10 @@ import { currentDeployment } from "@/lib/ckb/current-deployment";
 import { makeProfileReadScope, withProfileDeadline, type ProfileReadScope } from "./profile-model";
 import { getDiscoveryReadClient } from "./discovery-read-client";
 import { shouldRetryDiscovery } from "./discovery-loader";
+import { readAdminRegistry } from "./admin-registry-service";
+import { readAdminTipCapability } from "./admin-tipping-capability";
+import { buildAdminTipRows, legacyTipSettings, type AdminTipRow } from "./admin-tipping-model";
+import { useTipDeadline } from "./use-tip-deadline";
 import { adminNeedActions, adminRecordedActivity, isOverviewAdmin, readAdminCurrentSnapshot, readAdminFunding, readAdminOverviewMetrics,
   type AdminPeriod, type AdminResource, type AdminActionItem, type AdminActivityItem } from "./admin-overview-model";
 
@@ -31,7 +35,11 @@ export function useAdminOverview() {
   }, [walletClient]);
   const protocolCell = protocol.protocolCell;
   const protocolKey = protocolCell ? `${protocolCell.cellOutput.type?.hash()}:${protocolCell.outPoint.txHash}:${protocolCell.outPoint.index}:${ccc.hashCkb(protocolCell.outputData)}` : "pending";
-  const sessionKey = [objectId(signer), objectId(signerInfo), objectId(walletClient), objectId(configuration.client ?? undefined), configuration.network, protocolKey, revision].join(":");
+  // Some connectors replace the account in place. A fresh mount must also
+  // resolve its own Admin identity before showing a previous wallet's data.
+  const connection = useMemo(() => ({signer, signerInfo, walletClient, revision}), [signer, signerInfo, walletClient, revision]);
+  useEffect(() => signer?.onReplaced?.(() => setRevision(value => value + 1)), [signer, revision]);
+  const sessionKey = [objectId(connection), objectId(configuration.client ?? undefined), configuration.network, protocolKey].join(":");
   const currentSession = useRef(sessionKey); currentSession.current = sessionKey;
   const rootKey = ["revamp-admin-overview", sessionKey] as const;
   const scopeEnabled = Boolean(signer && protocolCell && !protocol.isLoading && !protocol.error && configuration.client);
@@ -44,7 +52,7 @@ export function useAdminOverview() {
       return makeProfileReadScope(configuration.client, protocolCell, address, configuration.network);
     }, signal, 12_000),
   });
-  const scope = scopeEnabled ? scopeQuery.data ?? null : null;
+  const scope = scopeEnabled && !scopeQuery.error ? scopeQuery.data ?? null : null;
   const error = protocol.error ?? configuration.error ?? (scopeQuery.error ? message(scopeQuery.error) : null);
   const allowed = Boolean(scope && isOverviewAdmin(scope));
   const access: AdminOverviewAccess = !signer ? "disconnected" : error ? "error" : !scope ? "checking" : allowed ? "allowed" : "denied";
@@ -59,10 +67,26 @@ export function useAdminOverview() {
     }
   }
   const recordsQuery = useQuery({
-    queryKey: [...key, "current-records"], enabled: allowed, retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
+    queryKey: [...key, "current-records"], enabled: allowed, retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: true,
     queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminCurrentSnapshot(scope!, signal); await guard(captured); return result;}, signal, 20_000),
   });
   const snapshot = allowed && !recordsQuery.error ? recordsQuery.data ?? null : null;
+  // Only proposals without an explicit lifetime depend on the live policy.
+  // Keep this read independent of activity, funding and historical metrics.
+  const needsPolicy = Boolean(snapshot?.tippings.some(({data}) =>
+    data.status !== "granted" && !data.status.startsWith("rejected:") &&
+    !data.metadata.contribution_type_tags.some(tag => tag.startsWith("ckboost:expiration-seconds:"))));
+  const policyQuery = useQuery({
+    queryKey: [...key, "tipping-policy"], enabled: needsPolicy, retry: false, staleTime: 30_000,
+    queryFn: ({signal}) => withProfileDeadline(async active => {
+      const captured = current.current;
+      await guard(captured);
+      const registry = await readAdminRegistry(scope!, active);
+      const capability = await readAdminTipCapability(scope!, registry, active);
+      await guard(captured);
+      return registry.available && capability.available ? registry.data!.tipping : legacyTipSettings(scope!);
+    }, signal, 30_000),
+  });
   const fundingQuery = useQuery({
     queryKey: [...key, "funding", recordsQuery.dataUpdatedAt], enabled: Boolean(allowed && snapshot), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminFunding(scope!, snapshot!, signal); await guard(captured); return result;}, signal, 20_000),
@@ -75,9 +99,22 @@ export function useAdminOverview() {
   });
   const currentResource = resource(recordsQuery, allowed);
   let actionsData: AdminActionItem[] | null = null, activityData: AdminActivityItem[] | null = null, recordsError = currentResource.error;
-  try {if (scope && snapshot) {actionsData = adminNeedActions(scope, snapshot); activityData = adminRecordedActivity(scope, snapshot);}}
+  try {if (scope && snapshot) activityData = adminRecordedActivity(scope, snapshot);}
   catch (error) {recordsError = message(error);}
-  const actions: AdminResource<AdminActionItem[]> = {data: recordsError ? null : actionsData, loading: currentResource.loading, error: recordsError};
+  const policy = resource(policyQuery, needsPolicy);
+  let actionError = recordsError ?? policy.error;
+  let tips: AdminTipRow[] | null = null;
+  try {
+    if (scope && snapshot && !actionError && (!needsPolicy || policy.data)) {
+      tips = snapshot.tippings.length
+        ? buildAdminTipRows(scope, snapshot.tippings, policy.data ?? legacyTipSettings(scope))
+        : [];
+      actionsData = adminNeedActions(scope, {...snapshot, tippings: tips});
+    }
+  } catch (error) {actionError = message(error);}
+  const [, setNow] = useState(0);
+  useTipDeadline(tips, setNow);
+  const actions: AdminResource<AdminActionItem[]> = {data: actionError ? null : actionsData, loading: currentResource.loading || policy.loading, error: actionError};
   const activity: AdminResource<AdminActivityItem[]> = {data: recordsError ? null : activityData, loading: currentResource.loading, error: recordsError};
   const funding = resource(fundingQuery, Boolean(allowed && snapshot));
   if (allowed && recordsError) funding.error = recordsError;
@@ -88,7 +125,8 @@ export function useAdminOverview() {
     metricsDescription: metrics.data?.coverageNote ?? "Rolling 7/90/365-day periods. Only verified registration births and current campaign creation records are counted; complete participant history is unavailable.",
     currentDataDescription: "Current campaign and tip records and funding only. Activity shows up to 20 current record timestamps, not inferred approval events or a complete transaction ledger.",
     onConnect: open, onRetry: () => {setRevision(value => value + 1); void protocol.refreshProtocolData().catch(() => {});},
-    onRetryMetrics: () => {if (allowed && snapshot) void metricsQuery.refetch();}, onRetryActions: () => {if (allowed) void recordsQuery.refetch();},
+    onRetryMetrics: () => {if (allowed && snapshot) void metricsQuery.refetch();},
+    onRetryActions: () => {if (allowed) void (policy.error ? policyQuery.refetch() : recordsQuery.refetch());},
     onRetryFunding: () => {if (allowed && snapshot) void fundingQuery.refetch(); else if (allowed) void recordsQuery.refetch();},
     onRetryActivity: () => {if (allowed) void recordsQuery.refetch();},
   };

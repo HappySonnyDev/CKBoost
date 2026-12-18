@@ -1,5 +1,6 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import { CampaignData, ConnectedTypeID, UserData } from "ssri-ckboost/types";
+import { encodeCampaignReviewers, REVIEWER_ACCESS_MARKER, REVIEWER_QA_PROTOCOL } from "../reviewer-access";
 import { buildProfileCampaignData, profilePointsType, profileRoleLabel, profileTimestamp, readProfileCampaigns, readProfileIdentity, readProfilePages, readProfilePoints, readProfileRewards, withProfileDeadline, type ProfileIdentity, type ProfileReadScope } from "../profile-model";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
@@ -15,9 +16,9 @@ function fixture() {
   const cell = (code: ccc.Hex, id: ccc.Hex, data: ccc.Hex, wallet = lock, protocol = scope.protocolHash, txHash = id) => ccc.Cell.from({outPoint: {txHash, index: 0}, cellOutput: {capacity: 100000000000n, lock: wallet, type: {codeHash: code, hashType: "type", args: ccc.hexFrom(ConnectedTypeID.encode({type_id: id, connected_key: protocol}))}}, outputData: data});
   const userCell = (id = h("a"), value = userData, protocol = scope.protocolHash) => cell(h("6"), id, ccc.hexFrom(UserData.encode(value)), lock, protocol);
   const identity = {address: scope.address, lockHash: scope.lockHash, userTypeId: h("a"), displayName: null, lastActiveAt: null, verifiedTelegram: false, userCell: userCell(), user: UserData.decode(UserData.encode(userData))} satisfies ProfileIdentity;
-  const campaign = (id = h("b"), accepted = [h("a")], owner = scope.lockHash) => {
+  const campaign = (id = h("b"), accepted = [h("a")], owner = scope.lockHash, staff: string[] = []) => {
     const campaignLock = ccc.Script.from({codeHash: h("8"), hashType: "type", args: ccc.hexFrom(ConnectedTypeID.encode({type_id: owner, connected_key: scope.protocolHash}))});
-    const data = {endorser_lock_hash: h("e"), staff_lock_hash_vec: [], created_at: 100, starting_time: 100, ending_time: 200,
+    const data = {endorser_lock_hash: h("e"), staff_lock_hash_vec: staff as ccc.Hex[], created_at: 100, starting_time: 100, ending_time: 200,
       rules: [], status: 4, participants_count: 0, total_completions: 0, metadata: {title: "Real campaign", short_description: "Summary", long_description: "nevent", image_url: "", total_rewards: {points_amount: 1, ckb_amount: 0, nft_assets: [], udt_assets: []}, verification_requirements: [], last_updated: 100, categories: [], difficulty: 1},
       quests: [{quest_id: 1, metadata: {title: "Real quest", short_description: "", long_description: "nevent", requirements: "", difficulty: 1, time_estimate: 1}, rewards_on_completion: [], accepted_submission_user_type_ids: accepted, completion_deadline: 0, status: 1, sub_tasks: [], points: 5, completion_count: accepted.length}]};
     return cell(h("7"), id, ccc.hexFrom(CampaignData.encode(data)), campaignLock);
@@ -82,6 +83,49 @@ describe("current profile chain facts", () => {
     f.identity.user!.submission_records = [{campaign_type_id: h("b"), quest_id: 9, submission_timestamp: 1n, submission_content: "nevent"}];
     expect(() => buildProfileCampaignData(f.scope, f.identity, [f.campaign()])).toThrow(/approval.*cannot be determined/);
   });
+  it.each(["view", "edit"] as const)("requires this wallet to accept a versioned QA %s invitation for the Reviewer label", permission => {
+    const {scope, identity, campaign} = fixture();
+    scope.protocolHash = REVIEWER_QA_PROTOCOL;
+    const role = (accepted: boolean) => {
+      const staff = encodeCampaignReviewers([
+        {lock: scope.lockHash, permission, accepted},
+        {lock: h("d"), permission: "view", accepted: true},
+      ]);
+      const result = buildProfileCampaignData(scope, identity, [campaign(h("b"), [], h("e"), staff)]);
+      return profileRoleLabel(scope, result.reviewerAssigned);
+    };
+    expect(role(false)).toBe("Member");
+    expect(role(true)).toBe("Reviewer");
+  });
+  it("keeps a genuine reviewer assignment on another campaign regardless of invitation order", () => {
+    const {scope, identity, campaign} = fixture();
+    scope.protocolHash = REVIEWER_QA_PROTOCOL;
+    const words = (accepted: boolean) => encodeCampaignReviewers([{lock: scope.lockHash, permission: "view", accepted}]);
+    const pending = campaign(h("b"), [], h("e"), words(false));
+    const accepted = campaign(h("c"), [], h("e"), words(true));
+    const legacy = campaign(h("d"), [], h("e"), [scope.lockHash]);
+    for (const assigned of [accepted, legacy]) {
+      expect(buildProfileCampaignData(scope, identity, [pending, assigned]).reviewerAssigned).toBe(true);
+      expect(buildProfileCampaignData(scope, identity, [assigned, pending]).reviewerAssigned).toBe(true);
+    }
+  });
+  it("preserves raw staff membership outside the isolated QA protocol and for legacy QA lists", () => {
+    const {scope, identity, campaign} = fixture();
+    const assigned = (staff: string[]) => buildProfileCampaignData(scope, identity, [campaign(h("b"), [], h("e"), staff)]).reviewerAssigned;
+    const words = encodeCampaignReviewers([{lock: scope.lockHash, permission: "view", accepted: false}]);
+    expect(assigned(words)).toBe(true);
+    scope.protocolHash = REVIEWER_QA_PROTOCOL;
+    expect(assigned([scope.lockHash])).toBe(true);
+    expect(assigned([h("a")])).toBe(false);
+    scope.network = "mainnet";
+    expect(assigned(words)).toBe(true);
+  });
+  it("ignores malformed QA invitation words as reviewer evidence without losing other campaign facts", () => {
+    const {scope, identity, campaign} = fixture();
+    scope.protocolHash = REVIEWER_QA_PROTOCOL;
+    const malformed = campaign(h("b"), [h("a")], h("e"), [REVIEWER_ACCESS_MARKER, scope.lockHash]);
+    expect(buildProfileCampaignData(scope, identity, [malformed])).toMatchObject({reviewerAssigned: false, approvedPoints: 5n});
+  });
   it("grants labels from current Admin/Organizer facts or a positive campaign assignment only", () => {
     const {scope} = fixture();
     expect(profileRoleLabel(scope)).toBe("Member");
@@ -120,6 +164,28 @@ describe("current profile chain facts", () => {
     await expect(readProfileRewards(f.scope, undefined, fetcher)).rejects.toThrow(/does not match/);
     payload.protocolTypeHash = f.scope.protocolHash; payload.transactions[0].netPoints = "-1";
     await expect(readProfileRewards(f.scope, undefined, fetcher)).rejects.toThrow(/invalid Points/);
+  });
+  it("differentiates a QA Points history timeout from a wallet change", async () => {
+    const old = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "1";
+    jest.useFakeTimers();
+    try {
+      const {scope} = fixture();
+      const slow: typeof fetch = (_, init) => new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("cancelled", "AbortError")));
+      });
+      const timeout = expect(readProfileRewards(scope, undefined, slow)).rejects.toThrow("Points history timed out");
+      jest.advanceTimersByTime(20_000);
+      await timeout;
+      const controller = new AbortController();
+      const cancelled = expect(readProfileRewards(scope, controller.signal, slow)).rejects.toMatchObject({name: "AbortError"});
+      controller.abort();
+      await cancelled;
+    } finally {
+      jest.useRealTimers();
+      if (old === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+      else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = old;
+    }
   });
   it("uses real header milliseconds once per block height and retains unknown dates on missing, wrong or failed headers", async () => {
     const f = fixture();

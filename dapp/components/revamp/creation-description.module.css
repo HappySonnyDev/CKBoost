@@ -1,0 +1,63 @@
+.editor {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--ckb-border-subtle);
+  border-radius: 8px;
+  background: var(--ckb-background-surface);
+  color: var(--ckb-text-primary);
+}
+.editor:focus-within { border-color: var(--ckb-focus-ring); }
+.toolbar, .group { display: flex; align-items: center; }
+.toolbar {
+  flex-wrap: wrap;
+  min-height: 40px;
+  padding: 3px 8px 4px;
+  border-bottom: 1px solid var(--ckb-border-subtle);
+  color: var(--ckb-text-secondary);
+}
+.group { flex-wrap: wrap; }
+.group + .group::before {
+  content: "";
+  width: 1px;
+  height: 16px;
+  background: var(--ckb-border-subtle);
+  margin: 0 8px;
+}
+.group:last-child { margin-left: auto; }
+.group:last-child::before { display: none; }
+.group button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.group button:enabled:hover, .group button[aria-expanded=true] {
+  background: var(--ckb-background-subtle);
+  color: var(--ckb-text-primary);
+}
+.group button:focus-visible { outline: 2px solid var(--ckb-focus-ring); outline-offset: -2px; }
+.group button:disabled { opacity: .6; cursor: not-allowed; }
+.editor textarea {
+  display: block;
+  width: 100%;
+  height: 60px;
+  min-height: 60px;
+  padding: 8px 12px;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  background: transparent;
+  border: 0;
+  outline: none;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+.editor textarea:disabled { resize: none; cursor: not-allowed; opacity: .65; }
+.help { padding: 8px 12px; color: var(--ckb-text-secondary); font-size: 12px; line-height: 16px; }

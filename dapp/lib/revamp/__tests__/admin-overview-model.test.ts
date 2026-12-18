@@ -1,7 +1,9 @@
 import { ccc } from "@ckb-ccc/connector-react";
-import { CampaignData, ConnectedTypeID, TippingData, UserData } from "ssri-ckboost/types";
+import { CampaignData, ConnectedTypeID, ProtocolData, TippingData, UserData } from "ssri-ckboost/types";
+import { buildAdminTipRows, legacyTipSettings } from "../admin-tipping-model";
+import { adminUsersFixture } from "./admin-users-fixtures";
 import { adminNeedActions, adminRecordedActivity, isOverviewAdmin, readAdminCurrentSnapshot, readAdminFunding, readAdminOverviewMetrics, readAdminUserBirth, type AdminCurrentSnapshot } from "../admin-overview-model";
-import type { ProfileReadScope } from "../profile-model";
+import { makeProfileReadScope } from "../profile-model";
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
 jest.mock("@/lib/services/udt-registry", () => ({udtRegistry: {getTokenByScriptHash: () => undefined}}));
 const h = (letter: string) => `0x${letter.repeat(64)}` as ccc.Hex;
@@ -9,11 +11,13 @@ const userData = {verification_data: {telegram_personal_chat_id: 0, identity_ver
 const DAY = 86400000, NOW = 1800000000000;
 function fixture() {
   const lock = ccc.Script.from({codeHash: h("9"), hashType: "type", args: "0x01"});
-  const client = {findCellsPaged: jest.fn().mockResolvedValue({cells: [], lastCursor: "done"}), findTransactionsPaged: jest.fn(), getTransaction: jest.fn(), getHeaderByNumber: jest.fn()} as unknown as ccc.Client;
-  const protocolCell = ccc.Cell.from({outPoint: {txHash: h("3"), index: 0}, cellOutput: {capacity: 100000000000n, lock, type: {codeHash: h("4"), hashType: "type", args: h("f")}}, outputData: "0x"});
-  const scope = {client, protocolCell, protocolHash: protocolCell.cellOutput.type!.hash(), walletLock: lock, lockHash: lock.hash(), address: "ckt-admin", network: "testnet", protocol: {
-    protocol_config: {admin_lock_hash_vec: [lock.hash()], script_code_hashes: {ckb_boost_campaign_type_code_hash: h("7"), ckb_boost_tipping_type_code_hash: h("a"), ckb_boost_user_type_code_hash: h("6"), ckb_boost_funding_lock_code_hash: h("8"), ckb_boost_points_udt_type_code_hash: h("5"), accepted_udt_type_scripts: []}}, campaigns_approved: [], tippings_approved: [], endorsers_whitelist: [],
-  }} as unknown as ProfileReadScope;
+  const client = {addressPrefix: "ckt", findCellsPaged: jest.fn().mockResolvedValue({cells: [], lastCursor: "done"}), findTransactionsPaged: jest.fn(), getTransaction: jest.fn(), getHeaderByNumber: jest.fn()} as unknown as ccc.Client;
+  const {protocol} = adminUsersFixture();
+  protocol.protocol_config.admin_lock_hash_vec = [lock.hash()];
+  Object.assign(protocol.protocol_config.script_code_hashes, {ckb_boost_campaign_type_code_hash: h("7"), ckb_boost_tipping_type_code_hash: h("a"), ckb_boost_user_type_code_hash: h("6"), ckb_boost_funding_lock_code_hash: h("8"), ckb_boost_points_udt_type_code_hash: h("5")});
+  protocol.tipping_config.expiration_duration = 3 * DAY / 1000;
+  const protocolCell = ccc.Cell.from({outPoint: {txHash: h("3"), index: 0}, cellOutput: {capacity: 100000000000n, lock, type: {codeHash: h("4"), hashType: "type", args: h("f")}}, outputData: ccc.hexFrom(ProtocolData.encode(protocol))});
+  const scope = makeProfileReadScope(client, protocolCell, ccc.Address.fromScript(lock, client), "testnet");
   const typedCell = (code: ccc.Hex, id: ccc.Hex, outputData: ccc.Hex, protocol = scope.protocolHash) => ccc.Cell.from({outPoint: {txHash: id, index: 0}, cellOutput: {capacity: 100000000000n, lock, type: {codeHash: code, hashType: "type", args: ccc.hexFrom(ConnectedTypeID.encode({type_id: id, connected_key: protocol}))}}, outputData});
   const campaign = (id = h("b"), at = NOW - DAY) => {
     const data = {endorser_lock_hash: h("e"), staff_lock_hash_vec: [], created_at: at, starting_time: at, ending_time: NOW + DAY, rules: [], status: 4, participants_count: 0, total_completions: 0,
@@ -21,13 +25,16 @@ function fixture() {
     const cell = typedCell(h("7"), id, ccc.hexFrom(CampaignData.encode(data)));
     return {id, cell, data: CampaignData.decode(cell.outputData)};
   };
-  const tipping = (id = h("c"), status = "created", grantedAt = 0) => {
-    const data = {target_lock_hash: h("1"), proposer_lock_hash: h("2"), supporter_lock_hashes: [], metadata: {contribution_title: "Real tip", contribution_type_tags: [], short_description: "", long_description: "nevent", creation_timestamp: NOW - 2 * DAY}, rewards: {points_amount: 0, ckb_amount: 0, nft_assets: [], udt_assets: []}, status, granted_at: grantedAt};
+  const tipping = (id = h("c"), status = "created", grantedAt = 0, votes: ccc.Hex[] = [], tags: string[] = []) => {
+    const data = {target_lock_hash: h("1"), proposer_lock_hash: h("2"), supporter_lock_hashes: votes, metadata: {contribution_title: "Real tip", contribution_type_tags: tags, short_description: "", long_description: "nevent", creation_timestamp: NOW - 2 * DAY}, rewards: {points_amount: 0, ckb_amount: 0, nft_assets: [], udt_assets: []}, status, granted_at: grantedAt};
     const cell = typedCell(h("a"), id, ccc.hexFrom(TippingData.encode(data)));
     return {id, cell, data: TippingData.decode(cell.outputData)};
   };
   const snapshot = {protocolTypeHash: scope.protocolHash, campaigns: [campaign()], tippings: [tipping()]} satisfies AdminCurrentSnapshot;
-  return {scope, client, lock, typedCell, campaign, tipping, snapshot};
+  const queue = (records = snapshot.tippings, now = NOW) => ({
+    ...snapshot, tippings: buildAdminTipRows(scope, records, legacyTipSettings(scope), undefined, now),
+  });
+  return {scope, client, lock, typedCell, campaign, tipping, snapshot, queue};
 }
 function birthFixture() {
   const f = fixture();
@@ -62,22 +69,43 @@ describe("Admin overview current records and funding", () => {
   });
   it("derives Need Action from current approval lists and never fabricates an approval event timestamp", () => {
     const f = fixture();
-    expect(adminNeedActions(f.scope, f.snapshot)).toHaveLength(2);
-    expect(adminNeedActions(f.scope, f.snapshot).find(row => row.type === "campaign")?.href).toBe(`/revamp/admin/campaigns/${h("b")}`);
-    expect(adminNeedActions(f.scope, f.snapshot).find(row => row.type === "tipping")?.href).toBe(`/revamp/admin/tipping/${h("c")}`);
+    const current = adminNeedActions(f.scope, f.queue());
+    expect(current).toHaveLength(2);
+    expect(current.find(row => row.type === "campaign")?.href).toBe(`/revamp/admin/campaigns/${h("b")}`);
+    expect(current.find(row => row.type === "tipping")?.href).toBe(`/revamp/admin/tipping/${h("c")}`);
     f.scope.protocol.campaigns_approved = [h("b")]; f.scope.protocol.tippings_approved = [h("c")];
-    const approvedButNotGranted = adminNeedActions(f.scope, f.snapshot);
+    f.scope.protocolCell.outputData = ccc.hexFrom(ProtocolData.encode(f.scope.protocol));
+    const approvedButNotGranted = adminNeedActions(f.scope, f.queue());
     expect(approvedButNotGranted).toHaveLength(1);
     expect(approvedButNotGranted[0]).toMatchObject({type: "tipping", actionLabel: "Review"});
-    f.snapshot.tippings[0].data.supporter_lock_hashes = [f.scope.lockHash];
-    expect(adminNeedActions(f.scope, f.snapshot)[0]).toMatchObject({actionLabel: "Review", description: expect.stringContaining("already supported")});
-    expect(adminNeedActions(f.scope, {...f.snapshot, tippings: [f.tipping(h("c"), "granted", NOW)]})).toEqual([]);
+    expect(adminNeedActions(f.scope, f.queue([f.tipping(h("c"), "approved", 0, [f.scope.lockHash])]))).toEqual([]);
+    expect(adminNeedActions(f.scope, f.queue([f.tipping(h("c"), "granted", NOW, [h("1")])]))).toEqual([]);
     const activity = adminRecordedActivity(f.scope, {...f.snapshot, tippings: [f.tipping(h("d"), "granted", 0)]});
     expect(activity.find(row => row.kind === "tipping")).toMatchObject({at: null, description: "Tip record · recorded grant"});
     expect(activity.find(row => row.kind === "campaign")).toMatchObject({at: NOW - DAY + 10, description: "Campaign record · recorded last update"});
-    expect(() => adminNeedActions(f.scope, {...f.snapshot, protocolTypeHash: h("f")})).toThrow(/another protocol/);
+    expect(() => adminNeedActions(f.scope, {...f.queue(), protocolTypeHash: h("f")})).toThrow(/another protocol/);
     const foreignCampaign = f.typedCell(h("7"), h("b"), f.snapshot.campaigns[0].cell.outputData, h("f"));
-    expect(() => adminNeedActions(f.scope, {...f.snapshot, campaigns: [{...f.snapshot.campaigns[0], cell: foreignCampaign}]})).toThrow(/complete protocol identity/);
+    expect(() => adminNeedActions(f.scope, {...f.queue(), campaigns: [{...f.snapshot.campaigns[0], cell: foreignCampaign}]})).toThrow(/complete protocol identity/);
+  });
+  it("keeps all history but removes expired, rejected, paid and previously supported tips from Need Action", () => {
+    const f = fixture();
+    const at = ["ckboost:expiration-seconds:172800"];
+    const records = [
+      f.tipping(h("1"), "created", 0, [], at), f.tipping(h("2"), "approved", 0, [h("d")], at),
+      f.tipping(h("3"), "rejected:declined"), f.tipping(h("4"), "granted", NOW, [h("d")]),
+      f.tipping(h("5"), "approved", 0, [f.scope.lockHash]),
+      f.tipping(h("6")), f.tipping(h("7"), "approved", 0, [h("d")]),
+    ];
+    const tips = (now: number) => adminNeedActions(f.scope, f.queue(records, now)).filter(r => r.type === "tipping").map(r => r.id);
+    expect(tips(NOW - 1)).toEqual(["1","2","6","7"].map(h));
+    expect(tips(NOW)).toEqual(["6","7"].map(h));
+    const actions = adminNeedActions(f.scope, f.queue(records, NOW));
+    expect(actions.find(r => r.id === h("6"))).toMatchObject({actionLabel: "Review"});
+    expect(actions.find(r => r.id === h("7"))).toMatchObject({
+      actionLabel: "Endorse", href: `/revamp/admin/tipping/${h("7")}`,
+    });
+    expect(tips(NOW + DAY)).toEqual([]);
+    expect(adminRecordedActivity(f.scope, {...f.snapshot, tippings: records}).filter(r => r.kind === "tipping")).toHaveLength(7);
   });
   it("separates campaign full-type funding from the shared protocol tip pool and excludes typed-cell capacity", async () => {
     const f = fixture(), code = h("8"), campaignArgs = f.snapshot.campaigns[0].cell.cellOutput.type!.hash();

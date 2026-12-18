@@ -1,21 +1,26 @@
 "use client";
 
-import {useEffect,useRef,useState,type ReactNode} from "react";
+import {useEffect,useEffectEvent,useId,useRef,useState,useSyncExternalStore,type ReactNode} from "react";
+import {formatCampaignSchedule} from "@/lib/revamp/campaign-discovery";
+import {tipExpirationOptions} from "@/lib/revamp/tip-expiration-options";
 import Link from "next/link";
 import {useRouter,useSearchParams} from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import {useTippingDescription} from "@/lib/revamp/use-tipping-description";
+import {ProposalText} from "./proposal-text";
 import {ContributorRichText} from "./contributor-rich-text";
-import {TipRejectionModal} from "./tip-rejection";
+import {CheckSavedRejection, TipRejectionModal} from "./tip-rejection";
 import {TippingPoolChart} from "./tipping-pool-chart";
 import {useAdminTipping} from "@/lib/revamp/use-admin-tipping";
+import {needsTipReview} from "@/lib/revamp/tip-review-queue";
 import {minimumTipDeposit,tipRewardLabel,tipShortfalls,validateAdminTipDraft,validateTipSettingsDraft,type AdminTipDraft,type AdminTipPerson,type AdminTipRow,type AdminTipSettingsDraft} from "@/lib/revamp/admin-tipping-model";
-import {formatRewardAmount,type AdminRewardsAsset} from "@/lib/revamp/admin-rewards-model";
+import {formatRewardAmount,parseRewardAmount,type AdminRewardsAsset} from "@/lib/revamp/admin-rewards-model";
 import {AdminSectionShell} from "./admin-section-shell";
 import {RevampSiteShell} from "./site-shell";
 import {useRevampTheme} from "./theme";
 import {FigmaIcon} from "./figma-icon";
-import {RevampButton,RevampInput,RevampSelect,RevampTag,RevampTextarea} from "./ui";
+import {RevampButton,RevampInput,RevampSelect,RevampTextarea} from "./ui";
+import {CommunityTipStatus as TipStatus} from "./community-tip-status";
 import styles from "./admin-tipping.module.css";
 
 export type AdminTippingState=ReturnType<typeof useAdminTipping>;
@@ -23,20 +28,40 @@ const displayAmount=(value:bigint|string,decimals:number)=>{const [whole,fractio
 const short=(value:string)=>value.length>23?`${value.slice(0,14)}…${value.slice(-6)}`:value;
 const errorText=(error:unknown)=>error instanceof Error?error.message:"The tipping request could not be completed.";
 function downloadDiagnostic(value:unknown,hash:string){const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:"application/json"})),revoke=URL.revokeObjectURL.bind(URL),link=document.createElement("a");link.href=url;link.download=`ckboost-tip-${hash}-public-diagnostic.json`;link.click();setTimeout(()=>revoke(url),1000);}
-function Glyph({name,size=16}:{name:"plus"|"trash"|"separator"|"copy"|"settings"|"close"|"edit";size?:number}) {const file=name==="settings"?"admin-rewards-settings":name==="close"?"admin-users-close":`admin-tip-${name}`;return <span aria-hidden="true" className={styles.glyph} style={{width:size,height:size,maskImage:`url('/assets/revamp/${file}.svg')`}}/>;}
-function Copy({value,label}:{value:string;label:string}){const [copied,setCopied]=useState(false),[error,setError]=useState<string|null>(null);return <span className={styles.copyWrapper}><button className={styles.iconLink} type="button" aria-label={copied?`${label} copied`:`Copy ${label}`} onClick={()=>{void navigator.clipboard.writeText(value).then(()=>{setCopied(true);setError(null);},()=>setError("Copy unavailable."));}}><Glyph name="copy" size={16}/></button>{copied&&<span className={styles.srOnly} role="status">{label} copied.</span>}{error&&<span role="alert">{error}</span>}</span>;}
+function Glyph({name,size=16}:{name:"plus"|"trash"|"separator"|"copy"|"settings"|"close"|"edit"|"external";size?:number}) {const file=name==="external"?"tip-receipt-external":name==="settings"?"admin-rewards-settings":name==="close"?"admin-users-close":`admin-tip-${name}`;return <span aria-hidden="true" className={styles.glyph} style={{width:size,height:size,maskImage:`url('/assets/revamp/${file}.svg')`}}/>;}
+function Copy({value,label}:{value:string;label:string}){const [copied,setCopied]=useState(false),[error,setError]=useState<string|null>(null);return <span className={styles.copyWrapper}><button className={styles.iconLink} type="button" aria-label={copied?`${label} copied`:`Copy ${label}`} onClick={()=>{if(!navigator.clipboard?.writeText){setError("Copy unavailable.");return;}void navigator.clipboard.writeText(value).then(()=>{setCopied(true);setError(null);},()=>setError("Copy unavailable."));}}><Glyph name="copy" size={16}/></button>{copied&&<span className={styles.srOnly} role="status">{label} copied.</span>}{error&&<span role="alert">{error}</span>}</span>;}
 function Alert({children,onRetry}:{children:ReactNode;onRetry?:()=>void}){return <div className={styles.alert} role="alert"><span>{children}</span>{onRetry&&<button type="button" onClick={onRetry}>Retry</button>}</div>;}
-function Access({state,children}:{state:AdminTippingState;children:ReactNode}){if(state.access==="allowed")return children;return <section className={styles.access}><h2>{state.detailMode?(state.access==="disconnected"?"Connect your review wallet":state.access==="checking"?"Checking proposal review access…":state.access==="error"?"Proposal review access unavailable":"Tip review access required"):(state.access==="disconnected"?"Connect your administrator wallet":state.access==="checking"?"Checking administrator access…":state.access==="error"?"Administrator access unavailable":"Platform administrator access required")}</h2><p>{state.error??(state.detailMode?"A current platform Admin or an approver in this protocol’s verified tip registry can review this proposal. The first approval requires an Admin.":"This workspace reads the current protocol permissions before showing administrative records.")}</p><RevampButton onClick={state.access==="disconnected"?state.onConnect:state.onRetry}>{state.access==="disconnected"?"Connect wallet":"Retry access"}</RevampButton></section>;}
-function Person({person}:{person:AdminTipPerson}){const title=person.name??short(person.address??person.lockHash),initials=(person.name??"").split(/\s+/).map(word=>word[0]).slice(0,2).join("")||"?";return <span className={styles.person}><span className={styles.avatar} aria-hidden="true">{initials}</span><span><strong>{title}</strong><small title={person.address??person.lockHash}>{short(person.address??person.lockHash)}</small></span></span>;}
-function TipStatus({row}:{row:AdminTipRow}){return <RevampTag pill tone={row.status==="granted"?"green":row.status==="endorsing"?"blue":row.status==="expired"?"rose":"amber"}>{row.status==="granted"?"Granted":row.status==="endorsing"?`Endorsing ${row.supporters.length} / ${row.requiredApprovals}`:row.status==="expired"?"Expired":row.status==="rejected"?"Rejected":"Pending"}</RevampTag>;}
-function Reward({reward}:{reward:AdminTipRow["rewards"][number]}){return <span className={styles.reward} data-points={reward.asset.kind==="points"}><FigmaIcon name={reward.asset.kind==="points"?"trophy":reward.asset.kind==="ckb"?"ckb":"udt"} size={16}/>{tipRewardLabel(reward)}</span>;}
-function Modal({title,description,children,onClose,busy=false}:{title:string;description:string;children:ReactNode;onClose:()=>void;busy?:boolean}){const {portalContainer}=useRevampTheme();return <Dialog.Root open onOpenChange={value=>{if(!value&&!busy)onClose();}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.dialog} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{if(busy)event.preventDefault();}}><div className={styles.dialogTitle}><Dialog.Title>{title}</Dialog.Title><Dialog.Close disabled={busy} aria-label="Close dialog" className={styles.close}><Glyph name="close" size={24}/></Dialog.Close></div><Dialog.Description>{description}</Dialog.Description>{children}</Dialog.Content></Dialog.Portal></Dialog.Root>;}
+function Access({state,children}:{state:AdminTippingState;children:ReactNode}){if(state.access==="allowed")return children;return <section className={styles.access}><h2>{state.detailMode?(state.access==="disconnected"?"Connect your review wallet":state.access==="checking"?"Checking proposal review access…":state.access==="error"?"Proposal review access unavailable":"Tip review access required"):(state.access==="disconnected"?"Connect your administrator wallet":state.access==="checking"?"Checking administrator access…":state.access==="error"?"Administrator access unavailable":"Platform administrator access required")}</h2><p>{state.error??(state.detailMode?"A current platform Admin or an approver in this protocol’s verified tip registry can review this proposal. The first approval requires an Admin.":"This workspace reads the current protocol permissions before showing administrative records.")}</p><RevampButton disabled={state.access==="checking"} onClick={state.access==="disconnected"?state.onConnect:state.onRetry}>{state.access==="disconnected"?"Connect wallet":"Retry access"}</RevampButton></section>;}
+function Person({person, compact = false}:{person:AdminTipPerson; compact?:boolean}) {
+  const identity = person.address ?? person.lockHash;
+  const title = person.name ?? short(identity);
+  const initials = (person.name ?? "").split(/\s+/).map(word => word[0]).slice(0,2).join("").toUpperCase() || "?";
+  const address = compact && identity.length > 10 ? `${identity.slice(0,4)}…${identity.slice(-4)}` : short(identity);
+  return <span className={styles.person}>
+    <span className={styles.avatar} aria-hidden="true">{initials}</span>
+    <span><strong>{title}</strong><small title={identity}>{address}</small></span>
+  </span>;
+}
+function Reward({reward}:{reward:AdminTipRow["rewards"][number]}){return <span className={styles.reward} data-points={reward.asset.kind==="points"}><FigmaIcon name={reward.asset.kind==="points"?"trophy":reward.asset.kind==="ckb"?"ckb":"udt"} size={16}/>{reward.asset.kind==="points" ? tipRewardLabel(reward).toLowerCase() : tipRewardLabel(reward)}</span>;}
+function Modal({title,description,children,onClose,busy=false}:{title:string;description:string;children:ReactNode;onClose:()=>void;busy?:boolean}){const {portalContainer}=useRevampTheme();
+  const invoker=useRef<HTMLElement|null>(null);
+  return <Dialog.Root open onOpenChange={value=>{if(!value&&!busy)onClose();}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.dialog}
+    onOpenAutoFocus={()=>{invoker.current=document.activeElement instanceof HTMLElement ? document.activeElement : null;}}
+    onCloseAutoFocus={event=>{
+      event.preventDefault();
+      if(invoker.current?.isConnected && document.activeElement===document.body)invoker.current.focus({preventScroll:true});
+    }}
+    onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{if(busy)event.preventDefault();}}><div className={styles.dialogTitle}><Dialog.Title>{title}</Dialog.Title><Dialog.Close disabled={busy} aria-label="Close dialog" className={styles.close}><Glyph name="close" size={24}/></Dialog.Close></div><Dialog.Description>{description}</Dialog.Description>{children}</Dialog.Content></Dialog.Portal></Dialog.Root>;}
 function Operation({state}:{state:AdminTippingState}) {const operation=state.operation;if(!operation)return null;return operation.phase==="error"?<Alert>{operation.error}</Alert>:<p className={styles.note} role="status">{operation.phase==="preparing"?"Preparing the transaction and verifying current protocol permissions…":operation.phase==="signing"?"Wallet preparation, signing or submission is in progress. Follow any wallet prompts.":operation.phase==="confirming"?"Checking the transaction. No additional signature is requested.":operation.phase==="invalid"?"Invalid transaction archived locally. No new transaction was signed or submitted.":"Transaction confirmed. Current records refreshed."}{operation.transactionHash&&<> <a href={`https://pudge.explorer.nervos.org/transaction/${operation.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a></>}</p>;}
 function OperationFeedback({state,error}:{state:AdminTippingState;error:string|null}){return <>{error&&!(state.operation?.phase==="error"&&state.operation.error===error)&&<Alert>{error}</Alert>}<Operation state={state}/></>;}
 export function TipPendingConfirmation({state}:{state:AdminTippingState}) {
-  const [checking,setChecking]=useState(false),[publicRaw,setPublicRaw]=useState(""),[error,setError]=useState<string|null>(null),run=useRef(0);
-  useEffect(()=>{run.current++;setChecking(false);setPublicRaw("");setError(null);return()=>{run.current++;};},[state.scopeKey]);
   if(!state.pendingReceipt&&!state.pendingReceiptError&&!state.archivedCapacityDiagnostic)return state.access!=="allowed"&&state.operation?.phase==="confirmed"?<Operation state={state}/>:null;
+  // Keep the parent proposal draft intact, but never reuse a pasted body for another wallet or transaction.
+  return <PendingReceiptPanel key={`${state.scopeKey}:${state.pendingReceipt?.transactionHash ?? ""}`} state={state}/>;
+}
+function PendingReceiptPanel({state}:{state:AdminTippingState}) {
+  const [checking,setChecking]=useState(false),[publicRaw,setPublicRaw]=useState(""),[error,setError]=useState<string|null>(null),run=useRef(0);
+  useEffect(()=>()=>{run.current=0;},[]);
   const saved=state.pendingReceipt,archive=state.archivedCapacityDiagnostic,legacy=saved?.schema==="ckboost-admin-tip-pending/v1",canInspect=saved?.action.startsWith("create:");
   function exportValue(value:unknown,hash:string){try{downloadDiagnostic(value,hash);setError(null);}catch{setError("The public diagnostic could not be downloaded. Its local archive and pending state were kept.");}}
   return <section className={styles.note} aria-label="Saved tipping transaction">
@@ -47,28 +72,105 @@ export function TipPendingConfirmation({state}:{state:AdminTippingState}) {
     {(error||state.pendingReceiptError)&&<Alert>{error??state.pendingReceiptError}</Alert>}
   </section>;
 }
-export function TipFundingModal({state,onClose}:{state:AdminTippingState;onClose:()=>void}){
-  const assets=state.assets.filter(asset=>asset.kind!=="points"),[assetId,setAssetId]=useState("ckb"),[amount,setAmount]=useState(""),[balance,setBalance]=useState<bigint|null>(null),[balanceError,setBalanceError]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),run=useRef(0);
-  const asset=assets.find(asset=>asset.id===assetId);useEffect(()=>{let active=true;setBalance(null);setBalanceError(null);if(asset)void state.walletBalance(asset).then(value=>{if(active)setBalance(value);},error=>{if(active)setBalanceError(errorText(error));});return()=>{active=false;};},[assetId,state.viewerLockHash]);
-  const minimum=asset?.kind==="ckb"&&state.scope?minimumTipDeposit(state.scope):null;
-  const reward=state.selected?.rewards.find(item=>item.asset.kind==="ckb");
-  const gap=reward&&state.pool?reward.amount-state.pool.ckb:0n;
-  useEffect(()=>()=>{run.current++;},[]);
-  return <Modal title="Add funds" description="Funds are added to the shared community tip pool." onClose={onClose} busy={busy}><form onSubmit={event=>{event.preventDefault();if(!asset||busy)return;const id=++run.current;setBusy(true);setError(null);void state.fund(asset,amount).then(()=>{if(run.current===id)onClose();},error=>{if(run.current===id)setError(errorText(error));}).finally(()=>{if(run.current===id)setBusy(false);});}}>
-    <label className={styles.field}><span>Asset</span><RevampSelect label="Funding asset" value={assetId} onValueChange={setAssetId} options={assets.map(asset=>({value:asset.id,label:asset.symbol}))}/></label>
-    <label className={styles.field}><span>Amount</span><small>{balance!==null&&asset?`Wallet balance: ${displayAmount(balance,asset.decimals)} ${asset.symbol}`:balanceError?"Wallet balance unavailable.":"Loading wallet balance…"}</small><RevampInput aria-label="Funding amount" inputMode="decimal" value={amount} onChange={event=>setAmount(event.target.value)} placeholder="Enter amount" disabled={busy}/></label>
-    {minimum!==null&&<p className={styles.note}>Minimum deposit: {displayAmount(minimum,8)} CKB.{gap>0n&&gap<minimum&&<> This proposal is short {displayAmount(gap,8)} CKB. Add at least {displayAmount(gap+minimum,8)} CKB to leave enough for pool change.</>}</p>}
-    {balanceError&&<p className={styles.note}>{balanceError}</p>}<OperationFeedback state={state} error={error}/><div className={styles.formActions}><RevampButton type="submit" loading={busy} disabled={!asset||!amount.trim()}>Add funds</RevampButton></div>
-  </form></Modal>;
+function fundingAmountError(amount: string, asset: AdminRewardsAsset, minimum: bigint | null, balance: bigint | null) {
+  if (!amount.trim()) return null;
+  let raw: bigint;
+  try {
+    raw = parseRewardAmount(amount, asset.decimals, true);
+  } catch {
+    return asset.decimals === 0
+      ? `Enter a whole number of ${asset.symbol}.`
+      : `Enter a valid ${asset.symbol} amount with up to ${asset.decimals} decimal places.`;
+  }
+  if (raw === 0n) return "Enter an amount greater than zero.";
+  if (minimum !== null && raw < minimum) return `Enter at least ${displayAmount(minimum, 8)} CKB.`;
+  if (balance !== null && raw > balance) return `Insufficient ${asset.symbol} balance.`;
+  return null;
+}
+
+export function TipFundingModal({state, onClose}: {state: AdminTippingState; onClose: () => void}) {
+  const assets = state.assets.filter(asset => asset.kind !== "points");
+  const [assetId, setAssetId] = useState("ckb");
+  const [amount, setAmount] = useState("");
+  const [wallet, setWallet] = useState<{balance: bigint} | {error: string} | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const amountErrorId = useId();
+  const run = useRef(0);
+  const asset = assets.find(item => item.id === assetId);
+  const readBalance = useEffectEvent(() => asset && state.walletBalance(asset));
+  useEffect(() => {
+    let active = true;
+    void readBalance()?.then(
+      balance => { if (active) setWallet({balance}); },
+      reason => { if (active) setWallet({error: reason instanceof Error && (reason.name === "AbortError" || /signal is aborted/i.test(reason.message)) ? "Balance check interrupted. Try again." : errorText(reason)}); },
+    );
+    return () => { active = false; };
+  }, [asset?.id, state.scopeKey, retry]);
+  useEffect(() => () => { run.current++; }, []);
+
+  const balance = wallet && "balance" in wallet ? wallet.balance : null;
+  const minimum = asset?.kind === "ckb" && state.scope ? minimumTipDeposit(state.scope) : null;
+  const reward = state.selected?.rewards.find(item => item.asset.kind === "ckb");
+  const gap = reward && state.pool ? reward.amount - state.pool.ckb : 0n;
+  const invalid = asset && fundingAmountError(amount, asset, minimum, balance);
+  const blocked = busy || !asset || !amount.trim() || Boolean(invalid) || balance === null;
+
+  function changeAsset(value: string) {
+    if (busy || value === assetId || !assets.some(item => item.id === value)) return;
+    setAssetId(value);
+    setWallet(null);
+    setAmount("");
+    setError(null);
+  }
+
+  return <Modal title="Add funds" description="Funds are added to the shared community tip pool." onClose={onClose} busy={busy}>
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (!asset || blocked) return;
+      const id = ++run.current;
+      setBusy(true);
+      setError(null);
+      void state.fund(asset, amount).then(
+        () => { if (run.current === id) onClose(); },
+        reason => { if (run.current === id) setError(errorText(reason)); },
+      ).finally(() => { if (run.current === id) setBusy(false); });
+    }}>
+      <label className={styles.field}>
+        <span>Asset</span>
+        <RevampSelect label="Funding asset" value={assetId} onValueChange={changeAsset} disabled={busy}
+          contentClassName={styles.fundingMenu} options={assets.map(item => ({value: item.id, label: item.symbol}))}/>
+      </label>
+      <label className={styles.field}>
+        <span>Amount</span>
+        <span className={styles.balanceLine}>
+          <small>{balance !== null && asset ? `Wallet balance: ${displayAmount(balance, asset.decimals)} ${asset.symbol}` : wallet ? "Wallet balance unavailable." : "Loading wallet balance…"}</small>
+          {minimum !== null && <small>Minimum deposit: {displayAmount(minimum, 8)} CKB.</small>}
+        </span>
+        <RevampInput aria-label="Funding amount" inputMode={asset?.decimals === 0 ? "numeric" : "decimal"} value={amount}
+          aria-invalid={Boolean(invalid)} aria-describedby={invalid ? amountErrorId : undefined}
+          onChange={event => { setAmount(event.target.value); setError(null); }} placeholder="Enter amount" disabled={busy}/>
+        {invalid && <small id={amountErrorId} role="alert">{invalid}</small>}
+      </label>
+      {minimum !== null && gap > 0n && gap < minimum && <p className={styles.note}>
+        This proposal is short {displayAmount(gap, 8)} CKB. Add at least {displayAmount(gap + minimum, 8)} CKB to leave enough for pool change.
+      </p>}
+      {wallet && "error" in wallet && <Alert onRetry={() => { setWallet(null); setRetry(value => value + 1); }}>{wallet.error}</Alert>}
+      <OperationFeedback state={state} error={error}/>
+      <div className={styles.formActions}><RevampButton type="submit" loading={busy} disabled={blocked}>Add funds</RevampButton></div>
+    </form>
+  </Modal>;
 }
 export function AdminTippingWorkspace({state,initialView="queue"}:{state:AdminTippingState;initialView?:"queue"|"mine"}){
   const [view,setView]=useState(initialView==="mine"?"mine":"needs"),[search,setSearch]=useState(""),[funding,setFunding]=useState(false),[token,setToken]=useState(""),[sort,setSort]=useState<{column:"recipient"|"title";ascending:boolean}|null>(null);
-  const all=state.rows,own=all?.filter(row=>row.proposer.lockHash===state.viewerLockHash)??null,queue=all?.filter(row=>row.status==="pending"||row.status==="endorsing")??null;
-  const needs=all?.filter(row=>row.status==="pending"||row.status==="endorsing"&&!row.supporters.includes(state.viewerLockHash as `0x${string}`))??[];const query=search.trim().toLocaleLowerCase();const rows=[...(view==="mine"?own??[]:view==="needs"?needs:view==="all"?all??[]:(all??[]).filter(row=>row.status===view))].filter(row=>!query||[row.title,row.recipient.name,row.recipient.address,row.recipient.lockHash].some(v=>v?.toLocaleLowerCase().includes(query)));if(sort)rows.sort((a,b)=>{const left=sort.column==="title"?a.title:a.recipient.name??a.recipient.address??a.recipient.lockHash,right=sort.column==="title"?b.title:b.recipient.name??b.recipient.address??b.recipient.lockHash;return left.localeCompare(right)*(sort.ascending?1:-1);});
+  const all=state.rows,own=all?.filter(row=>row.proposer.lockHash===state.viewerLockHash)??null;
+  const needs=all?.filter(row=>needsTipReview(row,state.viewerLockHash))??[];
+  const query=search.trim().toLocaleLowerCase();const rows=[...(view==="mine"?own??[]:view==="needs"?needs:view==="all"?all??[]:(all??[]).filter(row=>row.status===view))].filter(row=>!query||[row.title,row.recipient.name,row.recipient.address,row.recipient.lockHash].some(v=>v?.toLocaleLowerCase().includes(query)));if(sort)rows.sort((a,b)=>{const left=sort.column==="title"?a.title:a.recipient.name??a.recipient.address??a.recipient.lockHash,right=sort.column==="title"?b.title:b.recipient.name??b.recipient.address??b.recipient.lockHash;return left.localeCompare(right)*(sort.ascending?1:-1);});
   const poolAsset=state.pool?.udts.find(value=>value.asset.id===token)??state.pool?.udts[0];
-  return <><TipPendingConfirmation state={state}/><Access state={state}><div className={styles.columns}><section className={styles.workspace}><h2>Tip proposals</h2><div className={styles.toolbar}><div className={styles.proposalSearch}><RevampInput aria-label="Search proposals" placeholder="Search proposals…" value={search} onChange={event=>setSearch(event.target.value)}/></div><RevampSelect label="Proposal view" value={view} onValueChange={setView} displayValue={`Show: ${view==="needs"?`Needs my review (${needs.length})`:view==="all"?"All proposals":view==="mine"?"Proposed by me":({pending:"Pending review",endorsing:"Endorsing",granted:"Granted",rejected:"Rejected",expired:"Expired"} as Record<string,string>)[view]}`} options={[{value:"needs",label:`Needs my review (${needs.length})`},{value:"all",label:"All proposals"},{value:"pending",label:"Pending review"},{value:"endorsing",label:"Endorsing"},{value:"granted",label:"Granted"},{value:"rejected",label:"Rejected"},{value:"expired",label:"Expired"},...(initialView==="mine"?[{value:"mine",label:"Proposed by me"}]:[])]}/><span className={styles.flex}/><RevampButton asChild><Link href="/revamp/admin/tipping/new" prefetch={false}>Add proposal</Link></RevampButton><RevampButton asChild variant="secondary" size="icon" aria-label="Tip proposal settings"><Link href="/revamp/admin/tipping/settings" prefetch={false}><Glyph name="settings"/></Link></RevampButton></div>
+  return <><TipPendingConfirmation state={state}/><Access state={state}><div className={styles.columns}><section className={styles.workspace}><h2>Tip proposals</h2><div className={styles.toolbar}><div className={styles.proposalSearch}><RevampInput aria-label="Search proposals" placeholder="Search proposals…" value={search} onChange={event=>setSearch(event.target.value)}/></div><RevampSelect contentClassName={styles.viewMenu} label="Proposal view" value={view} onValueChange={setView} displayValue={`Show: ${view==="needs"?`Needs my review (${needs.length})`:view==="all"?"All proposals":view==="mine"?"Proposed by me":({pending:"Pending review",endorsing:"Endorsing",granted:"Granted",rejected:"Rejected",expired:"Expired"} as Record<string,string>)[view]}`} options={[{value:"needs",label:`Needs my review (${needs.length})`},{value:"all",label:"All proposals"},{value:"pending",label:"Pending review"},{value:"endorsing",label:"Endorsing"},{value:"granted",label:"Granted"},{value:"rejected",label:"Rejected"},{value:"expired",label:"Expired"},...(initialView==="mine"?[{value:"mine",label:"Proposed by me"}]:[])]}/><span className={styles.flex}/><RevampButton asChild><Link href="/revamp/admin/tipping/new" prefetch={false}>Add proposal</Link></RevampButton><RevampButton asChild variant="secondary" size="icon" aria-label="Tip proposal settings"><Link href="/revamp/admin/tipping/settings" prefetch={false}><Glyph name="settings"/></Link></RevampButton></div>
     {state.recordsLoading&&<p className={styles.note} role="status">Loading proposals…</p>}{state.recordsError&&<Alert onRetry={state.onRefresh}>{state.recordsError}</Alert>}
-    <div className={styles.tableScroll}><table className={styles.proposalTable}><colgroup><col style={{width:160}}/><col style={{width:192}}/><col/><col style={{width:160}}/></colgroup><thead><tr>{([['recipient','Recipient'],['title','Proposal']] as const).map(([column,label])=><th key={column} aria-sort={sort?.column===column?sort.ascending?"ascending":"descending":"none"}><button type="button" onClick={()=>setSort({column,ascending:sort?.column===column?!sort.ascending:true})}>{label}<img src={`/assets/revamp/admin-campaign-sort-${sort?.column===column?"ascending":"default"}.svg`} width="14" height="14" alt=""/></button></th>)}<th>Rewards</th><th>Status</th></tr></thead><tbody>{rows.map(row=><tr key={row.id}><td><Person person={row.recipient}/></td><td><Link href={`/revamp/admin/tipping/${row.id}`} prefetch={false}>{row.title||"Untitled proposal"}</Link></td><td><span className={styles.rewards}>{row.rewards.map((reward,index)=><Reward key={`${reward.asset.id}:${index}`} reward={reward}/>)}</span></td><td><TipStatus row={row}/></td></tr>)}</tbody></table></div>
+    <div className={styles.tableScroll}><table className={styles.proposalTable} aria-label="Tip proposals"><colgroup><col style={{width:160}}/><col style={{width:192}}/><col/><col style={{width:160}}/></colgroup><thead><tr>{([['recipient','Recipient'],['title','Proposal']] as const).map(([column,label])=><th key={column} aria-sort={sort?.column===column?sort.ascending?"ascending":"descending":"none"}><button type="button" onClick={()=>setSort({column,ascending:sort?.column===column?!sort.ascending:true})}>{label}<img src={`/assets/revamp/admin-campaign-sort-${sort?.column===column?"ascending":"default"}.svg`} width="14" height="14" alt=""/></button></th>)}<th>Rewards</th><th>Status</th></tr></thead><tbody>{rows.map(row=><tr key={row.id}><td><Person compact person={row.recipient}/></td><td><Link href={`/revamp/admin/tipping/${row.id}`} prefetch={false}>{row.title||"Untitled proposal"}</Link></td><td data-label="Rewards"><span className={styles.rewards}>{row.rewards.map((reward,index)=><Reward key={`${reward.asset.id}:${index}`} reward={reward}/>)}</span></td><td data-label="Status"><TipStatus row={row}/></td></tr>)}</tbody></table></div>
     {all&&!state.recordsLoading&&!state.recordsError&&!rows.length&&<p className={styles.empty}>{search?"No proposals match your search.":view==="mine"?"No proposals created by this wallet.":view==="needs"?"No proposals need your review.":"No proposals match this status."}</p>}
   </section><aside className={styles.pool}><div className={styles.poolTitle}><h2>Community tip pool</h2><button type="button" className={styles.textLink} onClick={()=>setFunding(true)}><Glyph name="plus"/>Add funds</button></div>{state.poolError&&<Alert onRetry={state.onRefresh}>{state.poolError}</Alert>}
     <div className={styles.poolMetric}><p>CKB tipping pool</p><div><strong>{state.pool?displayAmount(state.pool.ckb,8):"—"}</strong><small>CKB available</small></div>{state.scope?<TippingPoolChart scope={state.scope} asset={{id:"ckb",kind:"ckb",symbol:"CKB",decimals:8}}/>:<div className={styles.historyUnavailable}>Loading history…</div>}</div>
@@ -76,19 +178,135 @@ export function AdminTippingWorkspace({state,initialView="queue"}:{state:AdminTi
   </aside></div>{funding&&<TipFundingModal key={state.scopeKey} state={state} onClose={()=>setFunding(false)}/>}</Access></>;
 }
 export function TipFocusedLayout({title,description,children,administrative=true}:{title:string;description:string;children:ReactNode;administrative?:boolean}){return <RevampSiteShell><main id="revamp-main" className={styles.focused}><nav className={styles.breadcrumb} aria-label="Breadcrumb">{administrative?<><Link href="/revamp/admin" prefetch={false}>Platform admin</Link><Glyph name="separator" size={12}/><Link href="/revamp/admin/tipping" prefetch={false}>Tipping</Link></>:<><Link href="/revamp" prefetch={false}>Home</Link><Glyph name="separator" size={12}/><span>Tipping</span></>}<Glyph name="separator" size={12}/><span aria-current="page">{title}</span></nav><header className={styles.focusedHeading}><h1>{title}</h1><p>{description}</p></header>{children}</main></RevampSiteShell>;}
-export function TipProposalForm({state,recipient=""}:{state:AdminTippingState;recipient?:string}){
-  const router=useRouter(),[draft,setDraft]=useState<AdminTipDraft>({title:"",recipient,summary:"",rewards:[{assetId:"points",amount:""}]}),[errors,setErrors]=useState<Record<string,string>>({}),[preview,setPreview]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),run=useRef(0);
-  useEffect(()=>()=>{run.current++;},[]);
-  function update<K extends keyof AdminTipDraft>(key:K,value:AdminTipDraft[K]){setDraft(previous=>({...previous,[key]:value}));setPreview(false);setErrors({});setError(null);}
-  return <><TipPendingConfirmation state={state}/><Access state={state}><form className={styles.proposalForm} onSubmit={event=>{event.preventDefault();if(busy)return;const validation=validateAdminTipDraft(draft,state.assets);setErrors(validation);if(Object.keys(validation).length)return;setPreview(true);}}>
-    <label className={styles.field}><span>Title <b>*</b></span><RevampInput aria-label="Proposal title" placeholder="e.g. Campaign creation improvements" value={draft.title} onChange={event=>update("title",event.target.value)} maxLength={200} disabled={busy} aria-invalid={Boolean(errors.title)}/>{errors.title&&<small role="alert">{errors.title}</small>}</label>
-    <label className={styles.field}><span>Recipient <b>*</b></span><RevampInput aria-label="Recipient CKB address" placeholder="Enter recipient’s CKB wallet address" value={draft.recipient} onChange={event=>update("recipient",event.target.value)} disabled={busy} aria-invalid={Boolean(errors.recipient)}/>{errors.recipient&&<small role="alert">{errors.recipient}</small>}</label>
-    <label className={styles.field}><span>Contribution summary <b>*</b></span><RevampTextarea aria-label="Contribution summary" placeholder="Describe the contribution and include any supporting links" value={draft.summary} onChange={event=>update("summary",event.target.value)} maxLength={4000} disabled={busy} aria-invalid={Boolean(errors.summary)}/>{errors.summary&&<small role="alert">{errors.summary}</small>}</label>
-    <section className={styles.rewardFields}><h2>Rewards</h2><div className={styles.rewardLabels}><span>Type</span><span>Amount</span><span/></div>{draft.rewards.map((reward,index)=><div key={index} className={styles.rewardField}><RevampSelect label={`Reward ${index+1} type`} value={reward.assetId} onValueChange={value=>update("rewards",draft.rewards.map((item,i)=>i===index?{...item,assetId:value}:item))} options={state.assets.map(asset=>({value:asset.id,label:asset.symbol,disabled:asset.id!==reward.assetId&&draft.rewards.some(other=>other.assetId===asset.id)}))}/><RevampInput aria-label={`Reward ${index+1} amount`} value={reward.amount} inputMode="decimal" onChange={event=>update("rewards",draft.rewards.map((item,i)=>i===index?{...item,amount:event.target.value}:item))} disabled={busy} aria-invalid={Boolean(errors[`reward-${index}`])}/><button className={styles.remove} type="button" aria-label={`Remove reward ${index+1}`} disabled={busy} onClick={()=>update("rewards",draft.rewards.filter((_,i)=>i!==index))}><Glyph name="trash"/></button>{errors[`reward-${index}`]&&<small className={styles.fieldError} role="alert">{errors[`reward-${index}`]}</small>}</div>)}
-    <button type="button" className={styles.textLink} disabled={busy||draft.rewards.length>=state.assets.length} onClick={()=>{const asset=state.assets.find(asset=>!draft.rewards.some(row=>row.assetId===asset.id));if(asset)update("rewards",[...draft.rewards,{assetId:asset.id,amount:""}]);}}><Glyph name="plus"/>Add reward</button>{errors.rewards&&<Alert>{errors.rewards}</Alert>}</section>
-    {!preview&&<OperationFeedback state={state} error={error}/>}<div className={styles.formActions}><RevampButton asChild variant="secondary" disabled={busy}><Link href="/revamp/admin/tipping" prefetch={false} aria-disabled={busy||undefined} onClick={event=>{if(busy)event.preventDefault();}}>Cancel</Link></RevampButton><RevampButton type="submit" disabled={busy}>Add proposal</RevampButton></div>
-    {preview&&<Modal title="Review tip proposal" description="Confirm the recipient and every reward before requesting your wallet signature." busy={busy} onClose={()=>setPreview(false)}><dl className={styles.preview}><dt>Title</dt><dd>{draft.title}</dd><dt>Recipient</dt><dd>{draft.recipient}</dd><dt>Rewards</dt><dd>{draft.rewards.map((reward,index)=><p key={index}>{reward.amount} {state.assets.find(asset=>asset.id===reward.assetId)?.symbol}</p>)}</dd></dl><OperationFeedback state={state} error={error}/><div className={styles.formActions}><RevampButton variant="secondary" disabled={busy} onClick={()=>setPreview(false)}>Back</RevampButton><RevampButton loading={busy} onClick={()=>{if(busy)return;const id=++run.current;setBusy(true);setError(null);void state.createProposal(draft).then(created=>{if(run.current===id)router.push(`/revamp/admin/tipping/${created}`);},error=>{if(run.current===id)setError(errorText(error));}).finally(()=>{if(run.current===id)setBusy(false);});}}>Confirm & sign</RevampButton></div></Modal>}
-  </form></Access></>;
+export function TipProposalForm({state, recipient = ""}: {state: AdminTippingState; recipient?: string}) {
+  const router = useRouter();
+  const [draft, setDraft] = useState<AdminTipDraft>({
+    title: "", recipient, summary: "", rewards: [{assetId: "ckb", amount: ""}],
+  });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [snapshot, setReview] = useState<{proposal: AdminTipDraft; max: bigint; durationLabel?: string} | null>(null);
+  const review = snapshot?.proposal;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = useRef(0);
+  useEffect(() => () => { run.current++; }, []);
+
+  const canChoose = Boolean(state.canChooseExpiration && state.settings);
+  const max = canChoose ? BigInt(state.settings!.expirationSeconds) : 0n;
+  const options = canChoose ? tipExpirationOptions(max) : [];
+  const expiration = draft.expirationSeconds ?? (max > 0n && max < 2592000n ? max.toString() : "2592000");
+  const expirationLabel = options.find(o => o.value === expiration)?.label;
+  const expiredChoice = Boolean((canChoose || draft.expirationSeconds !== undefined) && !expirationLabel);
+  const policyPending = Boolean(state.settingsChecking || state.settingsReadError);
+  const available = state.assets.filter(asset => !draft.rewards.some(reward => reward.assetId === asset.id));
+  const incomplete = !draft.title.trim() || !draft.recipient.trim() || !draft.summary.trim() ||
+    !draft.rewards.length || draft.rewards.some(item => !item.amount.trim());
+  const reviewChanged = snapshot && (snapshot.max !== max || (snapshot.proposal.expirationSeconds !== undefined) !== canChoose);
+
+  function update<K extends keyof AdminTipDraft>(key: K, value: AdminTipDraft[K]) {
+    if (busy || review) return;
+    setDraft(previous => ({...previous, [key]: value}));
+    setErrors({});
+    setError(null);
+  }
+
+  return <><TipPendingConfirmation state={state}/><Access state={state}>
+    <form className={styles.proposalForm} onSubmit={event => {
+      event.preventDefault();
+      if (busy || review || expiredChoice || policyPending) return;
+      const validation = validateAdminTipDraft(draft, state.assets);
+      setErrors(validation);
+      if (incomplete || Object.keys(validation).length) return;
+      setReview({proposal: canChoose ? {...draft, expirationSeconds: expiration} : draft, max, durationLabel: expirationLabel});
+    }}>
+      <label className={styles.field}>
+        <span>Title <b>*</b></span>
+        <RevampInput aria-label="Proposal title" placeholder="e.g. Campaign creation improvements" value={draft.title}
+          onChange={event => update("title",event.target.value)} maxLength={200} disabled={busy} aria-invalid={Boolean(errors.title)}/>
+        {errors.title && <small role="alert">{errors.title}</small>}
+      </label>
+      <label className={styles.field}>
+        <span>Recipient <b>*</b></span>
+        <RevampInput aria-label="Recipient CKB address" placeholder="Enter recipient's CKB wallet address" value={draft.recipient}
+          onChange={event => update("recipient",event.target.value)} disabled={busy} aria-invalid={Boolean(errors.recipient)}/>
+        {errors.recipient && <small role="alert">{errors.recipient}</small>}
+      </label>
+      <label className={styles.field}>
+        <span>Contribution summary <b>*</b></span>
+        <RevampTextarea aria-label="Contribution summary" placeholder="Describe what they contributed and why it deserves a tip. Include relevant links."
+          value={draft.summary} onChange={event => update("summary",event.target.value)} maxLength={4000} disabled={busy} aria-invalid={Boolean(errors.summary)}/>
+        {errors.summary && <small role="alert">{errors.summary}</small>}
+      </label>
+      <section className={styles.rewardFields}>
+        <header><h2>Requested reward</h2><p className={styles.note}>If approved and endorsed, this reward is paid from the community pool.</p></header>
+        <div className={styles.rewardLabels}><span>Type</span><span>Amount</span><span/></div>
+        {draft.rewards.map((reward, index) => <div key={index} className={styles.rewardField}>
+          <RevampSelect label={`Reward ${index+1} type`} value={reward.assetId} disabled={busy}
+            onValueChange={value => {
+              // The native select can emit an empty value when rows are removed.
+              if (!available.some(asset => asset.id === value)) return;
+              update("rewards", draft.rewards.map((item, i) => i === index ? {assetId: value, amount: ""} : item));
+            }}
+            options={state.assets.filter(asset => asset.id === reward.assetId || available.includes(asset))
+              .map(asset => ({value: asset.id, label: asset.symbol}))}/>
+          <RevampInput aria-label={`Reward ${index+1} amount`} value={reward.amount} placeholder="Enter amount" inputMode="decimal"
+            onChange={event => update("rewards",draft.rewards.map((item,i) => i === index ? {...item,amount:event.target.value} : item))}
+            disabled={busy} aria-invalid={Boolean(errors[`reward-${index}`])}/>
+          {(draft.rewards.length > 1 || reward.amount) && <button className={styles.remove} type="button" aria-label={`Remove reward ${index+1}`}
+            disabled={busy} onClick={() => update("rewards", draft.rewards.length === 1
+              ? [{assetId: "ckb", amount: ""}] : draft.rewards.filter((_,i) => i !== index))}><Glyph name="trash"/></button>}
+          {errors[`reward-${index}`] && <small className={styles.fieldError} role="alert">{errors[`reward-${index}`]}</small>}
+        </div>)}
+        <button type="button" className={styles.textLink} disabled={busy || !available.length}
+          onClick={() => {if (available[0]) update("rewards", [...draft.rewards, {assetId:available[0].id,amount:""}]);}}>
+          <Glyph name="plus"/>Add reward
+        </button>
+        {errors.rewards && <Alert>{errors.rewards}</Alert>}
+      </section>
+      {canChoose && <label className={styles.field}>
+        <span>Proposal expiration <b>*</b></span>
+        <RevampSelect label="Proposal expiration" value={expirationLabel ? expiration : ""} disabled={busy || policyPending}
+          options={options} onValueChange={value => {
+            if (options.some(option => option.value === value)) update("expirationSeconds", value);
+          }}/>
+      </label>}
+      {state.settingsChecking && <p role="status" className={styles.note}>Checking proposal expiration…</p>}
+      {state.settingsReadError && <Alert onRetry={state.onRetry}>Unable to verify the current proposal policy.</Alert>}
+      {expiredChoice && <Alert>Proposal expiration changed. {canChoose ? "Choose an available duration." : "Refresh the current proposal policy."}</Alert>}
+      {!review && <OperationFeedback state={state} error={error}/>}
+      <div className={styles.formActions}>
+        <RevampButton asChild variant="secondary" disabled={busy}>
+          <Link href="/revamp/admin/tipping" prefetch={false} aria-disabled={busy || undefined} onClick={event => {if (busy) event.preventDefault();}}>Cancel</Link>
+        </RevampButton>
+        <RevampButton type="submit" disabled={busy || incomplete || policyPending || expiredChoice}>Submit for review</RevampButton>
+      </div>
+      {review && <Modal title="Review tip proposal" description="Confirm the recipient and every reward before requesting your wallet signature."
+        busy={busy} onClose={() => setReview(null)}>
+        <dl className={styles.preview}>
+          <dt>Title</dt><dd>{review.title}</dd>
+          <dt>Recipient</dt><dd>{review.recipient}</dd>
+          <dt>Rewards</dt><dd>{review.rewards.map(reward => <p key={reward.assetId}>{reward.amount} {reward.assetId === "points" && /^0*1$/.test(reward.amount) ? "point" : state.assets.find(asset => asset.id === reward.assetId)?.symbol}</p>)}</dd>
+          {review.expirationSeconds !== undefined && <><dt>Proposal expiration</dt><dd>{snapshot?.durationLabel ?? "Unavailable"}</dd></>}
+        </dl>
+        {(expiredChoice || reviewChanged || policyPending) && <Alert>Go back and check the current proposal policy before signing.</Alert>}
+        <OperationFeedback state={state} error={error}/>
+        <div className={styles.formActions}>
+          <RevampButton variant="secondary" disabled={busy} onClick={() => setReview(null)}>Back</RevampButton>
+          <RevampButton loading={busy} disabled={expiredChoice || Boolean(reviewChanged) || policyPending} onClick={() => {
+            if (busy || expiredChoice || reviewChanged || policyPending) return;
+            const id = ++run.current;
+            setBusy(true);
+            setError(null);
+            void state.createProposal(review).then(created => {
+              if (run.current === id) router.push(`/revamp/admin/tipping/${created}`);
+            }, reason => {
+              if (run.current === id) setError(errorText(reason));
+            }).finally(() => { if (run.current === id) setBusy(false); });
+          }}>Confirm &amp; sign</RevampButton>
+        </div>
+      </Modal>}
+    </form>
+  </Access></>;
 }
 function approvalProgress(row:AdminTipRow){
   const count=row.supporters.length;
@@ -97,13 +315,180 @@ function approvalProgress(row:AdminTipRow){
   }
   return `${count} ${count===1?"approval":"approvals"} recorded`;
 }
+const progressLabels: Record<AdminTipRow["status"], string> = {
+  pending: "Pending admin review",
+  endorsing: "Awaiting endorsements",
+  granted: "Rewards granted",
+  rejected: "Proposal rejected",
+  expired: "Proposal expired",
+};
+function TipProgress({row}:{row:AdminTipRow}) {
+  const {status} = row;
+  return <div className={styles.progress} data-status={status}>
+    {status === "rejected" || status === "expired" ? (
+      <span aria-hidden="true" className={styles.glyph} style={{
+        width: 32, height: 32,
+        maskImage: `url('/assets/revamp/${status === "rejected" ? "snackbar-error" : "schedule-calendar"}.svg')`,
+      }}/>
+    ) : (
+      <img src={`/assets/revamp/admin-tip-ring-${status}.svg`} width="32" height="32" alt=""/>
+    )}
+    <div><p>{progressLabels[status]}</p><small>{approvalProgress(row)}</small></div>
+    {row.expiresAt != null && (status==="pending" || status==="endorsing" || status==="expired") &&
+      <small className={styles.tipDeadline}>{status==="expired" ? "Expired" : "Expires"}{" "}
+        <time dateTime={new Date(row.expiresAt).toISOString()}>{utcDate(row.expiresAt)}</time>
+      </small>}
+  </div>;
+}
+function utcDate(at:number) {
+  return new Date(at).toISOString().slice(0,19).replace("T"," ") + " UTC";
+}
+
+function ApprovalSummary({row}:{row:AdminTipRow}) {
+  const finalVote = row.supporters.length + 1 >= row.requiredApprovals;
+  const expiration = row.expiresAt == null
+    ? (row.createdAt == null ? "Unavailable" : "No expiration")
+    : <time dateTime={new Date(row.expiresAt).toISOString()}>{utcDate(row.expiresAt)}</time>;
+  return <>
+    <dl className={styles.preview}>
+      <dt>Proposal</dt><dd>{row.title}</dd>
+      <dt>Recipient</dt><dd>{row.recipient.address??row.recipient.lockHash}</dd>
+      <dt>Rewards</dt><dd>{row.rewards.map((reward,index)=><p key={index}>{tipRewardLabel(reward)}</p>)}</dd>
+      <dt>Progress</dt><dd>{approvalProgress(row)}</dd>
+      <dt>Expires</dt><dd>{expiration}</dd>
+    </dl>
+    <p>{finalVote
+      ? "This is the final approval. The transaction will pay the listed rewards if all checks pass."
+      : "This vote will be recorded. No rewards will be paid until all required approvals and funding checks pass."}</p>
+  </>;
+}
+
+function ProposalReceipt({state,payout,mounted}:{state:AdminTippingState;payout:boolean;mounted:boolean}) {
+  // Both the ID and the local time come from the same confirmed event as the timeline.
+  // Never substitute a different reviewer's vote, the creation ID or a pending receipt.
+  const events = state.history?.filter(event => payout
+    ? event.kind === "granted"
+    : state.viewerLockHash && event.actorLockHash === state.viewerLockHash &&
+      (event.kind === "approved" || event.kind === "endorsed"));
+  const event = !state.historyLoading && !state.historyError && events?.length === 1 ? events[0] : null;
+  const tx = event && /^0x[0-9a-f]{64}$/i.test(event.transactionHash) ? event.transactionHash : null;
+  const name = payout ? "Payout" : "Approval";
+  const label = name.toLowerCase();
+  return <div className={styles.proposalReceipt}>
+    <div>
+      <small>{payout ? "Granted at" : "Approved at"}</small>
+      <p className={styles.available}>{event && tx
+        ? <time dateTime={new Date(event.at).toISOString()}>{mounted ? formatCampaignSchedule(event.at) : "Loading local time…"}</time>
+        : state.historyLoading ? "Loading…" : "Unavailable"}</p>
+    </div>
+    <div>
+      <small>{name} transaction ID</small>
+      <p>{tx ? <>
+        <code title={tx}>{tx.slice(0,8)}…{tx.slice(-4)}</code>
+        <Copy key={tx} value={tx} label={label+" transaction ID"}/>
+        <a className={styles.iconLink} href={`https://pudge.explorer.nervos.org/transaction/${tx}`}
+          target="_blank" rel="noopener noreferrer" aria-label={"View "+label+" transaction"}>
+          <Glyph name="external" size={14}/>
+        </a>
+      </> : state.historyLoading ? `Checking ${label}…` : `${name} transaction unavailable`}</p>
+    </div>
+  </div>;
+}
+
+const subscribeToClient = () => () => {};
 export function TipProposalDetail({state}:{state:AdminTippingState}){
-  const row=state.selected,[reject,setReject]=useState(false),[funding,setFunding]=useState(false),[review,setReview]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),[mounted,setMounted]=useState(false);useEffect(()=>setMounted(true),[]);
+  return <>
+    <TipPendingConfirmation state={state}/>
+    <ProposalDetailSession key={`${state.scopeKey}:${state.viewerLockHash}:${state.selected?.id}`} state={state}/>
+  </>;
+}
+function ProposalDetailSession({state}:{state:AdminTippingState}){
+  const mounted=useSyncExternalStore(subscribeToClient,()=>true,()=>false);
+  const row=state.selected,[funding,setFunding]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
+  const [dialog,setDialog]=useState<{action:"approve"|"reject"|"receipt";version:string}|null>(null);
   const shortages=row&&state.pool?tipShortfalls(row,state.pool):null,already=Boolean(row?.supporters.includes(state.viewerLockHash as `0x${string}`));
   const description=useTippingDescription(row?.data.metadata.long_description);
-  return <><TipPendingConfirmation state={state}/><Access state={state}>{state.recordsLoading&&<p role="status">Loading proposal…</p>}{state.recordsError&&<Alert onRetry={state.onRefresh}>{state.recordsError}</Alert>}{!row&&!state.recordsLoading&&!state.recordsError&&<p className={styles.empty}>This proposal is unavailable in the current protocol.</p>}{row&&<div className={styles.columns}><article className={styles.detailCard}><div className={styles.progress}><img src={`/assets/revamp/admin-tip-ring-${row.status==="granted"?"granted":row.status==="endorsing"?"endorsing":"pending"}.svg`} width="32" height="32" alt=""/><div><p data-status={row.status}>{row.status==="pending"?"Pending admin review":row.status==="endorsing"?"Awaiting endorsements":row.status==="granted"?"Rewards granted":row.status==="rejected"?"Proposal rejected":"Proposal expired"}</p><small>{approvalProgress(row)}</small></div></div><div className={styles.detailBody}>{row.rejectionReason&&<div className={styles.alert} role="status"><strong>Reason for rejection</strong><p>{row.rejectionReason}</p></div>}<p className={styles.typeId}>Proposal type ID: <span title={row.id}>{short(row.id)}</span><Copy value={row.id} label="Proposal type ID"/></p><div className={styles.people}><div><p>Proposer</p><span><Person person={row.proposer}/><Copy value={row.proposer.address??row.proposer.lockHash} label="Proposer identity"/></span></div><div><p>Recipient</p><span><Person person={row.recipient}/><Copy value={row.recipient.address??row.recipient.lockHash} label="Recipient identity"/></span></div></div><section className={styles.contribution}><h2>Contribution</h2><p>{row.summary}</p>{description.isPending?<p role="status">Loading full contribution…</p>:description.error?<p role="alert">The full contribution is unavailable. <button type="button" className={styles.textLink} onClick={()=>void description.refetch()}>Retry</button></p>:description.data&&description.data!==row.summary?<ContributorRichText content={description.data}/>:null}</section><section className={styles.rewardSummary}><div className={styles.rewardTiles}>{row.rewards.map((reward,index)=><div key={`${reward.asset.id}:${index}`} data-points={reward.asset.kind==="points"}><span>{reward.asset.symbol}</span><strong>{reward.asset.kind==="points"&&<FigmaIcon name="trophy" size={24}/>} {displayAmount(reward.amount,reward.asset.decimals)}{!reward.precisionKnown&&<small>base units</small>}</strong></div>)}</div><div className={styles.rewardFooter}><div><small>Available pool</small><p className={styles.available}>{state.pool?`${displayAmount(state.pool.ckb,8)} CKB${state.pool.udts.map(value=>` | ${displayAmount(value.amount,value.asset.decimals)} ${value.precisionKnown?value.asset.symbol:"base units"}`).join("")}`:"Pool balance unavailable"}</p>{shortages&&shortages.length>0&&row.status!=="granted"&&<p className={styles.shortfall}>Shortfall: {shortages.map(tipRewardLabel).join(" | ")}</p>}</div>{["pending","endorsing"].includes(row.status)&&!already&&<RevampButton disabled={!state.pool||busy||!state.canApprove} title={state.supportUnavailableReason??undefined} onClick={()=>{if(state.canApprove)setReview(true);}}>{row.supporters.length?"Endorse":"Approve"}</RevampButton>}{state.canManage&&row.status==="pending"&&<RevampButton variant="secondary" disabled={busy||Boolean(state.pendingReceipt)} onClick={()=>setReject(true)}>Reject proposal</RevampButton>}{already&&<small>Your approval is recorded.</small>}{state.supportUnavailableReason&&<small>{state.supportUnavailableReason}</small>}</div></section>{state.canManage&&shortages&&shortages.length>0&&["pending","endorsing"].includes(row.status)&&<button className={styles.textLink} type="button" onClick={()=>setFunding(true)}><Glyph name="plus"/>Add funds</button>}{!review&&!funding&&<OperationFeedback state={state} error={error}/>}</div></article><aside className={styles.proposalHistory}><h2>Proposal history</h2>{state.historyLoading&&<p className={styles.note} role="status">Loading confirmed history…</p>}{state.historyError&&<Alert onRetry={state.onRefreshHistory}>{state.historyError}</Alert>}{state.history?.map(event=><div key={event.id} className={styles.historyEvent}><span className={styles.eventIcon} data-kind={event.kind}>{event.kind==="created"?<Glyph name="plus"/>:<FigmaIcon name={event.kind==="granted"?"trophy":"wallet"} size={16}/>}</span><span><strong>{event.kind==="created"?"Proposal created":event.kind==="approved"?"Approved by admin":event.kind==="endorsed"?"Endorsement recorded":event.kind==="rejected"?"Proposal rejected":event.kind==="resubmitted"?"Proposal resubmitted":"Rewards granted"}</strong><small title={event.actorLockHash??undefined}>{event.actorLockHash?state.people.get(event.actorLockHash)?.name??short(event.actorLockHash):"Actor unavailable"}</small></span><a href={`https://pudge.explorer.nervos.org/transaction/${event.transactionHash}`} target="_blank" rel="noopener noreferrer" title={event.transactionHash}>{mounted?new Date(event.at).toLocaleString("en-US",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}):"Loading local time…"}</a></div>)}{state.history&&!state.history.length&&<p className={styles.note}>No confirmed proposal events are available.</p>}</aside></div>}
-    {reject&&row&&state.scope&&<TipRejectionModal scope={state.scope} row={row} onClose={()=>setReject(false)} onConfirmed={state.onRefresh}/>} {funding&&state.canManage&&<TipFundingModal state={state} onClose={()=>setFunding(false)}/>} {review&&row&&state.canApprove&&<Modal title={row.supporters.length?"Endorse proposal":"Approve proposal"} description="Review the recipient, rewards and approval progress before signing. A payout occurs only when all approvals and funding checks pass." busy={busy} onClose={()=>setReview(false)}><dl className={styles.preview}><dt>Proposal</dt><dd>{row.title}</dd><dt>Recipient</dt><dd>{row.recipient.address??row.recipient.lockHash}</dd><dt>Rewards</dt><dd>{row.rewards.map((reward,index)=><p key={index}>{tipRewardLabel(reward)}</p>)}</dd></dl><OperationFeedback state={state} error={error}/><div className={styles.formActions}><RevampButton variant="secondary" disabled={busy} onClick={()=>setReview(false)}>Cancel</RevampButton><RevampButton loading={busy} onClick={()=>{if(busy)return;setBusy(true);setError(null);void state.approve(row).then(()=>setReview(false),error=>setError(errorText(error))).finally(()=>setBusy(false));}}>Confirm & sign</RevampButton></div></Modal>}
-  </Access></>;
+  // A proposal keeps its ID across votes and resubmissions. A focus refresh
+  // must never turn an open first-vote review into a final payout review.
+  const proposal = row?.cell.outPoint, protocol = state.scope?.protocolCell.outPoint;
+  const version = [protocol?.txHash,protocol?.index,proposal?.txHash,proposal?.index,
+    row?.status,row?.supporters.length,row?.requiredApprovals,row?.expiresAt].join(":");
+  const processing = state.operation?.phase==="preparing" || state.operation?.phase==="signing" || state.operation?.phase==="confirming";
+  const blocked = busy || processing || Boolean(state.pendingReceipt || state.pendingReceiptError);
+  const refreshing = state.recordsLoading || state.poolLoading || state.settingsChecking;
+  const allowRejection = state.canManage && row?.status === "pending";
+  const canCheckRejection = state.canManage && row && row.status!=="pending" && state.scope?.network==="testnet" &&
+    state.scope.client.addressPrefix==="ckt" && state.scope.lockHash===state.viewerLockHash;
+  const showApproval = row && ["pending", "endorsing"].includes(row.status) && !already;
+  const current = state.access==="allowed" && dialog?.version===version;
+  const reviewOpen = current && dialog.action==="approve" && showApproval && state.canApprove && state.pool && !state.pendingReceipt && !state.pendingReceiptError;
+  const rejectionOpen = current && ((dialog.action==="reject" && allowRejection && !blocked) ||
+    (dialog.action==="receipt" && canCheckRejection));
+  // An expired review or a saved receipt moves feedback back to the page.
+  // Clearing the receipt later must not reopen an old confirmation.
+  if (dialog && !reviewOpen && !rejectionOpen) {
+    setDialog(null);
+    if (dialog.action!=="receipt" && state.access==="allowed" && !blocked && !state.operation && !error) {
+      if (row?.status==="expired") setError("This proposal expired before submission.");
+      else if (dialog.version!==version) setError("The proposal or its approval requirements changed. Review the current details before continuing.");
+    }
+  }
+  function openDialog(action:"approve"|"reject"|"receipt"){
+    setError(null);
+    setDialog({action,version});
+  }
+  function confirmApproval(){
+    if (!reviewOpen || !row || blocked || refreshing) return;
+    if (row.expiresAt != null && Date.now() >= row.expiresAt) {
+      setDialog(null);
+      setError("This proposal expired before submission.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    void state.approve(row).then(()=>setDialog(null),error=>setError(errorText(error))).finally(()=>setBusy(false));
+  }
+  return <Access state={state}>{state.recordsLoading&&<p role="status">Loading proposal…</p>}{state.recordsError&&<Alert onRetry={state.onRefresh}>{state.recordsError}</Alert>}{!row&&!state.recordsLoading&&!state.recordsError&&<p className={styles.empty}>This proposal is unavailable in the current protocol.</p>}{row&&<div className={styles.columns}><article className={styles.detailCard}><TipProgress row={row}/><div className={styles.detailBody}>{row.rejectionReason&&<div className={styles.alert} role="status"><strong>Reason for rejection</strong><p>{row.rejectionReason}</p></div>}<p className={styles.typeId}>Proposal type ID: <span title={row.id}>{short(row.id)}</span><Copy value={row.id} label="Proposal type ID"/></p><div className={styles.people}><div><p>Proposer</p><span><Person person={row.proposer}/><Copy value={row.proposer.address??row.proposer.lockHash} label="Proposer identity"/></span></div><div><p>Recipient</p><span><Person person={row.recipient}/><Copy value={row.recipient.address??row.recipient.lockHash} label="Recipient identity"/></span></div></div><section className={styles.contribution}><h2>Contribution</h2><ProposalText text={row.summary}/>{description.isPending?<p role="status">Loading full contribution…</p>:description.error?<p role="alert">The full contribution is unavailable. <button type="button" className={styles.textLink} onClick={()=>void description.refetch()}>Retry</button></p>:description.data&&description.data.trim()!==row.summary.trim()?description.local?<ProposalText text={description.data}/>:<ContributorRichText content={description.data}/>:null}</section><section className={styles.rewardSummary}><div className={styles.rewardTiles}>{row.rewards.map((reward,index)=><div key={`${reward.asset.id}:${index}`} data-points={reward.asset.kind==="points"}><span>{reward.asset.symbol}</span><strong>{reward.asset.kind==="points"&&<FigmaIcon name="trophy" size={24}/>} {displayAmount(reward.amount,reward.asset.decimals)}{!reward.precisionKnown&&<small>base units</small>}</strong></div>)}</div><div className={styles.rewardFooter}>
+    {row.status==="granted" || (already && (row.status==="endorsing" || row.status==="expired")) ? <>
+      <ProposalReceipt state={state} payout={row.status==="granted"} mounted={mounted}/>
+      {row.status==="endorsing" && shortages && shortages.length>0 && <p className={styles.shortfall}>Shortfall: {shortages.map(tipRewardLabel).join(" | ")}</p>}
+    </> : <>
+    <div><small>Available pool</small><p className={styles.available}>{state.pool?`${displayAmount(state.pool.ckb,8)} CKB${state.pool.udts.map(value=>` | ${displayAmount(value.amount,value.asset.decimals)} ${value.precisionKnown?value.asset.symbol:"base units"}`).join("")}`:"Pool balance unavailable"}</p>{shortages&&shortages.length>0&&<p className={styles.shortfall}>Shortfall: {shortages.map(tipRewardLabel).join(" | ")}</p>}</div>
+    {(showApproval || allowRejection) && (
+      <div className={styles.reviewActions}>
+        {allowRejection && (
+          <RevampButton variant="secondary" intent="danger" disabled={blocked || state.recordsLoading} onClick={()=>openDialog("reject")}>
+            Reject proposal
+          </RevampButton>
+        )}
+        {showApproval && (
+          <RevampButton disabled={!state.pool || blocked || refreshing || !state.canApprove} title={state.supportUnavailableReason??undefined} onClick={()=>openDialog("approve")}>
+            {row.supporters.length ? "Endorse" : "Approve"}
+          </RevampButton>
+        )}
+      </div>
+    )}
+    {already&&<small>Your approval is recorded.</small>}{state.supportUnavailableReason&&<small>{state.supportUnavailableReason}</small>}
+    </>}
+    {canCheckRejection && !rejectionOpen && state.viewerLockHash &&
+      <CheckSavedRejection id={row.id} actor={state.viewerLockHash} onOpen={()=>openDialog("receipt")}/>}
+    </div></section>{state.canManage&&shortages&&shortages.length>0&&["pending","endorsing"].includes(row.status)&&<button className={styles.textLink} type="button" onClick={()=>setFunding(true)}><Glyph name="plus"/>Add funds</button>}{!reviewOpen&&!funding&&<OperationFeedback state={state} error={error}/>}</div></article><aside className={styles.proposalHistory}><h2>Proposal history</h2>{state.historyLoading&&<p className={styles.note} role="status">Loading confirmed history…</p>}{state.historyError&&<Alert onRetry={state.onRefreshHistory}>{state.historyError}</Alert>}{state.history?.map(event=><div key={event.id} className={styles.historyEvent}><span className={styles.eventIcon} data-kind={event.kind} aria-hidden="true">
+      {event.kind==="created" ? <Glyph name="plus"/> :
+       event.kind==="rejected" ? <Glyph name="close" size={18}/> :
+       event.kind==="resubmitted" ? <Glyph name="edit" size={18}/> :
+       <FigmaIcon name={event.kind==="granted"?"trophy":"wallet"} size={16}/>}
+    </span><span><strong>{event.kind==="created"?"Proposal created":event.kind==="approved"?"Approved by admin":event.kind==="endorsed"?"Endorsement recorded":event.kind==="rejected"?"Proposal rejected":event.kind==="resubmitted"?"Proposal resubmitted":"Rewards granted"}</strong><small title={event.actorLockHash??undefined}>{event.actorLockHash?state.people.get(event.actorLockHash)?.name??short(event.actorLockHash):"Actor unavailable"}</small></span><a href={`https://pudge.explorer.nervos.org/transaction/${event.transactionHash}`} target="_blank" rel="noopener noreferrer" title={event.transactionHash}>{mounted?<time dateTime={new Date(event.at).toISOString()} title={utcDate(event.at)}>
+      {new Date(event.at).toLocaleString("en-US",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})}
+    </time>:"Loading local time…"}</a></div>)}{state.history&&!state.history.length&&<p className={styles.note}>No confirmed proposal events are available.</p>}</aside></div>}
+    {rejectionOpen&&row&&state.scope&&<TipRejectionModal scope={state.scope} row={row} onClose={()=>setDialog(null)} onConfirmed={state.onRefresh}/>} {funding&&state.canManage&&<TipFundingModal key={state.scopeKey} state={state} onClose={()=>setFunding(false)}/>} {reviewOpen&&row&&<Modal title={row.supporters.length?"Endorse proposal":"Approve proposal"} description="Review the recipient, rewards and approval progress before signing." busy={busy} onClose={()=>setDialog(null)}>
+      <ApprovalSummary row={row}/>
+      <OperationFeedback state={state} error={error}/>
+      <div className={styles.formActions}>
+        <RevampButton variant="secondary" disabled={busy} onClick={()=>setDialog(null)}>Cancel</RevampButton>
+        <RevampButton loading={busy} disabled={blocked || refreshing} onClick={confirmApproval}>Confirm &amp; sign</RevampButton>
+      </div>
+    </Modal>}
+  </Access>;
 }
 export function TipSettingsForm({state}:{state:AdminTippingState}){
   const [draft,setDraft]=useState<{value:AdminTipSettingsDraft;original:NonNullable<AdminTippingState["settings"]>}|null>(null);
@@ -151,7 +536,7 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
     </Modal>}
   </div></Access>;
 }
-export function AdminTippingPage(){const params=useSearchParams(),recipient=params.get("recipient"),state=useAdminTipping();return recipient?<TipFocusedLayout title="New tip proposal" description="Recognize a community contribution and propose a reward."><TipProposalForm key={`${state.scopeKey}:${recipient}`} state={state} recipient={recipient}/></TipFocusedLayout>:<AdminSectionShell title="Tipping" description="Propose community rewards and review contributions." activeTab="tipping"><AdminTippingWorkspace key={state.scopeKey} state={state} initialView={params.get("view")==="mine"?"mine":"queue"}/></AdminSectionShell>;}
-export function AdminTipNewPage(){const params=useSearchParams(),state=useAdminTipping();return <TipFocusedLayout title="New tip proposal" description="Recognize a community contribution and propose a reward."><TipProposalForm key={`${state.scopeKey}:${params.get("recipient")??""}`} state={state} recipient={params.get("recipient")??""}/></TipFocusedLayout>;}
-export function AdminTipDetailPage({tipId,publicView=false}:{tipId:string;publicView?:boolean}){const state=useAdminTipping({tipId,historyRequested:true});return <TipFocusedLayout title={state.selected?.title??"Tip proposal"} description="Review the contribution, rewards and approval progress." administrative={state.isAdmin&&!publicView}><TipProposalDetail key={state.scopeKey} state={state}/></TipFocusedLayout>;}
+export function AdminTippingPage(){const params=useSearchParams(),recipient=params.get("recipient"),state=useAdminTipping();return recipient?<TipFocusedLayout title="Add a tip proposal" description="Submit a contribution for platform admin review. Approved proposals appear on the public Tipping page."><TipProposalForm key={`${state.scopeKey}:${recipient}`} state={state} recipient={recipient}/></TipFocusedLayout>:<AdminSectionShell title="Tipping" description="Propose community rewards and review contributions." activeTab="tipping"><AdminTippingWorkspace key={state.scopeKey} state={state} initialView={params.get("view")==="mine"?"mine":"queue"}/></AdminSectionShell>;}
+export function AdminTipNewPage(){const params=useSearchParams(),state=useAdminTipping();return <TipFocusedLayout title="Add a tip proposal" description="Submit a contribution for platform admin review. Approved proposals appear on the public Tipping page."><TipProposalForm key={`${state.scopeKey}:${params.get("recipient")??""}`} state={state} recipient={params.get("recipient")??""}/></TipFocusedLayout>;}
+export function AdminTipDetailPage({tipId,publicView=false}:{tipId:string;publicView?:boolean}){const state=useAdminTipping({tipId,historyRequested:true});return <TipFocusedLayout title={state.selected?.title??"Tip proposal"} description="Review the contribution, rewards and approval progress." administrative={state.isAdmin&&!publicView}><TipProposalDetail state={state}/></TipFocusedLayout>;}
 export function AdminTipSettingsPage(){const state=useAdminTipping();return <TipFocusedLayout title="Tip proposal settings" description="Manage approval rules, tip approvers and proposal validity."><TipSettingsForm key={state.scopeKey} state={state}/></TipFocusedLayout>;}

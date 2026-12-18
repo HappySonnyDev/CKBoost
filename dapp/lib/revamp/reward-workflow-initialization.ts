@@ -1,11 +1,12 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import unrankedTest from "@/config/reward-workflow-unranked-test.json";
 import {CampaignData,ProtocolData} from "ssri-ckboost/types";
 import {readCreationAuthorization,type CreationAuthorizationSnapshot} from "./creation-authorization";
 import {verifyCampaignOwnership} from "./campaign-permissions";
 import {assertRewardQaScope,REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "./reward-qa-scope";
 import {decodeRewardWorkflow,encodeRewardWorkflow,type WorkflowState} from "./reward-workflow-codec";
 import {REWARD_WORKFLOW_OWNER,type WorkflowDeploymentCell,type WorkflowDeploymentStorage} from "./reward-workflow-deployment";
-import {WORKFLOW_CODE,assertWorkflowBinding,readConfirmedRewardWorkflowCode,rewardWorkflowPoolScript,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCurrent as current,workflowOperatorLock,workflowWalletDeps,workflowInitializationSeed} from "./reward-workflow-code";
+import {WORKFLOW_CODE,assertWorkflowBinding,readConfirmedRewardWorkflowCode,rewardWorkflowPoolScript,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCurrent as current,workflowOperatorLock,workflowUnrankedOwner,workflowWalletDeps,workflowInitializationSeed} from "./reward-workflow-code";
 import {registerPendingTransaction} from "@/lib/pending-transactions";
 
 const FEE=100_000n;
@@ -21,6 +22,14 @@ export interface WorkflowInitializationReceipt extends Omit<WorkflowInitializati
 }
 type Review=WorkflowInitializationPrepared|WorkflowInitializationReceipt;
 type Guard=()=>boolean;
+type Mode="operator"|"unranked";
+
+function initializationLock(id:string,mode:Mode){
+  check((id===unrankedTest.campaignTypeId)===(mode==="unranked"),"Use the dedicated QA unranked initialization for its own campaign only.");
+  if(mode==="operator")return workflowOperatorLock();
+  check(typeof window==="undefined"||["localhost","127.0.0.1"].includes(window.location.hostname),"The organizer acceptance test is local only.");
+  return workflowUnrankedOwner();
+}
 
 export function workflowCampaignFacts(protocol:ccc.Cell,campaign:ccc.Cell,id:string){
   const runtime=assertWorkflowBinding(),data=ProtocolData.decode(protocol.outputData),campaignData=CampaignData.decode(campaign.outputData);
@@ -46,24 +55,42 @@ function context(protocol:ccc.Cell,campaign:ccc.Cell,id:string){
 }
 
 export function validateWorkflowInitialization(value:Review){
+  return validate(value,"operator");
+}
+function validate(value:Review,mode:Mode){
   check(value.profileHash===REWARD_QA_PROFILE&&/^0x[0-9a-f]{64}$/.test(value.campaignTypeId)&&typeof value.transactionHex==="string"&&value.transactionHex.length<300_000,"Invalid QA reward initialization scope or receipt size.");
   const protocol=ccc.Cell.from(value.protocol),campaign=ccc.Cell.from(value.campaign),seed=ccc.Cell.from(value.seed);
   const expected=context(protocol,campaign,value.campaignTypeId),seedPoint=workflowInitializationSeed(campaign.cellOutput.type!),tx=ccc.Transaction.fromBytes(value.transactionHex);
-  check(ccc.hexFrom(tx.toBytes())===value.transactionHex&&tx.hash()===value.transactionHash&&tx.version===0n&&tx.headerDeps.length===0&&tx.inputs.length===1&&tx.inputs[0].since===0n&&tx.inputs[0].previousOutput.eq(seedPoint)&&seed.outPoint.eq(seedPoint)&&!seed.cellOutput.type&&seed.cellOutput.lock.eq(workflowOperatorLock())&&seed.outputData==="0x","Initialization may spend only the fixed Account 1 plain seed cell.");
+  const lock=initializationLock(value.campaignTypeId,mode);
+  if(mode==="unranked"){
+    check(expected.state.owner===lock.hash()&&expected.data.endorsers_whitelist.some(e=>ccc.hexFrom(e.endorser_lock_hash)===lock.hash())&&
+      expected.script.hash()===unrankedTest.stateTypeHash&&seed.cellOutput.capacity.toString()===unrankedTest.seedCapacityShannons,
+    "The dedicated organizer, current grant, pool or seed capacity changed.");
+    check(tx.witnesses.length===1,"Unexpected organizer initialization witness count.");
+    const witness=ccc.WitnessArgs.fromBytes(tx.witnesses[0]);
+    check(witness.lock&&ccc.bytesFrom(witness.lock).length===85&&(!witness.inputType||witness.inputType==="0x")&&(!witness.outputType||witness.outputType==="0x")&&ccc.hexFrom(witness.toBytes())===tx.witnesses[0],"Unexpected organizer initialization witness.");
+  }
+  check(ccc.hexFrom(tx.toBytes())===value.transactionHex&&tx.hash()===value.transactionHash&&tx.version===0n&&tx.headerDeps.length===0&&tx.inputs.length===1&&tx.inputs[0].since===0n&&tx.inputs[0].previousOutput.eq(seedPoint)&&seed.outPoint.eq(seedPoint)&&!seed.cellOutput.type&&seed.cellOutput.lock.eq(lock)&&seed.outputData==="0x","Initialization may spend only the fixed plain seed cell.");
   check(value.campaignTitle===expected.campaignData.metadata.title&&value.ownerLockHash===expected.state.owner&&value.stateTypeHash===expected.script.hash(),"The reward campaign, controlling owner or pool identity changed.");
-  const change=ccc.CellOutput.from({capacity:seed.cellOutput.capacity-expected.output.capacity-FEE,lock:workflowOperatorLock()},"0x");
-  check(tx.outputs.length===2&&tx.outputsData.length===2&&tx.outputs[0].eq(expected.output)&&tx.outputsData[0]===expected.outputData&&tx.outputs[1].eq(change)&&tx.outputsData[1]==="0x"&&change.capacity>=ccc.CellOutput.from({lock:workflowOperatorLock()},"0x").capacity,"Initialization changed the empty reward state, storage or Account 1 change.");
+  const change=ccc.CellOutput.from({capacity:seed.cellOutput.capacity-expected.output.capacity-FEE,lock},"0x");
+  check(tx.outputs.length===2&&tx.outputsData.length===2&&tx.outputs[0].eq(expected.output)&&tx.outputsData[0]===expected.outputData&&tx.outputs[1].eq(change)&&tx.outputsData[1]==="0x"&&change.capacity>=ccc.CellOutput.from({lock},"0x").capacity,"Initialization changed the empty reward state, storage or wallet change.");
   const deps:ccc.CellDepLike[]=[{outPoint:WORKFLOW_CODE.codeOutPoint,depType:"code"},{outPoint:protocol.outPoint,depType:"code"},{outPoint:campaign.outPoint,depType:"code"},...workflowWalletDeps()];
   check(tx.cellDeps.length===deps.length&&deps.every((dep,i)=>tx.cellDeps[i].outPoint.eq(dep.outPoint)&&tx.cellDeps[i].depType===dep.depType),"Initialization changed the reviewed code or state dependencies.");
   check(value.storageShannons===expected.output.capacity.toString()&&value.feeShannons===FEE.toString()&&seed.cellOutput.capacity-tx.getOutputsCapacity()===FEE,"The exact reviewed storage cost or network fee changed.");
   return {tx,protocol,campaign,seed,...expected};
 }
 
-async function authority(signer:ccc.Signer,id:string,guard:Guard){
+async function authority(signer:ccc.Signer,id:string,guard:Guard,mode:Mode){
   current(guard);assertWorkflowBinding();
-  check(signer.client.addressPrefix==="ckt"&&(await signer.getRecommendedAddressObj()).script.eq(workflowOperatorLock()),"Switch to Account 1 on Testnet to initialize this QA reward pool.");current(guard);
+  const lock=initializationLock(id,mode);
+  check(signer.client.addressPrefix==="ckt"&&(await signer.getRecommendedAddressObj()).script.eq(lock),mode==="operator"?"Switch to Account 1 on Testnet to initialize this QA reward pool.":"Switch to the dedicated QA organizer on Testnet.");current(guard);
   const snapshot=await readCreationAuthorization(signer,id,guard);assertRewardQaScope(snapshot);
-  check(snapshot.lockHash===REWARD_WORKFLOW_OWNER&&snapshot.capabilities.roles.admin&&snapshot.campaignCell&&snapshot.campaignData,"Account 1 must still be a current QA platform admin.");current(guard);
+  if(mode==="unranked"){
+    check(snapshot.signer===signer&&snapshot.client===signer.client&&snapshot.campaignTypeId===id&&snapshot.lockHash===lock.hash()&&snapshot.capabilities.roles.owner&&snapshot.capabilities.roles.organizer&&snapshot.campaignCell&&snapshot.campaignData,"Only the current authorized QA organizer owner may initialize this pool.");
+  }else{
+    check(snapshot.lockHash===REWARD_WORKFLOW_OWNER&&snapshot.capabilities.roles.admin&&snapshot.campaignCell&&snapshot.campaignData,"Account 1 must still be a current QA platform admin.");
+  }
+  current(guard);
   context(snapshot.protocolCell,snapshot.campaignCell,id);
   return snapshot as CreationAuthorizationSnapshot&{campaignCell:ccc.Cell};
 }
@@ -71,8 +98,21 @@ async function authority(signer:ccc.Signer,id:string,guard:Guard){
 export async function readWorkflowPool(client:ccc.Client,campaign:ccc.Cell,guard:Guard=()=>true){
   assertWorkflowBinding();check(client.addressPrefix==="ckt"&&campaign.cellOutput.type,"A QA campaign and Testnet client are required.");
   const script=rewardWorkflowPoolScript(campaign.cellOutput.type);let pool:ccc.Cell|undefined;
-  for await(const found of client.findCells({script,scriptType:"type",scriptSearchMode:"exact",withData:true})){
-    current(guard);check(!pool,"Multiple cells claim this QA reward pool identity.");
+  // The seed precedes the protocol and campaign hashes. A full script lookup
+  // alone cannot detect another seed already used for this acceptance case.
+  const unranked=campaign.cellOutput.type.hash()===unrankedTest.campaignTypeHash;
+  const query=unranked?{codeHash:script.codeHash,hashType:script.hashType,args:"0x"}:script;
+  let scanned=0;
+  for await(const found of client.findCells({script:query,scriptType:"type",scriptSearchMode:unranked?"prefix":"exact",withData:true})){
+    current(guard);
+    if(unranked){
+      check(++scanned<=128,"The QA workflow scan exceeded its limit. Check the campaign manually.");
+      const type=found.cellOutput.type;
+      check(type&&type.codeHash===script.codeHash&&type.hashType===script.hashType,"Unexpected QA workflow index result.");
+      if(type.args.length!==script.args.length||type.args.slice(66)!==script.args.slice(66))continue;
+      check(type.eq(script),"This QA campaign already has a reward pool with another seed.");
+    }
+    check(!pool,"Multiple cells claim this QA reward pool identity.");
     const live=await client.getCellLiveNoCache(found.outPoint,true,true);current(guard);
     check(sameWorkflowCell(live,found)&&live!.cellOutput.type?.eq(script)&&live!.cellOutput.lock.eq(script),"The reward pool index is stale or its scripts changed. Check again.");
     decodeRewardWorkflow(live!.outputData);pool=live;
@@ -80,9 +120,9 @@ export async function readWorkflowPool(client:ccc.Client,campaign:ccc.Cell,guard
   current(guard);return pool;
 }
 
-async function fresh(signer:ccc.Signer,value:Review,guard:Guard){
-  const reviewed=validateWorkflowInitialization(value);
-  const [snapshot]=await Promise.all([authority(signer,value.campaignTypeId,guard),readConfirmedRewardWorkflowCode(signer.client,guard)]);
+async function fresh(signer:ccc.Signer,value:Review,guard:Guard,mode:Mode="operator"){
+  const reviewed=validate(value,mode);
+  const [snapshot]=await Promise.all([authority(signer,value.campaignTypeId,guard,mode),readConfirmedRewardWorkflowCode(signer.client,guard)]);
   check(sameWorkflowCell(snapshot.protocolCell,reviewed.protocol)&&sameWorkflowCell(snapshot.campaignCell,reviewed.campaign),"QA permissions or campaign details changed. Refresh the initialization preview.");
   const [lives,known,pool]=await Promise.all([
     Promise.all([reviewed.protocol,reviewed.campaign,reviewed.seed].map(c=>signer.client.getCellLiveNoCache(c.outPoint,true,true))),
@@ -95,22 +135,33 @@ async function fresh(signer:ccc.Signer,value:Review,guard:Guard){
 }
 
 export async function prepareWorkflowInitialization(signer:ccc.Signer,id:string,guard:Guard=()=>true):Promise<WorkflowInitializationPrepared>{
-  const [snapshot]=await Promise.all([authority(signer,id,guard),readConfirmedRewardWorkflowCode(signer.client,guard)]);
+  return prepare(signer,id,guard,"operator");
+}
+async function prepare(signer:ccc.Signer,id:string,guard:Guard,mode:Mode):Promise<WorkflowInitializationPrepared>{
+  const lock=initializationLock(id,mode);
+  const [snapshot]=await Promise.all([authority(signer,id,guard,mode),readConfirmedRewardWorkflowCode(signer.client,guard)]);
   const expected=context(snapshot.protocolCell,snapshot.campaignCell,id);
   check(!await readWorkflowPool(signer.client,snapshot.campaignCell,guard),"This QA reward pool already exists. No new signature is needed.");
   const seed=await signer.client.getCellLiveNoCache(workflowInitializationSeed(snapshot.campaignCell.cellOutput.type!),true,true);current(guard);
-  check(seed&&!seed.cellOutput.type&&seed.outputData==="0x"&&seed.cellOutput.lock.eq(workflowOperatorLock()),"The reserved initialization seed has been spent or changed. Check the saved transaction; do not create a replacement pool.");
-  const minimum=expected.output.capacity+ccc.CellOutput.from({lock:workflowOperatorLock()},"0x").capacity+FEE;
+  check(seed&&!seed.cellOutput.type&&seed.outputData==="0x"&&seed.cellOutput.lock.eq(lock),"The reserved initialization seed has been spent or changed. Check the saved transaction; do not create a replacement pool.");
+  const minimum=expected.output.capacity+ccc.CellOutput.from({lock},"0x").capacity+FEE;
   check(seed.cellOutput.capacity>=minimum,"The reserved seed cannot cover this pool’s storage, wallet change and fee.");
   const tx=ccc.Transaction.from({
     cellDeps:[{outPoint:WORKFLOW_CODE.codeOutPoint,depType:"code"},{outPoint:snapshot.protocolCell.outPoint,depType:"code"},{outPoint:snapshot.campaignCell.outPoint,depType:"code"},...workflowWalletDeps()],
     inputs:[{previousOutput:seed.outPoint,since:0}],
-    outputs:[expected.output,{capacity:seed.cellOutput.capacity-expected.output.capacity-FEE,lock:workflowOperatorLock()}],outputsData:[expected.outputData,"0x"],
+    outputs:[expected.output,{capacity:seed.cellOutput.capacity-expected.output.capacity-FEE,lock}],outputsData:[expected.outputData,"0x"],
     witnesses:[ccc.hexFrom(ccc.WitnessArgs.from({lock:ccc.hexFrom(new Uint8Array(85))}).toBytes())],
   });
   const value:WorkflowInitializationPrepared={schema:"ckboost-workflow-initialize-prepared/v1",profileHash:REWARD_QA_PROFILE,campaignTypeId:id,campaignTitle:expected.campaignData.metadata.title,ownerLockHash:expected.state.owner,stateTypeHash:expected.script.hash(),transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes()),protocol:workflowCellJson(snapshot.protocolCell),campaign:workflowCellJson(snapshot.campaignCell),seed:workflowCellJson(seed),storageShannons:expected.output.capacity.toString(),feeShannons:FEE.toString()};
-  await fresh(signer,value,guard);return value;
+  await fresh(signer,value,guard,mode);return value;
 }
+
+// Keep the public Account 1 wrappers closed over their original authority.
+export const unrankedInitialization={
+  prepare:(signer:ccc.Signer,guard:Guard)=>prepare(signer,unrankedTest.campaignTypeId,guard,"unranked"),
+  validate:(value:Review)=>validate(value,"unranked"),
+  fresh:(signer:ccc.Signer,value:Review,guard:Guard)=>fresh(signer,value,guard,"unranked"),
+};
 
 // Shared across campaign selections: a pending signature must be recovered
 // before this one fixed seed can be reviewed for any other campaign.
@@ -174,4 +225,4 @@ export async function checkWorkflowInitialization(client:ccc.Client,receipt:Work
 }
 
 /** Shared fresh-chain checks for the separately keyed acceptance initialization. */
-export const freshWorkflowInitialization=fresh;
+export const freshWorkflowInitialization=(signer:ccc.Signer,value:Review,guard:Guard)=>fresh(signer,value,guard);

@@ -6,15 +6,15 @@ import {verifyReviewerCodes} from "../reviewer-access-code";
 import {qaCompletionTokenDependency} from "../qa-completion-token";
 import {QA_UDT_TYPE_SCRIPT,QA_UDT_CODE_PIN} from "../qa-udt-setup";
 import {prepareCompletionFunding,validateCompletionFunding,completionFundingAction,readCompletionFunding} from "../completion-funding";
-var mockRuntime:any=null;
+import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core").ccc}));
-jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime}));
+jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:jest.fn(()=>null)}));
 jest.mock("../creation-authorization",()=>({...jest.requireActual("../creation-authorization"),readCreationAuthorization:jest.fn()}));
 jest.mock("../reviewer-access-code",()=>({verifyReviewerCodes:jest.fn(async()=>{})}));
 jest.mock("../qa-completion-token",()=>({qaCompletionTokenDependency:jest.fn()}));
 const actor={codeHash:"0xf329effd1c475a2978453c8600e1eaf0bc2087ee093c3ee64cc96ec6847752cb"as ccc.Hex,hashType:"type"as const,args:"0x1270de01d042a23bfab1dc06375138b48ea03d006900"as ccc.Hex};
 function fixture(){
- const f=rewardQaFixture(actor);mockRuntime=f.runtime;f.plain.cellOutput.capacity=5000n*CKB;
+ const f=rewardQaFixture(actor);jest.mocked(getIsolatedRuntime).mockReturnValue(f.runtime);f.plain.cellOutput.capacity=5000n*CKB;
  for(const name of ["ckboostFundingLock","ckboostProtocolType"]as const){const pin=f.runtime.current.testnet[name]!,code="0x123456";pin.dataHash=ccc.hashCkb(code);pin.contractSize=3;const type=pin.typeScript??{codeHash:"0x00000000000000000000000000000000000000000000000000545950455f4944",hashType:"type"as const,args:"0x39384ea6acfd879ce2fb268d9721313e62fd8ef1268b0f7e265b74adc23ad6cc"};const cell=ccc.Cell.from({outPoint:{txHash:pin.transactionHash as ccc.Hex,index:pin.index},cellOutput:{lock:f.actor,type},outputData:code});expect(cell.cellOutput.type!.hash()).toBe(pin.typeHash);f.lives.set(f.point(cell.outPoint),cell);}
  f.snapshot.protocolData.protocol_config.script_code_hashes.ckb_boost_funding_lock_code_hash=f.runtime.current.testnet.ckboostFundingLock!.typeHash as ccc.Hex;f.snapshot.protocolData.protocol_config.script_code_hashes.accepted_udt_type_scripts=[ccc.Script.from(QA_UDT_TYPE_SCRIPT)];f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.snapshot.protocolData));
  f.data.status=0;f.data.quests[0].rewards_on_completion=[{points_amount:0,ckb_amount:100n*CKB,udt_assets:[{udt_script:QA_UDT_TYPE_SCRIPT,amount:100}],nft_assets:[]}];f.campaignCell.outputData=ccc.hexFrom(CampaignData.encode(f.data));
@@ -26,7 +26,88 @@ function fixture(){
  const prepare=(native="0",token="100",guard=()=>true)=>prepareCompletionFunding(f.signer,f.campaignId,native,token,guard);
  return{...f,walletToken,existing,prepare};
 }
-afterEach(()=>{mockRuntime=null;jest.clearAllMocks();});
+afterEach(()=>{jest.mocked(getIsolatedRuntime).mockReturnValue(null);jest.clearAllMocks();});
+test.each(["before wallet", "during wallet preparation", "expired selection"])("rechecks the selected approval before signing (%s)",async mode=>{
+ const f=fixture();
+ const validate=jest.fn();
+ const value=await prepareCompletionFunding(f.signer,f.campaignId,"200","100",()=>true,validate);
+ expect(validate).toHaveBeenCalledWith(expect.objectContaining({nativeBalance:0n,tokenBalance:100n}));
+ const changed=()=>{f.existing.outputData=ccc.hexFrom(ccc.numLeToBytes(101n,16));};
+ if(mode==="before wallet")changed();
+ if(mode==="expired selection")validate.mockImplementation(()=>{throw Error("Selection expired");});
+ if(mode==="during wallet preparation")f.signer.prepareTransaction=jest.fn(async(raw:ccc.Transaction)=>{
+  changed();
+  return raw.clone();
+ });
+ await expect(completionFundingAction.sign(f.signer,value,()=>true,f.storage)).rejects.toThrow(
+  mode==="expired selection"?"Selection expired":"Campaign funding changed. Return to review submissions");
+ expect(f.signOnly).not.toHaveBeenCalled();
+ expect(f.rawSend).not.toHaveBeenCalled();
+ expect(completionFundingAction.read(f.campaignId,f.actorHash,f.storage)).toBeNull();
+});
+test("a stale approval cannot proceed to funding input selection",async()=>{
+ const f=fixture();
+ await expect(prepareCompletionFunding(f.signer,f.campaignId,"0","100",()=>true,
+  ()=>{throw Error("Return to review submissions");})).rejects.toThrow("Return to review submissions");
+ expect(f.client.findCells).not.toHaveBeenCalled();
+ expect(f.signOnly).not.toHaveBeenCalled();
+});
+test.each(["wallet", "estimate", "last check", "reload"] as const)("keeps the original signature and blocks a changed balance at %s",async phase=>{
+ const f=fixture();
+ const prepared=await prepareCompletionFunding(f.signer,f.campaignId,"400","100",()=>true,()=>{});
+ const covered=ccc.Cell.from({outPoint:{txHash:h(55),index:0},cellOutput:{lock:f.existing.cellOutput.lock,capacity:400n*CKB},outputData:"0x"});
+ const addNative=()=>jest.mocked(f.client.findCellsPagedNoCache).mockResolvedValue({cells:[f.existing,covered],lastCursor:"done"});
+ if(phase==="wallet")f.signOnly.mockImplementationOnce(async tx=>{addNative();return tx;});
+ const signed=await completionFundingAction.sign(f.signer,prepared,()=>true,f.storage);
+ expect(signed.fundingBaseline).toEqual({nativeBalance:"0",tokenBalance:"100"});
+ if(phase==="estimate")jest.mocked(f.client.estimateCycles).mockImplementationOnce(async()=>{
+  f.existing.outputData=ccc.hexFrom(ccc.numLeToBytes(200n,16));return 1000n;
+ });
+ if(phase==="last check")jest.mocked(f.client.findCellsPagedNoCache)
+  .mockResolvedValueOnce({cells:[f.existing],lastCursor:"done"})
+  .mockResolvedValueOnce({cells:[f.existing],lastCursor:"done"})
+  .mockResolvedValue({cells:[f.existing,covered],lastCursor:"done"});
+ if(phase==="reload")addNative();
+ const storage=phase==="reload"?{...f.storage}:f.storage;
+ await expect(completionFundingAction.broadcast(f.signer,f.campaignId,f.actorHash,()=>true,storage)).rejects.toThrow(/Campaign funding changed.*saved but not submitted/);
+ expect(f.rawSend).not.toHaveBeenCalled();
+ expect(completionFundingAction.read(f.campaignId,f.actorHash,storage)).toEqual(signed);
+ await expect(completionFundingAction.sign(f.signer,prepared,()=>true,storage)).rejects.toThrow(/signature is already saved/);
+ expect(f.signOnly).toHaveBeenCalledTimes(1);
+});
+test("an older signature without a funding baseline stays available for confirmation only",async()=>{
+ const f=fixture(),prepared=await f.prepare();
+ const signed=await completionFundingAction.sign(f.signer,prepared,()=>true,f.storage);
+ const [key]=f.values.keys();
+ const storage={...f.storage};
+ storage.setItem(key,JSON.stringify({...signed,fundingBaseline:undefined}));
+ const restored=completionFundingAction.read(f.campaignId,f.actorHash,storage)!;
+ expect(restored.transactionHex).toBe(signed.transactionHex);
+ await expect(completionFundingAction.broadcast(f.signer,f.campaignId,f.actorHash,()=>true,storage)).rejects.toThrow(/original funding balances are unavailable/);
+ await expect(completionFundingAction.confirmation(f.client,restored)).resolves.toEqual({status:"unknown",confirmations:0});
+ expect(f.rawSend).not.toHaveBeenCalled();
+ expect(completionFundingAction.read(f.campaignId,f.actorHash,storage)).toEqual(restored);
+});
+test("separates unavailable reward amounts from a fee-only shortfall",async()=>{
+ const f=fixture();
+ await expect(f.prepare("0","801")).rejects.toMatchObject({reason:"balance"});
+ f.plain.cellOutput.capacity=150n*CKB;
+ await expect(f.prepare("200","0")).rejects.toMatchObject({reason:"balance"});
+ const withoutFee=200n*CKB+ccc.CellOutput.from({lock:f.actor},"0x").capacity;
+ f.plain.cellOutput.capacity=withoutFee;
+ await expect(f.prepare("200","0")).rejects.toMatchObject({reason:"fee"});
+ f.plain.cellOutput.capacity=withoutFee+100_000n;
+ expect((await f.prepare("200","0")).feeShannons).toBe("100000");
+});
+test("fragmented or incompletely scanned funds are not proof of a low balance or fee shortage",async()=>{
+ const f=fixture();
+ f.plain.cellOutput.capacity=200n*CKB+ccc.CellOutput.from({lock:f.actor},"0x").capacity;
+ const fragmented=ccc.Cell.from({...f.plain,outPoint:{txHash:h(27),index:0}});
+ Object.assign(f.client,{findCells:jest.fn(async function*(){yield f.plain;yield fragmented;})});
+ await expect(f.prepare("200","0")).rejects.toThrow("No plain wallet cell covers");
+ Object.assign(f.client,{findCells:jest.fn(async function*(){for(let i=0;i<128;i++)yield f.walletToken;})});
+ await expect(f.prepare("200","0")).rejects.toThrow("No plain wallet cell covers");
+});
 test("a mixed deposit conserves tokens, preserves wallet token storage and never consumes existing rewards",async()=>{
  const f=fixture(),p=await f.prepare("200","100"),v=validateCompletionFunding(p);expect(v.tx.inputs).toHaveLength(2);expect(v.tx.inputs.some(i=>i.previousOutput.eq(f.existing.outPoint))).toBe(false);expect(v.tx.inputs.some(i=>i.previousOutput.eq(f.campaignCell.outPoint))).toBe(false);expect(v.tx.inputs.some(i=>i.previousOutput.eq(f.protocolCell.outPoint))).toBe(false);
  expect(v.tx.outputsData.slice(0,3)).toEqual([ccc.hexFrom(ccc.numLeToBytes(100n,16)),"0x",ccc.hexFrom(ccc.numLeToBytes(700n,16))]);expect(v.tx.outputs[2].capacity).toBe(f.walletToken.cellOutput.capacity);expect(p.storageShannons).toBe(v.tx.outputs[0].capacity.toString());expect(p.feeShannons).toBe("100000");expect(v.tx.outputs[1].capacity).toBe(200n*CKB);
@@ -40,9 +121,9 @@ test.each(["recipient","token-amount","native-amount","wallet-token-change","wal
  if(mode==="recipient")tx.outputs[0].lock=f.actor.clone();if(mode==="token-amount")tx.outputsData[0]=ccc.hexFrom(ccc.numLeToBytes(101n,16));if(mode==="native-amount")tx.outputs[1].capacity++;if(mode==="wallet-token-change")tx.outputsData[2]=ccc.hexFrom(ccc.numLeToBytes(701n,16));if(mode==="wallet-storage")tx.outputs[2].capacity--;if(mode==="fee")tx.outputs[3].capacity--;if(mode==="extra-input")tx.inputs.push(ccc.CellInput.from({previousOutput:f.existing.outPoint}));if(mode==="extra-output")tx.addOutput({capacity:100n*CKB,lock:f.actor},"0x");if(mode==="dependency")tx.cellDeps.pop();if(mode==="recipe")tx.witnesses[0]=ccc.hexFrom(ccc.WitnessArgs.from({lock:ccc.hexFrom(new Uint8Array(85)),outputType:"0x12"}).toBytes());
  expect(()=>validateCompletionFunding({...p,transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes())})).toThrow();
 });
-test.each(["permission","account","input","code","funding-code","protocol-code","scope"])("fresh %s change blocks signing",async mode=>{const f=fixture(),p=await f.prepare();if(mode==="permission"){f.snapshot.protocolData.protocol_config.admin_lock_hash_vec=[];f.snapshot.protocolData.endorsers_whitelist=[];f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.snapshot.protocolData));}if(mode==="account")f.snapshot.lockHash=h(99);if(mode==="input")f.lives.delete(f.point(f.walletToken.outPoint));if(mode==="code")jest.mocked(verifyReviewerCodes).mockRejectedValueOnce(Error("Code changed"));if(mode==="funding-code"||mode==="protocol-code"){const pin=f.runtime.current.testnet[mode==="funding-code"?"ckboostFundingLock":"ckboostProtocolType"]!;f.lives.get(f.point({txHash:pin.transactionHash as ccc.Hex,index:pin.index}))!.outputData="0x55";}if(mode==="scope")mockRuntime=null;await expect(completionFundingAction.sign(f.signer,p,()=>true,f.storage)).rejects.toThrow();expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();});
-test("a View-only wallet and a concluded campaign cannot scan or fund rewards",async()=>{const f=fixture();f.snapshot.protocolData.protocol_config.admin_lock_hash_vec=[];f.snapshot.protocolData.endorsers_whitelist=[];f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.snapshot.protocolData));await expect(f.prepare()).rejects.toThrow(/Only a current/);expect((f.client as any).findCells).not.toHaveBeenCalled();f.snapshot.protocolData.protocol_config.admin_lock_hash_vec=[f.actorHash];f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.snapshot.protocolData));f.data.status=5;f.campaignCell.outputData=ccc.hexFrom(CampaignData.encode(f.data));await expect(f.prepare()).rejects.toThrow(/unconcluded/);});
-test("balance scans return full asset amounts and reject incomplete pagination",async()=>{const f=fixture();expect((await readCompletionFunding(f.signer,f.campaignId)).tokenBalance).toBe(100n);(f.client as any).findCellsPagedNoCache.mockResolvedValue({cells:Array(100).fill(f.existing),lastCursor:"same"});await expect(readCompletionFunding(f.signer,f.campaignId)).rejects.toThrow(/repeated/);});
+test.each(["permission","account","input","code","funding-code","protocol-code","scope"])("fresh %s change blocks signing",async mode=>{const f=fixture(),p=await f.prepare();if(mode==="permission"){f.snapshot.protocolData.protocol_config.admin_lock_hash_vec=[];f.snapshot.protocolData.endorsers_whitelist=[];f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.snapshot.protocolData));}if(mode==="account")f.snapshot.lockHash=h(99);if(mode==="input")f.lives.delete(f.point(f.walletToken.outPoint));if(mode==="code")jest.mocked(verifyReviewerCodes).mockRejectedValueOnce(Error("Code changed"));if(mode==="funding-code"||mode==="protocol-code"){const pin=f.runtime.current.testnet[mode==="funding-code"?"ckboostFundingLock":"ckboostProtocolType"]!;f.lives.get(f.point({txHash:pin.transactionHash as ccc.Hex,index:pin.index}))!.outputData="0x55";}if(mode==="scope")jest.mocked(getIsolatedRuntime).mockReturnValue(null);await expect(completionFundingAction.sign(f.signer,p,()=>true,f.storage)).rejects.toThrow();expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();});
+test("a View-only wallet and a concluded campaign cannot scan or fund rewards",async()=>{const f=fixture();f.snapshot.protocolData.protocol_config.admin_lock_hash_vec=[];f.snapshot.protocolData.endorsers_whitelist=[];f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.snapshot.protocolData));await expect(f.prepare()).rejects.toThrow(/Only a current/);expect(f.client.findCells).not.toHaveBeenCalled();f.snapshot.protocolData.protocol_config.admin_lock_hash_vec=[f.actorHash];f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.snapshot.protocolData));f.data.status=5;f.campaignCell.outputData=ccc.hexFrom(CampaignData.encode(f.data));await expect(f.prepare()).rejects.toThrow(/unconcluded/);});
+test("balance scans return full asset amounts and reject incomplete pagination",async()=>{const f=fixture();expect((await readCompletionFunding(f.signer,f.campaignId)).tokenBalance).toBe(100n);jest.mocked(f.client.findCellsPagedNoCache).mockResolvedValue({cells:Array(100).fill(f.existing),lastCursor:"same"});await expect(readCompletionFunding(f.signer,f.campaignId)).rejects.toThrow(/repeated/);});
 test("durable storage failure prevents a signature",async()=>{const f=fixture(),p=await f.prepare();f.storage.setItem=()=>{throw Error("Storage full");};await expect(completionFundingAction.sign(f.signer,p,()=>true,f.storage)).rejects.toThrow(/Storage full/);expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();});
 test("lost ACK saves exact signed bytes and prevents another signature or broadcast",async()=>{const f=fixture(),p=await f.prepare();const receipt=await completionFundingAction.sign(f.signer,p,()=>true,f.storage);f.rawSend.mockImplementation(async()=>{expect(completionFundingAction.read(f.campaignId,f.actorHash,f.storage)?.phase).toBe("broadcast-attempted");throw Error("ACK lost");});await expect(completionFundingAction.broadcast(f.signer,f.campaignId,f.actorHash,()=>true,f.storage)).rejects.toThrow(/ACK lost/);expect(completionFundingAction.read(f.campaignId,f.actorHash,f.storage)?.transactionHex).toBe(receipt.transactionHex);await expect(completionFundingAction.sign(f.signer,p,()=>true,f.storage)).rejects.toThrow(/saved/);await expect(completionFundingAction.broadcast(f.signer,f.campaignId,f.actorHash,()=>true,f.storage)).rejects.toThrow(/Check confirmation/);expect(f.rawSend).toHaveBeenCalledTimes(1);});
 test("wallet preparation cannot mutate a reviewed output",async()=>{const f=fixture(),p=await f.prepare();f.signer.prepareTransaction=jest.fn(async(raw:ccc.Transaction)=>{const tx=raw.clone();tx.outputs[0].capacity++;return tx;});await expect(completionFundingAction.sign(f.signer,p,()=>true,f.storage)).rejects.toThrow(/preparation changed/);expect(f.signOnly).not.toHaveBeenCalled();});

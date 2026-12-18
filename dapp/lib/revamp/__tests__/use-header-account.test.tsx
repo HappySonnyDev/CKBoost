@@ -85,6 +85,33 @@ describe("lean header account", () => {
     expect(result.current).toMatchObject({isConnected: false, address: null, lockHash: null, points: null});
   });
 
+  it("updates the active wallet on repeated account changes from the same signer", async () => {
+    const first = wallet(), second = wallet(ownerB, "walletbbbb");
+    const getAddress = jest.fn(async () => first.address);
+    let notify: (() => void) | undefined;
+    const signer = {
+      getRecommendedAddressObj: getAddress,
+      onReplaced(callback: () => void) {
+        notify = callback;
+        return () => { notify = undefined; };
+      },
+    } as unknown as Signer;
+    connected(signer, client());
+    const { result, unmount } = mount({ protocolCell: null });
+    await waitFor(() => expect(result.current.lockHash).toBe(ownerA));
+    for (const address of [second.address, first.address]) {
+      const next = deferred<typeof address>();
+      getAddress.mockReturnValueOnce(next.promise);
+      act(() => notify!());
+      expect(result.current).toMatchObject({ address: null, lockHash: null, points: null });
+      await act(async () => next.resolve(address));
+      await waitFor(() => expect(result.current.lockHash).toBe(address.script.hash()));
+      expect(result.current.address).toBe(address.toString());
+    }
+    unmount();
+    expect(notify).toBeUndefined();
+  });
+
   it("does not resurrect a previous wallet's late address resolution", async () => {
     const old = deferred<ReturnType<typeof wallet>["address"]>(), currentWallet = wallet(ownerB, "walletbbbb"), rpc = client([points(9n, ownerB)]);
     const oldSigner = {getRecommendedAddressObj: jest.fn(() => old.promise)} as unknown as Signer;

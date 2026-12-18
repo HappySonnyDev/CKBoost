@@ -3,18 +3,54 @@ import {CampaignData, ConnectedTypeID, UserData} from "ssri-ckboost/types";
 import {decodeClaimablePoolData, encodeClaimablePoolData} from "ckb-claimable-pool-lock";
 import {getLeaderboardClaimPin,leaderboardClaimRecipient,verifyLeaderboardClaimCode} from "./leaderboard-claims";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
+import {REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "./reward-qa-scope";
 import {getLatestDisplayName} from "@/lib/profile/profile-data";
 import {extractIdentityDisplayName} from "@/lib/utils/identity";
 import {profileTimestamp, readProfilePages, type ProfileReadScope} from "./profile-model";
 import type {AdminRewardPeriod} from "./admin-rewards-model";
+import type {RewardSettlementRank} from "./reward-settlement-model";
 
 export interface PublicContributor {
   lockHash:ccc.Hex; lock:ccc.Script; address:string; name:string|null; userTypeId:ccc.Hex|null; userTypeHash?:ccc.Hex;
   telegram:boolean; submissions:Array<{campaign:ccc.Hex;quest:bigint;at:number|null}>;
 }
 export interface LeaderboardMint {lockHash:ccc.Hex;lock:ccc.Script|null;amount:bigint;at:number;transactionHash:ccc.Hex}
-export interface LeaderboardRow extends PublicContributor {rank:number;points:bigint;campaignsJoined:number;questWins:number;eligible?:boolean}
-export interface LeaderboardEvidence {mints:LeaderboardMint[];people:Map<string,PublicContributor>;accepted:Set<string>;anchor:bigint;at:number}
+export interface LeaderboardRow extends PublicContributor {
+  rank:number;points:bigint;campaignsJoined:number;questWins:number;eligible?:boolean;
+  snapshot?:Readonly<RewardSettlementRank & {periodId:string}>;
+  questEvidenceIncomplete?:boolean;
+}
+export interface LeaderboardEvidence {
+  mints:LeaderboardMint[];people:Map<string,PublicContributor>;accepted:Set<string>;anchor:bigint;at:number;
+  ambiguousQuests?:Set<string>;
+}
+export interface LeaderboardEligibility {
+  eligible:boolean|null; points:boolean|null; quests:boolean|null; verified:boolean|null;
+}
+
+/** Project the period's eligibility criteria, independently of rank or payout.
+ * A legacy settlement can lack a final ranking. Never reconstruct its checks
+ * from a contributor's current profile or today's registry attestations. */
+export function leaderboardEligibility({row,period,manual,concluded}:{
+  row:LeaderboardRow|null; period:AdminRewardPeriod; manual:boolean; concluded:boolean;
+}):LeaderboardEligibility {
+  const unknown = {eligible:null,points:null,quests:null,verified:null};
+  if (!row) return unknown;
+  const snapshot = concluded ? row.snapshot : undefined;
+  if (concluded && !snapshot) return {...unknown,eligible:row.eligible ?? null};
+  if (snapshot && (snapshot.periodId !== period.id || snapshot.lockHash !== row.lockHash)) return unknown;
+  const {minimumPoints,minimumApprovedQuests,verification} = period.eligibility;
+  const score = snapshot ? BigInt(snapshot.points) : row.points;
+  const points = score > 0n && score >= BigInt(minimumPoints);
+  const quests = !snapshot && row.questEvidenceIncomplete ? null :
+    (snapshot ? snapshot.approvedQuests : row.questWins) >= minimumApprovedQuests;
+  const identity = snapshot ?? row;
+  const attested = snapshot ? snapshot.manual : manual;
+  const verified = verification === "none" || verification === "telegram" && identity.telegram ||
+    verification === "manual" && attested || verification === "any" && (identity.telegram || attested);
+  const passes = Boolean(identity.userTypeId && identity.userTypeHash) && points && verified && quests;
+  return {eligible:snapshot?.eligible ?? passes, points, quests, verified};
+}
 const hash=(value:ccc.BytesLike)=>ccc.hexFrom(value) as ccc.Hex;
 const connected=(cell:ccc.Cell,code:ccc.Hex,protocol:ccc.Hex)=>{
   if(cell.cellOutput.type?.codeHash!==code||cell.cellOutput.type.hashType!=="type")return null;
@@ -52,15 +88,43 @@ export async function readLeaderboardEvidence(scope:ProfileReadScope,signal?:Abo
     if(txs.size>3000)throw new Error("The complete Points history exceeds this reader's limit.");
     if(response.transactions.length<100){complete=true;break;}if(!response.lastCursor||response.lastCursor===cursor)throw new Error("Points history pagination did not complete.");cursor=response.lastCursor;
   }if(!complete)throw new Error("The Points index did not return a complete history.");
+  const current = () => { if (signal?.aborted) throw new DOMException("Read cancelled","AbortError"); };
   const parents=new Map<string,Promise<NonNullable<Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>>>>();
   const headers=new Map<bigint,Promise<ccc.ClientBlockHeader>>();
-  const header=(height:bigint)=>{let p=headers.get(height);if(!p){p=client.getHeaderByNumberNoCache(height).then(h=>{if(!h||h.number!==height)throw new Error("Canonical Points block unavailable.");return h;});headers.set(height,p);}return p;};
+  const header=(height:bigint)=>{let p=headers.get(height);if(!p){if (qa) current();p=client.getHeaderByNumberNoCache(height).then(h=>{if(!h||h.number!==height)throw new Error("Canonical Points block unavailable.");return h;});headers.set(height,p);}return p;};
   const parent=(id:ccc.Hex)=>{let p=parents.get(id);if(!p){p=client.getTransactionNoCache(id).then(async t=>{if(!t||t.status!=="committed"||t.transaction.hash()!==id||t.blockNumber==null||t.blockNumber>anchor||!t.blockHash||(await header(t.blockNumber)).hash!==t.blockHash)throw new Error("A canonical Points transaction is unavailable. Retry the ranking.");return t;});parents.set(id,p);}return p;};
+  const qa = runtime?.network === "testnet" && runtime.profileHash === REWARD_QA_PROFILE &&
+    runtime.protocol.typeHash === REWARD_QA_PROTOCOL && scope.network === "testnet" && client.addressPrefix === "ckt" &&
+    scope.protocolHash === REWARD_QA_PROTOCOL && scope.protocolCell.cellOutput.type?.hash() === REWARD_QA_PROTOCOL;
+  const batchSize = qa ? 4 : 1;
+  async function* verifiedInOrder() {
+    const indexed = [...txs];
+    for (let offset = 0; offset < indexed.length; offset += batchSize) {
+      current();
+      const batch = await Promise.all(indexed.slice(offset,offset+batchSize).map(async ([id,height]) => {
+        const response = await parent(id);
+        if (response.blockNumber !== height) throw new Error("Points index height differs from its canonical transaction.");
+        return {id,height,tx:response.transaction};
+      }));
+      // Resolve input parents in separate bounded waves. The existing parent
+      // cache serves every input below, including shared and spent outputs.
+      if (qa) {
+        const missing = new Set<ccc.Hex>();
+        for (const {tx} of batch) for (const {previousOutput} of tx.inputs)
+          if (!parents.has(previousOutput.txHash)) missing.add(previousOutput.txHash);
+        const ids = [...missing];
+        for (let i = 0; i < ids.length; i += batchSize) {
+          current();
+          await Promise.all(ids.slice(i,i+batchSize).map(parent));
+        }
+      }
+      yield* batch;
+    }
+  }
   const mints:LeaderboardMint[]=[];
-  for(const [id,height] of txs){
-    if(signal?.aborted)throw new DOMException("Read cancelled","AbortError");
-    const response=await parent(id);if(response.blockNumber!==height)throw new Error("Points index height differs from its canonical transaction.");
-    const tx=response.transaction,inputs=await Promise.all(tx.inputs.map(async i=>{const p=(await parent(i.previousOutput.txHash)).transaction,index=Number(i.previousOutput.index);if(!p.outputs[index]||p.outputsData[index]===undefined)throw new Error("Points input parent is missing.");return {output:p.outputs[index],data:p.outputsData[index]};}));
+  for await (const {id,height,tx} of verifiedInOrder()){
+    current();
+    const inputs=await Promise.all(tx.inputs.map(async i=>{const p=(await parent(i.previousOutput.txHash)).transaction,index=Number(i.previousOutput.index);if(!p.outputs[index]||p.outputsData[index]===undefined)throw new Error("Points input parent is missing.");return {output:p.outputs[index],data:p.outputsData[index]};}));
     let inputTotal=0n,outputTotal=0n,pointInputs=0;
     const recipients=new Map<ccc.Hex,{lock:ccc.Script|null;amount:bigint}>();
     const add=(key:ccc.Hex,amount:bigint,lock:ccc.Script|null)=>{const old=recipients.get(key);recipients.set(key,{lock:old?.lock??lock,amount:(old?.amount??0n)+amount});};
@@ -83,11 +147,25 @@ export async function readLeaderboardEvidence(scope:ProfileReadScope,signal?:Abo
     const when=Number((await header(height)).timestamp);
     for(const [lockHash,r] of recipients)if(r.amount>0n)mints.push({lockHash,lock:r.lock,amount:r.amount,at:when,transactionHash:id});
   }
+  if (qa) current();
   const people=await readPublicContributors(scope,signal),accepted=new Set<string>();
   const code=hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash);
-  for(const id of scope.protocol.campaigns_approved){const script=ccc.Script.from({codeHash:code,hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:scope.protocolHash}))});const cells=await readProfilePages(scope,{script,scriptType:"type",scriptSearchMode:"exact",withData:true},`leaderboard-campaign:${script.hash()}`,signal);if(cells.length!==1)throw new Error("An approved campaign is unavailable; quest totals cannot be verified.");for(const q of CampaignData.decode(cells[0].outputData).quests)for(const user of q.accepted_submission_user_type_ids)accepted.add(`${hash(id)}:${q.quest_id}:${hash(user)}`);}
+  const ambiguousQuests = new Set<string>();
+  for (const id of scope.protocol.campaigns_approved) {
+    const script = ccc.Script.from({codeHash:code,hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:scope.protocolHash}))});
+    const cells = await readProfilePages(scope,{script,scriptType:"type",scriptSearchMode:"exact",withData:true},`leaderboard-campaign:${script.hash()}`,signal);
+    if (cells.length !== 1) throw new Error("An approved campaign is unavailable; quest totals cannot be verified.");
+    const seen = new Set<string>();
+    for (const q of CampaignData.decode(cells[0].outputData).quests) {
+      const key = `${hash(id)}:${ccc.numFrom(q.quest_id)}`;
+      if (seen.has(key)) ambiguousQuests.add(key);
+      seen.add(key);
+      for (const user of q.accepted_submission_user_type_ids) accepted.add(`${key}:${hash(user)}`);
+    }
+  }
   if((await client.getHeaderByNumberNoCache(anchor))?.hash!==tip.hash)throw new Error("The chain reorganized during the ranking read. Retry.");
-  return {mints,people,accepted,anchor,at};
+  if (qa) current();
+  return {mints,people,accepted,ambiguousQuests,anchor,at};
 }
 export async function buildLeaderboardRows(evidence:LeaderboardEvidence,client:ccc.Client,period:AdminRewardPeriod|null):Promise<LeaderboardRow[]> {
   const start=period?.startAtMs??0,end=period?.endAtMs??Number.MAX_SAFE_INTEGER,scores=new Map<string,{points:bigint;lock:ccc.Script|null}>();
@@ -95,8 +173,19 @@ export async function buildLeaderboardRows(evidence:LeaderboardEvidence,client:c
   const rows:LeaderboardRow[]=[];
   for(const [key,score] of scores){const person=evidence.people.get(key),lock=person?.lock??score.lock;if(!lock)throw new Error("A Points pool recipient has no available full wallet identity.");
     const contributor=person??{lockHash:key as ccc.Hex,lock,address:(await ccc.Address.fromScript(lock,client)).toString(),name:null,userTypeId:null,telegram:false,submissions:[]};
-    const records=contributor.submissions.filter(s=>s.at!==null&&s.at>=start&&s.at<end),unique=new Map(records.map(s=>[`${s.campaign}:${s.quest}`,s]));
-    rows.push({...contributor,rank:0,points:score.points,campaignsJoined:new Set(records.map(s=>s.campaign)).size,questWins:[...unique.values()].filter(s=>contributor.userTypeId&&evidence.accepted.has(`${s.campaign}:${s.quest}:${contributor.userTypeId}`)).length});
+    // Display distinct quests, but do not claim a threshold was satisfied
+    // when the settlement reader would reject ambiguous retained records.
+    const seen = new Set<string>(), joined = new Set<string>(), approved = new Set<string>();
+    let questEvidenceIncomplete = false;
+    for (const {campaign,quest,at} of contributor.submissions) {
+      const id = `${campaign}:${quest}`;
+      if (at === null || seen.has(id) || evidence.ambiguousQuests?.has(id)) questEvidenceIncomplete = true;
+      seen.add(id);
+      if (at === null || at < start || at >= end) continue;
+      joined.add(campaign);
+      if (contributor.userTypeId && evidence.accepted.has(`${id}:${contributor.userTypeId}`)) approved.add(id);
+    }
+    rows.push({...contributor,rank:0,points:score.points,campaignsJoined:joined.size,questWins:approved.size,questEvidenceIncomplete});
   }
   rows.sort((a,b)=>a.points===b.points?a.lockHash<b.lockHash?-1:a.lockHash>b.lockHash?1:0:a.points>b.points?-1:1);
   return rows.map((row,i)=>({...row,rank:i+1}));

@@ -17,6 +17,65 @@ function fixture(count=5):RewardPeriodSettlementProps {
 }
 
 describe("Reward settlement explicit review and confirmation",()=>{
+  it("keeps ranks while excluding ineligible wallets from the qualified count and shared tier",()=>{
+    const p=fixture(5),initial=p.preview!;
+    const preview=buildRewardSettlementPreview({...initial,
+      participants:initial.ranking.map(r=>({...r,manual:r.rank!==1&&r.rank!==4})),
+      coverage:{...initial.coverage,rankAllWallets:true}});
+    render(<RewardPeriodSettlement {...p} preview={preview}/>);
+    expect(screen.getByText("Qualified wallets").nextElementSibling).toHaveTextContent(/^3$/);
+    expect(screen.getByText(/20% among 1 actual qualified wallet\./)).toBeVisible();
+    expect(screen.getByText(/Rank 1 has no eligible wallet. Its 40% stays unallocated/)).toBeVisible();
+    const rows=within(screen.getByRole("table")).getAllByRole("row");
+    expect(rows).toHaveLength(6);
+    expect(within(rows[1]).getByText("Ineligible")).toBeVisible();
+    expect(within(rows[4]).getByText("Ineligible")).toBeVisible();
+    expect(within(rows[5]).getByText("20")).toBeVisible();
+    expect(p.onConfirm).not.toHaveBeenCalled();
+  });
+  it("reports zero qualifying wallets even when positive scores have ranks",()=>{
+    const p=fixture(2),initial=p.preview!;
+    const preview=buildRewardSettlementPreview({...initial,
+      participants:initial.ranking.map(r=>({...r,manual:false})),
+      coverage:{...initial.coverage,rankAllWallets:true}});
+    render(<RewardPeriodSettlement {...p} preview={preview}/>);
+    expect(screen.getByText("Qualified wallets").nextElementSibling).toHaveTextContent(/^0$/);
+    expect(screen.getByText(/No wallets qualify\. This settlement awards 0 Points/)).toBeVisible();
+    expect(screen.getAllByText("Ineligible")).toHaveLength(2);
+    expect(screen.getByRole("button",{name:"Record zero awards & sign"})).toBeEnabled();
+  });
+  it("keeps token awards separate from native storage and fee subtotals",()=>{
+    const p=fixture(2);
+    const period={...p.period!,asset:{...p.period!.asset,id:h(777),kind:"udt" as const,symbol:"QAUDT"},totalAmount:"20"};
+    const preview=buildRewardSettlementPreview({...p.preview!,period,configDigest:rewardSettlementConfigDigest(period),participants:p.preview!.ranking});
+    const props={...p,period,preview,storageCkbShannons:"53800000000",ledgerIncreaseShannons:"77200000000",feeShannons:"10376"};
+    const {rerender}=render(<RewardPeriodSettlement {...props}/>);
+    expect(screen.getByText("13 QAUDT")).toBeVisible();
+    expect(screen.getByText("7 QAUDT")).toBeVisible();
+    expect(screen.getByText(/Rank 3 has no eligible wallet. Its 15% stays unallocated/)).toBeVisible();
+    expect(screen.getByText("1310.00010376 tCKB")).toBeVisible();
+    expect(screen.queryByText(/Estimated total including rewards/)).toBeNull();
+    rerender(<RewardPeriodSettlement {...props} network="mainnet"/>);
+    expect(screen.getByText("1310.00010376 CKB")).toBeVisible();
+    rerender(<RewardPeriodSettlement {...props} ledgerIncreaseShannons={null}/>);
+    expect(screen.queryByText("Storage and fee subtotal")).toBeNull();
+    rerender(<RewardPeriodSettlement {...props} feeShannons={null}/>);
+    expect(screen.queryByText("Storage and fee subtotal")).toBeNull();
+    expect(screen.getByText("Calculated in wallet")).toBeVisible();
+  });
+  it("adds only distributed CKB to both capacity costs and the exact fee when all estimates exist",()=>{
+    const p=fixture(2);
+    const period={...p.period!,asset:{id:"ckb",kind:"ckb" as const,symbol:"CKB",decimals:8},totalAmount:"100000000"};
+    const preview={...p.preview!,period,configDigest:rewardSettlementConfigDigest(period),distributedAmount:"65000000",unallocatedAmount:"35000000"};
+    const review={...p,period,preview,storageCkbShannons:"37535000000",ledgerIncreaseShannons:"68700000000",feeShannons:"8879"};
+    const {rerender}=render(<RewardPeriodSettlement {...review}/>);
+    expect(screen.getByText("1063.00008879 tCKB")).toBeVisible();
+    expect(screen.getByText(/No wallets qualify for ranks 4–10/)).toBeInTheDocument();
+    rerender(<RewardPeriodSettlement {...review} feeShannons={null}/>);
+    expect(screen.queryByText(/Estimated total/)).toBeNull();
+    rerender(<RewardPeriodSettlement {...p}/>);
+    expect(screen.queryByText(/Estimated total/)).toBeNull();
+  });
   it("distinguishes validation, wallet response and a saved signature without enabling retries",()=>{
     const p=fixture();
     const view=render(<RewardPeriodSettlement {...p} phase="validating"/>);
@@ -44,7 +103,7 @@ describe("Reward settlement explicit review and confirmation",()=>{
     expect(screen.getByText(/20% among 2 actual qualified wallets/)).toBeInTheDocument();
     const table=screen.getByRole("table");expect(within(table).getAllByRole("row")).toHaveLength(6);
     const finalRow=within(table).getAllByRole("row")[5];expect(within(finalRow).getByText("10")).toBeInTheDocument();
-    expect(screen.getByText("720 CKB")).toBeInTheDocument();expect(screen.getByText("33 CKB")).toBeInTheDocument();expect(screen.getByText("0.00012345 CKB")).toBeInTheDocument();
+    expect(screen.getByText("720 tCKB")).toBeInTheDocument();expect(screen.getByText("33 tCKB")).toBeInTheDocument();expect(screen.getByText("0.00012345 tCKB")).toBeInTheDocument();
     expect(screen.getByText(/does not prove that approval or verification happened during this period/)).toBeInTheDocument();
     expect(screen.getByText(/pool coverage is not inferred/)).toBeInTheDocument();
     expect(p.onConfirm).not.toHaveBeenCalled();fireEvent.click(screen.getByRole("button",{name:"Confirm & sign"}));
@@ -89,6 +148,48 @@ describe("Reward settlement explicit review and confirmation",()=>{
     const p=fixture();render(<RewardPeriodSettlement {...p} phase="idle" settledRecord={{periodId:p.period!.id,awardedAmount:"80",remainderAmount:"20",txHash:h(88)}}/>);
     expect(screen.getByText("This period has been settled on chain.")).toBeInTheDocument();expect(screen.getByText("80 Points")).toBeInTheDocument();expect(screen.getByText("20 Points")).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();expect(p.onConfirm).not.toHaveBeenCalled();
+  });
+  it("only rechecks the saved transaction, then shows one set of totals and no new action after reload",async()=>{
+    const p=fixture(2),transactionHash=h(99);
+    const settledRecord={periodId:p.period!.id,awardedAmount:"65",remainderAmount:"35"};
+    const view=render(<RewardPeriodSettlement {...p} phase="broadcasting" transactionHash={transactionHash}/>);
+    const check=screen.getByRole("button",{name:"Check confirmation"});
+    expect(check).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(/submitting the signed transaction once/i);
+    view.rerender(<RewardPeriodSettlement {...p} phase="awaiting" transactionHash={transactionHash} confirmationNotice="Waiting for confirmation (3 of 6)."/>);
+    expect(screen.getByRole("status")).toHaveTextContent("Waiting for confirmation (3 of 6).");
+    expect(check).toBeEnabled();
+    fireEvent.click(check);
+    await waitFor(()=>expect(p.onCheckConfirmation).toHaveBeenCalledTimes(1));
+    view.rerender(<RewardPeriodSettlement {...p} phase="confirming" transactionHash={transactionHash}/>);
+    expect(check).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(/no new signature or broadcast/i);
+    view.rerender(<RewardPeriodSettlement {...p} phase="confirmed" transactionHash={transactionHash} settledRecord={{...settledRecord,txHash:transactionHash}}/>);
+    expect(screen.getByRole("table")).toBeVisible();
+    expect(screen.getByText("65 Points")).toBeVisible();
+    expect(screen.getByText("35 Points")).toBeVisible();
+    expect(screen.queryByText(/review the ranking and publish|review its final fee/i)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    view.rerender(<RewardPeriodSettlement {...p} phase="confirmed" setupReady={false} preview={null} settledRecord={settledRecord}/>);
+    expect(screen.getByRole("status")).toHaveTextContent(/duplicate settlement is disabled/i);
+    expect(screen.getByText("65 Points")).toBeVisible();
+    expect(screen.getByText("35 Points")).toBeVisible();
+    expect(screen.queryByText(transactionHash)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(p.onConfirm).not.toHaveBeenCalled();
+    expect(p.onPrepare).not.toHaveBeenCalled();
+  });
+  it("discards a stale ranking when the ledger transaction or its totals differ",()=>{
+    const p=fixture(2),ledger={periodId:p.period!.id,awardedAmount:"65",remainderAmount:"35",txHash:h(100)};
+    const view=render(<RewardPeriodSettlement {...p} phase="confirmed" transactionHash={h(99)} settledRecord={ledger}/>);
+    expect(screen.getByText(ledger.txHash)).toBeVisible();
+    expect(screen.queryByText(h(99))).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    view.rerender(<RewardPeriodSettlement {...p} phase="confirmed" transactionHash={ledger.txHash} settledRecord={{...ledger,awardedAmount:"80",remainderAmount:"20"}}/>);
+    expect(screen.getByText("80 Points")).toBeVisible();
+    expect(screen.queryByText("65 Points")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
   it("rejects a preview for a changed period configuration without losing the fresh-review entry",async()=>{
     const p=fixture();render(<RewardPeriodSettlement {...p} period={{...p.period!,totalAmount:"200"}}/>);

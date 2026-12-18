@@ -22,7 +22,7 @@ describe("organizer drafts, templates and setup validation",()=>{
     saveCreationDraft(key,"a",{...saved,title:"Unsaved edit"});
     expect(readCreationStore(key).drafts[0]).toMatchObject({saved:{title:"Learn CKB"},autosaved:{title:"Unsaved edit"}});
     discardCreationChanges(key,"a");
-    expect(readCreationStore(key).drafts[0].autosaved?.title).toBe("Learn CKB");
+    expect(readCreationStore(key).drafts[0]).toMatchObject({title:"Learn CKB",autosaved:{title:"Learn CKB"}});
     saveCreationDraft(key,"new",saved);discardCreationChanges(key,"new");
     expect(readCreationStore(key).drafts.map(record=>record.id)).toEqual(["a"]);
   });

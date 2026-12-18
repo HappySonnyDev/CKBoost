@@ -24,8 +24,12 @@ const idle:RewardsOperation={phase:"idle",transactionHash:null,error:null};
 export function useAdminRewards({tab="achievements",achievementId=null,periodId=null,formOnly=false}:{tab?:"achievements"|"leaderboard";achievementId?:string|null;periodId?:string|null;formOnly?:boolean}={}){
   const signer=ccc.useSigner(),{client:walletClient,signerInfo,open}=ccc.useCcc();
   const protocol=useProtocol(),{nostr}=useNostr(),{confirmationTarget}=usePendingTransactions(),queries=useQueryClient();
-  const [revision,setRevision]=useState(0),[bonusState,setBonusState]=useState<{key:string;operation:RewardsOperation}|null>(null),[periodState,setPeriodState]=useState<{key:string;operation:RewardsOperation}|null>(null);
+  const [revision,setRevision]=useState(0),[bonusState,setBonusState]=useState<{key:string;operation:RewardsOperation}|null>(null);
+  const [periodStates,setPeriodStates]=useState<Record<string,{period:AdminRewardPeriod;operation:RewardsOperation}>>({});
   const busy=useRef(new Set<string>()),bonusPending=useRef(new Map<string,ActivityBonusReceipt>());
+  const periodAttempts=useRef(new Map<string,{period:AdminRewardPeriod;hash:ccc.Hex;status:"pending"|"verified"|"complete"}>());
+  const mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
   const configuration=useMemo(()=>{try{const network=currentDeployment.getCurrentNetwork();return{network,client:getDiscoveryReadClient(network),error:null};}catch(error){return{network:null,client:null,error:message(error)};}},[walletClient]);
   const cell=protocol.protocolCell,protocolKey=cell?`${cell.cellOutput.type?.hash()}:${cell.outPoint.txHash}:${cell.outPoint.index}:${ccc.hashCkb(cell.outputData)}`:"pending";
   const sessionKey=[objectId(signer),objectId(signerInfo),objectId(walletClient),objectId(configuration.client??undefined),configuration.network,protocolKey,revision].join(":");
@@ -41,7 +45,11 @@ export function useAdminRewards({tab="achievements",achievementId=null,periodId=
   const access=!signer?"disconnected":error?"error":!scope?"checking":allowed?"allowed":"denied";
   const key=[...rootKey,scope?.protocolHash??null,scope?.lockHash??null] as const;
   const operationKey=scope?`${scope.network}:${scope.protocolHash}:${scope.lockHash}`:"unresolved";
-  const current=useRef({sessionKey,scope,signer,allowed});current.current={sessionKey,scope,signer,allowed};
+  // The same Signer can change its recommended address without being replaced.
+  // Keep attempts by owner, but invalidate old callbacks even across A → B → A.
+  const formSession=useMemo(()=>({key:`${sessionKey}:${operationKey}`}),[sessionKey,operationKey]);
+  const current=useRef({sessionKey,scope,signer,allowed,formSession});current.current={sessionKey,scope,signer,allowed,formSession};
+  const periodState=allowed?periodStates[operationKey]:undefined;
   async function guard(captured=current.current){
     if(!captured.scope||!captured.signer||!captured.allowed||current.current.sessionKey!==captured.sessionKey||current.current.signer!==captured.signer)throw new Error("The administrator wallet or protocol changed.");
     const hash=(await captured.signer.getRecommendedAddressObj()).script.hash().toLowerCase();
@@ -79,25 +87,65 @@ export function useAdminRewards({tab="achievements",achievementId=null,periodId=
       await protocol.refreshProtocolData();
     }catch(error){publish({phase:"error",transactionHash:bonusPending.current.get(stable)?.transactionHash??null,error:message(error)});throw error;}finally{busy.current.delete(`bonus:${stable}`);}
   }
-  async function onSavePeriod(value:AdminRewardPeriod){
-    if(busy.current.has(`period:${operationKey}`))throw new Error("A reward period update is already in progress.");
-    const captured=current.current,stable=operationKey;busy.current.add(`period:${stable}`);
+  async function updatePeriod(value:AdminRewardPeriod,confirmOnly?:ccc.Hex){
+    const captured=current.current,stable=operationKey,requestKey=`period:${stable}`;
+    const checkSession=()=>{
+      if(!mounted.current || current.current.formSession!==formSession || !current.current.allowed)
+        throw new Error("The administrator wallet or protocol changed.");
+    };
+    const checkOwner=async()=>{checkSession();await guard(captured);checkSession();};
+    checkSession();
+    if(busy.current.has(requestKey))throw new Error("A reward period update is already in progress.");
+    const attempt=periodAttempts.current.get(stable);
+    if(!confirmOnly&&attempt)throw new Error("Check the original reward period transaction first.");
+    busy.current.add(requestKey);
+    function publish(operation:RewardsOperation){
+      // A late rejection must resolve the original account's busy state without
+      // replacing an operation started by the newly connected administrator.
+      setPeriodStates(previous=>({...previous,[stable]:{period:value,operation}}));
+    }
     try{
-      await guard(captured);setPeriodState({key:stable,operation:{phase:"signing",transactionHash:null,error:null}});
-      const result=await saveAdminRewardPeriod(captured.scope!,captured.signer!,value,()=>guard(captured));
-      await guard(captured);setPeriodState({key:stable,operation:{phase:"confirmed",transactionHash:result.transactionHash,error:null}});
-      await queries.invalidateQueries({queryKey:[...key,"periods"]});
+      publish({phase:confirmOnly?"confirming":"preparing",transactionHash:confirmOnly??null,error:null});
+      await checkOwner();
+      if(!confirmOnly)publish({phase:"signing",transactionHash:null,error:null});
+      const result=attempt?.status==="verified"?{transactionHash:attempt.hash}:await saveAdminRewardPeriod(captured.scope!,captured.signer!,value,checkOwner,{
+        confirmOnly,
+        onPending(hash){
+          periodAttempts.current.set(stable,{period:value,hash,status:"pending"});
+          publish({phase:"confirming",transactionHash:hash,error:null});
+        }
+      });
+      const original=periodAttempts.current.get(stable);
+      if(original && original.hash!==result.transactionHash)throw new Error("The confirmed transaction does not match the saved period.");
+      // The service has proven the transaction and cleared its receipt. If the
+      // wallet changes now, resume only the owner check, never the write.
+      const verified={period:value,hash:result.transactionHash as ccc.Hex};
+      periodAttempts.current.set(stable,{...verified,status:"verified"});
+      await checkOwner();
+      periodAttempts.current.set(stable,{...verified,status:"complete"});
+      publish({phase:"confirmed",transactionHash:result.transactionHash,error:null});
+      void queries.invalidateQueries({queryKey:[...key,"periods"]});
       return result;
-    }catch(error){if(current.current.sessionKey===captured.sessionKey)setPeriodState({key:stable,operation:{phase:"error",transactionHash:null,error:message(error)}});throw error;}finally{busy.current.delete(`period:${stable}`);}
+    }catch(error){
+      publish({phase:"error",transactionHash:periodAttempts.current.get(stable)?.hash??null,error:message(error)});
+      throw error;
+    }finally{busy.current.delete(requestKey);}
   }
-  return{scopeKey:sessionKey,access:access as "checking"|"disconnected"|"denied"|"allowed"|"error",accessError:error,tab,achievement,period,achievements,periods,
+  async function onSavePeriod(value:AdminRewardPeriod){return updatePeriod(value);}
+  async function onCheckPeriod(){
+    const pending=periodAttempts.current.get(operationKey);
+    if(!pending||pending.status==="complete")throw new Error("No saved reward period transaction was found.");
+    const result=await updatePeriod(pending.period,pending.hash);
+    return {...result,periodId:pending.period.id};
+  }
+  return{scopeKey:formSession.key,access:access as "checking"|"disconnected"|"denied"|"allowed"|"error",accessError:error,tab,achievement,period,achievements,periods,
     registryAvailable:periodList.data?.available??null,registryUnavailableReason:periodList.data?.available===false?periodList.data.unavailableReason:null,
     registryLoading:periodList.loading,registryError:periodList.error,assets:resource(assetsQuery,allowed),
     metadata:resource(metadataQuery,Boolean(allowed&&tab==="achievements"&&achievement?.metadataNeventId)),provenance:resource(proofQuery,Boolean(allowed&&tab==="achievements"&&achievement?.claims.length)),users:resource(receiverQuery,Boolean(allowed&&achievements.data?.some(row=>row.claims.length))),
     currentLockHash:scope?.lockHash??null,network:configuration.network??"testnet",
     bonusDays:scope&&BigInt(scope.protocol.protocol_config.streak_bonus_interval)%86400n===0n?(BigInt(scope.protocol.protocol_config.streak_bonus_interval)/86400n).toString():"",bonusPoints:scope?BigInt(scope.protocol.protocol_config.streak_bonus_amount).toString():"",
-    bonusOperation:bonusState?.key===operationKey?bonusState.operation:idle,periodOperation:periodState?.key===operationKey?periodState.operation:idle,
-    onSaveBonus,onSavePeriod,onConnect:open,onRetryAccess:()=>{setRevision(value=>value+1);void protocol.refreshProtocolData().catch(()=>{});},
+    bonusOperation:bonusState?.key===operationKey?bonusState.operation:idle,periodOperation:periodState?.operation??idle,periodInput:periodState?.period??null,
+    onSaveBonus,onSavePeriod,onCheckPeriod,onConnect:open,onRetryAccess:()=>{setRevision(value=>value+1);void protocol.refreshProtocolData().catch(()=>{});},
     // Configuration reads have independent query state. Retrying them must not
     // change the identity/session key used by the form's draft and period id.
     onRetryConfiguration:()=>{if(allowed){void registry.refetch();void assetsQuery.refetch();}},

@@ -1,11 +1,13 @@
 "use client";
 
+import {creationRewardRange} from "@/lib/revamp/creation-reward-range";
 import {useEffect, useMemo, useState, type CSSProperties, type ReactNode} from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {formatRewardPreviewAmount as units, newRewardCreationQuest, readRewardCreationDraft, rewardCreationExample, rewardCreationStorageKey, rewardPreviewAssets, summarizeRewardCreation, type RewardCreationDraft, type RewardCreationQuest, type RewardCreationRow} from "@/lib/revamp/reward-creation";
 import type {RewardScreen} from "@/lib/revamp/reward-preview-screens";
 import {RewardReviewerInvitation} from "./reward-reviewer-invitation";
+import {appliedPreviewTemplateKey, buildOnCkbPreviewTemplate} from "./reward-template-preview";
 import {FigmaIcon} from "./figma-icon";
 import {useRevampTheme} from "./theme";
 import {RevampButton, RevampIcon, RevampInput, RevampSelect, RevampTag, RevampTextarea} from "./ui";
@@ -39,8 +41,14 @@ function PreviewDialog({title,description,children,onClose}: {title:string;descr
 export function RewardCreationPreview({screen,onNavigate}:{screen?:RewardScreen;onNavigate?:(key:string)=>void}={}) {
   const {theme,toggleTheme,portalContainer} = useRevampTheme();
   const [draft,setDraft] = useState<RewardCreationDraft>(()=>{
+    if(screen?.key==="template-applied"){
+      try {
+        const applied=readRewardCreationDraft(sessionStorage.getItem(appliedPreviewTemplateKey));
+        if(applied)return applied.draft;
+      } catch { /* Browser storage is optional for the standalone preview. */ }
+      return buildOnCkbPreviewTemplate();
+    }
     const model=rewardCreationExample();
-    if(screen?.key==="template-applied")try{const raw=sessionStorage.getItem("ckboost:reward-ui-applied-template:v1");if(raw){const applied=readRewardCreationDraft(raw);if(applied)return applied.draft;}}catch{/* Built-in example remains available. */}
     if(screen?.key==="blank")return {...model,title:"",summary:"",categories:"",quests:[],reviewers:[]};
     if(screen?.key==="points-only")model.quests=model.quests.map(quest=>({...quest,rewards:[]}));
     if(screen?.key==="multi-assets"){model.quests[0].rewards.push({id:2,asset:"rusd",amount:"5",count:"20"});model.quests.push({...newRewardCreationQuest(2),title:"Verify a payment receipt",points:"50",rewards:[{id:1,asset:"rusd",amount:"10",count:"10"}]});}
@@ -137,7 +145,7 @@ export function RewardCreationPreview({screen,onNavigate}:{screen?:RewardScreen;
         <article className={card.previewCard}><div className={card.previewSurface}><div className={card.cover}>{draft.cover?<img src={draft.cover} alt="Campaign cover"/>:<span className={card.defaultCover} role="img" aria-label="Orbit default cover"/>}<RevampTag tone="cyan" pill className={card.previewStatus}>Upcoming</RevampTag></div><div className={card.previewContent}>
           <div className={card.previewIntro}><h3>{draft.title.trim()||"Campaign title"}</h3><p className={card.previewSummary}>{draft.summary.trim()||"Your campaign summary will appear here."}</p></div>
           <div className={card.tags}><RevampTag tone={draft.difficulty==="1"?"green":draft.difficulty==="3"?"rose":"amber"}>{difficulties.find(value => value.value===draft.difficulty)!.label}</RevampTag>{[...new Set(draft.categories.split(",").map(value => value.trim()).filter(Boolean))].map((category,index) => <RevampTag key={category} tone={index%2?"teal":"cyan"}>{category}</RevampTag>)}</div>
-          <div className={card.previewDetails}><div className={card.previewSchedule}><span>Start time</span><p>{draft.start?draft.start.replace("T",", ")+(draft.timeZone==="UTC"?" (UTC+00:00)":" (UTC+08:00)"):"Choose a campaign schedule"}</p></div><div className={card.previewReward}><span>Rewards</span><div className={card.rewardAmounts}><strong><FigmaIcon name="trophy" size={16}/>{draft.quests.some(quest => summary.errors[`quest.${quest.id}.points`])?"—":summary.points.toLocaleString("en-US")} Points</strong>{summary.valid && [...summary.perApproval].map(([asset,amount]) => <strong key={asset}><FigmaIcon name={asset==="ckb"?"ckb":"udt"} size={16}/>{units(amount)} {symbol(asset)}</strong>)}</div></div></div>
+          <div className={card.previewDetails}><div className={card.previewSchedule}><span>Start time</span><p>{draft.start?draft.start.replace("T",", ")+(draft.timeZone==="UTC"?" (UTC+00:00)":" (UTC+08:00)"):"Choose a campaign schedule"}</p></div><div className={card.previewReward}><span>Rewards</span><div className={card.rewardAmounts}><strong><FigmaIcon name="trophy" size={16}/>{draft.quests.some(quest => summary.errors[`quest.${quest.id}.points`])?"—":creationRewardRange(draft.quests.map(quest=>BigInt(quest.points)),amount=>amount.toLocaleString("en-US"))} Points</strong>{summary.valid && [...summary.perApproval.keys()].map(asset => <strong key={asset}><FigmaIcon name={asset==="ckb"?"ckb":"udt"} size={16}/>{creationRewardRange(summary.rows.filter(row=>row.asset===asset).map(row=>row.amount),value=>units(value))} {symbol(asset)}</strong>)}</div></div></div>
         </div></div></article>
         {draft.quests.some(quest => quest.rewards.length) && <><div className={styles.previewDivider}/>{fundingSummary}</>}
       </aside></div>

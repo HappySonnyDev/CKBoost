@@ -7,10 +7,11 @@ import {QA_UDT_TYPE_SCRIPT,QA_UDT_CODE_PIN} from "./qa-udt-setup";
 import {qaCompletionTokenDependency} from "./qa-completion-token";
 import {verifyReviewerCodes} from "./reviewer-access-code";
 import {createWorkflowSignedAction} from "./reward-workflow-signed-action";
+import {FundingBalanceError} from "./submission-review-feedback";
 import {workflowCellJson,workflowWalletDeps,sameWorkflowCell} from "./reward-workflow-code";
 import type {WorkflowDeploymentCell} from "./reward-workflow-deployment";
 
-const FEE=100_000n;
+export const FEE=100_000n;
 const check:(ok:unknown,message:string)=>asserts ok=(ok,message)=>{if(!ok)throw Error(message);};
 const key=(p:ccc.OutPointLike)=>ccc.hexFrom(ccc.OutPoint.from(p).toBytes());
 const current=(guard:()=>boolean)=>check(guard(),"The wallet or page changed. Review the deposit again.");
@@ -19,11 +20,30 @@ const units=(data:ccc.Hex)=>{check(ccc.bytesFrom(data).length===16,"A QAUDT fund
 export interface CompletionFundingPrepared {
  schema:"ckboost-completion-funding-prepared/v1";profileHash:string;campaignTypeId:string;campaignTitle:string;
  actorLockHash:ccc.Hex;actorLock:ccc.Hex;nativeShannons:string;tokenUnits:string;feeShannons:string;storageShannons:string;
+ fundingBaseline:{nativeBalance:string;tokenBalance:string};
  protocol:WorkflowDeploymentCell;campaign:WorkflowDeploymentCell;funds:WorkflowDeploymentCell;tokens:WorkflowDeploymentCell[];
  transactionHash:ccc.Hex;transactionHex:ccc.Hex;
 }
-export interface CompletionFundingReceipt extends Omit<CompletionFundingPrepared,"schema"> {schema:"ckboost-completion-funding-receipt/v1";phase:"signed"|"broadcast-attempted"}
+export interface CompletionFundingReceipt extends Omit<CompletionFundingPrepared,"schema"|"fundingBaseline"> {
+ schema:"ckboost-completion-funding-receipt/v1";phase:"signed"|"broadcast-attempted";
+ // Older receipts are still readable for confirmation and export.
+ fundingBaseline?:CompletionFundingPrepared["fundingBaseline"];
+}
 type Value=CompletionFundingPrepared|CompletionFundingReceipt;
+export type FundingReviewState = Pick<Awaited<ReturnType<typeof readCompletionFunding>>,
+ "snapshot" | "campaignData" | "lock" | "nativeBalance" | "tokenBalance">;
+type ReviewCheck = (state:FundingReviewState) => void;
+// The selection only constrains a new signature. The two campaign balances
+// survive a reload in the receipt, without persisting selected contributors.
+const reviewChecks = new WeakMap<CompletionFundingPrepared, ReviewCheck>();
+export function fundingBalanceIssue(value:Value,balances:Pick<FundingReviewState,"nativeBalance"|"tokenBalance">){
+ const baseline=value.fundingBaseline;
+ if(!baseline)return "The original funding balances are unavailable. Keep the saved receipt and check confirmation. Do not sign again.";
+ if(baseline.nativeBalance===balances.nativeBalance.toString()&&baseline.tokenBalance===balances.tokenBalance.toString())return "";
+ return value.schema==="ckboost-completion-funding-receipt/v1"
+  ?"Campaign funding changed. This signature was saved but not submitted. Keep the receipt and check confirmation. Do not sign again."
+  :"Campaign funding changed. Return to review submissions before adding rewards.";
+}
 function context(protocol:ccc.Cell,campaign:ccc.Cell,actor:ccc.Script,id:string){
  const r=assertRewardQaRuntime(),data=ProtocolData.decode(protocol.outputData),campaignData=CampaignData.decode(campaign.outputData);
  check(protocol.cellOutput.type?.eq(r.protocol.typeScript)&&protocol.cellOutput.type.hash()===REWARD_QA_PROTOCOL&&protocol.cellOutput.lock.eq(r.sources.protocolManifest.protocolLockScript as ccc.ScriptLike),"The deposit Protocol is outside independent QA.");
@@ -73,9 +93,10 @@ export function validateCompletionFunding(value:Value){
 }
 async function fresh(signer:ccc.Signer,value:Value,guard:()=>boolean){
  const checked=validateCompletionFunding(value);current(guard);const r=assertRewardQaRuntime();
+ const review = value.schema==="ckboost-completion-funding-prepared/v1" && reviewChecks.get(value);
  check(signer.client.addressPrefix==="ckt"&&signer.client.url.replace(/\/$/,"")===r.rpcUrl.replace(/\/$/,""),"Use the configured independent QA Testnet client.");
  const snapshot=await readCreationAuthorization(signer,value.campaignTypeId,guard);assertRewardQaScope(snapshot);current(guard);
- check(snapshot.lockHash===value.actorLockHash&&sameWorkflowCell(snapshot.protocolCell,checked.protocol)&&sameWorkflowCell(snapshot.campaignCell,checked.campaign),"The funding wallet, permissions or campaign changed. Review the deposit again.");
+ check(snapshot.lockHash===value.actorLockHash&&sameWorkflowCell(snapshot.protocolCell,checked.protocol)&&sameWorkflowCell(snapshot.campaignCell,checked.campaign),review?"The wallet, permissions or campaign changed. Return to review submissions.":"The funding wallet, permissions or campaign changed. Review the deposit again.");
  await verifyReviewerCodes(signer.client,()=>current(guard));
  for(const name of ["ckboostFundingLock","ckboostProtocolType"]as const){
   const pin=r.current.testnet[name]!,code=await signer.client.getCellLiveNoCache({txHash:pin.transactionHash as ccc.Hex,index:ccc.numFrom(pin.index)},true,true);current(guard);
@@ -84,21 +105,56 @@ async function fresh(signer:ccc.Signer,value:Value,guard:()=>boolean){
  if(BigInt(value.tokenUnits)>0n)await qaCompletionTokenDependency(signer.client,snapshot.protocolCell,token());
  const cells=[checked.protocol,checked.campaign,checked.funds,...checked.tokens],live=await Promise.all(cells.map(c=>signer.client.getCellLiveNoCache(c.outPoint,true,true)));current(guard);
  check(cells.every((c,i)=>sameWorkflowCell(live[i],c)),"A reviewed funding input or QA state changed or was spent.");
- check(!await signer.client.getTransactionNoCache(value.transactionHash),"The deposit is already known to the node. Check its saved confirmation.");current(guard);return checked.tx;
+ check(!await signer.client.getTransactionNoCache(value.transactionHash),"The deposit is already known to the node. Check its saved confirmation.");current(guard);
+ // A top-up creates new cells and need not consume any previously reviewed
+ // campaign funding. Check again on the saved receipt at each broadcast gate.
+ const balances=await fundingBalances(signer,checked.lock,guard);
+ current(guard);
+ const issue=fundingBalanceIssue(value,balances);
+ check(!issue,issue);
+ if(review)review({campaignData:checked.campaignData,lock:checked.lock,snapshot,...balances});
+ return checked.tx;
 }
 export async function readCompletionFunding(signer:ccc.Signer,id:string,guard:()=>boolean=()=>true){
  const snapshot=await readCreationAuthorization(signer,id,guard);assertRewardQaScope(snapshot);current(guard);
  check(snapshot.campaignCell&&snapshot.campaignData,"A current QA campaign is required.");const actor=(await signer.getRecommendedAddressObj()).script;current(guard);
- const facts=context(snapshot.protocolCell,snapshot.campaignCell,actor,id);let nativeBalance=0n,tokenBalance=0n,after:string|undefined;const seen=new Set<string>();
- for(let page=0;page<8;page++){const rows=await signer.client.findCellsPagedNoCache({script:facts.lock,scriptType:"lock",scriptSearchMode:"exact",withData:true},"asc",100,after);current(guard);for(const cell of rows.cells){check(!seen.has(key(cell.outPoint)),"The funding indexer repeated a cell.");seen.add(key(cell.outPoint));if(!cell.cellOutput.type&&cell.outputData==="0x")nativeBalance+=cell.cellOutput.capacity;else if(cell.cellOutput.type?.eq(token()))tokenBalance+=units(cell.outputData);}if(rows.cells.length<100)return{snapshot,actor,...facts,nativeBalance,tokenBalance};check(rows.lastCursor&&rows.lastCursor!==after,"Funding pagination did not finish.");after=rows.lastCursor;}
+ const facts=context(snapshot.protocolCell,snapshot.campaignCell,actor,id);
+ return {snapshot,actor,...facts,...await fundingBalances(signer,facts.lock,guard)};
+}
+async function fundingBalances(signer:ccc.Signer,lock:ccc.Script,guard:()=>boolean){
+ let nativeBalance=0n,tokenBalance=0n,after:string|undefined;const seen=new Set<string>();
+ for(let page=0;page<8;page++){const rows=await signer.client.findCellsPagedNoCache({script:lock,scriptType:"lock",scriptSearchMode:"exact",withData:true},"asc",100,after);current(guard);for(const cell of rows.cells){check(!seen.has(key(cell.outPoint)),"The funding indexer repeated a cell.");seen.add(key(cell.outPoint));if(!cell.cellOutput.type&&cell.outputData==="0x")nativeBalance+=cell.cellOutput.capacity;else if(cell.cellOutput.type?.eq(token()))tokenBalance+=units(cell.outputData);}if(rows.cells.length<100)return{nativeBalance,tokenBalance};check(rows.lastCursor&&rows.lastCursor!==after,"Funding pagination did not finish.");after=rows.lastCursor;}
  throw Error("The funding query exceeds the current complete-scan limit.");
 }
-export async function prepareCompletionFunding(signer:ccc.Signer,id:string,nativeText:string,tokenText:string,guard:()=>boolean=()=>true):Promise<CompletionFundingPrepared>{
+export async function prepareCompletionFunding(signer:ccc.Signer,id:string,nativeText:string,tokenText:string,guard:()=>boolean=()=>true,review?:ReviewCheck):Promise<CompletionFundingPrepared>{
  const loaded=await readCompletionFunding(signer,id,guard),native=!nativeText||nativeText==="0"?0n:creationRewardUnits(nativeText,CREATION_CKB),udt=!tokenText||tokenText==="0"?0n:creationRewardUnits(tokenText,{id:token().hash(),symbol:"QAUDT",decimals:0,max:CREATION_TOKEN_MAX});
+ review?.(loaded);
  const tokens:ccc.Cell[]=[];let amount=0n,funds:ccc.Cell|undefined,count=0;
  const required=native+FEE+ccc.CellOutput.from({lock:loaded.actor},"0x").capacity+(udt>0n?ccc.CellOutput.from({lock:loaded.lock,type:token()},ccc.hexFrom(ccc.numLeToBytes(udt,16))).capacity:0n);
- for await(const cell of signer.client.findCells({script:loaded.actor,scriptType:"lock",scriptSearchMode:"exact",withData:true})){current(guard);if(!cell.cellOutput.type&&cell.outputData==="0x"&&cell.cellOutput.capacity>=required)funds??=cell;if(udt>0n&&amount<udt&&cell.cellOutput.type?.eq(token())){tokens.push(cell);amount+=units(cell.outputData);check(tokens.length<=16,"Use at most sixteen QAUDT inputs for one deposit.");}if(funds&&amount>=udt)break;if(++count>=128)break;}
+ let plainBalance=0n, coversBeforeFee=false;
+ for await(const cell of signer.client.findCells({script:loaded.actor,scriptType:"lock",scriptSearchMode:"exact",withData:true})){
+  current(guard);
+  if(!cell.cellOutput.type && cell.outputData==="0x"){
+   plainBalance+=cell.cellOutput.capacity;
+   if(cell.cellOutput.capacity>=required-FEE)coversBeforeFee=true;
+   if(cell.cellOutput.capacity>=required)funds??=cell;
+  }
+  if(udt>0n&&amount<udt&&cell.cellOutput.type?.eq(token())){tokens.push(cell);amount+=units(cell.outputData);check(tokens.length<=16,"Use at most sixteen QAUDT inputs for one deposit.");}
+  if(funds&&amount>=udt)break;
+  if(++count>=128)break;
+ }
+ // Only classify a proven shortage. A capped scan or fragmented cells cannot
+ // establish that the wallet balance is low or that the fee is the only gap.
+ if(count<128){
+  if(amount<udt)throw new FundingBalanceError("balance","Insufficient QAUDT in this wallet.");
+  if(plainBalance<native)throw new FundingBalanceError("balance","Insufficient plain CKB for this deposit.");
+  if(coversBeforeFee&&plainBalance<required)throw new FundingBalanceError("fee","The deposit, storage and change are covered, but the network fee is not.");
+ }
  check(funds,"No plain wallet cell covers this deposit, storage, network fee and change.");const prepared=build(loaded.snapshot.protocolCell,loaded.snapshot.campaignCell!,loaded.actor,id,funds,tokens,native,udt);
- const value:CompletionFundingPrepared={schema:"ckboost-completion-funding-prepared/v1",profileHash:REWARD_QA_PROFILE,campaignTypeId:id,campaignTitle:loaded.campaignData.metadata.title,actorLockHash:loaded.actor.hash(),actorLock:ccc.hexFrom(loaded.actor.toBytes()),nativeShannons:native.toString(),tokenUnits:udt.toString(),feeShannons:FEE.toString(),storageShannons:prepared.storage.toString(),protocol:workflowCellJson(loaded.snapshot.protocolCell),campaign:workflowCellJson(loaded.snapshot.campaignCell!),funds:workflowCellJson(funds),tokens:tokens.map(workflowCellJson),transactionHash:prepared.tx.hash(),transactionHex:ccc.hexFrom(prepared.tx.toBytes())};await fresh(signer,value,guard);return value;
+ const fundingBaseline={nativeBalance:loaded.nativeBalance.toString(),tokenBalance:loaded.tokenBalance.toString()};
+ const value:CompletionFundingPrepared={schema:"ckboost-completion-funding-prepared/v1",profileHash:REWARD_QA_PROFILE,campaignTypeId:id,campaignTitle:loaded.campaignData.metadata.title,actorLockHash:loaded.actor.hash(),actorLock:ccc.hexFrom(loaded.actor.toBytes()),nativeShannons:native.toString(),tokenUnits:udt.toString(),feeShannons:FEE.toString(),storageShannons:prepared.storage.toString(),protocol:workflowCellJson(loaded.snapshot.protocolCell),campaign:workflowCellJson(loaded.snapshot.campaignCell!),funds:workflowCellJson(funds),tokens:tokens.map(workflowCellJson),fundingBaseline,transactionHash:prepared.tx.hash(),transactionHex:ccc.hexFrom(prepared.tx.toBytes())};
+ await fresh(signer,value,guard);
+ if(review)reviewChecks.set(value,review);
+ return value;
 }
 export const completionFundingAction=createWorkflowSignedAction<CompletionFundingPrepared,CompletionFundingReceipt>({receiptSchema:"ckboost-completion-funding-receipt/v1",key:(id,actor)=>`ckboost:completion-funding:${REWARD_QA_PROFILE}:${id}:${actor}`,label:"Top up QA campaign rewards",validate:validateCompletionFunding,fresh,receipt:(value,transactionHex)=>({...value,schema:"ckboost-completion-funding-receipt/v1",phase:"signed",transactionHex})});

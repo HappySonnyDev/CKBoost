@@ -8,6 +8,7 @@ import { newCreationModel, newCreationQuest, type CreationModel } from "../creat
 import { buildCreationQuest, publishCreation, type CreationStorageInput } from "../creation-publish";
 import * as fundingModule from "../creation-reward-funding";
 import {CREATION_CKB,summarizeCreationRewards} from "../creation-rewards";
+import {changeCampaignReviewers, REVIEWER_QA_PROTOCOL} from "../reviewer-access";
 
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{hexFrom:(value:string)=>value,Script:{from:(script:unknown)=>script}},ssri:{ExecutorJsonRpc:jest.fn()}}));
 jest.mock("ssri-ckboost",()=>({Campaign:jest.fn()}),{virtual:true});
@@ -31,7 +32,7 @@ function protocol(admins=[admin],organizers:string[]=[]) {return {protocol_confi
 function model():CreationModel {const value=newCreationModel("UTC");Object.assign(value,{title:"Build CKB",summary:"Learn by doing",description:"<p>Instructions</p>",start:"2026-11-18T09:00",end:"2026-12-18T09:00"});value.quests[0].title="Create a transaction";value.quests[0].points="9007199254740993";return value;}
 function oldQuest():QuestDataLike {return {quest_id:1,metadata:{title:"Existing",short_description:"Short",long_description:"nevent1old",requirements:"",difficulty:2,time_estimate:30},points:7n,rewards_on_completion:[{points_amount:0,ckb_amount:100000001n,udt_assets:[],nft_assets:[]}],accepted_submission_user_type_ids:[hash("4")],completion_deadline:1797584400n,status:2,completion_count:13,sub_tasks:[]};}
 function oldCampaign():CampaignDataLike {return {endorser_lock_hash:hash("5"),staff_lock_hash_vec:[],created_at:100n,starting_time:100n,ending_time:200n,rules:[],metadata:{title:"Existing",short_description:"Summary",long_description:"nevent1description",total_rewards:{points_amount:3,ckb_amount:55n,udt_assets:[],nft_assets:[]},verification_requirements:[0],last_updated:200n,categories:[],difficulty:2,image_url:""},status:1,quests:[oldQuest()],participants_count:12,total_completions:13};}
-function options(value=model()) {return {model:value,signer,expectedSignerLockHash:admin,isCurrentAccount:()=>true,storeContent:jest.fn(async(_input:CreationStorageInput)=>"nevent1verified"),fetchContent:jest.fn(async()=>JSON.stringify({format:"ckboost-campaign-quest-content",version:1,quest_id:1,metadata:{...oldQuest().metadata,long_description:"<p>Original rich details</p>",requirements:"Keep this evidence policy"},sub_tasks:[]})),onStage:jest.fn()};}
+function options(value=model()) {return {model:value,signer,expectedSignerLockHash:admin,isCurrentAccount:()=>true,storeContent:jest.fn<Promise<string>,[CreationStorageInput]>().mockResolvedValue("nevent1verified"),fetchContent:jest.fn(async()=>JSON.stringify({format:"ckboost-campaign-quest-content",version:1,quest_id:1,metadata:{...oldQuest().metadata,long_description:"<p>Original rich details</p>",requirements:"Keep this evidence policy"},sub_tasks:[]})),onStage:jest.fn()};}
 
 describe("organizer publication boundaries",()=>{
   it("passes reviewed fixed reward definitions and the isolated funding adapter to the original campaign service",async()=>{
@@ -87,6 +88,22 @@ describe("organizer publication boundaries",()=>{
     expect(input.onStage.mock.calls.map(call=>call[0])).toEqual(["storage","wallet"]);
     expect(registerPendingTransaction).not.toHaveBeenCalled();
   });
+  it("checks QA managers before content storage and again if an invitee became an admin",async()=>{
+    jest.mocked(fetchProtocolCell).mockResolvedValue({...protocolCell,cellOutput:{
+      ...protocolCell.cellOutput,type:{hash:()=>REVIEWER_QA_PROTOCOL},
+    }} as unknown as ccc.Cell);
+    const input=options();
+    input.model.staff=changeCampaignReviewers([],[{lock:admin,permission:"edit"}]);
+    await expect(publishCreation(input)).rejects.toThrow(/already manages/);
+    expect(input.storeContent).not.toHaveBeenCalled();
+    input.model.staff=changeCampaignReviewers([],[{lock:hash("8"),permission:"edit"}]);
+    jest.mocked(ProtocolData.decode).mockReturnValueOnce(protocol() as never)
+      .mockReturnValueOnce(protocol([admin,hash("8")]) as never);
+    await expect(publishCreation(input)).rejects.toThrow(/already manages/);
+    expect(input.storeContent).toHaveBeenCalled();
+    expect(input.onStage).not.toHaveBeenCalledWith("wallet",expect.anything());
+    expect(update).not.toHaveBeenCalled();
+  });
   it("preserves fresh chain counters, acceptance, token assets, owner and rich quest details on edit",async()=>{
     const value=model(),current=oldCampaign();value.original=current;value.sourceOutPoint=`${campaignCell.outPoint.txHash}:0`;
     value.quests[0].original={...oldQuest(),metadata:{...oldQuest().metadata,long_description:"<p>Original rich details</p>",requirements:"Keep this evidence policy"}};
@@ -98,6 +115,16 @@ describe("organizer publication boundaries",()=>{
     const stored=JSON.parse(input.storeContent.mock.calls[0][0].content);
     expect(stored.metadata).toMatchObject({long_description:"<p>Original rich details</p>",requirements:"Keep this evidence policy"});
     expect(buildCreationQuest(value,0,current.quests[0]).quest_id).toBe(1);
+  });
+  it("leaves existing quest deadlines unchanged for protocols outside independent QA",async()=>{
+    const value=model(),current=oldCampaign();
+    current.quests[0].completion_deadline=current.ending_time;
+    value.original=current;
+    jest.mocked(CampaignData.decode).mockReturnValue(current as never);
+    await publishCreation({...options(value),campaignTypeId:campaignId});
+    const sent=update.mock.calls[0][0] as CampaignDataLike;
+    expect(sent.ending_time).toBeGreaterThan(200n);
+    expect(sent.quests[0].completion_deadline).toBe(200n);
   });
   it("fails closed when required-response settings have submissions or their scan fails",async()=>{
     const value=model();value.original=oldCampaign();value.quests[0].original=oldQuest();value.quests[0].subtasks=[{id:1,title:"Link",type:"url",description:"Share URL",evidence:"",required:true}];

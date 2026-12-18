@@ -1,28 +1,10 @@
 "use client";
 
 import {useId, useState} from "react";
-import * as Select from "@radix-ui/react-select";
+import {PermissionSelect} from "./reviewer-permission-select";
 import type {RewardPreviewReviewer} from "@/lib/revamp/reward-creation";
-import {useRevampTheme} from "./theme";
-import {RevampButton, RevampIcon, RevampInput, RevampSelect} from "./ui";
+import {RevampButton, RevampInput, RevampSelect} from "./ui";
 import styles from "./reward-reviewer-invitation.module.css";
-
-const permissions = [
-  {value:"view",label:"View",description:"View campaign details, quests, and export submissions."},
-  {value:"edit",label:"Edit",description:"Extend deadlines, approve submissions, fund rewards, select winners, and conclude this campaign."},
-] as const;
-
-function PermissionSelect({label,value,onChange,defaultOpen=false}: {label:string;value:RewardPreviewReviewer["permission"];onChange:(value:RewardPreviewReviewer["permission"])=>void;defaultOpen?:boolean}) {
-  const {portalContainer} = useRevampTheme();
-  return <Select.Root defaultOpen={defaultOpen} value={value} onValueChange={next => onChange(next as RewardPreviewReviewer["permission"])}>
-    <Select.Trigger aria-label={label} className={styles.selectTrigger}><Select.Value/><Select.Icon asChild><RevampIcon name="caret-down"/></Select.Icon></Select.Trigger>
-    <Select.Portal container={portalContainer ?? undefined}><Select.Content position="popper" sideOffset={4} align="start" collisionPadding={16} className={styles.options}>
-      <Select.Viewport>{permissions.map(permission => <Select.Item className={styles.option} key={permission.value} value={permission.value} textValue={permission.label}>
-        <div><Select.ItemText>{permission.label}</Select.ItemText><p>{permission.description}</p></div><Select.ItemIndicator className={styles.selected} aria-hidden="true"/>
-      </Select.Item>)}</Select.Viewport>
-    </Select.Content></Select.Portal>
-  </Select.Root>;
-}
 
 /** UI simulation only: invitation identifiers are not resolved or published. */
 export function RewardReviewerInvitation({reviewers,onChange,openOptions=false}: {reviewers:RewardPreviewReviewer[];onChange:(reviewers:RewardPreviewReviewer[])=>void;openOptions?:boolean}) {
@@ -54,7 +36,7 @@ export function RewardReviewerInvitation({reviewers,onChange,openOptions=false}:
     {error && <p id={`${id}-error`} className={styles.error} role="alert">{error}</p>}
     <h3>Current reviewers</h3>
     <div className={styles.list}>{reviewers.length ? reviewers.map((reviewer,index) => <div className={styles.reviewer} key={reviewer.id} role="group" aria-label={`Reviewer ${reviewer.name}`}>
-      <div className={styles.identity}><span className={styles.avatar} aria-hidden="true">{reviewer.name.split(" ").map(part => part[0]).join("").slice(0,2)}</span><div><strong>{reviewer.name}</strong><p title={reviewer.identifier}>{reviewer.identifier.length > 24 ? `${reviewer.identifier.slice(0,7)}…${reviewer.identifier.slice(-4)}` : reviewer.identifier}</p></div></div>
+      <div className={styles.identity}><span className={styles.avatar} aria-hidden="true">{reviewer.name.split(" ").map(part => part[0]).join("").slice(0,2)}</span><div><strong>{reviewer.name}</strong><p title={reviewer.identifier}>{reviewer.identifier.length > 24 ? `${reviewer.identifier.slice(0,reviewer.identifier.startsWith("ckt1") ? 4 : 7)}…${reviewer.identifier.slice(-4)}` : reviewer.identifier}</p></div></div>
       <div className={styles.reviewerPermission}><PermissionSelect label={`Permission for ${reviewer.name}`} value={reviewer.permission} onChange={value => {onChange(reviewers.map(current => current.id === reviewer.id ? {...current,permission:value} : current));setNotice(`${reviewer.name} now has ${value === "view" ? "View" : "Edit"} access in this local draft.`);setRemoved(null);}}/></div>
       <RevampButton variant="secondary" className={styles.remove} aria-label={`Remove ${reviewer.name}`} onClick={() => {onChange(reviewers.filter(current => current.id !== reviewer.id));setRemoved({reviewer,index});setNotice(`${reviewer.name} removed from this local draft.`);}}><span className={styles.trash} aria-hidden="true"/>Remove</RevampButton>
     </div>) : <div className={styles.empty}><strong>No reviewers yet</strong><p>Invite a reviewer above to help manage this campaign.</p></div>}</div>

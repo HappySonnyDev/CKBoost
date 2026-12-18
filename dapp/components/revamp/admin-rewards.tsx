@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
+import {badgeArtwork} from "@/lib/revamp/badge-presentation";
 import * as Dialog from "@radix-ui/react-dialog";
 import { RevampButton, RevampInput } from "./ui";
 import { useRevampTheme } from "./theme";
@@ -29,13 +30,29 @@ function Icon({file,close=false}:{file:string;close?:boolean}){return <span aria
 function short(value:string){return value.length>16?`${value.slice(0,8)}…${value.slice(-6)}`:value;}
 function href(tab:"achievements"|"leaderboard",id?:string){const params=new URLSearchParams({tab});if(id)params.set(tab==="achievements"?"achievement":"period",id);return`/revamp/admin/rewards?${params}`;}
 function date(value:number|null,mounted:boolean){return value==null?"—":mounted?formatCampaignSchedule(value):"Loading local time…";}
+function PeriodSchedule({period,mounted}:{period:AdminRewardPeriod;mounted:boolean}) {
+  const localTime = (ms:number) => date(ms,mounted).replace(/, (\d):/,", 0$1:");
+  const start = localTime(period.startAtMs), end = localTime(period.endAtMs);
+  // Retain both local offsets on periods spanning a daylight-saving transition.
+  const offset = start.match(/ \(UTC[+-]\d{2}:\d{2}\)$/)?.[0];
+  const shared = offset && end.endsWith(offset) ? offset : "";
+  return <div className={styles.section}>
+    <h3>Schedule{shared || " (local time)"}</h3>
+    <p className={styles.caption}>{shared ? start.slice(0,-shared.length) : start} - {shared ? end.slice(0,-shared.length) : end}</p>
+  </div>;
+}
 function Notice({resource,retry}:{resource:{loading:boolean;error:string|null};retry?:()=>void}){return resource.error?<div className={styles.error} role="alert"><p>{resource.error}</p>{retry&&<button className={styles.retry} onClick={retry}>Retry</button>}</div>:resource.loading?<p className={styles.notice} role="status">Loading…</p>:null;}
 function Sort({label,active,direction,onClick}:{label:string;active:boolean;direction:"ascending"|"descending";onClick:()=>void}){return <button type="button" className={styles.sort} aria-pressed={active} data-direction={direction} onClick={onClick}>{label}<span className={styles.sortIcon} aria-hidden="true"/></button>;}
 
-export function ActivityBonusDialog({open,onOpenChange,days:initialDays,points:initialPoints,operation,onSave,scopeKey}:{open:boolean;onOpenChange:(open:boolean)=>void;days:string;points:string;operation:RewardsOperation;onSave:(days:string,points:string)=>Promise<void>;scopeKey:string}){
+type ActivityBonusDialogProps = {open:boolean;onOpenChange:(open:boolean)=>void;days:string;points:string;operation:RewardsOperation;onSave:(days:string,points:string)=>Promise<void>;scopeKey:string};
+
+export function ActivityBonusDialog(props:ActivityBonusDialogProps){
+  return props.open ? <ActivityBonusForm key={props.scopeKey} {...props}/> : null;
+}
+
+function ActivityBonusForm({open,onOpenChange,days:initialDays,points:initialPoints,operation,onSave}:ActivityBonusDialogProps){
   const {portalContainer}=useRevampTheme(),[days,setDays]=useState(initialDays),[points,setPoints]=useState(initialPoints),[validation,setValidation]=useState<string|null>(null);
   const busy=["preparing","signing","confirming"].includes(operation.phase),id=useId();
-  useEffect(()=>{if(open){setDays(initialDays);setPoints(initialPoints);setValidation(null);}},[open,scopeKey]);
   async function save(){setValidation(null);try{await onSave(days,points);}catch(error){setValidation(error instanceof Error?error.message:"The bonus could not be saved.");}}
   return <Dialog.Root open={open} onOpenChange={next=>{if(!busy)onOpenChange(next);}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.dialog} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{if(busy)event.preventDefault();}}>
     <div><div className={styles.dialogTitleRow}><Dialog.Title>Activity bonus settings</Dialog.Title><Dialog.Close className={styles.close} disabled={busy} aria-label="Close activity bonus settings"><Icon file="admin-rewards-close" close/></Dialog.Close></div><Dialog.Description className={styles.dialogDescription}>Set the interval between qualifying rewards and the points awarded for an activity bonus. Set both values to 0 to turn bonuses off.</Dialog.Description></div>
@@ -51,6 +68,7 @@ export function ActivityBonusDialog({open,onOpenChange,days:initialDays,points:i
 
 export function AdminRewards(props:AdminRewardsProps){
   const [settingsOpen,setSettingsOpen]=useState(false),[mounted,setMounted]=useState(false),[now,setNow]=useState(0),[copied,setCopied]=useState<string|null>(null),[copyError,setCopyError]=useState<string|null>(null);
+  const [periodSort,setPeriodSort]=useState<"ascending"|"descending">("descending");
   const [registrySort,setRegistrySort]=useState<{key:"name"|"count"|null;direction:"ascending"|"descending"}>({key:null,direction:"ascending"});
   const [claimSort,setClaimSort]=useState<{key:"user"|"date";direction:"ascending"|"descending"}>({key:"date",direction:"descending"});
   const scope=useRef(props.scopeKey);scope.current=props.scopeKey;
@@ -58,7 +76,8 @@ export function AdminRewards(props:AdminRewardsProps){
   useEffect(()=>{setSettingsOpen(false);setCopied(null);setCopyError(null);},[props.scopeKey]);
   const ready=props.access==="allowed",achievement=ready?props.achievement:null,period=ready?props.period:null;
   const badges=[...(props.achievements.data??[])].sort((a,b)=>{if(!registrySort.key)return 0;const value=registrySort.key==="count"?a.claims.length-b.claims.length:a.title.localeCompare(b.title);return(registrySort.direction==="ascending"?value:-value)||a.id.localeCompare(b.id);});
-  const periods=[...(props.periods.data??[])].sort((a,b)=>b.startAtMs-a.startAtMs||a.id.localeCompare(b.id));
+  const periods=[...(props.periods.data??[])].sort((a,b)=>
+    (periodSort==="ascending"?a.startAtMs-b.startAtMs:b.startAtMs-a.startAtMs)||a.id.localeCompare(b.id));
   const enrich=(claim:AdminAchievementClaim)=>({...claim,...props.users.data?.get(claim.receiverTypeHash)});
   const claims=achievement?[...achievement.claims].map(enrich).sort((a,b)=>{const value=claimSort.key==="user"?(a.name??a.address??a.receiverTypeHash).localeCompare(b.name??b.address??b.receiverTypeHash):(a.grantedAt??0)-(b.grantedAt??0);return(claimSort.direction==="ascending"?value:-value)||a.id.localeCompare(b.id);}):[];
   async function copy(hash:string){const captured=props.scopeKey;setCopyError(null);try{await navigator.clipboard.writeText(hash);if(scope.current===captured)setCopied(hash);}catch{if(scope.current===captured)setCopyError("The transaction ID could not be copied.");}}
@@ -70,11 +89,30 @@ export function AdminRewards(props:AdminRewardsProps){
       {props.achievements.data&&!badges.length?<section className={styles.emptyRegistry}><h2>No achievements yet</h2></section>:badges.length>0&&<div className={styles.workspace}>
         <aside className={styles.registry} aria-label="Published achievement registry"><table className={styles.registryTable}><thead><tr><th scope="col"><Sort label="Achievement" active={registrySort.key==="name"} direction={registrySort.direction} onClick={()=>setRegistrySort(previous=>({key:"name",direction:previous.key==="name"&&previous.direction==="ascending"?"descending":"ascending"}))}/></th><th scope="col"><Sort label="Claims" active={registrySort.key==="count"} direction={registrySort.direction} onClick={()=>setRegistrySort(previous=>({key:"count",direction:previous.key==="count"&&previous.direction==="ascending"?"descending":"ascending"}))}/></th></tr></thead><tbody>{badges.map(badge=><tr key={badge.id} data-selected={achievement?.id===badge.id}><td><Link prefetch={false} href={href("achievements",badge.id)} aria-current={achievement?.id===badge.id?"true":undefined}>{badge.title}</Link></td><td>{badge.claims.length}</td></tr>)}</tbody></table></aside>
         <section className={styles.detail} aria-label="Published achievement details">{achievement?<>
-          <div className={styles.badgeHeading} data-compact={achievement.classification==="first-submission"}>{achievement.classification!=="other"&&<img src={`/assets/revamp/profile-${achievement.classification==="telegram-verification"?"telegram":"first-submission"}-80.svg`} width={achievement.classification==="first-submission"?64:80} height={achievement.classification==="first-submission"?64:80} alt=""/>}<h2>{achievement.title}</h2></div>
-          <div className={styles.section}><h3>Description</h3><Notice resource={props.metadata} retry={props.onRetryMetadata}/>{props.metadata.data?<div className={styles.description}><ContributorRichText content={props.metadata.data}/></div>:!props.metadata.loading&&!props.metadata.error&&<p>Description unavailable.</p>}</div>
+          <div className={styles.badgeHeading} data-compact={achievement.classification==="first-submission"}>{achievement.classification!=="other"&&<img src={badgeArtwork[achievement.classification].card} width={achievement.classification==="first-submission"?64:80} height={achievement.classification==="first-submission"?64:80} alt=""/>}<h2>{achievement.title}</h2></div>
+          <div className={styles.section}>
+            <h3>Description</h3>
+            <Notice resource={props.metadata} retry={props.onRetryMetadata}/>
+            {props.metadata.data?.trim() ? <div className={styles.description}><ContributorRichText content={props.metadata.data}/></div> :
+              !props.metadata.loading && !props.metadata.error && <p>
+                {achievement.classification === "other" ? "Description unavailable." : badgeArtwork[achievement.classification].description}
+              </p>}
+          </div>
           <div className={styles.section}><h3>Recorded claims ({achievement.claims.length})</h3><p className={styles.caption}>{achievement.claims.length?"Eligible users claim achievements from their dashboard.":"Claims appear here after eligible users claim this achievement."}</p>
             {claims.length>0&&<><Notice resource={props.provenance} retry={props.onRetryProvenance}/>{props.provenance.data?.unavailableReason&&<p className={styles.scopeNote}>{props.provenance.data.unavailableReason}</p>}{props.users.error&&<p className={styles.scopeNote}>Some profile names and wallets could not be loaded. Receiver identities remain available.</p>}
-              <div className={styles.tableScroll}><table className={styles.claims}><thead><tr><th scope="col"><Sort label="User" active={claimSort.key==="user"} direction={claimSort.direction} onClick={()=>setClaimSort(previous=>({key:"user",direction:previous.key==="user"&&previous.direction==="ascending"?"descending":"ascending"}))}/></th><th scope="col"><Sort label="Claimed (local)" active={claimSort.key==="date"} direction={claimSort.direction} onClick={()=>setClaimSort(previous=>({key:"date",direction:previous.key==="date"&&previous.direction==="ascending"?"descending":"ascending"}))}/></th><th scope="col">Claim transaction ID</th></tr></thead><tbody>{claims.map(claim=>{const proof=props.provenance.data?.proofs.get(claim.id),name=claim.name??(claim.address?short(claim.address):short(claim.receiverTypeHash));return <tr key={claim.id}><td><div className={styles.user}><span className={styles.avatar} aria-hidden="true">{claim.name?claim.name.split(/\s+/).slice(0,2).map(part=>part[0]).join("").toUpperCase():"?"}</span><span className={styles.userText}><span><strong>{name}</strong>{claim.lockHash&&claim.lockHash.toLowerCase()===props.currentLockHash?.toLowerCase()&&<span className={styles.you}>You</span>}</span><small title={claim.address??claim.receiverTypeHash}>{short(claim.address??claim.receiverTypeHash)}</small></span></div></td><td title={date(claim.grantedAt,mounted)}>{date(claim.grantedAt,mounted)}</td><td>{proof?<span className={styles.transaction}><code title={proof.transactionHash}>{short(proof.transactionHash)}</code><button className={styles.iconButton} aria-label={`Copy claim transaction ID for ${name}`} onClick={()=>void copy(proof.transactionHash)}><Icon file="creation-copy"/></button><a className={styles.iconButton} href={`https://${props.network==="testnet"?"testnet.":""}explorer.nervos.org/transaction/${proof.transactionHash}`} target="_blank" rel="noopener noreferrer" aria-label={`View claim transaction for ${name} on explorer`}><Icon file="admin-rewards-external"/></a></span>:<span title="The confirmed claim transaction has not been proven.">—</span>}</td></tr>;})}</tbody></table></div>
+              <div className={styles.claimTable}><table className={styles.claims}><thead><tr><th scope="col"><Sort label="User" active={claimSort.key==="user"} direction={claimSort.direction} onClick={()=>setClaimSort(previous=>({key:"user",direction:previous.key==="user"&&previous.direction==="ascending"?"descending":"ascending"}))}/></th><th scope="col"><Sort label="Claimed (local)" active={claimSort.key==="date"} direction={claimSort.direction} onClick={()=>setClaimSort(previous=>({key:"date",direction:previous.key==="date"&&previous.direction==="ascending"?"descending":"ascending"}))}/></th><th scope="col">Claim transaction ID</th></tr></thead>
+                <tbody>{claims.map(claim=>{const proof=props.provenance.data?.proofs.get(claim.id),name=claim.name??(claim.address?short(claim.address):short(claim.receiverTypeHash));return <tr key={claim.id}>
+                  <td><div className={styles.user}><span className={styles.avatar} aria-hidden="true">{claim.name?claim.name.split(/\s+/).slice(0,2).map(part=>part[0]).join("").toUpperCase():"?"}</span><span className={styles.userText}><span><strong>{name}</strong>{claim.lockHash&&claim.lockHash.toLowerCase()===props.currentLockHash?.toLowerCase()&&<span className={styles.you}>You</span>}</span><small title={claim.address??claim.receiverTypeHash}>{short(claim.address??claim.receiverTypeHash)}</small></span></div></td>
+                  <td title={date(claim.grantedAt,mounted)}>
+                    <span className={styles.claimLabel} aria-hidden="true">Claimed (local)</span>
+                    {date(claim.grantedAt,mounted)}
+                  </td>
+                  <td>
+                    <span className={styles.claimLabel} aria-hidden="true">Claim transaction ID</span>
+                    {proof?<span className={styles.transaction}><code title={proof.transactionHash}>{short(proof.transactionHash)}</code><button className={styles.iconButton} aria-label={`Copy claim transaction ID for ${name}`} onClick={()=>void copy(proof.transactionHash)}><Icon file="creation-copy"/></button><a className={styles.iconButton} href={`https://${props.network==="testnet"?"testnet.":""}explorer.nervos.org/transaction/${proof.transactionHash}`} target="_blank" rel="noopener noreferrer" aria-label={`View claim transaction for ${name} on explorer`}><Icon file="admin-rewards-external"/></a></span>:<span title="The confirmed claim transaction has not been proven.">—</span>}
+                  </td>
+                </tr>;})}</tbody>
+              </table></div>
             </>}
           </div>
         </>:<p className={styles.notice}>The selected published achievement is unavailable.</p>}</section>
@@ -83,13 +121,28 @@ export function AdminRewards(props:AdminRewardsProps){
       <Notice resource={props.periods} retry={props.onRetryPeriods}/>
       {props.registryAvailable===false&&<div className={styles.notice} role="status"><p>{props.registryUnavailableReason??"Reward periods are not available in this environment yet."}</p><button type="button" className={styles.retry} onClick={props.onRetryPeriods}>Retry reward periods</button></div>}
       {props.registryAvailable&&props.periods.data&&!periods.length?<section className={styles.emptyRegistry}><h2>No reward periods yet</h2></section>:props.registryAvailable&&periods.length>0&&<div className={styles.workspace}>
-        <aside className={styles.registry} aria-label="Leaderboard reward periods"><table className={styles.registryTable}><thead><tr><th scope="col">Reward period</th><th scope="col">Pool</th><th scope="col">Status</th></tr></thead><tbody>{periods.map(item=><tr key={item.id} data-selected={period?.id===item.id}><td><Link prefetch={false} href={href("leaderboard",item.id)}>{item.name}</Link></td><td>{formatRewardAmount(item.totalAmount,item.asset.decimals)} {item.asset.symbol}</td><td><span className={styles.periodStatus} data-status={mounted?periodStatus(item,now):undefined}>{mounted?periodStatus(item,now):"—"}</span></td></tr>)}</tbody></table></aside>
+        <aside className={styles.registry} aria-label="Leaderboard reward periods">
+          <table className={`${styles.registryTable} ${styles.periodTable}`}>
+            <thead><tr>
+              <th scope="col" aria-sort={periodSort}>
+                <Sort label="Reward period" active direction={periodSort}
+                  onClick={()=>setPeriodSort(previous=>previous==="ascending"?"descending":"ascending")}/>
+              </th>
+              <th scope="col">Pool</th><th scope="col">Status</th>
+            </tr></thead>
+            <tbody>{periods.map(item=><tr key={item.id} data-selected={period?.id===item.id}>
+              <td><Link prefetch={false} aria-current={period?.id===item.id?"true":undefined} href={href("leaderboard",item.id)}>{item.name}</Link></td>
+              <td>{formatRewardAmount(item.totalAmount,item.asset.decimals)} {item.asset.symbol}</td>
+              <td><span className={styles.periodStatus} data-status={mounted?periodStatus(item,now):undefined}>{mounted?periodStatus(item,now):"—"}</span></td>
+            </tr>)}</tbody>
+          </table>
+        </aside>
         <section className={styles.detail} aria-label="Reward period details">{period?<>
           <div className={styles.periodHeading}><h2>{period.name}</h2><span className={styles.periodStatus} data-status={mounted?periodStatus(period,now):undefined}>{mounted?periodStatus(period,now):"—"}</span></div>
-          <div className={styles.section}><h3>Schedule (local time)</h3><p className={styles.caption}>{date(period.startAtMs,mounted)} – {date(period.endAtMs,mounted)}</p></div>
+          <PeriodSchedule period={period} mounted={mounted}/>
           <div className={styles.section}><h3>Total rewards</h3><p className={styles.prize}>{formatRewardAmount(period.totalAmount,period.asset.decimals)} {period.asset.symbol}</p></div>
           <div className={`${styles.section} ${styles.allocation}`}><h3>Reward allocation</h3><table className={styles.tiers}><thead><tr><th scope="col">Rank</th><th scope="col">Share</th><th scope="col">Reward</th></tr></thead><tbody>{period.tiers.map((tier,index)=><tr key={index}><td>{index===0?"1st place":index===1?"2nd place":index===2?"3rd place":"4th–10th, combined"}</td><td>{tier.shareBps/100}%</td><td>{formatRewardAmount(BigInt(period.totalAmount)*BigInt(tier.shareBps)/10000n,period.asset.decimals)} {period.asset.symbol}</td></tr>)}</tbody></table></div>
-          <div className={styles.section}><h3>Eligibility</h3><p className={styles.caption}>{period.eligibility.minimumPoints} points · {period.eligibility.minimumApprovedQuests} approved quests{period.eligibility.verification!=="none"?` · ${period.eligibility.verification==="telegram"?"Telegram verified":period.eligibility.verification==="manual"?"Manually verified":"Verified account"}`:""}</p></div>
+          <div className={styles.section}><h3>Eligibility</h3><p className={styles.caption}>{period.eligibility.minimumPoints} {period.eligibility.minimumPoints==="1"?"point":"points"} · {period.eligibility.minimumApprovedQuests} approved {period.eligibility.minimumApprovedQuests===1?"quest":"quests"}{period.eligibility.verification!=="none"?` · ${period.eligibility.verification==="telegram"?"Telegram verified":period.eligibility.verification==="manual"?"Manually verified":"Verified account"}`:""}</p></div>
           {props.settlementPanel}
         </>:<p className={styles.notice}>The selected reward period is unavailable.</p>}</section>
       </div>}

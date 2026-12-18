@@ -3,13 +3,14 @@ import { CampaignData, ConnectedTypeID, ProtocolData, UserData } from "ssri-ckbo
 import { getLatestDisplayName } from "@/lib/profile/profile-data";
 import { extractIdentityDisplayName } from "@/lib/utils/identity";
 import { verifyCampaignOwnership } from "./campaign-permissions";
+import { decodeCampaignReviewers, REVIEWER_ACCESS_MARKER, REVIEWER_QA_PROTOCOL } from "./reviewer-access";
 import { discoveryCampaignId, readDiscoveryCampaignBatch, readDiscoveryCampaignExact } from "./discovery-cells";
 import { coalesceDiscoveryRead, discoveryAbortError, DiscoveryTimeoutError, loadDiscoveryCampaigns, runDiscoveryRequest } from "./discovery-loader";
 
 export interface ProfileResource<T> { data: T | null; loading: boolean; error: string | null }
 export interface ProfileCampaignRow { id: string; title: string; questsSubmitted: number | null; pointsEarned: bigint | null }
 export interface ProfileActivityRow { id: string; campaignId: string; campaignTitle: string; questId: number; questTitle?: string; submittedAt: number | null; status: "pending" | "approved" }
-export interface ProfileRewardRow { id: string; campaignId: string | null; campaignTitle: string; amount: bigint; assetLabel?: string; transactionHash: string | null; explorerUrl: string | null; occurredAt: number | null }
+export interface ProfileRewardRow { id: string; campaignId: string | null; campaignTitle: string; amount: bigint; amountLabel?: string; assetLabel?: string; rewardLabel?: string; transactionHash: string | null; explorerUrl: string | null; occurredAt: number | null }
 export interface ProfileIdentity {
   address: string; lockHash: string; userTypeId: string | null; displayName: string | null;
   lastActiveAt: number | null; verifiedTelegram: boolean;
@@ -47,6 +48,19 @@ export function profileRoleLabel(scope: ProfileReadScope, reviewerAssigned = fal
   if (scope.protocol.endorsers_whitelist.some(value => hash(value.endorser_lock_hash) === scope.lockHash)) return "Organizer";
   // A positive assignment is evidence. We never invent a global reviewer grant.
   return reviewerAssigned ? "Reviewer" : "Member";
+}
+function hasReviewerAssignment(scope: ProfileReadScope, staff: readonly ccc.BytesLike[]): boolean {
+  if (scope.network !== "testnet" || scope.protocolHash !== REVIEWER_QA_PROTOCOL ||
+      !staff.length || hash(staff[0]) !== REVIEWER_ACCESS_MARKER) {
+    return staff.some(value => hash(value) === scope.lockHash);
+  }
+  try {
+    const policy = decodeCampaignReviewers(staff.map(hash), scope.protocolHash);
+    return policy.version === 2 && policy.reviewers.some(row => row.lock === scope.lockHash && row.accepted);
+  } catch {
+    // An invalid invitation cannot establish a role. Keep unrelated profile facts.
+    return false;
+  }
 }
 export function makeProfileReadScope(client: ccc.Client, protocolCell: ccc.Cell, address: ccc.Address, network: "mainnet" | "testnet"): ProfileReadScope {
   const protocolHash = protocolCell.cellOutput.type?.hash();
@@ -139,7 +153,7 @@ export function buildProfileCampaignData(scope: ProfileReadScope, identity: Prof
     seen.add(id);
     const data = CampaignData.decode(cell.outputData);
     const title = data.metadata.title || "Untitled campaign";
-    reviewerAssigned ||= data.staff_lock_hash_vec.some(value => hash(value) === scope.lockHash);
+    reviewerAssigned ||= hasReviewerAssignment(scope, data.staff_lock_hash_vec);
     const ownership = verifyCampaignOwnership({campaignTypeId: id, protocolTypeHash: scope.protocolHash, campaignTypeCodeHash: code,
       protocolLockCodeHash: hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_protocol_lock_code_hash),
       protocolLockHashType: scope.protocolCell.cellOutput.lock.hashType, cell});
@@ -202,14 +216,16 @@ export async function readProfileCampaigns(scope: ProfileReadScope, identity: Pr
 /** Netlify returns positive wallet deltas, not proof of which quest earned them.
  * Keep provenance unknown instead of matching transactions to submissions by time. */
 export async function readProfileRewards(scope: ProfileReadScope, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<ProfileRewardRow[]> {
+  const isolated = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && scope.network === "testnet";
   const controller = new AbortController(), abort = () => controller.abort();
   signal?.addEventListener("abort", abort, {once: true});
   if (signal?.aborted) controller.abort();
-  const timer = setTimeout(abort, 12_000);
+  const timer = setTimeout(abort, isolated ? 20_000 : 12_000);
   try {
     const response = await fetcher(`/.netlify/functions/reward-history?${new URLSearchParams({address: scope.address, limit: "20"})}`, {signal: controller.signal});
     if (!response.ok) throw new Error("Points transaction history could not be loaded. Retry Rewards.");
     const payload = await response.json();
+    if (isolated) clearTimeout(timer);
     const type = profilePointsType(scope);
     if (payload.address !== scope.address || hash(payload.protocolTypeHash) !== scope.protocolHash || !ccc.Script.from(payload.pointsTypeScript).eq(type) || !Array.isArray(payload.transactions)) throw new Error("The reward history does not match this wallet and protocol.");
     if (payload.transactions.length > 20) throw new Error("The reward history exceeded the requested limit.");
@@ -240,5 +256,10 @@ export async function readProfileRewards(scope: ProfileReadScope, signal?: Abort
     }));
     if (signal?.aborted) throw discoveryAbortError();
     return records.map(({height, row}) => ({...row, occurredAt: height === null ? null : timestamps.get(height) ?? null}));
+  } catch (error) {
+    if (isolated && controller.signal.aborted && !signal?.aborted) {
+      throw new Error("Points history timed out. Retry to load your Points transactions.");
+    }
+    throw error;
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
 }

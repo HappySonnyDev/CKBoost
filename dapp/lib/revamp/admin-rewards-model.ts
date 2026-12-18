@@ -5,6 +5,7 @@ import { getLatestDisplayName } from "@/lib/profile/profile-data";
 import { extractIdentityDisplayName } from "@/lib/utils/identity";
 import { profileTimestamp, readProfilePages, type ProfileReadScope } from "./profile-model";
 import { REWARD_QA_PROFILE, REWARD_QA_PROTOCOL } from "./reward-qa-scope";
+import { classifyBadge, type BadgeClassification } from "./badge-presentation";
 
 export interface AdminAchievementClaim {
   id: string; receiverTypeHash: ccc.Hex; grantedAt: number | null; grantedAtRaw: string;
@@ -12,7 +13,7 @@ export interface AdminAchievementClaim {
 }
 export interface AdminAchievement {
   id: string; title: string; metadataNeventId: string; cell: ccc.Cell; index: number;
-  classification: "telegram-verification" | "first-submission" | "other";
+  classification: BadgeClassification;
   claims: AdminAchievementClaim[];
 }
 export interface AdminRewardsAsset {
@@ -82,7 +83,7 @@ export async function readAdminAchievements(scope: ProfileReadScope, signal?: Ab
       titles.add(entry.achievement_title);
       const id = `${typeHash}:${index}`;
       result.push({id,title:entry.achievement_title,metadataNeventId:entry.achievement_metadata,cell,index,
-        classification:entry.achievement_title === "Telegram Verification" ? "telegram-verification" : entry.achievement_title === "First Submission" ? "first-submission" : "other",
+        classification:classifyBadge(entry.achievement_title),
         claims:entry.receiver_user_record_vec.map((record,recordIndex) => ({
           id:`${id}:${recordIndex}`,receiverTypeHash:rewardsHash(record.receiver_user_type_hash),grantedAt:profileTimestamp(record.granted_at),grantedAtRaw:BigInt(record.granted_at).toString(),
           name:null,address:null,lockHash:null,isCurrentWallet:false,
@@ -156,9 +157,8 @@ export function newAdminRewardPeriodDraft(): AdminRewardPeriodDraft {
   return {name:"",start:"",end:"",timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",assetId:"ckb",totalAmount:"",shares:["40","25","15","20"],minimumPoints:"0",minimumApprovedQuests:"0",verification:"none"};
 }
 
-export async function validateAdminRewardPeriod(draft: AdminRewardPeriodDraft, assets: readonly AdminRewardsAsset[], id: string): Promise<{errors:AdminRewardValidation;period:AdminRewardPeriod|null}> {
+export function validateRewardPool(draft: AdminRewardPeriodDraft, assets: readonly AdminRewardsAsset[]) {
   const errors: AdminRewardValidation = {};
-  if (!draft.name.trim() || draft.name.trim().length > 120) errors.name="Enter a period name of 1–120 characters.";
   const asset=assets.find(item=>item.id===draft.assetId);
   if (!asset) errors.assetId="Choose a configured reward asset.";
   let total=0n;
@@ -166,6 +166,12 @@ export async function validateAdminRewardPeriod(draft: AdminRewardPeriodDraft, a
   const shares=draft.shares.map((value,index)=>{try{const bps=parseRewardAmount(value,2);if(bps>10000n)throw Error();return Number(bps);}catch{errors[`share${index}`]="Enter a positive share of up to 100%.";return 0;}});
   if (!Object.keys(errors).some(key=>key.startsWith("share")) && shares.reduce((sum,value)=>sum+value,0)!==10000) errors.shares="Reward shares must total exactly 100%.";
   if (total>0n) shares.forEach((share,index)=>{if(total*BigInt(share)%10000n!==0n)errors[`share${index}`]="This share produces a fractional base-unit reward. Adjust the prize pool or share.";});
+  return {asset,total,shares,errors};
+}
+
+export async function validateAdminRewardPeriod(draft: AdminRewardPeriodDraft, assets: readonly AdminRewardsAsset[], id: string): Promise<{errors:AdminRewardValidation;period:AdminRewardPeriod|null}> {
+  const {asset,total,shares,errors}=validateRewardPool(draft,assets);
+  if (!draft.name.trim() || draft.name.trim().length > 120) errors.name="Enter a period name of 1–120 characters.";
   let minimumPoints=0n, minimumApprovedQuests=0;
   try{minimumPoints=parseRewardAmount(draft.minimumPoints,0,true);}catch{errors.minimumPoints="Enter non-negative whole Points within Uint128.";}
   if (!/^\d+$/.test(draft.minimumApprovedQuests)||BigInt(draft.minimumApprovedQuests)>4294967295n) errors.minimumApprovedQuests="Enter a non-negative whole quest count within Uint32.";
