@@ -8,12 +8,16 @@ export type ReviewStatus = "pending" | "approved";
 export type ReviewSubmission = UserSubmissionRecordLike & {userTypeId: string; walletAddress?: string};
 export type ReviewRow = ReviewSubmission & {key: string; status: ReviewStatus};
 
-// Keep list, detail and export labels identical. A user type ID is not a wallet address.
-export function reviewContributorName(id: string, user?: UserDataLike, address?: string) {
-  return getLatestDisplayName(user?.profile_data)?.trim() ||
-    extractIdentityDisplayName(user?.verification_data?.identity_verification_data) ||
-    (address && `${address.slice(0,4)}…${address.slice(-4)}`) ||
-    (id.length > 24 ? `${id.slice(0, 10)}…${id.slice(-8)}` : id);
+// The list and the detail panel have room for different lengths of a wallet
+// address. Keep names and export formatting independent of the display surface.
+export function reviewContributorName(id: string, user?: UserDataLike, address?: string, surface?: "queue" | "detail") {
+  const name = getLatestDisplayName(user?.profile_data)?.trim() ||
+    extractIdentityDisplayName(user?.verification_data?.identity_verification_data);
+  if (name) return name;
+  if (!address) return id.length > 24 ? `${id.slice(0, 10)}…${id.slice(-8)}` : id;
+  if (!surface) return `${address.slice(0,4)}…${address.slice(-4)}`;
+  const [start, end] = surface === "detail" ? [13, 12] : [9, 7];
+  return address.length <= start + end ? address : `${address.slice(0, start)}…${address.slice(-end)}`;
 }
 
 export function unsupportedReviewRewardReason(quest: {rewards_on_completion?: readonly {nft_assets?: readonly unknown[]}[]}): string | null {

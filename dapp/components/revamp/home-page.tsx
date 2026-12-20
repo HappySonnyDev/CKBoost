@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { HomeCreateMenu } from "./home-create-menu";
 import { HomeSearch } from "./home-search";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -47,19 +47,50 @@ function HomeFrame({ children }: { children: ReactNode }) {
 
 function CampaignSkeleton() {
   return <div className={styles.skeletonCard} aria-hidden="true">
-      <div className={styles.skeletonCover} />
-      <div className={styles.skeletonBody}>{Array.from({length: 6}, (_, line) => <span key={line} />)}</div>
-    </div>;
+    <div className={styles.skeletonCover} />
+    <div className={styles.skeletonBody}>
+      <span className={styles.skeletonTitle} />
+      <span className={styles.skeletonDescription} />
+      <span className={styles.skeletonExcerpt} />
+      <div className={styles.skeletonTags}><span /><span /></div>
+      <div className={styles.skeletonMeta}><span /><span /></div>
+      <span className={styles.skeletonAction} />
+    </div>
+  </div>;
 }
 
 function CampaignSkeletons() {
   return <div className={styles.grid}>{Array.from({length: 6}, (_, index) => <CampaignSkeleton key={index} />)}</div>;
 }
 
+function CampaignToolbar({ search, status, difficulty, onFilter, children }: {
+  search: ComponentProps<typeof HomeSearch>;
+  status: string;
+  difficulty: string;
+  onFilter: (key: string, value: string) => void;
+  children?: ReactNode;
+}) {
+  return <div className={styles.toolbar} role="search" aria-label="Find campaigns">
+    <HomeSearch {...search} />
+    <div className={styles.filters}>
+      <RevampSelect label="Status" value={status} onValueChange={value => onFilter("status", value)} options={statusOptions}
+        leadingIcon="filter" triggerClassName={styles.filterTrigger} displayValue={status === "all" ? "Status" : undefined} />
+      <RevampSelect label="Difficulty" value={difficulty} onValueChange={value => onFilter("difficulty", value)} options={difficultyOptions}
+        leadingIcon="filter" triggerClassName={styles.filterTrigger} displayValue={difficulty === "all" ? "Difficulty" : undefined} />
+    </div>
+    {children}
+  </div>;
+}
+
 export function RevampHomeLoading() {
+  const inputRef = useRef<HTMLInputElement>(null);
   return <HomeFrame><main className={styles.main} id="campaign-discovery" aria-busy="true">
     <div className={styles.heading}><h2>Explore Campaigns</h2><span role="status">Loading campaigns…</span></div>
-    <div className={styles.loadingToolbar} aria-hidden="true" />
+    {/* The Suspense fallback is replaced on hydration. Only the live toolbar can accept edits. */}
+    <div inert>
+      <CampaignToolbar status="all" difficulty="all" onFilter={() => {}}
+        search={{inputRef, scope:null, search:"", matches:[], onChange:() => {}, onClear:() => {}}} />
+    </div>
     <CampaignSkeletons />
   </main></HomeFrame>;
 }
@@ -74,7 +105,7 @@ export function RevampHomePage() {
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
   }, [params]);
-  const { campaigns, isLoading, hasError, missingCount, pendingCount, retry } = useHomeCampaigns();
+  const { campaigns, isLoading, hasError, missingCount, pendingCount, retry, publication } = useHomeCampaigns();
   const { creationScope, searchScope } = useHomeScopes();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -131,25 +162,19 @@ export function RevampHomePage() {
         <h2>Explore Campaigns</h2>
         <span role="status" aria-live="polite">{isLoading ? "Loading campaigns…" : search && !visible.length && !pendingCount && !hasError ? "0 results" : `${visible.length} ${visible.length === 1 ? "campaign" : "campaigns"}${pendingCount ? ` · Loading ${pendingCount} more…` : ""}`}</span>
       </div>
-      <div className={styles.toolbar} role="search" aria-label="Find campaigns">
-        <HomeSearch inputRef={searchRef} scope={searchScope} search={search}
-          matches={isLoading || hasError ? [] : visible} onChange={text => changeFilter("q", text)} onClear={clearSearch} />
-        <div className={styles.filters}>
-          <RevampSelect label="Status" value={status} onValueChange={value => changeFilter("status", value)} options={statusOptions}
-            leadingIcon="filter" triggerClassName={styles.filterTrigger} displayValue={status === "all" ? "Status" : undefined} />
-          <RevampSelect label="Difficulty" value={difficulty} onValueChange={value => changeFilter("difficulty", value)} options={difficultyOptions}
-            leadingIcon="filter" triggerClassName={styles.filterTrigger} displayValue={difficulty === "all" ? "Difficulty" : undefined} />
-        </div>
+      <CampaignToolbar status={status} difficulty={difficulty} onFilter={changeFilter}
+        search={{ inputRef:searchRef, scope:searchScope, search, matches:isLoading || hasError ? [] : visible,
+          onChange:text => changeFilter("q", text), onClear:clearSearch }}>
         {hasFilters && <RevampButton variant="secondary" size="small" onClick={clearFilters}>Clear filters</RevampButton>}
         {creationScope && <HomeCreateMenu key={creationScope} scope={creationScope} />}
-      </div>
+      </CampaignToolbar>
 
       {isLoading ? <CampaignSkeletons /> : hasError ?
         <div className={styles.state} role="alert"><h3>Unable to load campaigns</h3><p>Campaigns are unavailable right now. Please try again.</p><RevampButton onClick={() => void retry()}>Try again</RevampButton></div>
         : <>
           {missingCount > 0 && <div className={styles.partial} role="status"><span>Some campaigns couldn’t be loaded.</span><RevampButton variant="secondary" size="small" onClick={() => void retry()}>Retry</RevampButton></div>}
           {visible.length ? <div className={styles.grid}>
-              {visible.map(campaign => <RevampCampaignCard key={getCampaignStableId(campaign)} campaign={campaign} now={now} />)}
+              {visible.map(campaign => <RevampCampaignCard key={getCampaignStableId(campaign)} campaign={campaign} now={now} publication={publication} />)}
               {Array.from({length: Math.min(pendingCount, Math.max(0, 6 - visible.length))}, (_, index) => <CampaignSkeleton key={`pending-${index}`} />)}
             </div>
             : pendingCount > 0 ? <CampaignSkeletons />

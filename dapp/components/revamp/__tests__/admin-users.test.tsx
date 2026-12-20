@@ -7,6 +7,23 @@ import {adminUsersPresentationFixture} from "./admin-users.fixture";
 jest.mock("next/link", () => ({__esModule: true, default: ({children, href, prefetch: _prefetch, ...props}: {children: ReactNode; href: string; prefetch?: boolean}) => <a href={href} {...props}>{children}</a>}));
 const mount = (node: ReactNode) => render(<RevampThemeProvider>{node}</RevampThemeProvider>);
 describe("Admin Users working presentation", () => {
+  it("keeps a wrapped wallet address intact in both search and access fields", () => {
+    const workspace = adminUsersPresentationFixture();
+    workspace.onSearch = jest.fn();
+    workspace.previewAccess = jest.fn();
+    mount(<AdminUsersWorkspace workspace={workspace} />);
+    const address = workspace.visible[0].address;
+    const pasted = address.slice(0, 40) + "\r\n" + address.slice(40);
+    fireEvent.change(screen.getByRole("textbox", {name: "Search users by name or wallet"}), {target: {value: pasted}});
+    expect(workspace.onSearch).toHaveBeenCalledWith(address);
+    fireEvent.click(screen.getByRole("button", {name: "Change access"}));
+    const dialog = within(screen.getByRole("dialog"));
+    const field = dialog.getByRole("textbox", {name: /Wallet address/});
+    fireEvent.change(field, {target: {value: pasted}});
+    expect(field).toHaveValue(address);
+    expect(dialog.getByRole("button", {name: "Change access"})).toBeDisabled();
+    expect(workspace.previewAccess).not.toHaveBeenCalled();
+  });
   it("shows exact profile links, independent verification methods and known versus unknown dates", () => {
     const workspace = adminUsersPresentationFixture(); mount(<AdminUsersWorkspace workspace={workspace} />);
     const table = screen.getByRole("table", {name: "Users"}); expect(within(table).getAllByRole("row")).toHaveLength(5);

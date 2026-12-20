@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useHomeCampaigns } from "@/lib/revamp/use-home-campaigns";
 import { useHomeScopes } from "@/lib/revamp/use-organizer-access";
 import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
-import { RevampHomePage } from "../home-page";
+import { RevampHomeLoading, RevampHomePage } from "../home-page";
 
 const mockParams = new URLSearchParams();
 const mockPush = jest.fn();
@@ -41,6 +41,24 @@ beforeEach(() => {
   mockPush.mockClear();
   jest.mocked(useHomeScopes).mockReturnValue({creationScope:null, searchScope:"user-a"});
   snapshot();
+});
+
+it("keeps the loading toolbar in place and only accepts edits once the live controls mount", () => {
+  const {rerender} = render(<RevampHomeLoading />);
+  expect(screen.getByRole("main")).toHaveAttribute("aria-busy","true");
+  expect(screen.getByRole("searchbox").closest("[inert]")).not.toBeNull();
+  expect(screen.getAllByRole("combobox")).toHaveLength(2);
+  snapshot({campaigns:[], isLoading:true});
+  rerender(<RevampHomePage />);
+  const input = screen.getByRole("searchbox");
+  expect(input.closest("[inert]")).toBeNull();
+  fireEvent.change(input, {target:{value:"Fiber"}});
+  expect(screen.queryByText("No campaigns found")).toBeNull();
+  snapshot();
+  rerender(<RevampHomePage />);
+  expect(screen.getByRole("main")).toHaveAttribute("aria-busy","false");
+  expect(input).toHaveValue("Fiber");
+  expect(screen.getByText("1 campaign")).toBeVisible();
 });
 
 it("filters immediately, restores back/forward query state, and clears all filter state", () => {

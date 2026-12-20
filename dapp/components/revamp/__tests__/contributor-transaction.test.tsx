@@ -34,6 +34,28 @@ it("allows a minimized confirmation to reopen without repeating the transaction"
   expect(submission.deleteSubmission).not.toHaveBeenCalled();
 });
 
+it("offers cancellation before broadcast only, without cancelling a deletion or losing a receipt",()=>{
+  const pending=dock({stage:"signing",txHash:undefined});
+  const view=render(<ContributorTransactionDock submission={pending}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
+  expect(pending.cancel).toHaveBeenCalledTimes(1);
+  view.rerender(<ContributorTransactionDock submission={dock({stage:"uploading",walletStarted:false,cancelling:true,txHash:undefined})}/>);
+  expect(screen.getByText(/An upload already in progress may still finish/)).toBeVisible();
+  expect(screen.queryByRole("button",{name:"Cancel"})).not.toBeInTheDocument();
+  view.rerender(<ContributorTransactionDock submission={dock({stage:"signing",cancelling:true,txHash:undefined})}/>);
+  expect(screen.getByText(/Reject any open request/)).toBeVisible();
+  for(const tx of [
+    {operation:"delete",stage:"signing",txHash:undefined},
+    {stage:"broadcasting",txHash:undefined},
+    {stage:"submitted"},
+    {stage:"confirmed"},
+  ] as const){
+    view.rerender(<ContributorTransactionDock submission={dock(tx)}/>);
+    expect(screen.queryByRole("button",{name:"Cancel"})).not.toBeInTheDocument();
+  }
+  expect(screen.getByTitle(txHash)).toBeVisible();
+});
+
 it("keeps an unconfirmed deletion distinct from an upload, and only rechecks the existing hash", () => {
   const submission = dock({operation: "delete", stage:"submitted"});
   const view = render(<ContributorTransactionDock submission={submission}/>);

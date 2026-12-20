@@ -19,6 +19,14 @@ function fixture(): AdminOverviewProps {
 }
 
 describe("Admin Overview presentation", () => {
+  it("keeps funding amounts labelled by pool in compact rows", () => {
+    const props = fixture();
+    props.funding.data!.assets = [{id, symbol: "USDI", decimals: 0, campaignAmount: 125n, tippingAmount: 98n}];
+    render(<AdminOverview {...props}/>);
+    const assets = within(screen.getByRole("table", {name: "Funding by UDT asset"}));
+    expect(assets.getByText("125 USDI")).toHaveAttribute("data-label", "Campaign funding");
+    expect(assets.getByText("98 USDI")).toHaveAttribute("data-label", "Tipping pool");
+  });
   it("shows an independently verified campaign chart alongside a retry for an unavailable pool", () => {
     const props = fixture();
     props.funding.data!.historyStatus = {campaign:"success", tipping:"error"};

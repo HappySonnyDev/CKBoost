@@ -84,6 +84,8 @@ describe("redesigned campaign discovery schedule", () => {
     expect(getCampaignProgress(item, now - hour)).toBe(0);
     expect(getCampaignProgress(item, now)).toBe(0);
     expect(getCampaignProgress(item, now + hour)).toBe(25);
+    expect(getCampaignProgress(item, now + 4 * hour - 60_000)).toBe(99);
+    expect(getCampaignProgress(item, now + 4 * hour - 1)).toBe(99);
     expect(getCampaignProgress(item, now + 4 * hour)).toBe(100);
     expect(getCampaignProgress(item, now + 8 * hour)).toBe(100);
     expect(getCampaignProgress(campaign("instant", now, now), now)).toBe(100);

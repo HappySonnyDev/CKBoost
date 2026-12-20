@@ -47,9 +47,24 @@ describe("quest response editing",()=>{
     const submit=screen.getByRole("button",{name:"Submit quest"});
     expect(submit).not.toBeDisabled();expect(submit).toHaveAttribute("aria-disabled","true");
     submit.focus();expect(submit).toHaveFocus();fireEvent.click(submit);
-    expect(screen.getByText("This response is required.")).toBeInTheDocument();expect(setup.submission.submit).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText("Write your response…")).toHaveAccessibleDescription("This field is required.");
+    expect(setup.submission.submit).not.toHaveBeenCalled();
     fireEvent.change(screen.getByRole("textbox",{name:/Required proof/}),{target:{value:"My evidence"}});
-    expect(screen.queryByText("This response is required.")).not.toBeInTheDocument();expect(submit).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByText("This field is required.")).not.toBeInTheDocument();expect(submit).not.toHaveAttribute("aria-disabled");
+  });
+  it("only shows the pending submit action and ignores repeat form submissions while signing",()=>{
+    const setup=props();
+    const view=render(<ContributorQuest {...setup}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+    const field=screen.getByPlaceholderText("Write your response…");
+    fireEvent.change(field,{target:{value:"Answer"}});
+    view.rerender(<ContributorQuest {...setup} submission={{...setup.submission,busy:true,
+      transaction:{stage:"signing",questId:1,minimized:false,walletStarted:true}}}/>);
+    expect(field).toBeDisabled();
+    expect(screen.queryByRole("button",{name:"Save progress"})).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Submitting…"})).toBeDisabled();
+    fireEvent.submit(field.closest("form")!);
+    expect(setup.submission.submit).not.toHaveBeenCalled();
   });
   it("prefills a pending response, cancels changes, and never presents unsaved edits as an approved response",()=>{
     mockPending=true;const setup=props();const {rerender}=render(<ContributorQuest {...setup}/>);

@@ -20,7 +20,7 @@ export function CampaignPointsSummary({ amount, assets }: { amount?: string; ass
   );
   return (
     <div className={styles.summary}>
-      <strong><FigmaIcon name="trophy" size={20} />{amount}</strong>
+      <strong><FigmaIcon name="trophy" size={18} />{amount}</strong>
       <span>Total points</span>
     </div>
   );

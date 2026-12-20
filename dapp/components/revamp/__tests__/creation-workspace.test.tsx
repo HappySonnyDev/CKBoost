@@ -60,11 +60,11 @@ describe("organizer workspace account and draft behavior",()=>{
       render(<CreationWorkspace/>);
       await waitFor(() => expect(screen.getByLabelText("Campaign title")).toHaveValue("New campaign"));
       expect(screen.getByText("Template applied")).toBeInTheDocument();
-      expect(screen.queryByText("Add at least 1 quest to launch")).toBeNull();
+      expect(screen.queryByRole("button",{name:"Add at least 1 quest to launch"})).toBeNull();
       expect(screen.getByRole("button",{name:"Launch campaign"})).toBeDisabled();
       fireEvent.click(screen.getByRole("button",{name:"Dismiss template notice"}));
       expect(screen.queryByText("Template applied")).toBeNull();
-      expect(screen.getByText("Add at least 1 quest to launch")).toBeInTheDocument();
+      expect(screen.getByRole("button",{name:"Add at least 1 quest to launch"})).toBeInTheDocument();
       expect(screen.queryByText("Campaign drafts")).not.toBeInTheDocument();
       expect(window.location.hash).toBe("");
       expect(readCreationStore(key).drafts).toEqual(store.drafts);
@@ -93,6 +93,66 @@ describe("organizer workspace account and draft behavior",()=>{
       expect(screen.getByRole("button",{name:"Launch campaign"})).toBeDisabled();
       fireEvent.click(screen.getByRole("button",{name:"Add at least 1 quest to launch"}));
       expect(screen.getByRole("tab",{name:"Quests"})).toHaveAttribute("aria-selected","true");
+      expect(publishCreation).not.toHaveBeenCalled();
+    });
+
+    it("adds a second rule on the first click and saves the remaining rule after removal", async () => {
+      window.history.replaceState({}, "", "/revamp/campaigns/new#blank");
+      mockSigner=mockAdminSigner;
+      render(<CreationWorkspace/>);
+      const add=screen.getByRole("button",{name:"Add rule"});
+      await waitFor(() => expect(add).toBeEnabled());
+      expect(screen.getByLabelText("Campaign rule 1")).toHaveValue("");
+      fireEvent.click(add);
+      const second=screen.getByLabelText("Campaign rule 2");
+      expect(second).toHaveFocus();
+      fireEvent.change(second,{target:{value:"Show your work"}});
+      fireEvent.click(screen.getByRole("button",{name:"Remove rule 1"}));
+      expect(screen.getByLabelText("Campaign rule 1")).toHaveFocus();
+      expect(screen.getByLabelText("Campaign rule 1")).toHaveValue("Show your work");
+      fireEvent.click(screen.getByRole("button",{name:"Save draft"}));
+      expect(readCreationStore(key).drafts[0].saved?.rules).toEqual(["Show your work"]);
+      expect(publishCreation).not.toHaveBeenCalled();
+    });
+
+    it("explains signing and listing for a valid schedule before the first quest exists", async () => {
+      window.history.replaceState({}, "", "/revamp/campaigns/new#blank");
+      mockSigner=mockAdminSigner;
+      render(<CreationWorkspace/>);
+      const notice=/Launching requires a wallet signature\. Public listing depends on platform approval\./;
+      const start=screen.getByLabelText("Start time");
+      const end=screen.getByLabelText("End time");
+      await waitFor(() => expect(start).toBeEnabled());
+      expect(screen.queryByText(notice)).toBeNull();
+      fireEvent.change(start,{target:{value:"2026-11-18T09:00"}});
+      fireEvent.change(end,{target:{value:"2026-11-18T08:00"}});
+      expect(screen.queryByText(notice)).toBeNull();
+      fireEvent.change(end,{target:{value:"2026-11-18T18:00"}});
+      expect(screen.getByText(notice)).toBeInTheDocument();
+      expect(screen.getByRole("button",{name:"Launch campaign"})).toBeDisabled();
+      expect(publishCreation).not.toHaveBeenCalled();
+    });
+
+    it("keeps long titles and custom categories intact in the preview, draft and category controls", async () => {
+      window.history.replaceState({}, "", "/revamp/campaigns/new#blank");
+      mockSigner=mockAdminSigner;
+      render(<CreationWorkspace/>);
+      const title="CKBoost"+"W".repeat(180);
+      const category="Fiber"+"Y".repeat(104);
+      const field=screen.getByLabelText("Campaign title");
+      await waitFor(() => expect(field).toBeEnabled());
+      fireEvent.change(field,{target:{value:title}});
+      fireEvent.click(screen.getByRole("button",{name:"Campaign categories"}));
+      const search=await screen.findByRole("combobox",{name:"Search categories"});
+      fireEvent.change(search,{target:{value:category}});
+      fireEvent.keyDown(search,{key:"Enter"});
+      const preview=screen.getByRole("article",{name:"Live campaign preview"});
+      expect(preview).toHaveTextContent(title);
+      expect(preview).toHaveTextContent(category);
+      fireEvent.click(screen.getByRole("button",{name:"Save draft"}));
+      expect(readCreationStore(key).drafts[0].saved).toMatchObject({title,categories:[category]});
+      fireEvent.click(screen.getByRole("button",{name:"Remove category "+category}));
+      expect(preview).not.toHaveTextContent(category);
       expect(publishCreation).not.toHaveBeenCalled();
     });
 

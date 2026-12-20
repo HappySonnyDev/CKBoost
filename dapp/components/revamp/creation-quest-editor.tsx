@@ -1,8 +1,8 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import type { CreationErrors, CreationQuest, CreationSubtask } from "@/lib/revamp/creation-model";
 import { buildCampaignRewards, type CampaignRewardDisplay } from "@/lib/revamp/campaign-rewards";
-import { RevampButton, RevampInput, RevampSelect, RevampTag } from "./ui";
+import { RevampButton, RevampInput, RevampSelect, RevampTag, RevampTextarea } from "./ui";
 import styles from "./creation-workspace.module.css";
 import editor from "./creation-quest-editor.module.css";
 import {CreationQuestRewards} from "./creation-rewards";
@@ -13,21 +13,46 @@ export function CreationAsset({name}:{name:"expand"|"collapse"|"trash"|"plus"|"c
   return <img src={`/assets/revamp/creation-${name}.svg`} alt="" className={styles.asset} />;
 }
 export function CreationField({label,error,hint,errorKey,children}:{label:string;errorKey?:string;error?:string;hint?:string;children:React.ReactNode}) {
-  return <div className={styles.field} data-error-key={errorKey}><div className={styles.fieldLabel}><span>{label.endsWith(" *")?<>{label.slice(0,-2)} <span className={styles.required}>*</span></>:label}</span>{hint&&<small>{hint}</small>}</div>{children}{error&&<p className={styles.fieldError} role="alert">{error}</p>}</div>;
+  return <div className={styles.field} data-error-key={errorKey}><div className={styles.fieldLabel}><span>{label.endsWith(" *")?<>{label.slice(0,-2)} <span className={styles.required}>*</span></>:label}</span>{hint&&<small>{hint}</small>}</div>{children}{error&&<p className={styles.fieldError} role="alert" id={errorKey ? `${errorKey}-error` : undefined}>{error}</p>}</div>;
 }
 const difficulties=[{value:"1",label:"Easy"},{value:"2",label:"Intermediate"},{value:"3",label:"Hard"}];
 export {difficulties as creationDifficulties};
+
+/** Match a 40px input for short text. Grow and shrink with wrapping on resize. */
+function QuestText(props: ComponentProps<typeof RevampTextarea>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const field = ref.current;
+    if (!field || globalThis.CSS?.supports?.("field-sizing", "content")) return;
+    const fit = () => {
+      field.style.height = "auto";
+      field.style.height = `${field.scrollHeight + 2}px`;
+    };
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    let width = field.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === field.clientWidth) return;
+      width = field.clientWidth;
+      fit();
+    });
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, [props.value, props.placeholder]);
+  return <RevampTextarea {...props} ref={ref} rows={1} className={editor.text}/>;
+}
 
 const responseTypes = [
   {value: "text", label: "Text"}, {value: "url", label: "Link"},
   {value: "image", label: "Image link"}, {value: "file", label: "File link"},
 ];
 
-function questSummary(quest: CreationQuest) {
+function questSummary(quest: CreationQuest, compact: boolean) {
   const count = quest.subtasks.length;
   const required = quest.subtasks.filter(task => task.required === true).length;
   const points = /^\d+$/.test(quest.points) ? quest.points.replace(/^0+(?=\d)/, "") : "—";
-  return `${points} point${points === "1" ? "" : "s"} · ${count} subtask${count === 1 ? "" : "s"} · ${required} required response${required === 1 ? "" : "s"}`;
+  const summary = `${points} point${points === "1" ? "" : "s"} · ${count} subtask${count === 1 ? "" : "s"}`;
+  return compact ? summary : `${summary} · ${required} required response${required === 1 ? "" : "s"}`;
 }
 
 type EditorProps = {
@@ -49,7 +74,7 @@ type EditorProps = {
 
 function focusQuestField(panel: HTMLElement, key: string, quest: CreationQuest, number: number) {
   let target = Array.from(panel.querySelectorAll<HTMLElement>("[data-error-key]"))
-    .find(field => field.dataset.errorKey === key)?.querySelector<HTMLElement>("input, [role=combobox]");
+    .find(field => field.dataset.errorKey === key)?.querySelector<HTMLElement>("input, textarea, [role=combobox]");
   const reward = /^quest\.\d+\.reward\.(\d+)\.(asset|count|amount)$/.exec(key);
   if (reward) {
     const row = quest.rewards?.findIndex(item => item.id === Number(reward[1])) ?? -1;
@@ -79,6 +104,10 @@ export function CreationQuestEditor({
   const locked = Boolean(quest.original && quest.requiredLocked);
   const inactive = disabled || readOnly;
   const hasErrors = Object.keys(errors).some(name => name.startsWith(`${key}.`));
+  // A clean collapsed card in a list is a summary. Keep warnings and any
+  // fixed reward or deletion restrictions visible on the full version.
+  const compact = collapsed && total > 1 && !readOnly && !dirty && !hasErrors &&
+    Boolean(quest.title.trim()) && !quest.deletionBlockedReason && !originalRewards.length;
   const toggle = () => setCollapsed(previous => !previous);
 
   // Open the target card on a new request only. A user can close it again
@@ -114,8 +143,12 @@ export function CreationQuestEditor({
   function field(name: string) {
     return {errorKey: name, error: errors[name]};
   }
+  function inputError(name: string) {
+    return {"aria-invalid": Boolean(errors[name]), "aria-describedby": errors[name] ? `${name}-error` : undefined};
+  }
 
   return <section ref={panel} tabIndex={-1} data-quest-id={quest.id} data-collapsed={collapsed} data-saved={isSaved}
+    data-compact={compact} data-multiple={total > 1}
     className={`${styles.panel} ${editor.card}`} aria-label={`Quest ${number} editor`}>
     <div className={styles.questHeading}>
       <button type="button" className={editor.toggle} onClick={toggle} aria-expanded={!collapsed}
@@ -124,15 +157,15 @@ export function CreationQuestEditor({
       </button>
       <div className={editor.heading}>
         <h2><button type="button" className={styles.questTitle} onClick={toggle} aria-expanded={!collapsed}>
-          Quest #{number}{collapsed && quest.title.trim() ? ` · ${quest.title.trim()}` : ""}
+          Quest #{number}{collapsed && quest.title.trim() ? `${compact ? " " : " · "}${quest.title.trim()}` : ""}
         </button></h2>
-        {collapsed && <p className={editor.summary}>{questSummary(quest)}</p>}
+        {collapsed && <p className={editor.summary}>{questSummary(quest, compact)}</p>}
         {originalRewards.length > 0 && <p className={`${editor.summary} ${styles.rewardAmounts}`}>
           <span>Fixed rewards per approved submission</span>
           {originalRewards.map(reward => <strong key={reward.key}>{reward.amount} {reward.label}</strong>)}
         </p>}
       </div>
-      {!readOnly && <>
+      {!readOnly && !compact && <>
         {dirty && <RevampTag tone="amber">Unsaved changes</RevampTag>}
         {collapsed && hasErrors && <RevampTag tone="rose">Complete required fields</RevampTag>}
         <div className={styles.questActions}>
@@ -153,17 +186,17 @@ export function CreationQuestEditor({
     {!collapsed && <fieldset className={`${styles.questFields} ${editor.fields}`} disabled={inactive}>
       {errors[`${key}.rewards`] && <p className={styles.fieldError} role="alert">{errors[`${key}.rewards`]}</p>}
       <CreationField label="Title *" {...field(`${key}.title`)}>
-        <RevampInput aria-label={`Quest ${number} title`} value={quest.title} onChange={event => set({title:event.target.value})}
-          aria-invalid={Boolean(errors[`${key}.title`])} placeholder="e.g. Complete the Fiber multi-hop tutorial"/>
+        <QuestText aria-label={`Quest ${number} title`} value={quest.title} onChange={event => set({title:event.target.value.replace(/[\r\n]+/g," ")})}
+          {...inputError(`${key}.title`)} placeholder="e.g. Complete the Fiber multi-hop tutorial"/>
       </CreationField>
       <CreationField label="Description">
-        <RevampInput aria-label={`Quest ${number} description`} value={quest.description}
+        <QuestText aria-label={`Quest ${number} description`} value={quest.description}
           onChange={event => set({description:event.target.value})} placeholder="Summarize what participants will do."/>
       </CreationField>
       <div className={styles.threeColumns}>
         <CreationField label={rewardAssets?"Points per approved submission":"Points *"} {...field(`${key}.points`)}>
           <RevampInput aria-label={`Quest ${number} points`} inputMode="numeric" value={quest.points}
-            aria-invalid={Boolean(errors[`${key}.points`])} onChange={event => set({points:event.target.value})} placeholder="100"/>
+            {...inputError(`${key}.points`)} onChange={event => set({points:event.target.value})} placeholder="100"/>
         </CreationField>
         <CreationField label="Difficulty" {...field(`${key}.difficulty`)}>
           <RevampSelect label={`Quest ${number} difficulty`} disabled={inactive} value={String(quest.difficulty)}
@@ -171,7 +204,7 @@ export function CreationQuestEditor({
         </CreationField>
         <CreationField label="Estimated time" {...field(`${key}.minutes`)}>
           <RevampInput aria-label={`Quest ${number} estimated time`} inputMode="numeric" value={quest.minutes}
-            aria-invalid={Boolean(errors[`${key}.minutes`])} onChange={event => set({minutes:event.target.value})} placeholder="e.g. 30 mins"/>
+            {...inputError(`${key}.minutes`)} onChange={event => set({minutes:event.target.value})} placeholder="e.g. 30 mins"/>
         </CreationField>
       </div>
       <div className={`${styles.subtaskPanel} ${editor.tasks}`}>
@@ -180,14 +213,16 @@ export function CreationQuestEditor({
         {quest.subtasks.map((task, taskIndex) => {
           const label = `Quest ${number} subtask ${taskIndex + 1}`;
           const taskKey = `${key}.subtask.${task.id}`;
+          const taskTitle = field(`${taskKey}.title`);
+          const missingTitle = Boolean(taskTitle.error && !task.title.trim());
           const options = !task.type || responseTypes.some(option => option.value === task.type)
             ? responseTypes : [...responseTypes, {value: task.type, label: task.type}];
           return <div className={`${styles.subtask} ${editor.task}`} key={task.id} role="group" aria-label={label}>
             {isSaved && <p className={editor.taskNumber}>Subtask {taskIndex + 1}</p>}
             <div className={styles.twoColumns}>
-              <CreationField label="Subtask title *" {...field(`${taskKey}.title`)}>
-                <RevampInput aria-label={`${label} title`} value={task.title} aria-invalid={Boolean(errors[`${taskKey}.title`])}
-                  onChange={event => taskSet(task.id, {title:event.target.value})} placeholder="e.g. Share your project"/>
+              <CreationField label="Subtask title *" {...taskTitle} error={missingTitle ? "This field is required." : taskTitle.error}>
+                <QuestText aria-label={`${label} title`} value={task.title} {...inputError(taskTitle.errorKey)}
+                  onChange={event => taskSet(task.id, {title:event.target.value.replace(/[\r\n]+/g," ")})} placeholder={missingTitle ? "Enter a subtask title" : "e.g. Share your project"}/>
               </CreationField>
               <CreationField label="Response type" {...field(`${taskKey}.type`)}>
                 <RevampSelect label={`${label} response type`} disabled={inactive} value={task.type}
@@ -195,7 +230,7 @@ export function CreationQuestEditor({
               </CreationField>
             </div>
             <CreationField label="Evidence instructions" {...field(`${taskKey}.description`)}>
-              <RevampInput aria-label={`${label} instructions`} value={task.description} aria-invalid={Boolean(errors[`${taskKey}.description`])}
+              <QuestText aria-label={`${label} instructions`} value={task.description} {...inputError(`${taskKey}.description`)}
                 onChange={event => taskSet(task.id, {description:event.target.value})}
                 placeholder={task.type === "url" ? "e.g. Paste a public link to your screenshots." : "e.g. Share one thing you learned."}/>
             </CreationField>

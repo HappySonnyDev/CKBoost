@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRevampCampaignCover } from "@/lib/revamp/use-campaign-cover";
+import { usePublishedCampaign } from "@/lib/revamp/use-campaign-results";
+import type { ccc } from "@ckb-ccc/connector-react";
 import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
 import {
   discoveryStatusLabels,
@@ -17,7 +19,19 @@ import { FigmaIcon } from "./figma-icon";
 import type { TagTone } from "./tokens";
 import styles from "./campaign-card.module.css";
 
-const DEFAULT_COVER = "/assets/revamp/campaign-cover.svg";
+const subscribeToClient = () => () => {};
+const defaultCovers = [
+  "/assets/revamp/campaign-cover.svg",
+  "/assets/revamp/campaign-cover-signal.svg",
+  "/assets/revamp/campaign-cover-terrain.svg",
+];
+
+function coverForCampaign(id: string) {
+  // Keep the artwork stable across sorting, pagination and filtering.
+  const suffix = id.slice(-6);
+  const index = /^[a-f0-9]{6}$/i.test(suffix) ? parseInt(suffix, 16) % defaultCovers.length : 0;
+  return defaultCovers[index];
+}
 
 const statusTones: Record<CampaignDiscoveryStatus, TagTone> = {
   "ending-soon": "rose",
@@ -49,14 +63,14 @@ function difficultyPresentation(difficulty: string): { label: string; tone: TagT
   }
 }
 
-function CampaignArtwork({ source }: { source?: string | null }) {
+function CampaignArtwork({ source, fallback }: { source: string | null; fallback: string }) {
   const { src, isLoading, ref } = useRevampCampaignCover(source);
   const [failed, setFailed] = useState(false);
   const isDefault = failed || !src || src === "/placeholder.svg";
 
   return <div ref={ref} className={styles.artwork} aria-busy={isLoading || undefined}>
     <img
-      src={isDefault ? DEFAULT_COVER : src}
+      src={isDefault ? fallback : src}
       alt=""
       loading="lazy"
       decoding="async"
@@ -74,15 +88,21 @@ export interface RevampCampaignCardProps {
   /** Share one clock across all discovery cards, filters and sorting. */
   now: number;
   href?: string;
+  publication?: { client: ccc.Client; protocol: ccc.Cell };
 }
 
-export function RevampCampaignCard({ campaign, now, href }: RevampCampaignCardProps) {
+export function RevampCampaignCard({ campaign, now, href, publication }: RevampCampaignCardProps) {
   const titleId = useId();
   const progressId = useId();
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => { setMounted(true); }, []);
+  const mounted = useSyncExternalStore(subscribeToClient, () => true, () => false);
 
   const status = getDiscoveryStatus(campaign, now);
+  const closed = status === "completed" && !!publication;
+  const concluded = usePublishedCampaign(
+    closed ? publication.client : undefined, publication?.protocol,
+    campaign.typeId ? campaign.cell : undefined, campaign.typeId ?? "",
+  );
+  const label = concluded ? "Concluded" : closed ? "Submissions closed" : discoveryStatusLabels[status];
   const progress = getCampaignProgress(campaign, now);
   const difficulty = difficultyPresentation(campaign.difficulty);
   const schedule = status === "upcoming" ? campaign.startDate : campaign.endDate;
@@ -92,16 +112,18 @@ export function RevampCampaignCard({ campaign, now, href }: RevampCampaignCardPr
     : null;
   const rewards = useMemo(() => buildCampaignRewards(campaign), [campaign]);
   const campaignId = campaign.typeId || campaign.typeHash;
-  const destination = href ?? (campaignId ? `/revamp/campaign/${campaignId}` : null);
-  const action = status === "completed" ? "View results" : status === "upcoming" ? "View details" : "Join campaign";
+  const destination = href ?? (campaignId ? `/revamp/campaign/${campaignId}${concluded ? "?tab=results" : ""}` : null);
+  const action = status === "completed" ? (closed && !concluded ? "View campaign" : "View results")
+    : status === "upcoming" ? "View details" : "Join campaign";
 
   return <article className={styles.card} aria-labelledby={titleId} data-campaign-status={status}>
     <div className={styles.frame} aria-hidden="true" />
     <div className={styles.surface}>
       <div className={styles.cover}>
-        <CampaignArtwork key={source ?? DEFAULT_COVER} source={source} />
-        <RevampTag tone={statusTones[status]} pill className={styles.status}>
-          {discoveryStatusLabels[status]}
+        <CampaignArtwork key={source} source={source} fallback={coverForCampaign(campaignId)} />
+        <RevampTag tone={concluded ? "violet" : statusTones[status]} pill className={styles.status}
+          data-closed={(closed && !concluded) || undefined}>
+          {label}
         </RevampTag>
       </div>
 

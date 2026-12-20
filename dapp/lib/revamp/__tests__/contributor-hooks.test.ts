@@ -18,8 +18,26 @@ jest.mock("@/lib/services/user-service",()=>({UserService:class{constructor(priv
 
 function deferred<T>(){let resolve!:(value:T)=>void,reject!:(error:Error)=>void;const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};}
 function wallet(){
-  const client={sendTransaction:jest.fn(async(_tx?:unknown)=>hash("e")),waitTransaction:jest.fn(async()=>({status:"committed"}))};
-  return {client,getRecommendedAddressObj:jest.fn(async()=>({script:{hash:()=>hash("a")}})),signTransaction:jest.fn(async(tx:unknown)=>tx),async sendTransaction(this:{signTransaction:(tx:unknown)=>Promise<unknown>;client:typeof client},tx:unknown){return this.client.sendTransaction(await this.signTransaction(tx));}};
+  const sendTransactionNoCache=jest.fn(async(_tx:unknown)=>hash("e"));
+  const client={
+    sendTransactionNoCache,
+    sendTransaction:jest.fn(async function(this:{sendTransactionNoCache:typeof sendTransactionNoCache},tx:unknown){
+      return this.sendTransactionNoCache(tx);
+    }),
+    waitTransaction:jest.fn(async()=>({status:"committed"})),
+  };
+  const prepareTransaction=jest.fn(async(tx:unknown)=>tx);
+  const signOnlyTransaction=jest.fn(async(tx:unknown)=>tx);
+  return {
+    client,prepareTransaction,signOnlyTransaction,
+    getRecommendedAddressObj:jest.fn(async()=>({script:{hash:()=>hash("a")}})),
+    signTransaction:jest.fn(async function(this:{prepareTransaction:typeof prepareTransaction;signOnlyTransaction:typeof signOnlyTransaction},tx:unknown){
+      return this.signOnlyTransaction(await this.prepareTransaction(tx));
+    }),
+    async sendTransaction(this:{signTransaction:(tx:unknown)=>Promise<unknown>;client:typeof client},tx:unknown){
+      return this.client.sendTransaction(await this.signTransaction(tx));
+    },
+  };
 }
 const quest={quest_id:1,metadata:{title:"Quest",difficulty:1n},sub_tasks:[{title:"Evidence",type:"Text",required_response:true}],points:5n};
 const campaign={typeId:hash("c"),quests:[quest]};
@@ -40,6 +58,8 @@ describe("contributor submission boundaries",()=>{
     let operation!:Promise<void>;act(()=>{operation=result.current.submit(input());});
     await waitFor(()=>expect(result.current.transaction?.stage).toBe("submitted"));
     expect(confirmed).not.toHaveBeenCalled();expect(mockPublish).toHaveBeenCalledTimes(1);
+    expect(mockSigner.signOnlyTransaction).toHaveBeenCalledTimes(1);
+    expect(mockSigner.client.sendTransactionNoCache).toHaveBeenCalledTimes(1);
     expect(mockSigner.client.waitTransaction).toHaveBeenCalledWith(hash("e"),2,300000,2000);
     await act(async()=>{commit.resolve({status:"committed"});await operation;});
     expect(result.current.transaction?.stage).toBe("confirmed");expect(confirmed).toHaveBeenCalledTimes(1);
@@ -64,6 +84,94 @@ describe("contributor submission boundaries",()=>{
     mockCapabilities.mockReturnValue({canSubmitQuest:false});
     await act(async()=>{signature.resolve({});await operation;});
     expect(mockSigner.client.sendTransaction).not.toHaveBeenCalled();expect(result.current.transaction?.stage).toBe("error");
+  });
+  it("cancels the upload before opening the wallet even when publication later succeeds",async()=>{
+    const published=deferred<{neventId:string;verifiedRelays:string[]}>();
+    mockPublish.mockReturnValueOnce(published.promise);
+    const {result}=renderHook(()=>useContributorSubmit(jest.fn()));
+    let operation!:Promise<void>;
+    act(()=>{operation=result.current.submit(input());});
+    await waitFor(()=>expect(mockPublish).toHaveBeenCalled());
+    act(()=>result.current.cancel());
+    expect(result.current.transaction?.cancelling).toBe(true);
+    await act(async()=>{published.resolve({neventId:"nevent1test",verifiedRelays:["one","two"]});await operation;});
+    expect(result.current.transaction).toBeNull();
+    expect(mockSubmit).not.toHaveBeenCalled();
+    expect(mockSigner.signTransaction).not.toHaveBeenCalled();
+  });
+  it("cancels during CCC preparation before signOnlyTransaction can open a wallet prompt",async()=>{
+    const prepared=deferred<unknown>(),confirmed=jest.fn();
+    mockSigner.prepareTransaction.mockReturnValueOnce(prepared.promise);
+    const {result}=renderHook(()=>useContributorSubmit(confirmed));
+    let operation!:Promise<void>;
+    act(()=>{operation=result.current.submit(input());});
+    await waitFor(()=>expect(mockSigner.prepareTransaction).toHaveBeenCalledTimes(1));
+    act(()=>result.current.cancel());
+    expect(result.current.transaction).toMatchObject({stage:"signing",cancelling:true});
+    await act(async()=>{prepared.resolve({});await operation;});
+    expect(mockSigner.signOnlyTransaction).not.toHaveBeenCalled();
+    expect(mockSigner.client.sendTransaction).not.toHaveBeenCalled();
+    expect(mockSigner.client.sendTransactionNoCache).not.toHaveBeenCalled();
+    expect(mockSigner.client.waitTransaction).not.toHaveBeenCalled();
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(result.current.transaction).toBeNull();
+    expect(result.current.busy).toBe(false);
+  });
+  it("discards a late signature after cancellation and blocks resubmission until the prompt closes",async()=>{
+    const signature=deferred<unknown>(), confirmed=jest.fn();
+    mockSigner.signTransaction.mockReturnValueOnce(signature.promise);
+    const {result}=renderHook(()=>useContributorSubmit(confirmed));
+    let operation!:Promise<void>;
+    act(()=>{operation=result.current.submit(input());});
+    await waitFor(()=>expect(mockSigner.signTransaction).toHaveBeenCalled());
+    act(()=>result.current.cancel());
+    expect(result.current.transaction).toMatchObject({stage:"signing",cancelling:true});
+    expect(result.current.busy).toBe(true);
+    await act(async()=>{await result.current.submit(input());});
+    await act(async()=>{signature.resolve({});await operation;});
+    expect(mockSigner.signTransaction).toHaveBeenCalledTimes(1);
+    expect(mockPublish).toHaveBeenCalledTimes(1);
+    expect(mockSigner.client.sendTransaction).not.toHaveBeenCalled();
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(result.current.transaction).toBeNull();
+    expect(result.current.busy).toBe(false);
+  });
+  it("still cancels during the client's fee check before it starts the broadcast",async()=>{
+    const feeCheck=deferred<void>(),confirmed=jest.fn();
+    mockSigner.client.sendTransaction.mockImplementationOnce(async function(this:typeof mockSigner.client,tx:unknown){
+      await feeCheck.promise;
+      return this.sendTransactionNoCache(tx);
+    });
+    const {result}=renderHook(()=>useContributorSubmit(confirmed));
+    let operation!:Promise<void>;
+    act(()=>{operation=result.current.submit(input());});
+    await waitFor(()=>expect(mockSigner.client.sendTransaction).toHaveBeenCalledTimes(1));
+    act(()=>result.current.cancel());
+    await act(async()=>{feeCheck.resolve();await operation;});
+    expect(mockSigner.signOnlyTransaction).toHaveBeenCalledTimes(1);
+    expect(mockSigner.client.sendTransactionNoCache).not.toHaveBeenCalled();
+    expect(mockSigner.client.waitTransaction).not.toHaveBeenCalled();
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(result.current.transaction).toBeNull();
+  });
+  it("ignores a stale cancel handler once broadcasting starts and keeps the original receipt",async()=>{
+    const signature=deferred<unknown>(),broadcast=deferred<string>();
+    mockSigner.signTransaction.mockReturnValueOnce(signature.promise);
+    mockSigner.client.sendTransactionNoCache.mockReturnValueOnce(broadcast.promise);
+    const {result}=renderHook(()=>useContributorSubmit(jest.fn()));
+    let operation!:Promise<void>;
+    act(()=>{operation=result.current.submit(input());});
+    await waitFor(()=>expect(mockSigner.signTransaction).toHaveBeenCalled());
+    const cancel=result.current.cancel;
+    await act(async()=>{signature.resolve({});});
+    await waitFor(()=>expect(mockSigner.client.sendTransactionNoCache).toHaveBeenCalled());
+    act(cancel);
+    expect(result.current.transaction?.stage).toBe("broadcasting");
+    expect(result.current.transaction?.cancelling).toBeUndefined();
+    await act(async()=>{broadcast.resolve(hash("e"));await operation;});
+    expect(result.current.transaction).toMatchObject({stage:"confirmed",txHash:hash("e")});
+    expect(mockSigner.client.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(mockSigner.client.sendTransactionNoCache).toHaveBeenCalledTimes(1);
   });
   it("retries confirmation of the same hash without publishing or sending a second transaction",async()=>{
     mockSigner.client.waitTransaction.mockRejectedValueOnce(new Error("Confirmation timeout"));

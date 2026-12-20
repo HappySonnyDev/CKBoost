@@ -80,8 +80,9 @@
 .previewDivider { width: 100%; height: 1px; background: var(--ckb-border-subtle); }
 .main > .warning { margin-bottom: 24px; }
 .warning { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; }
-button.warning { text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-button.warning:hover { text-decoration-thickness: 2px; }
+button.warning { cursor: pointer; }
+button.warning u { text-underline-offset: 2px; }
+button.warning:hover u { text-decoration-thickness: 2px; }
 .readRules { color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .readRules p + p { margin-top: 8px; }
 .field :is(button[role=combobox]):disabled {
@@ -126,10 +127,48 @@ button.warning:hover { text-decoration-thickness: 2px; }
 
 .upload > div:first-child { display: flex; flex-direction: column; }
 .rules > .textButton { min-height: 20px; gap: 4px; }
+/* The single rule uses the full field. Keep its clear action available on focus and hover. */
+.main[data-new-overview=true] .rule:only-of-type { position: relative; }
+.main[data-new-overview=true] .rule:only-of-type > button { position: absolute; right: 8px; }
+.main[data-new-overview=true] .rule:only-of-type:not(:hover):not(:focus-within) > button { opacity: 0; pointer-events: none; }
+.main[data-new-overview=true] .rule:only-of-type:has(button) input { padding-right: 40px; }
 .field textarea.description:disabled { resize: none; }
 .previewReward strong > svg { color: var(--ckb-tag-amber-text); }
 .previewSummary, .tags > * { overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
 .field button[role=combobox] { font-size: 14px; line-height: 20px; font-weight: 700; padding-right: 8px; }
+
+/* New campaign overview, Figma 5136:60972, 5136:61084 and 150:1119. */
+.main[data-new-overview=true] .breadcrumb { gap: 6px; color: var(--ckb-text-secondary); }
+.main[data-new-overview=true] .breadcrumb a { color: inherit; }
+.main[data-new-overview=true] .breadcrumb a:hover { text-decoration: underline; }
+.main[data-new-overview=true] .headingActions img,
+.main[data-new-overview=true] .headingActions button[aria-label="More actions"] > span {
+  width: 14px;
+  height: 14px;
+}
+.main[data-new-overview=true] .headingActions button[aria-label="Save draft"] {
+  white-space: nowrap;
+  padding-inline: 12px;
+}
+.main[data-new-overview=true] .templateApplied > button img { width: 18px; height: 18px; }
+.main[data-new-overview=true] .field button[role=combobox] { padding-left: 16px; }
+.main[data-new-overview=true] .tags > * {
+  border: 0;
+  min-height: 24px;
+  height: auto;
+  white-space: normal;
+}
+.main[data-new-overview=true] .previewStatus { padding-inline: 7px; }
+.main[data-new-overview=true] .launchActions .caption { color: var(--ckb-text-muted); }
+.main[data-new-overview=true] .previewReward strong > svg { max-width: 14px; max-height: 14px; margin-top: 5px; }
+:global([data-theme=dark]) .main[data-new-overview=true] .previewCard::before {
+  /* The export includes a two-pixel shadow outside the card on its bottom and right. */
+  inset: -1px 0 0 -1px;
+  border-image-source: url('/assets/revamp/creation-overview-frame.svg');
+  border-image-outset: 0 2px 2px 0;
+  clip-path: inset(0);
+}
+:global([data-theme=dark]) .main[data-new-overview=true] .previewSurface { background: transparent; }
 
 /* Quest and permission tabs use a smaller heading to leave room for the funding breakdown. */
 .main[data-quest-setup=true] .heading h1 { font-size:24px; line-height:32px; }

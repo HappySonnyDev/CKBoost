@@ -106,10 +106,10 @@
 .settings { display:flex;flex-direction:column;gap:24px; }.expiry { width:240px;max-width:100%; }.settingsCard { border:1px solid var(--ckb-border-subtle);border-radius:8px;background:var(--ckb-background-surface);padding:24px;display:flex;flex-direction:column;gap:16px;min-width:0; }.settingsCard header { display:flex;flex-direction:column;gap:8px; }.settingsCard h2 { margin:0;font-size:24px;line-height:32px;font-weight:700; }.settingsCard p { margin:0;font-size:14px;line-height:20px;color:var(--ckb-text-secondary); }
 .approverList { border:1px solid var(--ckb-border-subtle);border-radius:8px;background:var(--ckb-background-canvas);overflow:hidden; }.approverList>div { display:flex;align-items:center;gap:8px;min-height:52px;padding:10px 16px;font-size:14px;line-height:20px; }.approverList>div+div { border-top:1px solid var(--ckb-border-subtle); }.approverList>div>span:first-child { min-width:0;overflow-wrap:anywhere; }.approverList>p { padding:16px; }
 .addApprover { display:grid;grid-template-columns:192px minmax(0,1fr) 116px;gap:16px;align-items:end; }.addApprover>.textLink { justify-content:center;height:40px; }
-.ruleTable { min-width:640px; }.ruleTable td { padding:16px 16px 16px 0;border-top:1px solid var(--ckb-border-subtle);border-bottom:1px solid var(--ckb-border-subtle);font-size:14px;line-height:20px; }.ruleTable td:nth-child(2) { color:var(--ckb-text-secondary); }.ruleTable td:last-child>*+* { margin-left:8px; }.ruleTable input { max-width:240px; }
+.settingsCard { container: tip-settings / inline-size; }.ruleTable td { padding:16px 16px 16px 0;border-top:1px solid var(--ckb-border-subtle);border-bottom:1px solid var(--ckb-border-subtle);font-size:14px;line-height:20px; }.ruleTable td:nth-child(2) { color:var(--ckb-text-secondary); }.ruleTable td:last-child>*+* { margin-left:8px; }.ruleTable input { width:100%; min-width:0; }
 @media (max-width:1199px) { .focused { padding-inline:32px; }.columns { grid-template-columns:minmax(0,1fr) 320px; }.toolbar { flex-wrap:wrap; }.toolbar>.segments { flex-basis:100%;width:max-content;max-width:100%;overflow-x:auto; }.workspace { padding:16px; }.poolTitle { flex-wrap:wrap; }.rewardLabels,.rewardField { grid-template-columns:180px minmax(0,1fr) 32px; } }
 @media (max-width:959px) { .columns { grid-template-columns:minmax(0,1fr); }.pool { max-width:100%; }.poolMetric { min-height:140px; }.historyUnavailable { min-height:64px; }.historyEvent>a { max-width:160px; } }
-@media (max-width:599px) { .focused { padding-inline:16px; }.focusedHeading h1 { font-size:32px;line-height:40px; }.breadcrumb { gap:4px; }.workspace,.detailBody,.proposalHistory,.settingsCard,.proposalForm { padding:16px; }.workspace { min-height:440px; }.toolbar>.flex { display:none; }.toolbar { justify-content:space-between; }.segments { width:100%; }.segments button { padding-inline:8px;flex:1;min-width:0; }.poolTitle h2 { font-size:18px; }.rewardLabels,.rewardField { grid-template-columns:112px minmax(0,1fr) 24px; }.rewardField>.remove { width:24px; }.rewardTiles { grid-template-columns:minmax(0,1fr);gap:8px; }.people { grid-template-columns:minmax(0,1fr);gap:16px; }.rewardFooter { align-items:flex-start;flex-direction:column; }.addApprover { grid-template-columns:minmax(0,1fr);gap:12px; }.addApprover>.textLink { justify-content:flex-start; }.historyEvent { flex-wrap:wrap; }.historyEvent>a { margin-left:40px;text-align:left; }.dialog { padding:16px; }.preview { grid-template-columns:minmax(0,1fr);gap:4px; }.preview dd { margin-bottom:8px; } }
+@media (max-width:599px) { .focused { padding-inline:16px; }.focusedHeading h1 { font-size:32px;line-height:40px; }.breadcrumb { gap:4px; }.workspace,.detailBody,.proposalHistory,.settingsCard,.proposalForm { padding:16px; }.workspace { min-height:440px; }.toolbar>.flex { display:none; }.toolbar { justify-content:space-between; }.segments { width:100%; }.segments button { padding-inline:8px;flex:1;min-width:0; }.poolTitle h2 { font-size:18px; }.rewardLabels,.rewardField { grid-template-columns:112px minmax(0,1fr) 24px; }.rewardField>.remove { width:24px; }.rewardTiles { grid-template-columns:minmax(0,1fr);gap:8px; }.people { grid-template-columns:minmax(0,1fr);gap:16px; }.rewardFooter { align-items:flex-start;flex-direction:column; }.historyEvent { flex-wrap:wrap; }.historyEvent>a { margin-left:40px;text-align:left; }.dialog { padding:16px; }.preview { grid-template-columns:minmax(0,1fr);gap:4px; }.preview dd { margin-bottom:8px; } }
 
 /* Match the component slots in the 1440px Figma frames. */
 .proposalTable .person { width:100%; }.person>span:last-child { flex:1; }.person small { white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
@@ -124,6 +124,39 @@
 .proposalForm input,.proposalForm textarea,.proposalForm button[role='combobox'],.dialog input,.dialog button[role='combobox'],.settings input,.settings button[role='combobox'] { font-size:14px;line-height:20px;font-weight:400;padding-inline:16px; }
 .addApprover .field { font-size:12px;line-height:16px; }
 .ruleTable td:last-child { line-height:16px; }.ruleTable td:last-child>button { vertical-align:middle; }
+
+.expiryActions { display: flex; gap: 16px; margin-top: 8px; }
+.ruleLabel { display: none; }
+.settingsCard > .textLink { width: fit-content; }
+.settingsCard:has(> .emptyRules) { align-items: center; gap: 8px; }
+.settingsCard .emptyRules { margin-top: 32px; text-align: center; font-size: 18px; line-height: 24px; }
+.emptyRules + button { margin-bottom: 32px; }
+.ruleTable td { overflow-wrap: anywhere; }
+.ruleTable td:last-child { padding-right: 0; }
+@container tip-settings (width < 640px) {
+  .addApprover { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .addApprover > .textLink { justify-content: flex-start; }
+  .ruleTable, .ruleTable tbody { display: block; }
+  .ruleTable colgroup { display: none; }
+  .ruleTable thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .ruleTable tr {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding-block: 16px;
+    border-block-start: 1px solid var(--ckb-border-subtle);
+  }
+  .ruleTable td { padding: 0; border: 0; min-width: 0; }
+  .ruleLabel { display: block; color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; margin-bottom: 4px; }
+  .ruleTable td:first-child { grid-column: 1 / -1; }
+  .ruleTable td:last-child { display: flex; gap: 8px; flex-wrap: wrap; }
+  .ruleTable td:last-child > * + * { margin-left: 0; }
+  .ruleTable td:last-child > button, .settingsCard > button, .approverList button { min-width: 40px; min-height: 40px; }
+}
+@media (max-width: 759px) {
+  .expiryActions button { min-height: 40px; }
+}
 
 .toolbar { flex-wrap: wrap; }
 .proposalSearch { flex: 0 1 320px; min-width: 0; position: relative; }

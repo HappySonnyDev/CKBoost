@@ -1,7 +1,7 @@
 "use client";
 import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CreationModal, QuestDeleteDialog } from "./creation-modal";
@@ -46,7 +46,41 @@ import styles from "./creation-workspace.module.css";
 
 type Tab="overview"|"quests"|"permission";
 type Modal="drafts"|"templates"|"save-template"|"leave"|"delete"|"replace"|"review-launch"|null;
+const launchNotice="Launching requires a wallet signature. Public listing depends on platform approval.";
 const newTemplateNotice="Campaign details, rules and eligibility, and quests were copied. Set the dates and reviewers for this campaign.";
+function CampaignRules({rules, onChange}: {rules: string[]; onChange: (rules: string[]) => void}) {
+  // The initial empty input is already a row, even before the user types.
+  const rows = rules.length ? rules : [""];
+  const list = useRef<HTMLDivElement>(null);
+  const focusRow = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (focusRow.current === null) return;
+    list.current?.querySelectorAll("input")[focusRow.current]?.focus();
+    focusRow.current = null;
+  }, [rules]);
+
+  function remove(index: number) {
+    focusRow.current = Math.max(0, Math.min(index, rows.length - 2));
+    onChange(rows.filter((_, i) => i !== index));
+  }
+
+  return <div className={styles.rules} ref={list}>
+    {rows.map((rule, index) => <div className={styles.rule} key={index}>
+      <RevampInput aria-label={`Campaign rule ${index + 1}`} value={rule}
+        onChange={event => onChange(rows.map((value, i) => i === index ? event.target.value : value))}
+        placeholder="e.g. Must have participated in other Fiber campaigns."/>
+      {(rows.length > 1 || rule) && <button type="button" className={styles.iconButton}
+        aria-label={`Remove rule ${index + 1}`} onClick={() => remove(index)}>
+        <CreationAsset name="close"/>
+      </button>}
+    </div>)}
+    <button type="button" className={styles.textButton} onClick={() => {
+      focusRow.current = rows.length;
+      onChange([...rows, ""]);
+    }}><CreationAsset name="plus"/>Add rule</button>
+  </div>;
+}
+
 const signature=(value:unknown)=>JSON.stringify(value,(_key,item)=>typeof item==="bigint"?item.toString():item);
 // Submission scans change editor constraints, not the campaign to publish.
 function editSignature(model: CreationModel) {
@@ -398,6 +432,10 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
     setModal(null);
     // An explicit snapshot survives a rejected signature, reload or minimized dock.
     if(!save())return;
+    // The automatic snapshot should not push the editor down with a second
+    // success banner while the launch progress is visible.
+    setNotice(null);
+    setAutosaved(false);
     const originalSigner=signer,originalHash=identityHash,operation=++operationRef.current;editorRef.current++;
     const currentOperation=()=>operationRef.current===operation&&scopeRef.current===scope;
     cancellableUpload.current=operation;
@@ -509,8 +547,13 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
     }
     setError(null);setLeaveHref(href);setModal("leave");
   }
+  const creatingOverview=compactActions&&tab==="overview";
   const issue=accessMessage?<p className={styles.warning}>{accessMessage}</p>:
-    editable&&blocker?<button type="button" className={styles.warning} onClick={visitBlocker}>{blocker.message}</button>:null;
+    editable&&blocker?<button type="button" className={styles.warning} onClick={visitBlocker}>
+      {creatingOverview && blocker.message==="Add at least 1 quest to launch"
+        ? <><u>Add at least 1 quest</u> to launch</>
+        : <u>{blocker.message}</u>}
+    </button>:null;
   const storageNotice=localEdit && editable && <p className={styles.caption}>Independent QA. The full description and quest content stay in this browser. Metadata and rewards remain public on Testnet.</p>;
   const draftTools=<>
         <RevampButton variant="secondary" disabled={!canResumeDraft}
@@ -543,10 +586,10 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
     {!qaEdit&&cancelButton}
   </> : <>
     <RevampButton variant="secondary" aria-label="Save draft" disabled={!editable} onClick={save}>{(!compactActions||tab==="overview")&&<CreationAsset name="save"/>}Save as draft</RevampButton>
-    {!signer?<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>:<RevampButton disabled={!editable||blocked} loading={busy} title="Launching requires a wallet signature. Public listing depends on platform approval." onClick={()=>void startLaunch()}>{needsFunding?"Fund & Launch":"Launch campaign"}</RevampButton>}
+    {!signer?<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>:<RevampButton disabled={!editable||blocked} loading={busy} title={launchNotice} onClick={()=>void startLaunch()}>{needsFunding?"Fund & Launch":"Launch campaign"}</RevampButton>}
   </>;
 
-  return <RevampSiteShell><main id="revamp-main" className={styles.main} data-qa-edit={qaEdit} data-quest-setup={compactActions&&tab!=="overview"}>
+  return <RevampSiteShell><main id="revamp-main" className={styles.main} data-qa-edit={qaEdit} data-new-overview={creatingOverview} data-quest-setup={compactActions&&tab!=="overview"}>
     <nav className={styles.breadcrumb} aria-label="Breadcrumb">
       <Link aria-label={campaignTypeId?"Campaign":"Campaigns"} href={campaignTypeId?`/revamp/campaign/${campaignTypeId}`:"/revamp"}>{!campaignTypeId&&tab!=="overview"?"Campaigns":"Campaign"}</Link>
       <span>/</span><span>{title}</span>
@@ -598,7 +641,7 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
         <section key="configuration" className={`${styles.panel} ${styles.configPanel}`}><h2>Campaign Configurations</h2><fieldset className={styles.fields} disabled={!editable}>
           <div className={styles.upload}><div><strong>Campaign cover</strong><p>{model.cover?"Custom campaign cover":"Orbit · Default cover"}</p></div>{!readOnly&&<div className={styles.uploadActions}>{model.cover&&<RevampButton variant="secondary" size="small" onClick={()=>change({cover:"",coverDirty:true})}>Remove</RevampButton>}<label className={styles.uploadButton} aria-disabled={!editable}>Upload image<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Upload campaign cover" onChange={upload} disabled={!editable}/></label></div>}</div>
           <div className={styles.threeColumns}>
-            <CreationField label={readOnly&&model.timeZone===Intl.DateTimeFormat().resolvedOptions().timeZone?"Device time zone":"Campaign time zone *"}><CreationTimeZoneSelect compact={qaEdit} value={model.timeZone} onChange={changeZone} disabled={!editable} dateValue={model.start} instant={model.scheduleInstants?.start?.value===model.start&&model.scheduleInstants.start.timeZone===model.timeZone?model.scheduleInstants.start.unix:undefined}/></CreationField>
+            <CreationField label={readOnly&&model.timeZone===Intl.DateTimeFormat().resolvedOptions().timeZone?"Device time zone":"Campaign time zone *"}><CreationTimeZoneSelect compact={qaEdit||creatingOverview} value={model.timeZone} onChange={changeZone} disabled={!editable} dateValue={model.start} instant={model.scheduleInstants?.start?.value===model.start&&model.scheduleInstants.start.timeZone===model.timeZone?model.scheduleInstants.start.unix:undefined}/></CreationField>
             <CreationField label="Start time *" error={errors.start}><CreationDateTimeField compact={qaEdit} label="Start time" value={model.start} timeZone={model.timeZone} onChange={value=>change({start:value})} disabled={!editable||(qaEdit&&started)} instant={model.scheduleInstants?.start?.value===model.start&&model.scheduleInstants.start.timeZone===model.timeZone?model.scheduleInstants.start.unix:undefined}/></CreationField>
             <CreationField label="End time *" error={errors.end}><CreationDateTimeField compact={qaEdit} label="End time" value={model.end} timeZone={model.timeZone} onChange={value=>change({end:value})} disabled={!editable} instant={model.scheduleInstants?.end?.value===model.end&&model.scheduleInstants.end.timeZone===model.timeZone?model.scheduleInstants.end.unix:undefined}/></CreationField>
           </div>
@@ -608,7 +651,8 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
         <section className={styles.panel}><h2>Rules and eligibility</h2><fieldset className={styles.fields} disabled={!editable}>
           <div className={styles.half}><CreationField label="Verification requirement"><RevampSelect label="Verification requirement" value={String(model.verification)} options={[{value:"0",label:"No verification needed"},{value:"1",label:"Telegram verified"},{value:"2",label:"KYC verified"},{value:"4",label:"DID verified"},{value:"8",label:"Manual verification"},{value:"16",label:"Twitter verified"},{value:"32",label:"Discord verified"},{value:"64",label:"Reddit verified"},...(![0,1,2,4,8,16,32,64].includes(model.verification)?[{value:String(model.verification),label:`Existing combined requirements (${model.verification})`}]:[])]} onValueChange={value=>change({verification:Number(value)})} disabled={!editable}/></CreationField></div>
           <CreationField label="Campaign rules">{readOnly?
-            <div className={styles.readRules}>{model.rules.length?model.rules.map((rule,i)=><p key={i}>{rule}</p>):"No rules."}</div>:<div className={styles.rules}>{(model.rules.length?model.rules:[""]).map((rule,index)=><div className={styles.rule} key={index}><RevampInput aria-label={`Campaign rule ${index+1}`} value={rule} onChange={event=>change({rules:model.rules.length?model.rules.map((value,i)=>i===index?event.target.value:value):[event.target.value]})} placeholder="e.g. Must have participated in other Fiber campaigns."/>{model.rules.length>0&&<button type="button" className={styles.iconButton} aria-label={`Remove rule ${index+1}`} onClick={()=>change({rules:model.rules.filter((_value,i)=>i!==index)})}><CreationAsset name="close"/></button>}</div>)}<button type="button" className={styles.textButton} onClick={()=>change({rules:[...model.rules,""]})}><CreationAsset name="plus"/>Add rule</button></div>}</CreationField>
+            <div className={styles.readRules}>{model.rules.length?model.rules.map((rule,i)=><p key={i}>{rule}</p>):"No rules."}</div>:
+            <CampaignRules rules={model.rules} onChange={rules=>change({rules})}/>}</CreationField>
         </fieldset></section>
       </>}
       {tab==="quests"&&<>{model.quests.map((quest,index)=><CreationQuestEditor display={display} key={`${scope}:${draftId}:${formVersion}:${quest.id}`} quest={quest}
@@ -621,11 +665,15 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
       {storageNotice}
       <div className={styles.draftTools}>{draftTools}</div>
     </>}
+    {creatingOverview&&editable&&model.start&&model.end&&!validation.start&&!validation.end&&<>
+      <div className={styles.previewDivider}/>
+      <div className={styles.launchActions}><p className={styles.caption}>{launchNotice}</p></div>
+    </>}
     {!compactActions&&!qaEdit&&<><div className={styles.previewDivider}/><div className={styles.launchActions}>
       {issue}
-      {rewardCreation&&launch&&busy&&<div className={styles.warning}><p>This draft has a publishing transaction in progress. Check it before launching again.</p><RevampButton variant="secondary" size="small" onClick={()=>setLaunch(value=>value?{...value,minimized:false}:null)}>Show publishing progress</RevampButton></div>}
+      {rewardCreation&&launch?.minimized&&launch.txHash&&busy&&<div className={styles.warning}><p>This draft has a publishing transaction in progress. Check it before launching again.</p><RevampButton variant="secondary" size="small" onClick={()=>setLaunch(value=>value?{...value,minimized:false}:null)}>Show publishing progress</RevampButton></div>}
       <div className={styles.draftLaunchButtons}>{actions}</div>
-      {!campaignTypeId&&<p className={styles.caption}>Launching requires a wallet signature. Public listing depends on platform approval.</p>}
+      {!campaignTypeId&&<p className={styles.caption}>{launchNotice}</p>}
     </div></>}</aside></div>
     {modal==="drafts"&&<CreationDraftDialog drafts={drafts} disabled={!canResumeDraft}
       onClose={()=>setModal(null)} onResume={item=>selectReplacement({kind:"draft",item})}/>}

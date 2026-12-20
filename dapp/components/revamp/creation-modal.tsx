@@ -6,6 +6,7 @@ import type { CreationQuest } from "@/lib/revamp/creation-model";
 import { useRevampTheme } from "./theme";
 import { RevampButton } from "./ui";
 import styles from "./creation-workspace.module.css";
+import editor from "./creation-quest-editor.module.css";
 
 type ModalProps = {
   open: boolean;
@@ -68,7 +69,7 @@ export function QuestDeleteDialog({quest, number, disabled, onClose, onDelete}: 
   return <CreationModal open kind="delete" title={`Delete Quest ${number}?`}
     description={quest.deletionBlockedReason || message} onClose={onClose}>
     <div className={styles.modalActions}>
-      <RevampButton intent="danger" disabled={disabled || Boolean(quest.deletionBlockedReason)} onClick={onDelete}>
+      <RevampButton className={editor.confirmDelete} intent="danger" disabled={disabled || Boolean(quest.deletionBlockedReason)} onClick={onDelete}>
         <span aria-hidden className={styles.trashIcon}/>Delete quest
       </RevampButton>
     </div>

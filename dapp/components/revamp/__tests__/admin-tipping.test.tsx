@@ -131,6 +131,51 @@ test("editing one threshold previews the unchanged approvers, expiry and other r
   fireEvent.click(preview.getByRole("button",{name:"Confirm & sign"}));
   await waitFor(()=>expect(saveSettings).toHaveBeenCalledWith({expirationDays:"30",thresholdsCkb:["100","5000","10000"],approverLockHashes:[hash(3)]},settings));
 });
+test("the first rule can be cancelled without leaving an empty table or a pending policy change",()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:[],approverLockHashes:[hash(3)]};
+  const saveSettings=jest.fn();
+  mount(<TipSettingsForm state={state({settingsAvailable:true,settings,saveSettings})}/>);
+  expect(screen.getByRole("heading",{name:"No approval rules yet"})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"Add rule"}));
+  const table=within(screen.getByRole("table",{name:"Approval rules"}));
+  expect(table.getByRole("columnheader",{name:"Tip amount reaches (CKB)"})).toBeInTheDocument();
+  fireEvent.change(table.getByLabelText("Rule 1 threshold"),{target:{value:"200"}});
+  fireEvent.click(table.getByRole("button",{name:"Cancel"}));
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"Save changes"})).not.toBeInTheDocument();
+  expect(saveSettings).not.toHaveBeenCalled();
+});
+test("cancelling an invalid threshold restores it and keeps earlier policy edits for review",async()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000","500000000000"],approverLockHashes:[hash(3)]};
+  const saveSettings=jest.fn();
+  mount(<TipSettingsForm state={state({settingsAvailable:true,settings,saveSettings})}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Remove rule 2"}));
+  fireEvent.click(screen.getByRole("button",{name:"Edit rule 1"}));
+  fireEvent.change(screen.getByLabelText("Rule 1 threshold"),{target:{value:"invalid"}});
+  fireEvent.click(screen.getByRole("button",{name:"Save rule"}));
+  expect(screen.getByRole("alert")).toBeInTheDocument();
+  expect(screen.getByRole("button",{name:"Save changes"})).toBeDisabled();
+  fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  const preview=within(await screen.findByRole("dialog"));
+  expect(preview.getByText("1000")).toBeInTheDocument();
+  expect(preview.getByText(hash(3))).toBeInTheDocument();
+  expect(saveSettings).not.toHaveBeenCalled();
+});
+test("saving the original rule value releases the snapshot so a refreshed policy is visible",()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000"],approverLockHashes:[hash(3)]};
+  const model=state({settingsAvailable:true,settings});
+  const {rerender}=mount(<TipSettingsForm state={model}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Edit rule 1"}));
+  const fresh={...model,settings:{...settings,thresholdsShannons:["500000000000"]}};
+  rerender(<RevampThemeProvider><TipSettingsForm state={fresh}/></RevampThemeProvider>);
+  expect(screen.getByLabelText("Rule 1 threshold")).toHaveValue("1000");
+  fireEvent.click(screen.getByRole("button",{name:"Save rule"}));
+  expect(screen.queryByRole("button",{name:"Save changes"})).not.toBeInTheDocument();
+  expect(screen.getByRole("table")).toHaveTextContent("5,000");
+  expect(model.saveSettings).not.toHaveBeenCalled();
+});
 test("completed proposals show recorded votes without implying a historical threshold",()=>{
   mount(<TipProposalDetail state={state({detailMode:true,selected:{...detailRow(),status:"granted",requiredApprovals:1}})}/>);
   expect(screen.getByText("1 approval recorded")).toBeInTheDocument();

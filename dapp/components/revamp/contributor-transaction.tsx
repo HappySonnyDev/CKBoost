@@ -1,11 +1,12 @@
 "use client";
 
 import type { useContributorSubmit } from "@/lib/revamp/contributor-hooks";
-import type { CSSProperties } from "react";
+import { ProgressWheel } from "./publication-steps";
 import { RevampButton } from "./ui";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { ContributorCopyButton } from "./contributor-evidence";
 import styles from "./contributor.module.css";
+import responseStyles from "./contributor-response.module.css";
 
 function compactId(id: string) {
   return id.length > 32 ? `${id.slice(0, 10)}…${id.slice(-12)}` : id;
@@ -17,24 +18,26 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
   if (!tx) return null;
   const progress=tx.stage==="confirmed" ? 4 : tx.stage==="broadcasting" ? 2 : tx.txHash ? 3 : tx.walletStarted ? 1 : 0;
   const deleting=tx.operation==="delete";
-  const labels=[deleting ? "Check current submission" : "Upload and verify Nostr content","Sign in your wallet","Submit transaction to CKB","Confirm on CKB"];
-  const subtitle=deleting && tx.stage==="confirmed" ? "Submission deleted" :
+  const labels=[deleting ? "Check current submission" : "Upload and verify Nostr content","Sign in your wallet","Submit transaction to CKB","Confirm on CKB"] as const;
+  const canCancel=!deleting && !tx.cancelling && !tx.txHash && (tx.stage==="uploading" || tx.stage==="signing");
+  const subtitle=tx.cancelling ? (tx.walletStarted ? "Cancelling… Reject any open request in your wallet." : "Cancelling submission… An upload already in progress may still finish.") :
+    deleting && tx.stage==="confirmed" ? "Submission deleted" :
     deleting && tx.stage==="error" ? "Check submission deletion" :
     deleting && tx.stage==="signing" && !tx.walletStarted ? "Checking your current submission…" :
-    tx.stage==="uploading" ? "Uploading quest response…" : tx.stage==="signing" ? "Waiting for wallet signature" : tx.stage==="broadcasting" ? "Broadcasting transaction…" : tx.stage==="submitted" ? "Waiting for CKB confirmation" : tx.stage==="confirmed" ? "Quest submitted · Pending review" : "Submission needs attention.";
+    tx.stage==="uploading" ? "Uploading quest response…" : tx.stage==="signing" ? "Waiting for wallet signature" : tx.stage==="broadcasting" ? "Sending transaction to CKB…" : tx.stage==="submitted" ? "Waiting for CKB confirmation" : tx.stage==="confirmed" ? "Quest submitted · Pending review" : "Submission needs attention.";
   return <aside data-operation={tx.operation} className={`${styles.dock} ${tx.stage==="confirmed"?styles.dockConfirmed:""}`} aria-label={`Quest #${tx.questId} submission${deleting ? " deletion" : ""} progress`} aria-live="polite">
     <div className={styles.dockHeader}>
-      <div className={styles.progressWheel} aria-label={`${progress} of 4 steps complete`}>{[1,2,3,4].map(step=><i key={step} data-step={step} data-complete={step<=progress} data-active={step===progress+1 && tx.stage!=="error"} style={{"--segment":`url('/assets/revamp/creation-step${step}.svg')`} as CSSProperties}/>)}<span>{progress} / 4</span></div>
+      <ProgressWheel count={progress} steps={labels} label={`${progress} of 4 steps complete`}/>
       <div className={styles.dockHeading}><h2>{deleting ? "Delete submission" : "Quest submission"}</h2><p className={styles.dockSummary}>{subtitle}</p></div><div className={styles.dockControls}>
-      {tx.stage==="uploading" && <button onClick={submission.cancel}>Cancel</button>}
+      {canCancel && <button type="button" onClick={submission.cancel}>Cancel</button>}
       {(tx.minimized || tx.stage!=="confirmed") && <button onClick={submission.minimize} aria-expanded={!tx.minimized} aria-label={tx.minimized ? "Expand submission progress" : "Minimize submission progress"}>{tx.minimized ? "+" : <img src="/assets/revamp/contributor-minimize.svg" alt="" width="16" height="16"/>}</button>}
       {(tx.stage==="confirmed" || tx.stage==="error") && <button onClick={submission.dismiss} aria-label="Close submission progress"><img src="/assets/revamp/contributor-close.svg" alt="" width="16" height="16"/></button>}
     </div></div>
     {!tx.minimized && <div className={styles.dockBody}>{tx.stage!=="confirmed" && <ol className={styles.steps}>{labels.map((label,index)=>{
       const done=index<progress, active=!done && tx.stage!=="error" && tx.stage!=="confirmed" && index===progress;
-      return <li key={label} className={`${styles.step} ${done ? styles.stepDone : active ? styles.stepActive : ""}`}><span className={styles.stepIndicator}>{done ? <img src="/assets/revamp/contributor-check.svg" alt="" width="12" height="12"/> : active ? <img className={styles.spinning} src="/assets/revamp/contributor-spinner.svg" alt="" width="16" height="16"/> : null}</span><span className={styles.stepLabel}>{label}</span><span className={styles.stepState}>{done ? "Done" : active ? "In progress" : "Queued"}</span></li>;
+      return <li key={label} className={`${styles.step} ${done ? styles.stepDone : active ? styles.stepActive : ""}`}><span className={styles.stepIndicator}>{done ? <img src="/assets/revamp/contributor-check.svg" alt="" width="12" height="12"/> : active ? <img className={styles.spinning} src="/assets/revamp/contributor-spinner.svg" alt="" width="16" height="16"/> : null}</span><span className={`${styles.stepLabel} ${done ? responseStyles.doneLabel : ""}`}>{label}</span><span className={styles.stepState}>{done ? "Done" : active ? "In progress" : "Queued"}</span></li>;
     })}</ol>}
-      {!deleting && tx.stage==="confirmed" && tx.neventId && <div className={styles.reference}>
+      {!deleting && tx.stage==="confirmed" && tx.neventId && <div className={`${styles.reference} ${responseStyles.reference}`}>
         <strong>Nostr event IDs</strong>
         <div className={styles.responseReference}>
           <span>Quest response</span>
@@ -46,7 +49,7 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
         </div>
       </div>}
       {(deleting || tx.stage==="confirmed" || tx.stage==="error") && tx.txHash &&
-        <div className={`${styles.reference} ${styles.referenceTransaction}`}>
+        <div className={`${styles.reference} ${styles.referenceTransaction} ${responseStyles.reference}`}>
           <strong>CKB transaction ID</strong>
           <div className={styles.referenceRow}>
             <code className={styles.hash} title={tx.txHash} aria-label={tx.txHash}>{deleting ? tx.txHash : compactId(tx.txHash)}</code>

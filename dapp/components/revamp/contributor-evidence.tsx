@@ -3,6 +3,7 @@
 import { useId, useState } from "react";
 import { RevampTag } from "./ui";
 import styles from "./contributor.module.css";
+import responseStyles from "./contributor-response.module.css";
 
 export function ContributorCopyButton({value, label}: {value: string; label: string}) {
   const [result, setResult] = useState<{value: string; text: string} | null>(null);
@@ -29,7 +30,7 @@ export function ContributorCopyButton({value, label}: {value: string; label: str
  */
 export function ContributorEvidencePanel({reference, verified}: {reference: string; verified: boolean}) {
   const id = useId();
-  return <section className={styles.evidencePanel} aria-label="Nostr evidence">
+  return <section className={`${styles.evidencePanel} ${responseStyles.evidence}`} aria-label="Nostr evidence">
     <div className={styles.evidenceHeading}><strong>Nostr evidence</strong>{verified && <RevampTag pill tone="green">Storage verified</RevampTag>}</div>
     <div className={styles.evidenceReference}>
       <label className={styles.label} htmlFor={id}>Event ID</label>

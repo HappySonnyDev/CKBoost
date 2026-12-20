@@ -1,5 +1,7 @@
 import "@testing-library/jest-dom";
 import { fireEvent, render, screen } from "@testing-library/react";
+import type { ccc } from "@ckb-ccc/connector-react";
+import { readPublishedPool } from "@/lib/revamp/campaign-results";
 import { useRevampCampaignCover } from "@/lib/revamp/use-campaign-cover";
 import { buildCampaignRewards } from "@/lib/revamp/campaign-rewards";
 import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
@@ -7,6 +9,8 @@ import { RevampCampaignCard } from "../campaign-card";
 
 jest.mock("@/lib/revamp/use-campaign-cover", () => ({ useRevampCampaignCover: jest.fn() }));
 jest.mock("@/lib/revamp/campaign-rewards", () => ({ buildCampaignRewards: jest.fn() }));
+jest.mock("@/lib/revamp/reward-qa-scope", () => ({ REWARD_QA_PROTOCOL:"independent" }));
+jest.mock("@/lib/revamp/campaign-results", () => ({ readPublishedPool:jest.fn() }));
 
 const NOW = Date.parse("2026-11-18T08:00:00Z");
 const HOUR = 60 * 60 * 1000;
@@ -49,6 +53,37 @@ beforeEach(() => {
 });
 
 describe("revamp campaign card", () => {
+  it("only links to Results for a verified publication, and drops it on campaign or scope changes", async () => {
+    const saved = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "1";
+    try {
+      const read = jest.mocked(readPublishedPool);
+      read.mockResolvedValueOnce({} as NonNullable<Awaited<ReturnType<typeof read>>>).mockRejectedValueOnce(Error("offline"));
+      const publication = {
+        client:{addressPrefix:"ckt"} as ccc.Client,
+        protocol:{cellOutput:{type:{hash:()=>"independent"}}} as unknown as ccc.Cell,
+      };
+      const view = campaign({cell:{} as ccc.Cell});
+      const {rerender} = render(<RevampCampaignCard campaign={view} now={NOW} publication={publication} />);
+      expect(read).not.toHaveBeenCalled();
+      const ended = NOW + 73 * HOUR;
+      rerender(<RevampCampaignCard campaign={view} now={ended} publication={publication} />);
+      expect(screen.getByText("Submissions closed")).toBeVisible();
+      expect(screen.getByRole("link")).toHaveAttribute("href", `/revamp/campaign/${FULL_ID}`);
+      expect(await screen.findByText("Concluded")).toBeVisible();
+      expect(screen.getByRole("link", {name:/^View results/})).toHaveAttribute("href", `/revamp/campaign/${FULL_ID}?tab=results`);
+      const next = campaign({...view, typeId:"second"});
+      rerender(<RevampCampaignCard campaign={next} now={ended} publication={publication} />);
+      expect(screen.getByRole("link", {name:/^View campaign/})).toHaveAttribute("href","/revamp/campaign/second");
+      rerender(<RevampCampaignCard campaign={next} now={ended} />);
+      expect(screen.getByText("Completed")).toBeVisible();
+      expect(screen.getByRole("link")).not.toHaveAttribute("href",expect.stringContaining("?tab="));
+    } finally {
+      if (saved === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+      else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = saved;
+    }
+  });
+
   it.each([
     { start: -10, end: 72, badge: "Active", action: "Join campaign", schedule: "End time" },
     { start: 1, end: 2, badge: "Upcoming", action: "View details", schedule: "Start time" },
@@ -84,6 +119,17 @@ describe("revamp campaign card", () => {
     const { container } = render(<RevampCampaignCard campaign={view} now={NOW} />);
     expect(artwork(container)).toHaveAttribute("src", DEFAULT_COVER);
     expect(useRevampCampaignCover).toHaveBeenLastCalledWith(null);
+  });
+
+  it.each([["Orbit", 0], ["Signal", 1], ["Terrain", 2]] as const)("uses %s only when custom artwork is unavailable", (defaultCover, suffix) => {
+    const expected = defaultCover === "Orbit" ? DEFAULT_COVER : `/assets/revamp/campaign-cover-${defaultCover.toLowerCase()}.svg`;
+    const view = campaign({typeId: "0x" + String(suffix).padStart(64, "0")});
+    const { container, rerender } = render(<RevampCampaignCard campaign={view} now={NOW} />);
+    expect(artwork(container)).toHaveAttribute("src", view.metadata.image_url);
+    fireEvent.error(artwork(container));
+    expect(artwork(container)).toHaveAttribute("src", expected);
+    rerender(<RevampCampaignCard campaign={{...view, metadata:{...view.metadata, image_url:""}}} now={NOW} />);
+    expect(artwork(container)).toHaveAttribute("src", expected);
   });
 
   it("falls back once for a broken cover and allows a changed cover to load", () => {

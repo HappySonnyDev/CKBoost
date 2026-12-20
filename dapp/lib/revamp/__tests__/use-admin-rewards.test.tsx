@@ -3,6 +3,7 @@ import {act,renderHook,waitFor} from "@testing-library/react";
 import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import {useAdminRewards} from "../use-admin-rewards";
+import {confirmAdminActivityBonus,saveAdminActivityBonus} from "../admin-rewards-transactions";
 import {readAdminAchievements,readAdminRewardsAssets,type AdminAchievement} from "../admin-rewards-model";
 import {readAdminRewardPeriods,saveAdminRewardPeriod} from "../admin-registry-service";
 import {rewardsFixture} from "@/test/fixtures/admin-rewards";
@@ -54,6 +55,44 @@ describe("Rewards independent reads and actual wallet scope",()=>{
   const {result}=setup();await waitFor(()=>expect(result.current.registryAvailable).toBe(false));
   expect(result.current.registryUnavailableReason).toBe("Registry deployment pending");expect(result.current.registryLoading).toBe(false);expect(result.current.registryError).toBeNull();expect(result.current.access).toBe("allowed");
  });
+});
+
+it("reopens the submitted bonus values on timeout and confirms the same receipt without signing again",async()=>{
+  const {result,rerender}=setup();
+  await waitFor(()=>expect(result.current.access).toBe("allowed"));
+  const receipt={transactionHash:ccc.hexFrom(new Uint8Array(32).fill(5)),seconds:"259200",points:"321"};
+  jest.mocked(saveAdminActivityBonus).mockImplementationOnce(async input=>{
+    input.onBroadcast(receipt);
+    throw new Error("Confirmation timeout");
+  });
+  await act(async()=>{await expect(result.current.onSaveBonus("3","321")).rejects.toThrow("Confirmation timeout");});
+  rerender();
+  expect(result.current.bonusOperation).toMatchObject({phase:"error",transactionHash:receipt.transactionHash});
+  expect([result.current.bonusDays,result.current.bonusPoints]).toEqual(["3","321"]);
+  await expect(result.current.onSaveBonus("2","200")).rejects.toThrow(/previous activity bonus/);
+  const checkedCallback=result.current.onSaveBonus;
+  await act(async()=>{await result.current.onSaveBonus(result.current.bonusDays,result.current.bonusPoints);});
+  await expect(checkedCallback("3","321")).rejects.toThrow(/already been checked/);
+  expect(saveAdminActivityBonus).toHaveBeenCalledTimes(1);
+  expect(confirmAdminActivityBonus).toHaveBeenCalledTimes(1);
+  expect(jest.mocked(confirmAdminActivityBonus).mock.calls[0][2]).toEqual(receipt);
+  expect(result.current.bonusOperation).toMatchObject({phase:"confirmed",transactionHash:receipt.transactionHash});
+});
+
+it("does not turn a verified bonus into a new signing request when refreshing the page data fails",async()=>{
+  const {result}=setup();
+  await waitFor(()=>expect(result.current.access).toBe("allowed"));
+  const receipt={transactionHash:ccc.hexFrom(new Uint8Array(32).fill(4)),seconds:"259200",points:"321"};
+  mockRefresh.mockRejectedValueOnce(new Error("Refresh unavailable"));
+  jest.mocked(saveAdminActivityBonus).mockImplementationOnce(async input=>{
+    input.onBroadcast(receipt);
+    return receipt;
+  });
+  const submit=result.current.onSaveBonus;
+  await act(async()=>{await submit("3","321");});
+  await waitFor(()=>expect(result.current.bonusOperation).toMatchObject({phase:"confirmed",transactionHash:receipt.transactionHash}));
+  await expect(submit("3","321")).rejects.toThrow(/wallet or protocol changed/);
+  expect(saveAdminActivityBonus).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a period attempt on timeout and exposes a confirmation-only retry for the same wallet",async()=>{

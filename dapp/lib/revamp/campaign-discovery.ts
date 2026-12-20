@@ -71,7 +71,8 @@ export function getCampaignProgress(campaign: CampaignSchedule, now = Date.now()
   if (now < start) return 0;
   if (now >= end) return 100;
   if (end <= start) return 0;
-  return Math.round(((now - start) / (end - start)) * 100);
+  // Keep the last open minute consistent with the join button and deadline.
+  return Math.min(99, Math.round(((now - start) / (end - start)) * 100));
 }
 
 /** Cards show minute precision. Refresh at a minute or an actual status cutoff,

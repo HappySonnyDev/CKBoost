@@ -54,16 +54,17 @@ export function ActivityBonusDialog(props:ActivityBonusDialogProps){
 function ActivityBonusForm({open,onOpenChange,days:initialDays,points:initialPoints,operation,onSave}:ActivityBonusDialogProps){
   const {portalContainer}=useRevampTheme(),[days,setDays]=useState(initialDays),[points,setPoints]=useState(initialPoints),[validation,setValidation]=useState<string|null>(null);
   const busy=["preparing","signing","confirming"].includes(operation.phase),id=useId();
+  const checkingReceipt=operation.phase==="error"&&!!operation.transactionHash;
   async function save(){setValidation(null);try{await onSave(days,points);}catch(error){setValidation(error instanceof Error?error.message:"The bonus could not be saved.");}}
   return <Dialog.Root open={open} onOpenChange={next=>{if(!busy)onOpenChange(next);}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.dialog} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{if(busy)event.preventDefault();}}>
     <div><div className={styles.dialogTitleRow}><Dialog.Title>Activity bonus settings</Dialog.Title><Dialog.Close className={styles.close} disabled={busy} aria-label="Close activity bonus settings"><Icon file="admin-rewards-close" close/></Dialog.Close></div><Dialog.Description className={styles.dialogDescription}>Set the interval between qualifying rewards and the points awarded for an activity bonus. Set both values to 0 to turn bonuses off.</Dialog.Description></div>
-    <div className={styles.field}><label htmlFor={`${id}-days`}>Days between bonuses <span className={styles.required}>*</span></label><RevampInput id={`${id}-days`} inputMode="numeric" value={days} disabled={busy} onChange={event=>setDays(event.target.value)}/></div>
-    <div className={styles.field}><label htmlFor={`${id}-points`}>Bonus points <span className={styles.required}>*</span></label><RevampInput id={`${id}-points`} inputMode="numeric" value={points} disabled={busy} onChange={event=>setPoints(event.target.value)}/></div>
+    <div className={styles.field}><label htmlFor={`${id}-days`}>Days between bonuses <span className={styles.required}>*</span></label><RevampInput id={`${id}-days`} inputMode="numeric" value={days} disabled={busy||checkingReceipt} onChange={event=>setDays(event.target.value)}/></div>
+    <div className={styles.field}><label htmlFor={`${id}-points`}>Bonus points <span className={styles.required}>*</span></label><RevampInput id={`${id}-points`} inputMode="numeric" value={points} disabled={busy||checkingReceipt} onChange={event=>setPoints(event.target.value)}/></div>
     {(validation||operation.error)&&<div role="alert" className={styles.error}>{validation||operation.error}</div>}
     {operation.phase==="confirming"&&<p role="status" className={styles.notice}>Transaction submitted. Waiting for confirmation.</p>}
     {operation.transactionHash&&<p className={styles.scopeNote}>Transaction: <code>{operation.transactionHash}</code></p>}
     {operation.phase==="confirmed"&&<p role="status" className={styles.notice}>Activity bonus saved and confirmed.</p>}
-    <div className={styles.actions}><RevampButton loading={busy} disabled={!(operation.phase==="error"&&operation.transactionHash)&&days===initialDays&&points===initialPoints} onClick={()=>void save()}>{operation.phase==="confirming"?"Confirming…":operation.phase==="preparing"?"Preparing…":operation.phase==="signing"?"Check wallet":operation.phase==="error"&&operation.transactionHash?"Check transaction":"Save"}</RevampButton></div>
+    <div className={styles.actions}><RevampButton loading={busy} disabled={!checkingReceipt&&days===initialDays&&points===initialPoints} onClick={()=>void save()}>{operation.phase==="confirming"?"Confirming…":operation.phase==="preparing"?"Preparing…":operation.phase==="signing"?"Check wallet":checkingReceipt?"Check transaction":"Save"}</RevampButton></div>
   </Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
 

@@ -48,6 +48,44 @@ it("shows the live quest title, points and independent response counts on collap
   expect(screen.getByText("1 point · 1 subtask · 0 required responses")).toBeVisible();
 });
 
+it("uses the compact summary in a list and keeps edit actions available on expand", () => {
+  const move = jest.fn();
+  render(<Editor savedQuest={sample} total={2} onMove={move}/>);
+  fireEvent.click(button("Collapse quest 1"));
+  expect(screen.getByText("100 points · 2 subtasks")).toBeVisible();
+  expect(screen.queryByRole("button", {name: "Delete quest"})).toBeNull();
+  fireEvent.click(button(`Quest #1 ${sample.title}`));
+  expect(button("Delete quest")).toBeEnabled();
+  expect(button("Move quest 1 up")).toBeDisabled();
+  fireEvent.click(button("Move quest 1 down"));
+  expect(move).toHaveBeenCalledWith(1);
+});
+
+it("links each invalid field to its own hint and keeps the warning visible on collapse", () => {
+  const quest = {...sample, subtasks:[{...sample.subtasks[0], title:"", description:""}]};
+  const errors = {"quest.8.subtask.6.title":"Enter a subtask title.", "quest.8.subtask.6.description":"Enter subtask instructions."};
+  render(<Editor quest={quest} index={1} total={2} errors={errors}/>);
+  const title = screen.getByLabelText("Quest 2 subtask 1 title");
+  expect(title).toHaveAccessibleDescription("This field is required.");
+  expect(title).toHaveAttribute("placeholder", "Enter a subtask title");
+  expect(screen.getByLabelText("Quest 2 subtask 1 instructions")).toHaveAccessibleDescription("Enter subtask instructions.");
+  fireEvent.click(button("Collapse quest 2"));
+  expect(screen.getByText("Complete required fields")).toBeVisible();
+});
+
+it("wraps titles without storing line breaks and preserves multiline instructions", () => {
+  const changed = jest.fn();
+  render(<Editor onChange={changed}/>);
+  const title = screen.getByLabelText("Quest 1 title");
+  const long = "A".repeat(132);
+  fireEvent.change(title, {target:{value:`${long}\n示例`}});
+  expect(title).toHaveValue(`${long} 示例`);
+  fireEvent.change(screen.getByLabelText("Quest 1 subtask 1 instructions"), {target:{value:"Payment\nProof"}});
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({
+    title:`${long} 示例`, subtasks:[expect.objectContaining({description:"Payment\nProof"}), sample.subtasks[1]],
+  }));
+});
+
 it("adds and edits independent subtasks without recycling IDs", () => {
   const changed = jest.fn();
   render(<Editor quest={{...sample, subtasks: []}} onChange={changed}/>);

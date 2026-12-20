@@ -502,12 +502,44 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
   // Rule 1 requires two distinct wallets. An admin named in both lists still
   // contributes only one vote.
   const firstBlockedRule=signerCount>0?value.thresholdsCkb[signerCount-1]:undefined;
-  const changed=value.expirationDays!==source.expirationDays
-    ||value.approverLockHashes.join(",")!==source.approverLockHashes.join(",")
-    ||value.thresholdsCkb.join(",")!==source.thresholdsCkb.join(",");
-  function edit(update:Partial<AdminTipSettingsDraft>){
+  const sameValues=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((item,i)=>item===b[i]);
+  const policyChanged=(next:AdminTipSettingsDraft)=>!sameValues(next.approverLockHashes,source.approverLockHashes)
+    ||!sameValues(next.thresholdsCkb,source.thresholdsCkb);
+  const expiryChanged=value.expirationDays!==source.expirationDays;
+  const expiryOnly=expiryChanged&&!policyChanged(value)&&editing===null;
+  const changed=policyChanged(value)||expiryChanged;
+  function cancelChanges(){
+    setDraft(null);
+    setEditing(null);
+    setError(null);
+  }
+  function reviewChanges(){
+    if(disabled||editing!==null||!changed)return;
+    try{
+      validateTipSettingsDraft(value,settings??undefined);
+      setError(null);
+      setConfirm(true);
+    }catch(error){setError(errorText(error));}
+  }
+  function cancelRule(index:number){
+    const thresholdsCkb=value.thresholdsCkb.filter((item,i)=>i!==index||item.trim());
+    edit({thresholdsCkb},false);
+    setEditing(null);
+  }
+  function saveRule(index:number){
+    try{
+      const thresholdsCkb=value.thresholdsCkb.map((old,i)=>i===index?rule:old);
+      const validated=validateTipSettingsDraft({...value,thresholdsCkb},settings??undefined);
+      edit({thresholdsCkb:validated.thresholdsShannons.map(amount=>formatRewardAmount(amount,8))},false);
+      setEditing(null);
+    }catch(error){setError(errorText(error));}
+  }
+  function edit(update:Partial<AdminTipSettingsDraft>,keepEditing=editing!==null){
     if(disabled||!settings)return;
-    setDraft({value:{...value,...update},original:settings});
+    const next={...value,...update};
+    // Pin the reviewed policy only while there are edits to protect.
+    setDraft(keepEditing||policyChanged(next)||next.expirationDays!==source.expirationDays
+      ? {value:next,original:settings} : null);
     setError(null);
     setConfirm(false);
   }
@@ -515,16 +547,58 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
   if(state.settingsReadError)return <Access state={state}><Alert onRetry={state.onRefresh}>{state.settingsReadError}</Alert></Access>;
   return <Access state={state}><div className={styles.settings}>
     {!state.settingsAvailable&&<p className={styles.note}>{state.settingsUnavailableReason} The values below describe the current legacy settings; tip approver edits do not change Organizer access.</p>}
-    <label className={`${styles.field} ${styles.expiry}`}><span>Proposal expires after</span><RevampSelect disabled={disabled} label="Proposal expires after" value={value.expirationDays} onValueChange={expirationDays=>{if(expirationDays)edit({expirationDays});}} options={[...(value.expirationDays.startsWith("current:")?[{value:value.expirationDays,label:`Current: ${settings?.expirationSeconds??"—"} seconds`,disabled:true}]:[]),{value:"3",label:"3 days"},{value:"7",label:"7 days"},{value:"14",label:"14 days"},{value:"30",label:"30 days"},{value:"never",label:"Never",disabled:!state.settingsAvailable}]}/></label>
+    <div className={styles.expiry}>
+      <label className={styles.field}><span>Proposal expires after</span><RevampSelect disabled={disabled} label="Proposal expires after" value={value.expirationDays} onValueChange={expirationDays=>{if(expirationDays)edit({expirationDays});}} options={[...(value.expirationDays.startsWith("current:")?[{value:value.expirationDays,label:`Current: ${settings?.expirationSeconds??"—"} seconds`,disabled:true}]:[]),{value:"3",label:"3 days"},{value:"7",label:"7 days"},{value:"14",label:"14 days"},{value:"30",label:"30 days"},{value:"never",label:"Never",disabled:!state.settingsAvailable}]}/></label>
+      {expiryOnly&&<div className={styles.expiryActions}>
+        <button type="button" className={styles.textLink} aria-label="Save changes" disabled={disabled} onClick={reviewChanges}>Save</button>
+        <button type="button" className={styles.textLink} aria-label="Cancel changes" disabled={busy} onClick={cancelChanges}>Cancel</button>
+      </div>}
+    </div>
     <section className={styles.settingsCard}><header><h2>Tip approvers</h2><p>Choose who gives additional approvals before a community tip is granted.</p></header><div className={styles.approverList}>{value.approverLockHashes.map(hash=><div key={hash}><span title={addresses[hash]??hash}>{short(addresses[hash]??hash)}</span><Copy value={addresses[hash]??hash} label="Tip approver identity"/><span className={styles.flex}/><button type="button" className={styles.remove} aria-label={`Remove approver ${hash}`} disabled={disabled} onClick={()=>edit({approverLockHashes:value.approverLockHashes.filter(item=>item!==hash)})}><Glyph name="trash"/></button></div>)}{!value.approverLockHashes.length&&<p className={styles.note}>No additional tip approvers are configured.</p>}</div><div className={styles.addApprover}><label className={styles.field}><span>Input method</span><RevampSelect disabled={disabled} label="Approver input method" value={method} onValueChange={setMethod} options={[{value:"address",label:"CKB address"},{value:"hash",label:"Lock hash"}]}/></label><label className={styles.field}><span>{method==="address"?"CKB address":"Lock hash"}</span><RevampInput aria-label="New tip approver" placeholder={method==="address"?"ckt1…":"0x…"} value={approver} onChange={event=>setApprover(event.target.value)} disabled={disabled}/></label><button type="button" className={styles.textLink} disabled={!approver.trim()||disabled} onClick={()=>{void state.resolveApprover(method as "address"|"hash",approver).then(resolved=>{if(value.approverLockHashes.includes(resolved.lockHash))throw new Error("This tip approver is already listed.");if(resolved.address)setAddresses(previous=>({...previous,[resolved.lockHash]:resolved.address!}));edit({approverLockHashes:[...value.approverLockHashes,resolved.lockHash]});setApprover("");}).catch(error=>setError(errorText(error)));}}>Add approver</button></div></section>
-    <section className={styles.settingsCard}><header><h2>Approval rules</h2><p>Larger CKB tips need more people to approve them. Changes apply to open proposals.</p></header><div className={styles.tableScroll}><table className={styles.ruleTable}><colgroup><col style={{width:"43.66%"}}/><col style={{width:"37.08%"}}/><col/></colgroup><thead><tr><th>Tip amount reaches (CKB)</th><th>Approvals needed</th><th>Actions</th></tr></thead><tbody>{value.thresholdsCkb.map((threshold,index)=><tr key={index}><td>{editing===index?<RevampInput disabled={disabled} aria-label={`Rule ${index+1} threshold`} inputMode="decimal" value={rule} onChange={event=>setRule(event.target.value)}/>:threshold.replace(/^\d+/,whole=>whole.replace(/\B(?=(\d{3})+(?!\d))/g,","))}</td><td>{index+2} approvals</td><td>{editing===index?<><button type="button" className={styles.textLink} disabled={disabled} onClick={()=>{try{const thresholds=value.thresholdsCkb.map((old,i)=>i===index?rule:old),validated=validateTipSettingsDraft({...value,thresholdsCkb:thresholds},settings??undefined);edit({thresholdsCkb:validated.thresholdsShannons.map(amount=>formatRewardAmount(amount,8))});setEditing(null);}catch(error){setError(errorText(error));}}}>Save rule</button><button type="button" className={styles.textLink} onClick={()=>{if(!value.thresholdsCkb[index].trim())edit({thresholdsCkb:value.thresholdsCkb.filter((_,i)=>i!==index)});setEditing(null);}}>Cancel</button></>:<><button type="button" className={styles.iconLink} aria-label={`Edit rule ${index+1}`} disabled={disabled||editing!==null} onClick={()=>{edit({});setEditing(index);setRule(threshold);}}><Glyph name="edit"/></button><button type="button" className={styles.iconLink} aria-label={`Remove rule ${index+1}`} disabled={disabled||editing!==null} onClick={()=>edit({thresholdsCkb:value.thresholdsCkb.filter((_,i)=>i!==index)})}><Glyph name="trash"/></button></>}</td></tr>)}</tbody></table></div>{!value.thresholdsCkb.length&&<p className={styles.note}>Only the first platform admin approval is required when no thresholds apply.</p>}<button className={styles.textLink} type="button" disabled={editing!==null||disabled} onClick={()=>{setEditing(value.thresholdsCkb.length);setRule("");edit({thresholdsCkb:[...value.thresholdsCkb,""]});}}><Glyph name="plus"/>Add rule</button></section>
-    {error&&<Alert>{error}</Alert>}{draft&&<div className={styles.formActions}><RevampButton variant="secondary" disabled={busy} onClick={()=>{setDraft(null);setEditing(null);setError(null);}}>Cancel changes</RevampButton><RevampButton disabled={disabled||!changed||editing!==null} onClick={()=>{try{validateTipSettingsDraft(value,settings??undefined);setConfirm(true);setError(null);}catch(error){setError(errorText(error));}}}>Save changes</RevampButton></div>}
+    <section className={styles.settingsCard}>
+      {value.thresholdsCkb.length ? <>
+        <header>
+          <h2>Approval rules</h2>
+          <p>Larger CKB tips need more people to approve them. Changes apply to open proposals.</p>
+        </header>
+        <table className={styles.ruleTable} aria-label="Approval rules">
+          <colgroup><col style={{width:"43.66%"}}/><col style={{width:"37.08%"}}/><col/></colgroup>
+          <thead><tr>
+            <th scope="col">Tip amount reaches (CKB)</th>
+            <th scope="col">Approvals needed</th>
+            <th scope="col">Actions</th>
+          </tr></thead>
+          <tbody>{value.thresholdsCkb.map((threshold,index)=><tr key={index}>
+            <td>
+              <span className={styles.ruleLabel} aria-hidden="true">Tip amount reaches (CKB)</span>
+              {editing===index
+                ? <RevampInput disabled={disabled} aria-label={`Rule ${index+1} threshold`} inputMode="decimal" value={rule} onChange={event=>setRule(event.target.value)}/>
+                : threshold.replace(/^\d+/,whole=>whole.replace(/\B(?=(\d{3})+(?!\d))/g,","))}
+            </td>
+            <td><span className={styles.ruleLabel} aria-hidden="true">Approvals needed</span>{index+2} approvals</td>
+            <td>{editing===index ? <>
+              <button type="button" className={styles.textLink} disabled={busy} onClick={()=>cancelRule(index)}>Cancel</button>
+              <button type="button" className={styles.textLink} aria-label="Save rule" disabled={disabled} onClick={()=>saveRule(index)}>Save</button>
+            </> : <>
+              <button type="button" className={styles.iconLink} aria-label={`Edit rule ${index+1}`} disabled={disabled||editing!==null} onClick={()=>{edit({},true);setEditing(index);setRule(threshold);}}><Glyph name="edit"/></button>
+              <button type="button" className={styles.iconLink} aria-label={`Remove rule ${index+1}`} disabled={disabled||editing!==null} onClick={()=>edit({thresholdsCkb:value.thresholdsCkb.filter((_,i)=>i!==index)})}><Glyph name="trash"/></button>
+            </>}</td>
+          </tr>)}</tbody>
+        </table>
+      </> : <h2 className={styles.emptyRules}>No approval rules yet</h2>}
+      <button className={styles.textLink} type="button" disabled={editing!==null||disabled} onClick={()=>{setEditing(value.thresholdsCkb.length);setRule("");edit({thresholdsCkb:[...value.thresholdsCkb,""]});}}><Glyph name="plus"/>Add rule</button>
+    </section>
+    {error&&<Alert>{error}</Alert>}
+    {draft&&changed&&!expiryOnly&&<div className={styles.formActions}>
+      <RevampButton variant="secondary" disabled={busy} onClick={cancelChanges}>Cancel changes</RevampButton>
+      <RevampButton disabled={disabled||editing!==null} onClick={reviewChanges}>Save changes</RevampButton>
+    </div>}
     {confirm&&draft&&<Modal title="Confirm tip settings" description="This signed change applies to this protocol's tip approval policy. Organizer and platform roles are unchanged." busy={busy} onClose={()=>setConfirm(false)}>
       <dl className={styles.preview}>
         <dt>Expiry</dt><dd>{value.expirationDays==="never"?"Never":value.expirationDays.startsWith("current:")?`Keep current ${settings?.expirationSeconds} seconds`:`${value.expirationDays} days`}</dd>
         {removed.length>0&&<><dt>Removing</dt><dd>{removed.map(hash=><p key={hash}>{hash}</p>)}</dd></>}
         <dt>Tip approvers</dt><dd>{value.approverLockHashes.length?value.approverLockHashes.map(hash=><p key={hash}>{hash}</p>):"None"}</dd>
-        <dt>CKB thresholds</dt><dd>{value.thresholdsCkb.join(", ")||"None"}</dd>
+        <dt>CKB thresholds</dt><dd>{value.thresholdsCkb.join(", ")||"None. Only the first platform admin approval is required when no thresholds apply."}</dd>
       </dl>
       {firstBlockedRule&&<p className={styles.note} role="status">New tips of {firstBlockedRule} CKB or more need at least {signerCount+1} approvals. Only {signerCount} {signerCount===1?"wallet can":"wallets can"} approve them with these settings.</p>}
       {error&&<Alert>{error}</Alert>}

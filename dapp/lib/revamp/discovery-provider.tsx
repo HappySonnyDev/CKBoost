@@ -20,6 +20,7 @@ type DecodedProtocol = ReturnType<typeof ProtocolData.decode>;
 interface ProtocolSnapshot { cell: ccc.Cell; data: DecodedProtocol }
 
 export interface DiscoveryContextValue {
+  readClient?: ccc.Client;
   protocolCell: ccc.Cell | null;
   protocolData: DecodedProtocol | null;
   endorserResolver: EndorserResolver;
@@ -176,6 +177,7 @@ export function DiscoveryProvider({ children }: { children: ReactNode }) {
   }
 
   return <DiscoveryContext.Provider value={{
+    readClient: client ?? undefined,
     protocolCell: current?.cell ?? null,
     protocolData: current?.data ?? null,
     endorserResolver,

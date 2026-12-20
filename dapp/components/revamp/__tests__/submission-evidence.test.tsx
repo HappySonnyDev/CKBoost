@@ -1,8 +1,26 @@
 import { render, screen, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
-import { SafeEvidenceValue, SubmissionResponseFields } from "../submission-evidence";
+import { SafeEvidenceValue, SubmissionNostrEvidence, SubmissionResponseFields } from "../submission-evidence";
 
 describe("safe submission evidence", () => {
+  it("uses the complete event reference and only marks successful Nostr reads as verified", () => {
+    const neventId = "nevent1" + "q".repeat(220);
+    const event = {neventId, eventId: "a".repeat(64)};
+    const page = render(<SubmissionNostrEvidence events={[event]} />);
+    expect(screen.getByText("Storage verified")).toBeVisible();
+    expect(screen.getByText(neventId)).toHaveAttribute("title", neventId);
+    expect(screen.getByRole("button", {name: "Copy event ID"})).toBeEnabled();
+    const link = screen.getByRole("link", {name: "Open on njump.me"});
+    expect(link).toHaveAttribute("href", `https://njump.me/${neventId}`);
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+
+    page.rerender(<SubmissionNostrEvidence events={[{neventId}]} />);
+    expect(screen.queryByText("Storage verified")).not.toBeInTheDocument();
+    page.rerender(<SubmissionNostrEvidence events={[event, {neventId: "invalid/url", error: "Could not load"}]} />);
+    expect(screen.getByText("Unavailable")).toBeVisible();
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.queryByText("Storage verified")).not.toBeInTheDocument();
+  });
   it("renders user-authored HTML as escaped text", () => {
     const {container} = render(<SafeEvidenceValue value={'<img src=x onerror="alert(1)"><script>alert(1)</script>'} />);
     expect(container.querySelector("script,img")).toBeNull();

@@ -137,7 +137,7 @@ export function useContributorCampaign(campaignId: string) {
 }
 
 export type ContributorSubmissionStage = "uploading" | "signing" | "broadcasting" | "submitted" | "confirmed" | "error";
-export interface ContributorTransaction {operation?:"delete";checking?:boolean;message?:string;stage:ContributorSubmissionStage;questId:number;txHash?:ccc.Hex;neventId?:string;verifiedCopies?:number;error?:string;minimized:boolean;walletStarted:boolean}
+export interface ContributorTransaction {operation?:"delete";checking?:boolean;cancelling?:boolean;message?:string;stage:ContributorSubmissionStage;questId:number;txHash?:ccc.Hex;neventId?:string;verifiedCopies?:number;error?:string;minimized:boolean;walletStarted:boolean}
 const pausedDeletion="Submissions, edits and deletions for this campaign are paused. Check this transaction again before signing anything else.";
 export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDeleteScope) {
   const signer = ccc.useSigner();
@@ -146,6 +146,9 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
   const {confirmationTarget}=usePendingTransactions();
   const [transaction,setTransaction] = useState<ContributorTransaction|null>(null);
   const inFlight=useRef(false), cancelled=useRef(false);
+  // React can still be rendering the signing view when the client starts
+  // broadcasting. Close the cancellation window synchronously at that boundary.
+  const canCancel=useRef(false);
   const retryConfirmation=useRef<(()=>Promise<void>)|null>(null);
   const unresolved=useRef<ContributorTransaction|null>(null);
   const key=useMemo(()=>scope?.identity?.signer===signer ? deletionKey(scope) : null,[signer,scope?.campaign,scope?.identity]);
@@ -250,11 +253,14 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
   const submit=async (input:{campaign:CampaignDisplay;identity:ContributorIdentity;quest:QuestDataLike;responses:ContributorResponses;editing:boolean;name:string}) => {
     if (processing() || hasDeletion()) return;
     if (unresolved.current) {setTransaction({...unresolved.current,stage:"error",minimized:false,error:"A submitted transaction is still awaiting confirmation. Retry confirmation before sending another response."});return;}
-    inFlight.current=true; cancelled.current=false; retryConfirmation.current=null;
+    inFlight.current=true; cancelled.current=false; canCancel.current=true; retryConfirmation.current=null;
     const capturedSigner=signer;
     const questId=Number(input.quest.quest_id);
     const assertIdentity=async () => {
-      if (!capturedSigner || currentSigner.current!==capturedSigner || capturedSigner!==input.identity.signer || cancelled.current || (await capturedSigner.getRecommendedAddressObj()).script.hash().toLowerCase()!==input.identity.lockHash.toLowerCase()) throw new Error("The wallet changed or submission was cancelled. Reopen this quest with the current wallet.");
+      const message="The wallet changed or submission was cancelled. Reopen this quest with the current wallet.";
+      if (!capturedSigner || currentSigner.current!==capturedSigner || capturedSigner!==input.identity.signer || cancelled.current) throw new Error(message);
+      const address=await capturedSigner.getRecommendedAddressObj();
+      if (cancelled.current || currentSigner.current!==capturedSigner || address.script.hash().toLowerCase()!==input.identity.lockHash.toLowerCase()) throw new Error(message);
     };
     const check=async () => {
       await assertIdentity();
@@ -277,18 +283,25 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       setTransaction({stage:"uploading",questId,minimized:false,walletStarted:false});
       if (Object.keys(validateContributorResponses(contributorTasks(input.quest.sub_tasks),input.responses)).length) throw new Error("Complete the required responses before submitting.");
       await check();
+      if(cancelled.current)return;
       const result=await storeSubmission.mutateAsync({campaignTypeId:input.campaign.typeId!,questId,userAddress:input.identity.address,content:buildContributorSubmission(contributorTasks(input.quest.sub_tasks),input.responses),timestamp:Date.now()});
       const facts=await check();
+      if(cancelled.current)return;
       setTransaction({stage:"signing",questId,minimized:false,walletStarted:true,neventId:result.neventId,verifiedCopies:result.verifiedRelays.length});
-      // Recheck on the final wallet send as well as before building the transaction.
-      // The existing SDK combines wallet signature and broadcast in sendTransaction.
+      // CCC awaits preparation before opening the wallet. Guard signOnlyTransaction
+      // after that await, and close cancellation at the client's actual RPC send.
       const original=facts.identity.signer;
-      const guardedSigner=createContributorSigner(original,check,()=>setTransaction(current=>current ? {...current,stage:"broadcasting"}:null));
+      const guardedSigner=createContributorSigner(original,check,()=>{
+        if(cancelled.current)throw new Error("Submission cancelled before broadcast.");
+        canCancel.current=false;
+        setTransaction(current=>current ? {...current,stage:"broadcasting"}:null);
+      },true);
       const service=new UserService(guardedSigner,ccc.hexFrom(facts.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash),facts.identity.protocolHash,true);
       const {txHash}=await service.submitQuestWithAutoCreate(input.campaign.typeId as ccc.Hex,questId,result.neventId,facts.protocolCell,facts.identity.userTypeId ? undefined : {name:input.name.trim()});
+      canCancel.current=false;
       const confirm=async () => {
         unresolved.current={stage:"submitted",questId,txHash,neventId:result.neventId,verifiedCopies:result.verifiedRelays.length,minimized:false,walletStarted:true};
-        setTransaction(current=>({...current!,stage:"submitted",txHash,error:undefined,walletStarted:true}));
+        setTransaction(current=>({...current!,stage:"submitted",txHash,error:undefined,walletStarted:true,cancelling:undefined}));
         const committed=await original.client.waitTransaction(txHash,confirmationTarget,300_000,2_000);
         if (!committed) throw new Error("The transaction has not been confirmed yet. Check its status before retrying confirmation.");
         unresolved.current=null;
@@ -298,7 +311,11 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       retryConfirmation.current=confirm;
       await confirm();
     } catch(error) {setTransaction(current=>current ? {...current,stage:"error",error:error instanceof Error ? error.message : "Submission failed. Your draft is still available."} : null);}
-    finally {inFlight.current=false;}
+    finally {
+      if(cancelled.current && canCancel.current && mounted.current)setTransaction(null);
+      canCancel.current=false;
+      inFlight.current=false;
+    }
   };
   async function retry(){
     if(processing())return;
@@ -320,5 +337,12 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
   const busy=transaction?.stage==="uploading" || transaction?.stage==="signing" || transaction?.stage==="broadcasting" || transaction?.stage==="submitted";
   return {transaction,submit,busy,deleteEnabled:Boolean(key),deleteSubmission,dismiss,retry,
     minimize:()=>setTransaction(current=>current ? {...current,minimized:!current.minimized}:null),
-    cancel:()=>{if(transaction?.stage==="uploading"){cancelled.current=true;setTransaction(null);}}};
+    cancel:()=>{
+      if(!canCancel.current || transaction?.operation==="delete" ||
+         (transaction?.stage!=="uploading" && transaction?.stage!=="signing"))return;
+      cancelled.current=true;
+      // The wallet owns the prompt. Stay busy until it returns, then discard
+      // any late signature before the client can send the transaction.
+      setTransaction(current=>current ? {...current,cancelling:true,minimized:false} : null);
+    }};
 }

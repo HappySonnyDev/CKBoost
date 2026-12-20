@@ -87,6 +87,16 @@
 .trigger[data-state="closed"] + .tags .chip:nth-child(2) .remove::after {
   mask-image: url("/assets/revamp/creation-category-remove-selected.svg");
 }
+:global([data-new-overview=true]) .control { padding-inline: 13px; }
+:global([data-new-overview=true]) .remove { width: 22px; }
+:global([data-new-overview=true]) .remove::after {
+  width: 14px;
+  height: 14px;
+  mask-image: url("/assets/revamp/creation-overview-category-remove.svg");
+}
+:global([data-new-overview=true]) .trigger[data-state="closed"] + .tags .chip:nth-child(2) .remove::after {
+  mask-image: url("/assets/revamp/creation-overview-category-remove-selected.svg");
+}
 .panel {
   z-index: 1002;
   display: flex;

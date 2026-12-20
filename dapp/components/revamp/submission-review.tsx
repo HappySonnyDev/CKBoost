@@ -57,7 +57,7 @@ function SubmissionQueue({rows, users, selectedKey, sort, onSort, onSelect}: {
 }) {
   const sortDescription = useId();
   // Only reorder the displayed rows. Selection, approval and export use the original queue.
-  const entries = rows.map(row => ({row, name: reviewContributorName(row.userTypeId, users.get(row.userTypeId), row.walletAddress), time: reviewTime(row.submission_timestamp)}));
+  const entries = rows.map(row => ({row, name: reviewContributorName(row.userTypeId, users.get(row.userTypeId), row.walletAddress, "queue"), time: reviewTime(row.submission_timestamp)}));
   const sharedOffset = entries.every(item => item.time?.offset === entries[0].time?.offset) ? entries[0]?.time?.offset : null;
   if (sort) {
     entries.sort((a, b) => {
@@ -152,7 +152,11 @@ function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, 
 
   return <div className={styles.evidence} aria-label="Selected submission details">
     <div className={styles.detailHeading}>
-      <div className={styles.detailTitle}><h3 title={row.walletAddress ?? row.userTypeId}>{reviewContributorName(row.userTypeId, user, row.walletAddress)}</h3><RevampTag pill tone={row.status === "pending" ? "amber" : "green"}>{row.status === "pending" ? "Pending review" : "Approved"}</RevampTag></div>
+      <div className={styles.detailTitle}>
+        <h3 title={row.walletAddress ?? row.userTypeId}>{reviewContributorName(row.userTypeId, user, row.walletAddress, "detail")}</h3>
+        {row.status === "pending" ? <RevampTag className={styles.pendingTag} pill tone="amber">Pending review</RevampTag>
+          : <RevampTag pill tone="green">Approved</RevampTag>}
+      </div>
       <p>Quest {index + 1} · {submitted ? `Submitted ${submitted.date} · ${submitted.clock} ${submitted.offset}` : "Submission time unavailable"}</p>
     </div>
     {loading ? <div className={styles.evidenceLoading} role="status">Loading submitted evidence…</div> : <>
@@ -450,12 +454,13 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
                   className={styles.batchButton} onClick={() => void review.approve(questId, pendingRows)}>
                   {signing?.questId === questId ? "Awaiting wallet signature…" :
                     retryIds.length > 1 && retryIds.length === pendingRows.length && pendingRows.every(row => retryIds.includes(row.userTypeId))
-                      ? `Retry approval · ${countLabel(pendingRows.length, "submission")}` : `Approve ${countLabel(pendingRows.length, "submission")}`}
+                      ? `Retry approval · ${countLabel(pendingRows.length, "submission")}`
+                      : questFilter === "all" ? `Approve ${countLabel(pendingRows.length, "submission")}` : `Approve ${pendingRows.length} pending`}
                 </RevampButton>}
             </div>}
           </div>
           {isExpanded && unsupported && <p className={styles.error} id={`review-quest-${questId}-unsupported`}>{unsupported}</p>}
-          {isExpanded && (currentRow ? <div id={`review-quest-${questId}`} className={styles.split}>
+          {isExpanded && (currentRow ? <div id={`review-quest-${questId}`} className={styles.split} data-single={campaign.quests.length === 1}>
             <SubmissionQueue rows={rows} users={data.userDetails} selectedKey={currentRow.key} sort={sorts[questId]}
               onSort={field => sortQuest(questId, field)}
               onSelect={key => setSelected(previous => ({...previous, [questId]: key}))}/>

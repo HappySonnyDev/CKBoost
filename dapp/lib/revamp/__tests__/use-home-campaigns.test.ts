@@ -58,6 +58,26 @@ describe("homepage discovery boundary", () => {
     jest.mocked(buildCampaignRewards).mockReturnValue([]);
   });
 
+  it("exposes the public Testnet reader for publication checks only in isolated QA", () => {
+    const saved = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    try {
+      const readClient = {addressPrefix:"ckt"};
+      const {protocolCell} = mockDiscovery({readClient});
+      process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "0";
+      const {result,rerender} = renderHook(() => useHomeCampaigns());
+      expect(result.current.publication).toBeUndefined();
+      process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "1";
+      rerender();
+      expect(result.current.publication).toEqual({client:readClient,protocol:protocolCell});
+      mockProtocol({readClient:{addressPrefix:"ckb"}});
+      rerender();
+      expect(result.current.publication).toBeUndefined();
+    } finally {
+      if (saved === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+      else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = saved;
+    }
+  });
+
   it("does not decode or expose cached campaigns while the protocol is unavailable", () => {
     mockProtocol({protocolData: null, protocolCell: null, isLoading: true});
     const {result} = renderHook(() => useHomeCampaigns());

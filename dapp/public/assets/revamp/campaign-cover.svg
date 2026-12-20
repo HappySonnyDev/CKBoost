@@ -1,5 +1,5 @@
 <svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="416" height="160" viewBox="0 0 416 160" fill="none" xmlns="http://www.w3.org/2000/svg">
-<g id="Pixel artwork" clip-path="url(#clip0_0_1078)">
+<g id="Pixel artwork" clip-path="url(#clip0_0_1180)">
 <path id="Vector" d="M416 0H0V160H416V0Z" fill="#100D29"/>
 <path id="Vector_2" d="M4 104H0V108H4V104Z" fill="#201746"/>
 <path id="Vector_3" d="M12 136H8V140H12V136Z" fill="#201746"/>
@@ -319,7 +319,7 @@
 <path id="Vector_317" d="M308 136H304V140H308V136Z" fill="#6558FF"/>
 </g>
 <defs>
-<clipPath id="clip0_0_1078">
+<clipPath id="clip0_0_1180">
 <rect width="416" height="160" fill="white"/>
 </clipPath>
 </defs>

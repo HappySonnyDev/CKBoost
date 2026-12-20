@@ -163,11 +163,19 @@ describe("review workspace interactions", () => {
     render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);
     fireEvent.click(screen.getByRole("button",{name:"Approved (1)"}));
     expect(await screen.findByText("Direct response")).toBeVisible();
-    expect(screen.getByRole("heading",{name:"ckt1…9x4k"})).toHaveAttribute("title",walletAddress);
-    expect(within(screen.getByRole("list",{name:"Contributors"})).getByTitle(walletAddress)).toHaveTextContent("ckt1…9x4k");
+    expect(screen.getByRole("heading",{name:"ckt1qqqqqqqqq…qqqqqqqq9x4k"})).toHaveAttribute("title",walletAddress);
+    expect(within(screen.getByRole("list",{name:"Contributors"})).getByTitle(walletAddress)).toHaveTextContent("ckt1qqqqq…qqq9x4k");
     expect(screen.queryByText("Storage verified")).toBeNull();
     expect(screen.getByText(/Quest 1 approved/)).toBeVisible();
     expect(review.approve).not.toHaveBeenCalled();
+  });
+  it("limits filtered approval to the selected quest's pending rows", async () => {
+    const {campaign,review}=fixture();
+    render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);
+    fireEvent.change(screen.getByRole("combobox", {name: "Quest"}), {target: {value: "0"}});
+    await screen.findByText(`Proof from ${ada}`);
+    fireEvent.click(screen.getByRole("button", {name: "Approve 2 pending"}));
+    expect(review.approve).toHaveBeenCalledWith(0, [ada, bea].map(userTypeId => expect.objectContaining({userTypeId, status: "pending"})));
   });
   it("shows wallet progress on the requested quest and contributor only, without resending", async () => {
     const {campaign, review} = fixture();

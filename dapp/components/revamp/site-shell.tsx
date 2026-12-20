@@ -65,7 +65,6 @@ function WalletControls({account, scope, isPlatformAdmin, activeCount}: {
         <FigmaIcon name="trophy" size={18} /><span>{points}</span>
       </span>}
       <span className={styles.walletAddress}><FigmaIcon name="wallet" size={18} /><span className={styles.walletLabel}>{account.isConnected ? account.displayAddress ?? "Wallet" : "Connect wallet"}</span></span>
-      {!account.isConnected && <span className={styles.walletSpacer} aria-hidden="true" />}
     </RevampButton>
     </DropdownMenu.Trigger>
     {account.isConnected && <DropdownMenu.Portal container={portalContainer ?? undefined}>
@@ -115,7 +114,7 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
     </Link>
     <nav className={styles.navigation} aria-label="Main navigation">
       <Link href="/revamp" prefetch={false} aria-current={pathname === "/revamp" || pathname.startsWith("/revamp/campaign") ? "page" : undefined}><span className={styles.navFlag} aria-hidden="true" />Campaigns</Link>
-      <Link href="/revamp/leaderboard" prefetch={false} aria-current={pathname.startsWith("/revamp/leaderboard")?"page":undefined}><span className={styles.navTrophy}><FigmaIcon name="trophy" size={18} /></span>Leaderboard</Link>
+      <Link href="/revamp/leaderboard" prefetch={false} aria-current={pathname.startsWith("/revamp/leaderboard")?"page":undefined}><FigmaIcon name="trophy" size={18} />Leaderboard</Link>
       <Link href="/revamp/tipping" prefetch={false} aria-current={pathname.startsWith("/revamp/tipping")?"page":undefined}><FigmaIcon name="udt" size={18} />Tipping</Link>
       {isPlatformAdmin && <Link href="/revamp/admin" prefetch={false} aria-current={pathname === "/revamp/admin" || pathname.startsWith("/revamp/admin/") ? "page" : undefined}><span className={styles.navAdmin} aria-hidden="true" />Admin console</Link>}
     </nav>

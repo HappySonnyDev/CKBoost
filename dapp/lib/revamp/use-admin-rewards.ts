@@ -24,7 +24,8 @@ const idle:RewardsOperation={phase:"idle",transactionHash:null,error:null};
 export function useAdminRewards({tab="achievements",achievementId=null,periodId=null,formOnly=false}:{tab?:"achievements"|"leaderboard";achievementId?:string|null;periodId?:string|null;formOnly?:boolean}={}){
   const signer=ccc.useSigner(),{client:walletClient,signerInfo,open}=ccc.useCcc();
   const protocol=useProtocol(),{nostr}=useNostr(),{confirmationTarget}=usePendingTransactions(),queries=useQueryClient();
-  const [revision,setRevision]=useState(0),[bonusState,setBonusState]=useState<{key:string;operation:RewardsOperation}|null>(null);
+  const [revision,setRevision]=useState(0);
+  const [bonusStates,setBonusStates]=useState<Record<string,{operation:RewardsOperation;receipt?:ActivityBonusReceipt}>>({});
   const [periodStates,setPeriodStates]=useState<Record<string,{period:AdminRewardPeriod;operation:RewardsOperation}>>({});
   const busy=useRef(new Set<string>()),bonusPending=useRef(new Map<string,ActivityBonusReceipt>());
   const periodAttempts=useRef(new Map<string,{period:AdminRewardPeriod;hash:ccc.Hex;status:"pending"|"verified"|"complete"}>());
@@ -50,6 +51,7 @@ export function useAdminRewards({tab="achievements",achievementId=null,periodId=
   const formSession=useMemo(()=>({key:`${sessionKey}:${operationKey}`}),[sessionKey,operationKey]);
   const current=useRef({sessionKey,scope,signer,allowed,formSession});current.current={sessionKey,scope,signer,allowed,formSession};
   const periodState=allowed?periodStates[operationKey]:undefined;
+  const bonusState=allowed?bonusStates[operationKey]:undefined;
   async function guard(captured=current.current){
     if(!captured.scope||!captured.signer||!captured.allowed||current.current.sessionKey!==captured.sessionKey||current.current.signer!==captured.signer)throw new Error("The administrator wallet or protocol changed.");
     const hash=(await captured.signer.getRecommendedAddressObj()).script.hash().toLowerCase();
@@ -73,18 +75,24 @@ export function useAdminRewards({tab="achievements",achievementId=null,periodId=
   const proofQuery=useQuery({queryKey:[...key,"claim-provenance",achievement?.id,achievement?.cell.outPoint.txHash],enabled:Boolean(allowed&&tab==="achievements"&&achievement?.claims.length),retry:false,staleTime:60_000,refetchOnWindowFocus:false,
     queryFn:({signal})=>withProfileDeadline(async signal=>{const captured=current.current;await guard(captured);const result=await readAdminClaimProvenance(scope!,achievement!,signal);await guard(captured);return result;},signal,22_000)});
   async function onSaveBonus(days:string,points:string){
+    if(!mounted.current||current.current.formSession!==formSession||!current.current.allowed)throw new Error("The administrator wallet or protocol changed.");
     if(busy.current.has(`bonus:${operationKey}`))throw new Error("An activity bonus update is already in progress.");
     const values=validateActivityBonus(days,points),captured=current.current,stable=operationKey,pending=bonusPending.current.get(stable);
+    if(bonusState?.receipt&&pending?.transactionHash!==bonusState.receipt.transactionHash)throw new Error("This receipt has already been checked. Reopen activity bonus settings.");
     if(pending&&(pending.seconds!==values.seconds.toString()||pending.points!==values.points.toString()))throw new Error("Confirm the previous activity bonus update before saving different values.");
     busy.current.add(`bonus:${stable}`);
-    const publish=(operation:RewardsOperation)=>{if(current.current.scope?.protocolHash===captured.scope?.protocolHash&&current.current.scope?.lockHash===captured.scope?.lockHash)setBonusState({key:stable,operation});};
+    const publish=(operation:RewardsOperation)=>{
+      const receipt=bonusPending.current.get(stable);
+      setBonusStates(previous=>({...previous,[stable]:{operation,receipt}}));
+    };
     try{
       await guard(captured);publish({phase:pending?"confirming":"signing",transactionHash:pending?.transactionHash??null,error:null});
       if(pending)await confirmAdminActivityBonus(captured.scope!,captured.signer!,pending,()=>guard(captured),confirmationTarget);
       else await saveAdminActivityBonus({scope:captured.scope!,signer:captured.signer!,days,points,isCurrent:()=>guard(captured),confirmationTarget,onBroadcast:receipt=>{bonusPending.current.set(stable,receipt);publish({phase:"confirming",transactionHash:receipt.transactionHash,error:null});}});
       const receipt=bonusPending.current.get(stable);bonusPending.current.delete(stable);
       publish({phase:"confirmed",transactionHash:receipt?.transactionHash??pending?.transactionHash??null,error:null});
-      await protocol.refreshProtocolData();
+      // The confirmed receipt is authoritative even if the subsequent UI refresh fails.
+      try{await protocol.refreshProtocolData();}catch{setRevision(value=>value+1);}
     }catch(error){publish({phase:"error",transactionHash:bonusPending.current.get(stable)?.transactionHash??null,error:message(error)});throw error;}finally{busy.current.delete(`bonus:${stable}`);}
   }
   async function updatePeriod(value:AdminRewardPeriod,confirmOnly?:ccc.Hex){
@@ -143,8 +151,10 @@ export function useAdminRewards({tab="achievements",achievementId=null,periodId=
     registryLoading:periodList.loading,registryError:periodList.error,assets:resource(assetsQuery,allowed),
     metadata:resource(metadataQuery,Boolean(allowed&&tab==="achievements"&&achievement?.metadataNeventId)),provenance:resource(proofQuery,Boolean(allowed&&tab==="achievements"&&achievement?.claims.length)),users:resource(receiverQuery,Boolean(allowed&&achievements.data?.some(row=>row.claims.length))),
     currentLockHash:scope?.lockHash??null,network:configuration.network??"testnet",
-    bonusDays:scope&&BigInt(scope.protocol.protocol_config.streak_bonus_interval)%86400n===0n?(BigInt(scope.protocol.protocol_config.streak_bonus_interval)/86400n).toString():"",bonusPoints:scope?BigInt(scope.protocol.protocol_config.streak_bonus_amount).toString():"",
-    bonusOperation:bonusState?.key===operationKey?bonusState.operation:idle,periodOperation:periodState?.operation??idle,periodInput:periodState?.period??null,
+    bonusDays:bonusState?.receipt ? (BigInt(bonusState.receipt.seconds)/86400n).toString()
+      : scope&&BigInt(scope.protocol.protocol_config.streak_bonus_interval)%86400n===0n?(BigInt(scope.protocol.protocol_config.streak_bonus_interval)/86400n).toString():"",
+    bonusPoints:bonusState?.receipt?.points??(scope?BigInt(scope.protocol.protocol_config.streak_bonus_amount).toString():""),
+    bonusOperation:bonusState?.operation??idle,periodOperation:periodState?.operation??idle,periodInput:periodState?.period??null,
     onSaveBonus,onSavePeriod,onCheckPeriod,onConnect:open,onRetryAccess:()=>{setRevision(value=>value+1);void protocol.refreshProtocolData().catch(()=>{});},
     // Configuration reads have independent query state. Retrying them must not
     // change the identity/session key used by the form's draft and period id.

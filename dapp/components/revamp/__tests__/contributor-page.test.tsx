@@ -3,6 +3,7 @@ import pin from "@/config/reward-workflow-reviewer-test.json";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useContributorCampaign } from "@/lib/revamp/contributor-hooks";
 import { ContributorCampaignPage } from "../contributor-page";
+import { formatCampaignDeadline, formatCampaignSchedule } from "@/lib/revamp/campaign-discovery";
 import { useCampaignResults } from "@/lib/revamp/use-campaign-results";
 import { REWARD_QA_PROTOCOL } from "@/lib/revamp/reward-qa-scope";
 import { reviewerPermissionsEnabled } from "@/lib/revamp/reviewer-access-code";
@@ -257,6 +258,27 @@ it("uses the verified organizer for Created by and ignores legacy endorsement pl
   expect(screen.getByText("Unnamed organizer")).toHaveAttribute("title", "Organizer lock hash: " + owner);
   expect(screen.queryByText("Unnamed Endorser")).not.toBeInTheDocument();
   expect(screen.queryByText("Different endorser")).not.toBeInTheDocument();
+});
+
+it("shows the submission window for each campaign phase independently of participation", () => {
+  const {campaign: upcoming} = snapshot("upcoming", []);
+  const {rerender} = render(page);
+  const banner = () => within(screen.getByRole("status"));
+  expect(banner().getByText("Quest submissions open soon")).toBeVisible();
+  expect(banner().getByText(`You can start submitting quests on ${formatCampaignDeadline(upcoming!.startDate)}.`)).toBeVisible();
+  const breadcrumb = within(screen.getByRole("navigation", {name: "Breadcrumb"}));
+  expect(breadcrumb.getByRole("link", {name: "Campaigns"})).toHaveAttribute("href", "/revamp");
+  expect(breadcrumb.getByText("Test")).toBeVisible();
+
+  const {campaign: active} = snapshot("active", [0]);
+  rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+  expect(banner().getByText("Quest submissions are open")).toBeVisible();
+  expect(banner().getByText(`Submit each quest separately by ${formatCampaignSchedule(active!.endDate)}.`)).toBeVisible();
+
+  const {campaign: completed} = snapshot("completed", [0]);
+  rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+  expect(banner().getByText("Quest submissions are closed")).toBeVisible();
+  expect(banner().getByText(`The submission window ended on ${formatCampaignSchedule(completed!.endDate)}.`)).toBeVisible();
 });
 
 it.each<[Phase, number[], number[], string, string, number]>([

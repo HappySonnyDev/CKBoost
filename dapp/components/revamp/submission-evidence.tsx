@@ -113,22 +113,29 @@ export function SubmissionNostrEvidence({events, loading = false, error, onRetry
   onRetry?: () => void;
 }) {
   const failed = events.some(event => event.error);
+  // Only a successful event read carries a validated Nostr ID. A direct
+  // answer or an unresolved reference alone must never show this badge.
+  const verified = events.length > 0 && events.every(event => /^[0-9a-f]{64}$/i.test(event.eventId ?? ""));
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const copyReference = async (reference: string) => {
     try {await navigator.clipboard.writeText(reference); setCopyStatus("Event reference copied.");}
     catch {setCopyStatus("Unable to copy. Select the event reference to copy it.");}
   };
   return <section className={styles.card} aria-label="Nostr evidence">
-    <div className={styles.row}><h3>Nostr evidence</h3><RevampTag tone={error || failed ? "amber" : events.length ? "green" : "neutral"} pill>{loading ? "Loading" : error || failed ? "Unavailable" : events.length ? "Loaded" : "Direct response"}</RevampTag></div>
+    <div className={styles.row}><h3>Nostr evidence</h3><RevampTag tone={error || failed ? "amber" : verified ? "green" : "neutral"} pill>
+      {loading ? "Loading" : error || failed ? "Unavailable" : verified ? "Storage verified" : events.length ? "Loaded" : "Direct response"}
+    </RevampTag></div>
     {loading && <p className={styles.muted} role="status">Loading submitted evidence…</p>}
     {error && <p className={styles.error} role="alert">{error}</p>}
     {!loading && !events.length && !error && <p className={styles.muted}>This response has no Nostr event reference.</p>}
     {events.map(event => <div className={styles.event} key={event.neventId}>
-      <span className={styles.muted}>Event reference</span>
+      <span className={styles.muted}>Event ID</span>
       <div className={styles.eventControls}>
         <code className={styles.reference} title={event.neventId}>{event.neventId}</code>
-        <RevampButton variant="secondary" size="icon" className={styles.copyButton} aria-label="Copy event reference" onClick={() => void copyReference(event.neventId)}><span aria-hidden="true" className={styles.copyIcon} /></RevampButton>
-        {/^nevent1[0-9a-z]+$/i.test(event.neventId) && <RevampButton asChild variant="secondary" className={styles.explorerLink}><a href={`https://njump.me/${encodeURIComponent(event.neventId)}`} target="_blank" rel="noopener noreferrer">View on njump.me ↗</a></RevampButton>}
+        <RevampButton variant="secondary" size="icon" className={styles.eventAction} aria-label="Copy event ID" title="Copy event ID" onClick={() => void copyReference(event.neventId)}><span aria-hidden="true" className={styles.copyIcon} /></RevampButton>
+        {/^nevent1[0-9a-z]+$/i.test(event.neventId) && <RevampButton asChild variant="secondary" size="icon" className={styles.eventAction}>
+          <a href={`https://njump.me/${encodeURIComponent(event.neventId)}`} target="_blank" rel="noopener noreferrer" aria-label="Open on njump.me" title="Open on njump.me"><span aria-hidden="true" className={styles.externalIcon} /></a>
+        </RevampButton>}
       </div>
       {event.pubkey && <><span className={styles.muted}>Author</span><code>{event.pubkey}</code></>}
       {typeof event.createdAt === "number" && Number.isFinite(new Date(event.createdAt * 1000).getTime()) && <p className={styles.muted}>{new Date(event.createdAt * 1000).toISOString()}</p>}

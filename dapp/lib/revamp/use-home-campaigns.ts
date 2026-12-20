@@ -53,5 +53,10 @@ export function useHomeCampaigns() {
     }
   }
 
-  return { campaigns, isLoading, hasError, missingCount, pendingCount, retry };
+  // Only the isolated reward workflow can verify a published pool. Reuse
+  // discovery's read-only transport so browsing never opens a wallet.
+  const publication = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" &&
+    discovery.readClient?.addressPrefix === "ckt" && discovery.protocolCell
+    ? { client: discovery.readClient, protocol: discovery.protocolCell } : undefined;
+  return { campaigns, isLoading, hasError, missingCount, pendingCount, retry, ...(publication && {publication}) };
 }

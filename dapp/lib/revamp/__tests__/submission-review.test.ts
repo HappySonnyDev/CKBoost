@@ -1,5 +1,5 @@
 import type { QuestDataLike, UserDataLike } from "ssri-ckboost/types";
-import { buildReviewExport, buildReviewQueue, escapeReviewCsvCell, getScopedReviewCounts, reconcileReviewSelection, resolveReviewQuestContent, type ReviewSubmission } from "../submission-review";
+import { buildReviewExport, buildReviewQueue, escapeReviewCsvCell, getScopedReviewCounts, reconcileReviewSelection, resolveReviewQuestContent, reviewContributorName, type ReviewSubmission } from "../submission-review";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
 
@@ -29,6 +29,20 @@ it.each(["csv", "markdown"] as const)("uses the reviewed profile name or short u
   expect(result.content).toContain("0xabababab…abababab");
   expect(result.content).toContain(other);
   expect(result.content).not.toMatch(/Previous identity|Old profile|private@example|Anonymous/);
+});
+
+it.each(["csv", "markdown"] as const)("keeps %s wallet labels and IDs independent of list and detail widths", async format => {
+  const walletAddress = "ckt1qgj7vtvq9" + "a".repeat(48) + "ssjkuyw6g8gu";
+  const userTypeId = "0x" + "12".repeat(32);
+  const selected = quest(1);
+  const row = {...submission(userTypeId, 1, 100), walletAddress};
+  const rows = buildReviewQueue([selected], new Map([[1, [row]]])).byQuest.get(1)!;
+  expect(reviewContributorName(userTypeId, undefined, walletAddress, "queue")).toBe("ckt1qgj7v…yw6g8gu");
+  expect(reviewContributorName(userTypeId, undefined, walletAddress, "detail")).toBe("ckt1qgj7vtvq9…ssjkuyw6g8gu");
+  const result = await buildReviewExport({format, campaignTitle: "QA", campaignTypeId, quest: selected, rows, userDetails: new Map()});
+  expect(result.content).toContain("ckt1…g8gu");
+  expect(result.content).toContain(userTypeId);
+  expect(result.content).not.toContain("ckt1qgj7v");
 });
 
 describe("submission review queue", () => {

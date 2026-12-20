@@ -1,0 +1,61 @@
+.response > textarea {
+  display: block;
+}
+
+.response > textarea[aria-invalid="true"] {
+  min-height: 60px;
+}
+
+.response > [role="alert"] {
+  margin-top: 0;
+}
+
+[data-sending="true"] .response > :is(input, textarea):disabled {
+  color: var(--ckb-text-primary);
+  background: var(--ckb-background-surface);
+}
+
+form .evidence {
+  margin-top: 0;
+}
+
+.evidence > div:first-child {
+  justify-content: flex-start;
+  gap: 16px;
+}
+
+.footer[data-submitted="true"] p {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.footer[data-submitted="true"] > p {
+  color: var(--ckb-text-secondary);
+}
+
+.footer [role="tooltip"] {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ckb-text-primary);
+  max-width: min(260px, calc(100vw - 72px));
+  pointer-events: none;
+}
+
+.editIcon {
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  mask: url("/assets/revamp/admin-tip-edit.svg") center / contain no-repeat;
+}
+
+.doneLabel {
+  color: var(--ckb-text-primary);
+}
+
+.reference {
+  border-radius: 8px;
+}
+
+.reference a:not(:hover, :focus-visible) {
+  text-decoration: none;
+}

@@ -1,20 +1,34 @@
 .card[data-saved="false"] { gap: 12px; }
+.card[data-multiple="true"], .card[data-multiple="true"] .fields { gap: 16px; }
+[data-quest-setup="true"] .card + .card { margin-top: 8px; }
 .card[data-collapsed="true"] { border: 0; padding-block: 16px; }
+.card[data-compact="true"] { border: 1px solid var(--ckb-border-subtle); padding-block: 8px; }
 .card .heading { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
 .card .heading h2 { white-space: normal; }
 .card .heading button { display: block; width: 100%; text-align: left; }
 .card[data-collapsed="true"] .heading h2 { font-size: 16px; line-height: 24px; }
+.card[data-compact="true"] .heading h2 { font-size: 20px; line-height: 28px; }
 .card .heading .summary { margin-top: 2px; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; }
 .toggle { border: 0; background: none; padding: 0; cursor: pointer; }
-.card [data-intent="danger"] { min-width: 124px; }
-.card .tasks [data-intent="danger"] { min-width: 135px; }
+.card [data-intent="danger"] { min-width: 122px; }
+.card .tasks [data-intent="danger"] { min-width: 133px; }
 .trash {
-  display: block; flex: none; width: 16px; height: 16px; background: currentColor;
-  mask: url("/assets/revamp/admin-tip-trash.svg") center / contain no-repeat;
+  display: block; flex: none; width: 14px; height: 14px; background: currentColor;
+  mask: url("/assets/revamp/reviewer-remove.svg") center / contain no-repeat;
+}
+.confirmDelete:enabled { border: 1px solid var(--ckb-status-error-text); }
+.fields :is(input,textarea)[aria-invalid="true"] + [role="alert"] { margin-top: -8px; font-size: 14px; line-height: 20px; }
+.fields textarea.text {
+  field-sizing: content;
+  min-height: 40px;
+  padding-block: 9px;
+  overflow-wrap: anywhere;
+  resize: none;
 }
 .fields [role="combobox"] { padding-inline: 16px 8px; font-size: 14px; font-weight: 700; line-height: 20px; }
 .fields [role="combobox"] > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .required { gap: 7px; }
+.card .required input { margin: 0; }
 .taskNumber { font-size: 12px; line-height: 16px; font-weight: 500; }
 .card .add { min-height: 20px; gap: 4px; }
 .card[data-saved="false"] .task { border-bottom: 1px solid var(--ckb-background-subtle); padding-bottom: 8px; }
