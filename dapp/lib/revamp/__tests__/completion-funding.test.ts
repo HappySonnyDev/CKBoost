@@ -5,7 +5,7 @@ import {readCreationAuthorization} from "../creation-authorization";
 import {verifyReviewerCodes} from "../reviewer-access-code";
 import {qaCompletionTokenDependency} from "../qa-completion-token";
 import {QA_UDT_TYPE_SCRIPT,QA_UDT_CODE_PIN} from "../qa-udt-setup";
-import {prepareCompletionFunding,validateCompletionFunding,completionFundingAction,readCompletionFunding} from "../completion-funding";
+import {prepareCompletionFunding,validateCompletionFunding,completionFundingAction,readCompletionFunding,readOriginalQuestFunding} from "../completion-funding";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core").ccc}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:jest.fn(()=>null)}));
@@ -27,6 +27,64 @@ function fixture(){
  return{...f,walletToken,existing,prepare};
 }
 afterEach(()=>{jest.mocked(getIsolatedRuntime).mockReturnValue(null);jest.clearAllMocks();});
+
+describe("original quest funding (read only)",()=>{
+ function ended(status=0){
+  const f=fixture();
+  f.snapshot.protocolData.campaigns_approved=[f.campaignId];
+  f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.snapshot.protocolData));
+  f.data.ending_time=200;
+  f.data.status=status;
+  f.data.quests[0].rewards_on_completion[0].ckb_amount=0;
+  f.campaignCell.outputData=ccc.hexFrom(CampaignData.encode(f.data));
+  return f;
+ }
+ test.each([0,5])("counts two QAUDT cells without treating their 308 tCKB capacity as rewards (stored status %i)",async status=>{
+  const f=ended(status);
+  f.existing.cellOutput.capacity=154n*CKB;
+  const second=ccc.Cell.from({outPoint:{txHash:h(6),index:0},cellOutput:f.existing.cellOutput,outputData:f.existing.outputData});
+  jest.mocked(f.client.findCellsPagedNoCache).mockResolvedValue({cells:[f.existing,second],lastCursor:"done"});
+  await expect(readOriginalQuestFunding(f.signer,f.campaignId)).resolves.toMatchObject({
+   native:false,udt:true,nativeBalance:0n,tokenBalance:200n,tokenCapacity:308n*CKB,
+  });
+  if(status===5)await expect(f.prepare()).rejects.toThrow(/unconcluded/);
+  expect(f.client.findCells).not.toHaveBeenCalled();
+  expect(f.signer.prepareTransaction).not.toHaveBeenCalled();
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+ });
+ test("keeps a token-only campaign's remaining plain storage separate from token cell storage",async()=>{
+  const f=ended();
+  const plain=ccc.Cell.from({outPoint:{txHash:h(6),index:0},cellOutput:{lock:f.existing.cellOutput.lock,capacity:154n*CKB},outputData:"0x"});
+  jest.mocked(f.client.findCellsPagedNoCache).mockResolvedValue({cells:[plain],lastCursor:"done"});
+  await expect(readOriginalQuestFunding(f.signer,f.campaignId)).resolves.toMatchObject({
+   native:false,udt:true,nativeBalance:154n*CKB,tokenBalance:0n,tokenCapacity:0n,
+  });
+ });
+ test("rejects a cell held by another lock rather than merging separate reward pools",async()=>{
+  const f=ended();
+  jest.mocked(f.client.findCellsPagedNoCache).mockResolvedValue({cells:[f.existing,f.walletToken],lastCursor:"done"});
+  await expect(readOriginalQuestFunding(f.signer,f.campaignId)).rejects.toThrow(/different lock/);
+ });
+ test("discards the scan if the same signer object switches account before returning",async()=>{
+  const f=ended();
+  const other=ccc.Script.from({...actor,args:"0x12"+"11".repeat(20)+"00" as ccc.Hex});
+  jest.mocked(f.client.findCellsPagedNoCache).mockImplementationOnce(async()=>{
+   Object.assign(f.signer,{getRecommendedAddressObj:async()=>({script:other})});
+   return {cells:[f.existing],lastCursor:"done"};
+  });
+  await expect(readOriginalQuestFunding(f.signer,f.campaignId)).rejects.toThrow(/wallet changed/i);
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+ });
+ test("refuses a live campaign before any funding scan",async()=>{
+  const f=ended();
+  f.data.ending_time=Math.floor(Date.now()/1000)+86400;
+  f.campaignCell.outputData=ccc.hexFrom(CampaignData.encode(f.data));
+  await expect(readOriginalQuestFunding(f.signer,f.campaignId)).rejects.toThrow(/after an approved campaign ends/);
+  expect(f.client.findCellsPagedNoCache).not.toHaveBeenCalled();
+ });
+});
 test.each(["before wallet", "during wallet preparation", "expired selection"])("rechecks the selected approval before signing (%s)",async mode=>{
  const f=fixture();
  const validate=jest.fn();

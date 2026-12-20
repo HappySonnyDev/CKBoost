@@ -1,8 +1,8 @@
 "use client";
 
-import {useEffect, useId, useState} from "react";
+import {useEffect, useId, useMemo, useState} from "react";
 import Link from "next/link";
-import type {ccc} from "@ckb-ccc/connector-react";
+import {ccc} from "@ckb-ccc/connector-react";
 import {formatCreationReward} from "@/lib/revamp/creation-rewards";
 import {
   plainCkb, reviewDepositAmounts, rewardDepositHref, type ApprovalFundingPlan, type DepositAmounts,
@@ -65,46 +65,60 @@ function review(plan: ApprovalFundingPlan, native: string, token: string, wallet
 }
 
 export function ReviewFundingDialog({plan, signer, actor, campaignTypeId, onTopUp}: Props) {
+  const {wallet: connector, signerInfo} = ccc.useCcc();
+  const connectedSigner = signerInfo?.signer;
+  const walletChanged = !!connectedSigner && connectedSigner !== signer;
+  // CCC labels the passkey connector "JoyID Passkey". Its signer name alone
+  // identifies a chain (CKB, BTC, …), not the wallet providing the account.
+  const joyId = connectedSigner === signer && /^joyid(?: passkey)?$/i.test(connector?.name?.trim() ?? "");
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const [native, setNative] = useState(plainCkb(plan.suggested.native));
   const [token, setToken] = useState(plan.suggested.token.toString());
-  const [copy, setCopy] = useState("");
-  const [wallet, setWallet] = useState<Wallet>();
-  const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  // Never render a previous account's address, copy result or deposit link
+  // while a replacement balance request is pending.
+  const request = useMemo(() => ({signer, actor, connectedSigner, open, attempt}),
+    [signer, actor, connectedSigner, open, attempt]);
+  const [balance, setBalance] = useState<{request: typeof request; wallet?: Wallet; error?: string; copy?: string}>();
+  const current = balance?.request === request ? balance : undefined;
+  const wallet = current?.wallet;
+  const error = walletChanged ? "The reviewing wallet changed." : current?.error;
   const triggerId = useId();
   const calculationId = useId();
   const hasToken = plan.required.token > 0n;
   const multi = hasToken && plan.required.native > 0n;
   const label = "Fund & approve " + plan.selectedCount;
   useEffect(() => {
-    if (!open) return;
+    if (!request.open || walletChanged) return;
     let active = true;
-    setError("");
-    setWallet(undefined);
     void import("@/lib/revamp/review-funding-wallet")
-      .then(module => active ? module.readReviewFundingWallet(signer, actor, () => active) : undefined)
-      .then(data => {if (active) setWallet(data);})
-      .catch(e => {if (active) setError(e instanceof Error ? e.message : "Unable to check your wallet.");});
+      .then(module => active ? module.readReviewFundingWallet(request.signer, request.actor, () => active) : undefined)
+      .then(data => {if (active) setBalance({request, wallet:data});})
+      .catch(e => {if (active) setBalance({request, error:e instanceof Error ? e.message : "Unable to check your wallet."});});
     return () => {active = false;};
-  }, [open, attempt, signer, actor]);
+  }, [request, walletChanged]);
+  async function copyAddress() {
+    if (!wallet) return;
+    let copy = "Copied";
+    try {await navigator.clipboard.writeText(wallet.address);}
+    catch {copy = "Copy failed";}
+    setBalance(previous => previous?.request === request ? {...previous, copy} : previous);
+  }
   const result = review(plan, native, token, wallet);
-  const walletRow = wallet ? <div className={styles.fundingWallet}>
-    <span className={layout.walletIcon}><FigmaIcon name="wallet" size={24}/></span>
+  const walletRow = wallet ? <div className={styles.fundingWallet + " " + layout.walletRow}>
+    {joyId ? <span className={styles.joyId} role="img" aria-label="JoyID"/> :
+      <span className={layout.walletIcon}><FigmaIcon name="wallet" size={24}/></span>}
     <div>
       <div className={styles.fundingAddress}>
         <span title={wallet.address}>{wallet.address.slice(0,4)}…{wallet.address.slice(-4)}</span>
-        <button type="button" aria-label="Copy wallet address" onClick={async () => {
-          try {await navigator.clipboard.writeText(wallet.address); setCopy("Copied");}
-          catch {setCopy("Copy failed");}
-        }}><span/></button>
-        {copy && <span role="status">{copy}</span>}
+        <button type="button" aria-label="Copy wallet address" onClick={copyAddress}><span/></button>
+        {current.copy && <span role="status">{current.copy}</span>}
       </div>
       <strong>{ckb(wallet.native)}{hasToken && ", " + wallet.token + " QAUDT"}</strong>
     </div>
-  </div> : error ? <div role="alert">{error} <RevampButton variant="secondary" size="small"
-    onClick={() => setAttempt(n => n+1)}>Retry balance check</RevampButton></div> :
+  </div> : error ? <div role="alert">{error} {!walletChanged && <RevampButton variant="secondary" size="small"
+    onClick={() => setAttempt(n => n+1)}>Retry balance check</RevampButton>}</div> :
     <p role="status">Checking wallet balances…</p>;
   return <>
     <RevampButton id={triggerId} variant="secondary" onClick={() => setOpen(true)}>{label}</RevampButton>
@@ -113,7 +127,7 @@ export function ReviewFundingDialog({plan, signer, actor, campaignTypeId, onTopU
       onEscapeKeyDown={event => {
         if (expanded) {event.preventDefault(); setExpanded(false);}
       }}
-      onClose={() => {setOpen(false); setExpanded(false); setCopy("");}}>
+      onClose={() => {setOpen(false); setExpanded(false);}}>
       <section className={styles.fundingTotal + " " + layout.anchor}>
         <span>Reward top-up + fee buffer for {plan.pendingCount} pending {plan.pendingCount === 1 ? "submission" : "submissions"}</span>
         <div><strong>{describe({...plan.suggested, native:plan.suggested.native + buffer})}</strong>

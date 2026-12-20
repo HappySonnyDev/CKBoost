@@ -1,5 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
-import {ProtocolData} from "ssri-ckboost/types";
+import {ProtocolData, UserData} from "ssri-ckboost/types";
+import {readAdminTelegramVerifiedAt} from "../admin-users-model";
 import {adminUserFromCell, adminTargetProfile, applyAdminManualVerifications, filterAdminUsers, makeAdminAccessPlan, makeAdminVerificationPayload, readAdminUser, readAdminUserJoinDates, readAdminUsers, sortAdminUsers, type AdminUserSort} from "../admin-users-model";
 import {readAdminUserBirth} from "../admin-overview-model";
 import {adminUsersFixture, userHash as h} from "./admin-users-fixtures";
@@ -7,6 +8,32 @@ jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/
 jest.mock("../admin-overview-model", () => ({...jest.requireActual("../admin-overview-model"), readAdminUserBirth: jest.fn()}));
 beforeEach(() => jest.clearAllMocks());
 describe("Admin Users exact identities and facts", () => {
+  it("times the actual Telegram change, excluding later edits and refusing gaps or orphaned blocks", async () => {
+    const f=adminUsersFixture(), base=f.userCell(), script=base.cellOutput;
+    const chain: ccc.Transaction[]=[];
+    for (const id of [0,123,123]) {
+      chain.push(ccc.Transaction.from({
+        inputs:[{previousOutput:{txHash:chain.at(-1)?.hash() ?? h("1"),index:0}}],
+        outputs:[script], outputsData:[ccc.hexFrom(UserData.encode({...f.data,verification_data:{...f.data.verification_data,telegram_personal_chat_id:id}}))],
+      }));
+    }
+    const record = adminUserFromCell(f.scope,ccc.Cell.from({...base,outPoint:{txHash:chain[2].hash(),index:0}}));
+    const points=chain.map((tx,i)=>({txHash:tx.hash(),blockNumber:BigInt(i+1)})).reverse();
+    f.client.findTransactionsPaged=jest.fn().mockResolvedValue({transactions:points});
+    f.client.getTransactionNoCache=jest.fn().mockImplementation(hash=>{
+      const i=chain.findIndex(tx=>tx.hash()===hash);
+      return {transaction:chain[i],status:"committed",blockHash:h(String(i+1)),blockNumber:BigInt(i+1)};
+    });
+    f.client.getHeaderByNumberNoCache=jest.fn().mockImplementation(height=>({number:height,hash:h(String(height)),timestamp:1700000000000n+height}));
+    const read=()=>readAdminTelegramVerifiedAt(f.scope,record,new AbortController().signal);
+    await expect(read()).resolves.toBe(1700000000002);
+    jest.mocked(f.client.getHeaderByNumberNoCache).mockResolvedValueOnce({hash:h("f"),number:3n} as ccc.ClientBlockHeader);
+    await expect(read()).resolves.toBeNull();
+    f.client.findTransactionsPaged=jest.fn().mockResolvedValue({transactions:[points[0],points[2]]});
+    await expect(read()).resolves.toBeNull();
+    f.client.findTransactionsPaged=jest.fn().mockResolvedValue({transactions:points.slice(0,2)});
+    await expect(read()).resolves.toBeNull();
+  });
   it("queries only after current Admin authorization and rejects foreign protocol candidates", async () => {
     const f = adminUsersFixture(); const query = jest.fn().mockResolvedValue({cells: [f.userCell(), f.userCell(h("e"), f.targetLock, h("f"))], lastCursor: "done"}); f.client.findCellsPaged = query;
     expect((await readAdminUsers(f.scope)).map(row => row.id)).toEqual([h("b")]);

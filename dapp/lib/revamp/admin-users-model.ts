@@ -95,6 +95,41 @@ export function adminTargetProfile(scope: ProfileReadScope, record: AdminUserRec
   return {scope: {...scope, walletLock: record.cell.cellOutput.lock, lockHash: record.lockHash, address: record.address}, identity: {address: record.address, lockHash: record.lockHash,
     userTypeId: record.id, userCell: record.cell, user: record.user, displayName: record.displayName, lastActiveAt: record.lastActiveAt, verifiedTelegram: record.telegram}};
 }
+/** A Telegram identifier has no timestamp of its own. Follow the exact User
+ * outputs backwards from the live one to the start of the current connection.
+ * Never substitute the last profile edit or the Telegram badge claim time. */
+export async function readAdminTelegramVerifiedAt(scope: ProfileReadScope, record: AdminUserRecord, signal: AbortSignal): Promise<number | null> {
+  adminTargetProfile(scope, record);
+  if (!record.telegram) return null;
+  const type = record.cell.cellOutput.type!;
+  const currentId = record.user.verification_data.telegram_personal_chat_id;
+  const {client} = scope;
+  if (signal.aborted) throw new DOMException("Read cancelled", "AbortError");
+  const page = await client.findTransactionsPaged({script:type, scriptType:"type", scriptSearchMode:"exact", groupByTransaction:true}, "desc", 40);
+  let latest: ccc.Transaction | undefined;
+  let connectedAt: number | null = null;
+  for (const point of page.transactions) {
+    if (signal.aborted) throw new DOMException("Read cancelled", "AbortError");
+    const tx = await client.getTransactionNoCache(point.txHash);
+    if (!tx || tx.status !== "committed" || tx.blockNumber !== point.blockNumber || !tx.blockHash || tx.transaction.hash() !== point.txHash) return null;
+    const body = tx.transaction;
+    const outputs = body.outputs.flatMap((out, index) => out.type?.eq(type) ? [index] : []);
+    if (outputs.length !== 1 || !body.outputs[outputs[0]].lock.eq(record.cell.cellOutput.lock)) return null;
+    const index = outputs[0], data = body.outputsData[index];
+    if (latest) {
+      if (!latest.inputs.some(input => input.previousOutput.txHash === point.txHash && input.previousOutput.index === BigInt(index))) return null;
+    } else if (record.cell.outPoint.txHash !== point.txHash || record.cell.outPoint.index !== BigInt(index) || record.cell.outputData !== data) return null;
+    if (signal.aborted) throw new DOMException("Read cancelled", "AbortError");
+    const header = await client.getHeaderByNumberNoCache(point.blockNumber);
+    if (!header || header.number !== point.blockNumber || header.hash !== tx.blockHash) return null;
+    if (UserData.decode(data).verification_data.telegram_personal_chat_id !== currentId) return connectedAt;
+    connectedAt = profileTimestamp(header.timestamp);
+    if (body.inputs.length && ccc.hashTypeId(body.inputs[0], index) === record.id) return connectedAt;
+    latest = body;
+  }
+  // The index was truncated before the previous, different value or creation.
+  return null;
+}
 export async function readAdminUserJoinDates(scope: ProfileReadScope, records: readonly AdminUserRecord[], signal?: AbortSignal): Promise<JoinDates> {
   assertUsersAdmin(scope); if (records.length > ADMIN_USERS_PAGE_SIZE) throw new Error("Registration dates must be requested one visible page at a time.");
   const result: JoinDates = {}; let index = 0;

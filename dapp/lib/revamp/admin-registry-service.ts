@@ -1,14 +1,16 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ProtocolData} from "ssri-ckboost/types";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
-import {readDiscoveryProtocol} from "./discovery-cells";
+import {readDiscoveryCampaignExact, readDiscoveryProtocol} from "./discovery-cells";
 import {readProfilePages, withProfileDeadline, type ProfileReadScope} from "./profile-model";
-import {isOverviewAdmin} from "./admin-overview-model";
+import {isOverviewAdmin, type AdminCampaignRecord} from "./admin-overview-model";
 import {createContributorSigner} from "./contributor-transaction";
 import {observeAdminTransactionAttempt} from "./admin-pending-transaction";
-import {decodeAdminRegistry, encodeAdminRegistry, registryCanonical, registryHash, type AdminRegistryData, type AdminTipSettings} from "./admin-registry-model";
+import {assertDecisionInput, qaDecision, qaRejectionCheck, readDecisionCells} from "./qa-approval-compat";
+import {campaignRejectionFor, decodeAdminRegistry, encodeAdminRegistry, registryCanonical, registryHash, type AdminCampaignRejection, type AdminRegistryData, type AdminTipSettings} from "./admin-registry-model";
 import type {AdminUsersRegistryAdapter, AdminUserVerificationPayload} from "./admin-users-model";
 import type {AdminRewardPeriod} from "./admin-rewards-model";
+import {rewardPeriodPools} from "./reward-period-pools";
 
 const MISSING = "This protocol's Admin registry has not been deployed. Manual verification, reward periods and independent tip settings await the final reviewed QA upgrade batch.";
 export interface AdminRegistryPin {
@@ -102,8 +104,15 @@ function clearPending(key: string, saved: PendingRegistryWrite) {
 // Compare published settings separately from receipt identity. A fresh form
 // generates a new id, but only an exact action hash can confirm a saved write.
 function equivalentPeriod(periods: AdminRewardPeriod[], requested: AdminRewardPeriod) {
-  const settings = registryCanonical({...requested, id: ""});
-  return periods.find(period => registryCanonical({...period, id: ""}) === settings);
+  const settings=(period: AdminRewardPeriod)=>{
+    const {asset, totalAmount, tiers, additionalPools, ...schedule}=period;
+    if (!additionalPools) return registryCanonical({...period,id:""});
+    // Reordering the same asset allocations does not create another period.
+    const pools=[{asset,totalAmount,tiers},...additionalPools].map(registryCanonical).sort();
+    return registryCanonical({...schedule,id:"",pools});
+  };
+  const requestedSettings=settings(requested);
+  return periods.find(period => settings(period)===requestedSettings);
 }
 function existingPeriodMessage(id: string) {
   return `A reward period with these settings already exists. View the existing period (${id}) in Rewards & Recognition → Leaderboard. No new period was submitted.`;
@@ -157,6 +166,7 @@ async function confirmRegistryWrite(scope: ProfileReadScope, signer: ccc.Signer,
   return current.data;
 }
 type RegistryAction = AdminUserVerificationPayload
+  | {kind: "campaign-rejection"; decision: AdminCampaignRejection}
   | {kind: "reward-period"; period: AdminRewardPeriod}
   | {kind: "tip-settings"; settings: AdminTipSettings};
 type PeriodWriteOptions = {
@@ -182,7 +192,8 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
     let saved = readPending(key);
     if (options?.confirmOnly !== undefined &&
         (!saved || saved.transactionHash !== options.confirmOnly || saved.actionHash !== actionHash)) {
-      throw new Error("The original reward period receipt is missing or changed. No transaction was signed or sent.");
+      const label = "kind" in action && action.kind === "campaign-rejection" ? "campaign rejection" : "reward period";
+      throw new Error(`The original ${label} receipt is missing or changed. No transaction was signed or sent.`);
     }
     if (saved) {
       const sameAction = saved.actionHash === actionHash;
@@ -207,6 +218,13 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
       if (codeCells.length !== 1 || ccc.hashCkb(codeCells[0].outputData) !== pin.codeDataHash) throw new Error("The registry executable does not match its reviewed deployment manifest.");
       const output = ccc.CellOutput.from({lock:script,type:script},encoded); if (output.capacity < previous.cell.cellOutput.capacity) output.capacity = previous.cell.cellOutput.capacity;
       const tx = ccc.Transaction.from({inputs:[{previousOutput:previous.cell.outPoint}],outputs:[output],outputsData:[encoded],cellDeps:[{outPoint:codeCells[0].outPoint,depType:"code"},{outPoint:fresh.protocolCell.outPoint,depType:"code"}]});
+      const target = "kind" in action && action.kind === "campaign-rejection" ? action.decision.outPoint : null;
+      if (target) tx.cellDeps.push(ccc.CellDep.from({outPoint:target, depType:"code"}));
+      const sharedDecision = "kind" in action && action.kind === "campaign-rejection" &&
+        qaDecision(fresh, action.decision.campaignId) ? action.decision.campaignId : undefined;
+      if (sharedDecision) tx.addInput(await readDecisionCells(fresh, previous.cell.outPoint, sharedDecision));
+      const validateRejection = sharedDecision && target
+        ? qaRejectionCheck(fresh,sharedDecision,previous.cell,output,encoded,ccc.OutPoint.from(target)) : undefined;
       const initialPoint = point(previous.cell), initialData = ccc.hashCkb(previous.cell.outputData);
       const check = async () => {
         const current = await freshAdmin(scope,signer,checkCurrent);
@@ -214,6 +232,7 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
         if (!live || point(live) !== initialPoint || ccc.hashCkb(live.outputData) !== initialData || !live.cellOutput.type?.eq(script)) throw new Error("The registry changed during preview. Reload before signing.");
         if (point(current.protocolCell) !== point(fresh.protocolCell) || ccc.hashCkb(current.protocolCell.outputData) !== ccc.hashCkb(fresh.protocolCell.outputData)) throw new Error("Protocol permissions changed while preparing this update.");
         await validateTarget?.(current);
+        if (sharedDecision) await readDecisionCells(current, previous.cell!.outPoint, sharedDecision);
       };
       const {guardPrivilegedActorSigner,assertActorNetCapacitySpend} = await import("ssri-ckboost");
       const {sendTransactionWithFeeRetry} = await import("@/lib/ckb/transaction-wrapper");
@@ -229,13 +248,37 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
         if (firstAttempt) options?.onPending?.(transactionHash);
         return saved;
       };
+      let reviewedBody: ccc.Hex | undefined;
       const observed = observeAdminTransactionAttempt(signer,async actual => {
         await check(); await assertActorNetCapacitySpend(signer,actual,scope.lockHash);
+        if (sharedDecision) assertDecisionInput(actual,sharedDecision);
+        if (validateRejection) {
+          if (actual.hash() !== reviewedBody) throw Error("The QA rejection changed after wallet review.");
+          await validateRejection(actual);
+        }
+        if (target && (![target, fresh.protocolCell.outPoint].every(point => actual.cellDeps.some(dep => dep.depType === "code" && dep.outPoint.eq(point))) ||
+            actual.inputs.some(input => input.previousOutput.eq(target) || input.previousOutput.eq(fresh.protocolCell.outPoint)))) {
+          throw new Error("The campaign or protocol dependency changed before submission.");
+        }
         if (!actual.outputs[0]?.type?.eq(script) || !actual.outputs[0].lock.eq(script) || ccc.hashCkb(actual.outputsData[0]) !== expectedResultHash) throw new Error("The registry transaction changed before submission. Rebuild it before signing.");
         remember(actual.hash());
       });
       await check();
-      const transactionHash = await sendTransactionWithFeeRetry(guardPrivilegedActorSigner(createContributorSigner(observed,check,() => {}),scope.lockHash),tx,{preserveOutputCapacityIndices:new Set([0]),allowFeeRetry:false});
+      const guarded = guardPrivilegedActorSigner(createContributorSigner(observed,check,() => {}),scope.lockHash);
+      // The registry size and fee are known only after CCC completes funding.
+      // Check the final body before the wallet and again at submission.
+      const checked = validateRejection ? new Proxy(guarded, {get(wallet,key) {
+        if (key === "sendTransaction") return async (...args: Parameters<ccc.Signer["sendTransaction"]>) => {
+          const actual = ccc.Transaction.fromBytes(ccc.Transaction.from(args[0]).toBytes());
+          await validateRejection(actual);
+          reviewedBody = actual.hash();
+          args[0] = actual;
+          return wallet.sendTransaction(...args);
+        };
+        const value = Reflect.get(wallet,key,wallet);
+        return typeof value === "function" ? value.bind(wallet) : value;
+      }}) : guarded;
+      const transactionHash = await sendTransactionWithFeeRetry(checked,tx,{preserveOutputCapacityIndices:new Set([0]),allowFeeRetry:false});
       saved = remember(transactionHash);
     }
     if (!saved) throw new Error("The registry transaction receipt is unavailable. Inspect the attempted update before signing again.");
@@ -248,6 +291,37 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
     throw error;
   } finally {busy.delete(key);}
 }
+/** Only the isolated registry is replaced. Both the unapproved protocol and
+ * the exact reviewed campaign are read-only deps so a concurrent approval or
+ * campaign edit invalidates the signed rejection. */
+export async function saveAdminCampaignRejection(
+  scope: ProfileReadScope, signer: ccc.Signer, record: AdminCampaignRecord, reason: string,
+  isCurrent: () => Promise<void>, options?: PeriodWriteOptions,
+) {
+  if (!pinFor(scope) || !isOverviewAdmin(scope) || !record.cell.cellOutput.type)
+    throw new Error("Campaign rejection requires the isolated QA registry and a current administrator.");
+  const decision: AdminCampaignRejection = {
+    campaignId:record.id, typeHash:record.cell.cellOutput.type.hash(),
+    outPoint:{txHash:record.cell.outPoint.txHash, index:"0x"+record.cell.outPoint.index.toString(16)},
+    dataHash:ccc.hashCkb(record.cell.outputData), adminLockHash:scope.lockHash, reason:reason.trim(),
+  };
+  const verifyTarget = async (fresh: ProfileReadScope) => {
+    const {adminCampaignRows} = await import("./admin-campaigns-model");
+    const cell = await withProfileDeadline(signal => readDiscoveryCampaignExact(fresh.client, {
+      protocolTypeHash:fresh.protocolHash, campaignCodeHash:ccc.hexFrom(fresh.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash),
+    }, record.id, signal));
+    if (!cell || !campaignRejectionFor([decision], {id:record.id, cell}) || !cell.cellOutput.lock.eq(record.cell.cellOutput.lock))
+      throw new Error("The campaign changed after review. Reload before rejecting.");
+    const row = adminCampaignRows(fresh, [{...record,cell}])[0];
+    if (!row.ownerLockHash || row.status !== "under-review") throw new Error("Only a verified campaign still under review can be rejected.");
+  };
+  return saveRegistry(scope, signer, {kind:"campaign-rejection", decision}, async (data, fresh) => {
+    await verifyTarget(fresh);
+    if (campaignRejectionFor(data.campaignRejections, record)) throw new Error("This campaign version was already rejected.");
+    data.campaignRejections = [...(data.campaignRejections ?? []).filter(entry => entry.campaignId !== record.id), decision];
+  }, isCurrent, data => data.campaignRejections?.some(entry => registryCanonical(entry) === registryCanonical(decision)) ?? false, verifyTarget, options);
+}
+
 export const adminUsersRegistryAdapter: AdminUsersRegistryAdapter = {
   async read(scope,signal) {
     const result = await readAdminRegistry(scope,signal);
@@ -281,10 +355,12 @@ export async function saveAdminRewardPeriod(scope:ProfileReadScope,signer:ccc.Si
     // signature. Rebuild from the actual freshly read protocol at preparation
     // and at the client broadcast boundary (including accepted full scripts).
     const {readAdminRewardsAssets}=await import("./admin-rewards-model");
-    const assets=await readAdminRewardsAssets(fresh),actual=assets.find(asset=>asset.id===period.asset.id);
-    const selected=period.asset;
-    if(!actual||actual.kind!==selected.kind||actual.decimals!==selected.decimals||actual.symbol!==selected.symbol||
-      (actual.typeScript?!selected.typeScript||!ccc.Script.from(actual.typeScript).eq(selected.typeScript):Boolean(selected.typeScript)))throw new Error("The selected reward asset is no longer accepted by the current protocol. Reload the asset list and review the period again.");
+    const assets=await readAdminRewardsAssets(fresh);
+    for(const {asset:selected} of rewardPeriodPools(period)){
+      const actual=assets.find(asset=>asset.id===selected.id);
+      if(!actual||actual.kind!==selected.kind||actual.decimals!==selected.decimals||actual.symbol!==selected.symbol||
+        (actual.typeScript?!selected.typeScript||!ccc.Script.from(actual.typeScript).eq(selected.typeScript):Boolean(selected.typeScript)))throw new Error("The selected reward asset is no longer accepted by the current protocol. Reload the asset list and review the period again.");
+    }
   };
   return saveRegistry(scope,signer,{kind:"reward-period",period},async(data,fresh) => {
     const existing = equivalentPeriod(data.periods,period);

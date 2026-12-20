@@ -4,7 +4,8 @@ import { leaderboardClaimReceiptKey } from "@/lib/revamp/leaderboard-claim-key";
 import { LeaderboardPage } from "../leaderboard-page";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ ccc: { useCcc: () => ({}) } }));
-jest.mock("@/lib/revamp/use-header-account", () => ({ useHeaderAccount: () => ({ isConnected: true, lockHash: mockOwner }) }));
+const mockRefreshPoints=jest.fn();
+jest.mock("@/lib/revamp/use-header-account", () => ({ useHeaderAccount: () => ({ isConnected: true, lockHash: mockOwner, refreshPoints:mockRefreshPoints }) }));
 jest.mock("@/lib/revamp/public-leaderboard-model", () => ({
   orderedRewardPeriods: () => [], leaderboardEligibility: () => ({ eligible: null }),
 }));
@@ -14,9 +15,13 @@ jest.mock("../ui", () => ({
   RevampButton: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => <button onClick={onClick}>{children}</button>,
   RevampSelect: () => null,
 }));
-jest.mock("../community-shared", () => ({ CommunityHero: () => null, ContributorIdentity: () => null }));
+jest.mock("../community-shared", () => ({
+  CommunityHero: () => null, ContributorIdentity: () => null,
+  CommunityModal: ({children}:{children:ReactNode})=><div role="dialog">{children}</div>,
+}));
 jest.mock("../leaderboard-claim", () => ({
-  LeaderboardClaimModal: ({ onClose }: { onClose: () => void }) => <button onClick={onClose}>Close receipt</button>,
+  LeaderboardClaimModal: ({ onClose,onConfirmed,period }: { onClose: () => void;onConfirmed:(kind:string)=>void;period:{asset:{kind:string}} }) =>
+    <><button onClick={onClose}>Close receipt</button><button onClick={()=>onConfirmed(period.asset.kind)}>Confirm receipt</button></>,
 }));
 jest.mock("../personal-tip", () => ({}));
 jest.mock("@/lib/revamp/use-public-leaderboard", () => ({ usePublicLeaderboard: () => mockBoard }));
@@ -35,10 +40,162 @@ const board = {
 let mockBoard: Record<string, unknown>, mockOwner: "0x11" | "0x22";
 beforeEach(() => {
   mockOwner = "0x11";
-  mockBoard = { ...board };
+  mockBoard = { ...board,markClaimStale:jest.fn(),refreshClaim:jest.fn() };
+  mockRefreshPoints.mockClear();
   refresh.mockClear();
 });
 afterEach(() => localStorage.clear());
+
+test("a second-asset allocation remains claimable after the first was spent, then closes on wallet switch",()=>{
+  const first={...board.claimAllocations[0],claimed:true,payout:{amount:4n}};
+  const second={...board.claimAllocations[0],payout:{amount:20n}};
+  const additional={asset:{id:"token",kind:"udt",symbol:"QAUDT",decimals:0},totalAmount:"200",tiers:[]};
+  mockBoard.period={...period,additionalPools:[additional]};
+  mockBoard.claimAllocations=[first];
+  mockBoard.poolResults=[
+    {period,settlement:{claims:[first]}},
+    {period:{...period,...additional,id:"one_asset2"},settlement:{claims:[second]}},
+  ];
+  const view=render(<LeaderboardPage selectedPeriod="one"/>);
+  fireEvent.click(screen.getByRole("button",{name:"Claim reward"}));
+  expect(screen.getByRole("button",{name:"Claim QAUDT"})).toBeVisible();
+  expect(screen.queryByRole("button",{name:"Claim CKB"})).toBeNull();
+  mockOwner="0x22";
+  view.rerender(<LeaderboardPage selectedPeriod="one"/>);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Claim reward"})).toBeNull();
+});
+
+test("switching between a paid runner-up and an unpaid winner never shares their three-asset queue",()=>{
+  const pools=[
+    {period,amount:40000000n},
+    {period:{...period,id:"one_asset2",asset:{kind:"points",symbol:"Points",decimals:0}},amount:8n},
+    {period:{...period,id:"one_asset3",asset:{kind:"udt",symbol:"QAUDT",id:"token",decimals:0}},amount:8n},
+  ];
+  mockBoard.poolResults=pools.map(({period,amount})=>({
+    period,settlement:{claims:[
+      {...board.claimAllocations[0],claimed:true,payout:{amount:period.id==="one"?25000000n:5n}},
+      {...board.claimAllocations[1],claimed:false,payout:{amount}},
+    ]},
+  }));
+  const page=()=> <LeaderboardPage selectedPeriod="one"/>;
+  const view=render(page());
+  const checkPaid=()=>{
+    expect(screen.getByText("Claimed")).toBeVisible();
+    expect(screen.queryByRole("button",{name:/Claim reward|Check claim|Confirm receipt/})).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  };
+  checkPaid();
+  const openWinner=()=>{
+    mockOwner="0x22";
+    view.rerender(page());
+    fireEvent.click(screen.getByRole("button",{name:"Claim reward"}));
+    for (const asset of ["CKB","Points","QAUDT"]) {
+      expect(screen.getByRole("button",{name:"Claim "+asset})).toBeEnabled();
+    }
+    expect(screen.queryByText("Claimed")).toBeNull();
+  };
+  openWinner();
+  fireEvent.click(screen.getByRole("button",{name:"Claim all"}));
+  expect(screen.getByRole("button",{name:"Confirm receipt"})).toBeVisible();
+  mockOwner="0x11";
+  view.rerender(page());
+  checkPaid();
+  openWinner();
+  expect(screen.getByRole("button",{name:"Claim all"})).toBeEnabled();
+  expect(mockBoard.refreshClaim).not.toHaveBeenCalled();
+});
+
+test("closing the second dialog in Claim all restores focus to the standing card",()=>{
+  const pool={...board.claimAllocations[0],payout:{amount:4n}};
+  const points={...period,id:"one_asset2",asset:{kind:"points",symbol:"Points",decimals:0}};
+  mockBoard.poolResults=[{period,settlement:{claims:[pool]}},{period:points,settlement:{claims:[pool]}}];
+  render(<LeaderboardPage selectedPeriod="one"/>);
+  const trigger=screen.getByRole("button",{name:"Claim reward"});
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button",{name:"Claim all"}));
+  const close=screen.getByRole("button",{name:"Close receipt"});
+  close.focus();
+  fireEvent.click(close);
+  expect(trigger).toHaveFocus();
+  expect(mockBoard.refreshClaim).not.toHaveBeenCalled();
+});
+
+test("Claim all defers the ledger read until close and focuses the standing even as the button disappears",()=>{
+  const pool={...board.claimAllocations[0],payout:{amount:4n}};
+  const points={...period,id:"one_asset2",asset:{kind:"points",symbol:"Points",decimals:0}};
+  mockBoard.poolResults=[{period,settlement:{claims:[pool]}},{period:points,settlement:{claims:[pool]}}];
+  const view=render(<LeaderboardPage selectedPeriod="one"/>);
+  fireEvent.click(screen.getByRole("button",{name:"Claim reward"}));
+  fireEvent.click(screen.getByRole("button",{name:"Claim all"}));
+  fireEvent.click(screen.getByRole("button",{name:"Confirm receipt"}));
+  expect(mockBoard.markClaimStale).toHaveBeenCalledTimes(1);
+  expect(mockBoard.refreshClaim).not.toHaveBeenCalled();
+  expect(mockRefreshPoints).not.toHaveBeenCalled();
+  const close=screen.getByRole("button",{name:"Close receipt"});
+  close.focus();
+  fireEvent.click(close);
+  expect(mockBoard.refreshClaim).toHaveBeenCalledTimes(1);
+  mockBoard.checkingClaim=true;
+  view.rerender(<LeaderboardPage selectedPeriod="one"/>);
+  expect(screen.queryByRole("button",{name:"Claim reward"})).toBeNull();
+  expect(screen.getByRole("heading",{name:"Your standing"})).toHaveFocus();
+});
+
+test("Points confirmations refresh the header and switching wallets does not move focus into the new account",()=>{
+  mockBoard.period={...period,asset:{kind:"points",symbol:"Points",decimals:0}};
+  const view=render(<LeaderboardPage selectedPeriod="one"/>);
+  fireEvent.click(screen.getByRole("button",{name:"Claim reward"}));
+  fireEvent.click(screen.getByRole("button",{name:"Confirm receipt"}));
+  expect(mockRefreshPoints).toHaveBeenCalledTimes(1);
+  expect(mockBoard.refreshClaim).not.toHaveBeenCalled();
+  mockOwner="0x22";
+  view.rerender(<LeaderboardPage selectedPeriod="one"/>);
+  expect(screen.queryByRole("button",{name:"Close receipt"})).toBeNull();
+  expect(mockBoard.refreshClaim).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("heading",{name:"Your standing"})).not.toHaveFocus();
+});
+
+test("after a reload a spent second asset keeps its receipt reachable for only its wallet and period",()=>{
+  const spent=board.claimAllocations.map(a=>({...a,claimed:true,payout:{amount:4n}}));
+  const points={...period,id:"one_asset2",asset:{kind:"points",symbol:"Points",decimals:0}};
+  mockBoard.poolResults=[
+    {period,settlement:{claims:spent}},
+    {period:points,settlement:{claims:spent}},
+  ];
+  const key=leaderboardClaimReceiptKey(scope,points.id,mockOwner);
+  localStorage.setItem(key,"receipt to validate");
+  const page=()=> <LeaderboardPage selectedPeriod="one"/>;
+  const {rerender}=render(page());
+  fireEvent.click(screen.getByRole("button",{name:"Check claim"}));
+  expect(screen.queryByRole("button",{name:"Check CKB confirmation"})).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Check Points confirmation"}));
+  expect(screen.getByRole("button",{name:"Close receipt"})).toBeVisible();
+  mockOwner="0x22";
+  rerender(page());
+  expect(screen.queryByRole("button",{name:"Close receipt"})).toBeNull();
+  expect(screen.getByText("Claimed")).toBeVisible();
+  mockOwner="0x11";
+  rerender(page());
+  expect(screen.getByRole("button",{name:"Check claim"})).toBeEnabled();
+  localStorage.removeItem(key);
+  localStorage.setItem(leaderboardClaimReceiptKey(scope,"other_asset2",mockOwner),"other");
+  act(()=>{window.dispatchEvent(new StorageEvent("storage",{key}));});
+  expect(screen.getByText("Claimed")).toBeVisible();
+});
+
+test("the first claimed asset alone never marks a partially-published period claimed",()=>{
+  mockBoard.refreshClaim=jest.fn();
+  mockBoard.poolResults=[
+    {period,settlement:{claims:[{...board.claimAllocations[0],claimed:true}]}},
+    {period:{...period,id:"one_asset2"},settlement:null},
+  ];
+  render(<LeaderboardPage selectedPeriod="one"/>);
+  expect(screen.getByText("Publishing rewards")).toBeVisible();
+  expect(screen.queryByText("Claimed")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Check rewards"}));
+  expect(mockBoard.refreshClaim).toHaveBeenCalledTimes(1);
+});
 
 test("the last visibility change in a resize batch decides whether to pin my row", () => {
   const original = window.IntersectionObserver;

@@ -10,6 +10,7 @@ import styles from "./reward-period-settlement.module.css";
 export type RewardPeriodSettlementPhase = "idle"|"preparing"|"review"|"validating"|"signing"|"signed"|"broadcasting"|"confirming"|"awaiting"|"confirmed"|"error";
 export interface RewardPeriodSettlementProps {
   period: AdminRewardPeriod|null;
+  settlementAssetLabel?: string;
   network?: "mainnet"|"testnet";
   setupReady: boolean;
   setupUnavailableReason?: string|null;
@@ -25,6 +26,8 @@ export interface RewardPeriodSettlementProps {
   onPrepare: ()=>void|Promise<void>;
   onConfirm: ()=>void|Promise<void>;
   onCheckConfirmation: ()=>void|Promise<void>;
+  onReviewSigned?: ()=>void|Promise<void>;
+  onSubmitSigned?: ()=>void|Promise<void>;
   onReset: ()=>void;
 }
 
@@ -44,7 +47,7 @@ function Recipient({row,network}:{row:RewardSettlementRank;network?:"mainnet"|"t
 
 /** Presentation only. Every chain read, signature and broadcast is an explicit parent callback. */
 export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
-  const {period,preview,phase}=props,id=useId();
+  const {period,preview,phase,settlementAssetLabel}=props,id=useId();
   const scopeKey=`${props.network}:${period?.id??""}:${preview?.periodKey??""}:${preview?.configDigest??""}:${preview?.anchor.hash??""}`;
   const currentScope=useRef(scopeKey),busyRef=useRef(false),attempted=useRef(false);
   const [localBusy,setLocalBusy]=useState(false),[localError,setLocalError]=useState<string|null>(null),[confirmAttempted,setConfirmAttempted]=useState(false),[rankPage,setRankPage]=useState(0);
@@ -84,29 +87,40 @@ export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
   const nativeTotal=costs.every((n):n is string=>typeof n==="string" && /^\d+$/.test(n))
     ? costs.reduce((sum,n)=>sum+BigInt(n),0n) : null;
 
-  async function act(kind:"prepare"|"confirm"|"check") {
+  const savedAction=hash&&props.network==="testnet"&&!completed&&(
+    phase==="awaiting" && props.onReviewSigned ? {label:"Review saved transaction",run:props.onReviewSigned} :
+    phase==="review" && displayed && props.setupReady && props.onSubmitSigned ? {label:"Submit saved transaction",run:props.onSubmitSigned} : null
+  );
+  async function act(kind:"prepare"|"confirm"|"check"|"saved") {
     if(busyRef.current||busy||!period)return;
     if(kind==="confirm"&&(!canConfirm||attempted.current))return;
     if(kind==="prepare"&&(hash||completed))return;
     if(kind==="check"&&!hash)return;
+    if(kind==="saved"&&!savedAction)return;
     const captured=scopeKey;
     busyRef.current=true;setLocalBusy(true);setLocalError(null);
     if(kind==="confirm"){attempted.current=true;setConfirmAttempted(true);}
-    try {await (kind==="prepare"?props.onPrepare:kind==="confirm"?props.onConfirm:props.onCheckConfirmation)();}
+    try {await (kind==="saved"&&savedAction?savedAction.run:kind==="prepare"?props.onPrepare:kind==="confirm"?props.onConfirm:props.onCheckConfirmation)();}
     catch(cause){if(currentScope.current===captured)setLocalError(cause instanceof Error?cause.message:"The settlement action could not be completed.");}
     finally {if(currentScope.current===captured){busyRef.current=false;setLocalBusy(false);}}
   }
   function reset(){if(busy||hash||completed)return;attempted.current=false;setConfirmAttempted(false);setLocalError(null);props.onReset();}
 
   return <section className={styles.panel} aria-labelledby={`${id}-heading`} aria-busy={busy||undefined}>
-    <div className={styles.heading}><div><h3 id={`${id}-heading`}>Settle reward period</h3>{showInstructions&&<p>Review the ranking and publish reward allocations for up to 10 eligible wallets.</p>}</div>{completed&&<span className={styles.complete}>Settled</span>}</div>
+    <div className={styles.heading}>
+      <div>
+        <h3 id={`${id}-heading`} style={{overflowWrap:"anywhere"}}>{settlementAssetLabel?`${settlementAssetLabel} settlement`:"Settle reward period"}</h3>
+        {showInstructions&&<p>Review the ranking and publish reward allocations for up to 10 eligible wallets.</p>}
+      </div>
+      {completed&&<span className={styles.complete}>Settled</span>}
+    </div>
     {!period?<p className={styles.notice}>Select a reward period to review its settlement.</p>:<>
       {!props.setupReady&&showInstructions&&<p className={styles.notice} role="status">{props.setupUnavailableReason??"Settlement is not available in this environment yet."} Read-only review is available; signing is disabled.</p>}
       {preview&&!matching&&!completed&&<p className={styles.error} role="alert">This preview belongs to a different period or configuration. Prepare a fresh review.</p>}
       {displayed&&<>
         <dl className={styles.snapshot}><div><dt>Reward period ({period.timeZone})</dt><dd>{timestamp(period.startAtMs,period.timeZone)} – {timestamp(period.endAtMs,period.timeZone)}</dd></div><div><dt>Confirmed snapshot</dt><dd>Block {displayed.anchor.number} · {timestamp(displayed.anchor.timestampMs,"UTC")} · {displayed.anchor.confirmationTarget} confirmations required<code>{displayed.anchor.hash}</code></dd></div></dl>
         <dl className={styles.totals}><div><dt>Qualified wallets</dt><dd>{qualified.length}</dd></div><div><dt>Batch recipients</dt><dd>{displayed.payouts.length} / 10</dd></div><div><dt>Awarded</dt><dd>{amount(displayed.distributedAmount,period.asset.decimals)} {period.asset.symbol}</dd></div><div><dt>{unallocatedLabel}</dt><dd>{amount(displayed.unallocatedAmount,period.asset.decimals)} {period.asset.symbol}</dd></div></dl>
-        {zeroAwards&&<p className={styles.notice}>{qualified.length===0?"No wallets qualify.":"The configured allocation gives no qualified wallet a positive award."} This settlement awards 0 {period.asset.symbol}. {period.asset.kind==="points"?`The full ${amount(period.totalAmount,period.asset.decimals)} Points will not be minted.`:`The full ${amount(period.totalAmount,period.asset.decimals)} ${period.asset.symbol} remains in the Admin wallet.`}{showInstructions&&" You may explicitly record this period as finished without sending rewards."}</p>}
+        {zeroAwards&&<p className={styles.notice}>{qualified.length===0?"No wallets qualify.":"The configured allocation gives no qualified wallet a positive award."} This settlement awards 0 {period.asset.symbol}. {period.asset.kind==="points"?`The full ${amount(period.totalAmount,period.asset.decimals)} Points will not be minted.`:`The full ${amount(period.totalAmount,period.asset.decimals)} ${period.asset.symbol} remains in the Admin wallet.`}{showInstructions&&(settlementAssetLabel?` You may settle ${settlementAssetLabel} without sending rewards.`:" You may explicitly record this period as finished without sending rewards.")}</p>}
         {displayed.ranking.length>0&&<>
           <div className={styles.tableHeading}><h4>{includesExcluded?"Period ranking":"Qualified period ranking"}</h4><p>Wallets are ranked by points earned. Ties use the full wallet lock hash in ascending order.{includesExcluded&&" Ineligible wallets keep their rank and receive no reward."}</p></div>
           <div className={styles.ranking} role="region" aria-label={includesExcluded?"Period ranking and batch awards":"Qualified ranking and batch awards"}>
@@ -144,21 +158,28 @@ export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
       {hash&&<div className={styles.transaction}><span>Settlement transaction</span><code>{hash}</code>{!completed&&!inProgress&&
         <p role="status" className={styles.notice}>{phase==="awaiting"&&props.confirmationNotice
           ? props.confirmationNotice
+          : savedAction ? "Review the saved transaction before its first submission. No new signature is needed."
           : "A transaction is already recorded. Check its status before taking any further action. Do not sign a replacement."}</p>}</div>}
       {completed&&<div className={styles.notice} role="status">
-        <strong>This period has been settled on chain.</strong><p>Duplicate settlement is disabled.</p>
+        {settlementAssetLabel?<><strong>{settlementAssetLabel} settlement confirmed on chain.</strong><p>Select another asset above to check its settlement status.</p></>:
+          <><strong>This period has been settled on chain.</strong><p>Duplicate settlement is disabled.</p></>}
         {settled&&!displayed&&<dl className={styles.totals}>
           <div><dt>Awarded</dt><dd>{amount(settled.awardedAmount,period.asset.decimals)} {period.asset.symbol}</dd></div>
           <div><dt>Unallocated</dt><dd>{amount(settled.remainderAmount,period.asset.decimals)} {period.asset.symbol}</dd></div>
         </dl>}
       </div>}
       {phase==="preparing"&&<p role="status" className={styles.caption}>Reading confirmed history, current eligibility and available funds. No wallet signature is requested.</p>}
-      {phase==="validating"&&<p role="status" className={styles.caption}>Checking rankings and available funds before requesting a signature…</p>}
+      {phase==="validating"&&<p role="status" className={styles.caption}>{hash
+        ? "Checking the signed transaction, rankings and available funds before submission…"
+        : "Checking rankings and available funds before requesting a signature…"}</p>}
       {phase==="signing"&&<p role="status" className={styles.caption}>Waiting for your wallet to return the signature. If you already signed, keep this page open and do not sign again.</p>}
       {phase==="signed"&&<p role="status" className={styles.caption}>Signature saved. Checking the settlement before submission. No further signature is needed.</p>}
       {phase==="broadcasting"&&<p role="status" className={styles.caption}>Submitting the signed transaction once.</p>}
       {phase==="confirming"&&<p role="status" className={styles.caption}>Checking the recorded transaction. No new signature or broadcast.</p>}
-      {!completed&&<div className={styles.actions}>{hash?<RevampButton variant="secondary" disabled={busy} onClick={()=>void act("check")}>Check confirmation</RevampButton>:<>
+      {!completed&&<div className={styles.actions}>{hash?<>
+        <RevampButton variant="secondary" disabled={busy} onClick={()=>void act("check")}>Check confirmation</RevampButton>
+        {savedAction&&<RevampButton disabled={busy} onClick={()=>void act("saved")}>{savedAction.label}</RevampButton>}
+      </>:<>
         {displayed&&<RevampButton variant="secondary" disabled={busy} onClick={reset}>Review again</RevampButton>}
         {displayed?<RevampButton disabled={!canConfirm} onClick={()=>void act("confirm")}>{zeroAwards?"Record zero awards & sign":"Confirm & sign"}</RevampButton>:<RevampButton disabled={busy} aria-label={prepareLabel} onClick={()=>void act("prepare")}>{prepareLabel}</RevampButton>}
       </>}</div>}

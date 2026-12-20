@@ -8,8 +8,10 @@ import {encodeRewardWorkflow,decodeRewardWorkflow,workflowTotals,type WorkflowSt
 import {readWorkflowQaudtResults,prepareWorkflowQaudtResults,validateWorkflowQaudtResults,describeWorkflowQaudtResults,signWorkflowQaudtResults,broadcastWorkflowQaudtResults,checkWorkflowQaudtResults,readWorkflowQaudtResultsReceipt,type WorkflowTokenWinner} from "../reward-workflow-qaudt-results";
 import {QA_UDT_CODE_PIN,QA_UDT_TYPE_SCRIPT} from "../qa-udt-setup";
 import {qaCompletionTokenDependency} from "../qa-completion-token";
-import {workflowQaudtAction} from "../reward-workflow-qaudt";
 import {workflowQaudtResultsReceiptKey} from "../reward-workflow-qaudt-pending";
+import {verifyOriginalClaimPins} from "../completion-claim-code";
+import {workflowTokenScript} from "../reward-workflow-token";
+jest.mock("../completion-claim-code",()=>({verifyOriginalClaimPins:jest.fn()}));
 let mockRuntime:unknown;
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime}));
@@ -81,4 +83,92 @@ test("only six canonical blocks archive a result; archive is idempotent and pres
 test("candidate reading requires live exact QA profiles and never prepares or signs",async()=>{const f=fixture(),loaded=await readWorkflowQaudtResults(f.signer,f.campaignId);expect(loaded.candidates).toMatchObject([{user:f.user,quests:[1]}]);f.lives.delete(f.point(f.userCell.outPoint));await expect(readWorkflowQaudtResults(f.signer,f.campaignId)).rejects.toThrow(/stale/);expect(f.signOnly).not.toHaveBeenCalled();});
 test("saved token result receipt blocks another funding/conclusion action before another signature",async()=>{
  const f=fixture();localStorage.setItem(workflowQaudtResultsReceiptKey(f.campaignId,f.snapshot.lockHash as ccc.Hex),"pending receipt retained for recovery");const {prepareWorkflowQaudt}=await import("../reward-workflow-qaudt");await expect(prepareWorkflowQaudt(f.signer,f.campaignId,"conclude")).rejects.toThrow(/result signature is saved/);expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+function pointsResultsFixture() {
+  const f = fixture(), points = workflowTokenScript("points");
+  Object.assign(f.client, {url: f.runtime.rpcUrl});
+  const codes = f.snapshot.protocolData.protocol_config.script_code_hashes;
+  codes.ckb_boost_points_udt_type_code_hash = points.codeHash;
+  codes.accepted_udt_type_scripts = [];
+  f.state.assets[1] = ccc.hexFrom(points.toBytes());
+  f.state.quotas[0].balances = [0n, 10n, 0n];
+  f.escrow.cellOutput.type = points.clone();
+  function syncPoints() {
+    f.sync();
+    f.escrow.outputData = ccc.hexFrom(ccc.numToBytes(f.state.quotas[0].balances[1], 16));
+  }
+  syncPoints();
+  const publishPoints = () => prepareWorkflowQaudtResults(f.signer, f.campaignId, "winners", f.winners, () => true, "points");
+  return {...f, points, publishPoints, syncPoints};
+}
+
+test("single-asset results freeze the selected Points allocation and keep the escrow intact", async () => {
+  const f = pointsResultsFixture();
+  const loaded = await readWorkflowQaudtResults(f.signer, f.campaignId, () => true, "points");
+  expect(loaded).toMatchObject({tokenKind: "points", canPublish: true, total: 10n, candidates: [{user: f.user}]});
+  const p = await f.publishPoints(), v = validateWorkflowQaudtResults(p);
+  expect(p).toMatchObject({tokenKind: "points", reservedUnits: "5", unusedUnits: "5"});
+  expect(v.after.awards).toEqual([{
+    quest: 1, user: f.user, lock: ccc.hexFrom(f.recipient.toBytes()),
+    rank: 1, amounts: [0n, 5n, 0n], mainnetCkb: 0n, claimed: false,
+  }]);
+  expect(v.tx.outputs).toHaveLength(3);
+  expect(v.tx.outputs[1].eq(f.escrow.cellOutput)).toBe(true);
+  expect(v.tx.outputsData[1]).toBe(f.escrow.outputData);
+  expect(v.tx.cellDeps[3].outPoint.txHash).toBe(f.runtime.current.testnet.ckboostPointsUdt!.transactionHash);
+  expect(verifyOriginalClaimPins).toHaveBeenCalled();
+  expect(qaCompletionTokenDependency).not.toHaveBeenCalled();
+  expect(() => validateWorkflowQaudtResults({...p, tokenKind: undefined})).toThrow();
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test("a Points receipt authenticates the separate declaration even after reopening", async () => {
+  const f = pointsResultsFixture();
+  f.winners[0].mainnetCkbShannons = "25000001";
+  const p = await f.publishPoints();
+  expect(describeWorkflowQaudtResults(p)[0]).toMatchObject({amountUnits:"5", mainnetCkbShannons:"25000001"});
+  await signWorkflowQaudtResults(f.signer, p, () => true, f.storage);
+  const key = workflowQaudtResultsReceiptKey(f.campaignId, p.actorLockHash);
+  const saved = readWorkflowQaudtResultsReceipt(f.campaignId, p.actorLockHash, f.storage)!;
+  expect(validateWorkflowQaudtResults(saved).after.awards[0]).toMatchObject({mainnetCkb:25000001n, amounts:[0n,5n,0n]});
+  f.storage.setItem(key, JSON.stringify({...saved, winners:[{...saved.winners[0],mainnetCkbShannons:"0"}]}));
+  expect(() => readWorkflowQaudtResultsReceipt(f.campaignId, p.actorLockHash, f.storage)).toThrow();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test.each(["mixed", "overflowing declaration", "fractional shannons", "numeric declaration", "exceeds budget", "not accepted", "wrong asset", "wrong executable", "View reviewer"])(
+  "Points results reject %s before the wallet", async mode => {
+    const f = pointsResultsFixture();
+    if (mode === "mixed") f.state.quotas[0].balances[2] = 1n;
+    if (mode === "overflowing declaration") f.winners[0].mainnetCkbShannons = (1n << 64n).toString();
+    if (mode === "fractional shannons") f.winners[0].mainnetCkbShannons = "1.5";
+    if (mode === "numeric declaration") f.winners[0].mainnetCkbShannons = 0 as never;
+    if (mode === "exceeds budget") f.winners[0].amountUnits = "11";
+    if (mode === "not accepted") f.data.quests[0].accepted_submission_user_type_ids = [];
+    if (mode === "wrong asset") f.escrow.cellOutput.type = ccc.Script.from(QA_UDT_TYPE_SCRIPT);
+    if (mode === "wrong executable") f.runtime.current.testnet.ckboostPointsUdt!.dataHash = h(991);
+    if (mode === "View reviewer") f.wallet(f.recipient);
+    f.syncPoints();
+    await expect(f.publishPoints()).rejects.toThrow();
+    expect(f.signOnly).not.toHaveBeenCalled();
+    expect(f.rawSend).not.toHaveBeenCalled();
+  });
+
+test("Points results preserve the original recovery key and stop stale code before broadcast", async () => {
+  const f = pointsResultsFixture();
+  const p = await prepareWorkflowQaudtResults(f.signer, f.campaignId, "no-winners", [], () => true, "points");
+  expect(p.unusedUnits).toBe("10");
+  await signWorkflowQaudtResults(f.signer, p, () => true, f.storage);
+  const key = workflowQaudtResultsReceiptKey(f.campaignId, p.actorLockHash);
+  const saved = f.storage.getItem(key)!;
+  expect(JSON.parse(saved).tokenKind).toBe("points");
+  f.storage.setItem(key, JSON.stringify({...JSON.parse(saved), tokenKind: "qaudt"}));
+  expect(() => readWorkflowQaudtResultsReceipt(f.campaignId, p.actorLockHash, f.storage)).toThrow();
+  f.storage.setItem(key, saved);
+  jest.mocked(verifyOriginalClaimPins).mockRejectedValueOnce(Error("spent Points code"));
+  await expect(broadcastWorkflowQaudtResults(f.signer, f.campaignId, p.actorLockHash, () => true, f.storage)).rejects.toThrow("spent Points code");
+  expect(f.rawSend).not.toHaveBeenCalled();
+  expect(readWorkflowQaudtResultsReceipt(f.campaignId, p.actorLockHash, f.storage)?.phase).toBe("signed");
 });

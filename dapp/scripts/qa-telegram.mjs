@@ -9,6 +9,7 @@ import { Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { COMMUNITY_RELEASE } from '../lib/ckb/community-release-pins.mjs';
 import { validateIsolatedRuntimeConfig } from '../lib/ckb/isolated-runtime.mjs';
+import { reviewedCommunityRevision } from '../lib/ckb/qa-funding-upgrade-runtime.mjs';
 
 const WALLET = '0x36495d2ce662042a50ff73e1be89227fa05ea044d84b954041e119d4a11e338b';
 const HOST = '127.0.0.1';
@@ -238,7 +239,7 @@ async function main() {
   const runtime = validateIsolatedRuntimeConfig(JSON.parse(await readFile(new URL('../.qa-local/reviewer-upgrade/active-runtime.json', import.meta.url), 'utf8')));
   ensure(runtime.schema === 'ckboost-isolated-testnet-runtime/v6' && runtime.network === 'testnet' &&
     runtime.profileHash === COMMUNITY_RELEASE.profileHash && runtime.protocol.typeHash === COMMUNITY_RELEASE.protocolHash &&
-    runtime.revisionHash === '0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7' &&
+    reviewedCommunityRevision(runtime) === '0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7' &&
     runtime.communityAuthorization?.releaseId === COMMUNITY_RELEASE.releaseId, '此工具仅用于本机 QA v6。');
   const proxy = networkRoute();
   console.log('正在检查 Telegram 网络（' + (proxy ? '本机代理 ' + proxy : '直连') + '）…');

@@ -3,7 +3,7 @@ import {REWARD_QA_PROFILE} from "./reward-qa-scope";
 import {reclaimWorkflowUnused,encodeRewardWorkflow,workflowTotals,workflowReserved} from "./reward-workflow-codec";
 import {readWorkflowFunding,readWorkflowRewardAuthority,workflowRewardActor,workflowRewardContext} from "./reward-workflow-funding";
 import type {WorkflowDeploymentCell,WorkflowDeploymentStorage} from "./reward-workflow-deployment";
-import {WORKFLOW_CODE,readConfirmedRewardWorkflowCode,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCurrent as current,workflowWalletDeps} from "./reward-workflow-code";
+import {WORKFLOW_CODE,isMixedV2Campaign,readConfirmedRewardWorkflowCode,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCurrent as current,workflowWalletDeps} from "./reward-workflow-code";
 import {createWorkflowSignedAction} from "./reward-workflow-signed-action";
 
 const FEE=100_000n,MAX_U64=(1n<<64n)-1n;
@@ -19,6 +19,7 @@ export interface WorkflowRefundReceipt extends Omit<WorkflowRefundPrepared,"sche
 type Review=WorkflowRefundPrepared|WorkflowRefundReceipt;
 function nextRefund(pool:ccc.Cell,protocol:ccc.Cell,campaign:ccc.Cell,id:string,actor:ccc.Script){
   const facts=workflowRewardContext(pool,protocol,campaign,id,actor.hash()),before=facts.state;
+  check(!isMixedV2Campaign(campaign.cellOutput.type!),"The mixed reward pool must preserve the Points escrow even when empty.");
   check(before.concluded,"Conclude the QA reward pool before returning unused rewards.");
   check(before.owner===actor.hash()&&(facts.access.owner||facts.access.admin),"Only the original campaign owner, with a current Organizer or admin grant, may return unused funds to the same wallet.");
   check(before.quotas.every(q=>q.balances.slice(1).every(n=>n===0n)),"This native-only refund requires token balances to be zero.");
@@ -52,7 +53,7 @@ export async function readWorkflowRefunds(signer:ccc.Signer,id:string,guard:Guar
   const loaded=await readWorkflowFunding(signer,id,guard),address=await signer.getRecommendedAddressObj();current(guard);
   check(address.script.hash()===loaded.snapshot.lockHash,"The current wallet changed. Refresh unused reward balances.");
   const facts=workflowRewardContext(loaded.pool,loaded.snapshot.protocolCell,loaded.snapshot.campaignCell!,id,address.script.hash()),reserved=workflowReserved(loaded.state),liability=reserved.reduce((n,q)=>n+q[0],0n),unused=loaded.nativeTotal-liability;
-  const nativeOnly=loaded.state.quotas.every(q=>q.balances.slice(1).every(n=>n===0n));
+  const nativeOnly=!isMixedV2Campaign(loaded.snapshot.campaignCell!.cellOutput.type!)&&loaded.state.quotas.every(q=>q.balances.slice(1).every(n=>n===0n));
   const isOwner=loaded.state.owner===address.script.hash()&&(facts.access.owner||facts.access.admin);
   return {...loaded,address:address.toString(),liability,unused,isOwner,canRefund:loaded.state.concluded&&nativeOnly&&isOwner&&unused>0n};
 }

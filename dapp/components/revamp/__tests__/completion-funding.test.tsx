@@ -3,6 +3,20 @@ import {CompletionFundingWorkspace} from "../completion-funding";
 import {readCompletionFunding,prepareCompletionFunding,completionFundingAction,type CompletionFundingPrepared,type CompletionFundingReceipt} from "@/lib/revamp/completion-funding";
 import {currentReviewFunding,FundingBalanceError,startReviewFunding,takeReviewFundingReturn,takeReviewFundingSelection} from "@/lib/revamp/submission-review-feedback";
 import {QA_UDT_TYPE_SCRIPT} from "@/lib/revamp/qa-udt-setup";
+let mockMutationBlock="";
+jest.mock("@/lib/revamp/use-campaign-mutation",()=>({useCampaignMutationBlock:()=>mockMutationBlock}));
+
+test("a concluded pool blocks new funding without hiding a saved deposit or its confirmation",async()=>{
+  mockMutationBlock="Campaign concluded.";
+  try{
+    jest.mocked(completionFundingAction.read).mockReturnValue({...receipt,phase:"signed"});
+    render(<CompletionFundingWorkspace campaignTypeId={id}/>);
+    expect(await screen.findByRole("button",{name:"Check confirmation"})).toBeEnabled();
+    expect(screen.getByRole("button",{name:"Save transaction receipt"})).toBeEnabled();
+    expect(screen.getByRole("button",{name:"Submit saved signature"})).toBeDisabled();
+    expect(screen.queryByLabelText("Add QAUDT")).toBeNull();
+  }finally{mockMutationBlock="";}
+});
 let mockSigner:{client:object;getRecommendedAddressObj:()=>Promise<{script:{hash:()=>string}}>};
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{...jest.requireActual("@ckb-ccc/core").ccc,useSigner:()=>mockSigner,useCcc:()=>({open:jest.fn()})}}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>null}));

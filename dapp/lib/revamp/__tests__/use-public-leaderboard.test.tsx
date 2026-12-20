@@ -39,6 +39,23 @@ function withHistory(){
 }
 beforeEach(()=>jest.resetAllMocks());
 
+test("a verified claim keeps the current queue intact but forces the next mount to check its ledger",async()=>{
+  const {wrapper,result:ledger}=withHistory();
+  jest.mocked(readPublicLeaderboardSettlement).mockResolvedValue(ledger);
+  const mount=()=>renderHook(()=>usePublicLeaderboard(period.id),{wrapper});
+  const first=mount();
+  await waitFor(()=>expect(first.result.current.claimAllocations[0]?.claimed).toBe(false));
+  await act(async()=>{await first.result.current.markClaimStale();});
+  expect(readPublicLeaderboardSettlement).toHaveBeenCalledTimes(1);
+  expect(first.result.current.checkingClaim).toBe(false);
+  first.unmount();
+  jest.mocked(readPublicLeaderboardSettlement).mockResolvedValue({...ledger,claims:ledger.claims.map(c=>({...c,claimed:true}))});
+  const second=mount();
+  await waitFor(()=>expect(second.result.current.claimAllocations[0]?.claimed).toBe(true));
+  expect(readPublicLeaderboardSettlement).toHaveBeenCalledTimes(2);
+  expect(readProtocolAdminRegistry).toHaveBeenCalledTimes(1);
+});
+
 test("a slow or failed registry never substitutes cached all-time standings, and retry loads the requested final",async()=>{
   const {wrapper,registry,result:published}=withHistory();
   let reject!:(error:Error)=>void;

@@ -2,10 +2,14 @@ import "@testing-library/jest-dom";
 import {act,fireEvent,render,screen,waitFor,within} from "@testing-library/react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {RewardPeriodSettlement,type RewardPeriodSettlementProps} from "../reward-period-settlement";
+import {RewardPeriodSettlementContainer} from "../reward-period-settlement-container";
+import {useRewardPeriodSettlement} from "@/lib/revamp/use-reward-period-settlement";
 import {buildRewardSettlementPreview,rewardSettlementConfigDigest,rewardSettlementPeriodKey,type RewardSettlementSnapshot} from "@/lib/revamp/reward-settlement-model";
 import type {AdminRewardPeriod} from "@/lib/revamp/admin-rewards-model";
 
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
+jest.mock("../theme",()=>({useRevampTheme:()=>({portalContainer:undefined})}));
+jest.mock("@/lib/revamp/use-reward-period-settlement",()=>({useRewardPeriodSettlement:jest.fn()}));
 let consoleError:jest.SpyInstance;
 beforeEach(()=>{consoleError=jest.spyOn(console,"error");});
 afterEach(()=>{try{expect(consoleError).not.toHaveBeenCalled();}finally{consoleError.mockRestore();}});
@@ -15,6 +19,98 @@ function fixture(count=5):RewardPeriodSettlementProps {
   const snapshot:RewardSettlementSnapshot={schema:"ckboost-reward-settlement-snapshot/v1",protocolHash:h(1),registryTypeHash:h(2),period,periodKey:rewardSettlementPeriodKey(h(1),h(2),period.id),configDigest:rewardSettlementConfigDigest(period),anchor:{number:"14",hash:h(14),timestampMs:period.endAtMs+1000,tipNumber:"20",confirmationTarget:6},participants:Array.from({length:count},(_,i)=>{const lock=ccc.Script.from({codeHash:h(3),hashType:"type",args:h(i+4)});return{lockHash:lock.hash(),lockScript:lock,points:String(count-i),userTypeId:h(i+100),userTypeHash:h(i+200),approvedQuests:1,telegram:false,manual:true};}),coverage:{historyComplete:true,eligibility:"current-records-at-confirmed-anchor",historicalApprovalTimeProven:false,transactionsScanned:count,mintTransactions:count,excludedSettlementTransactions:0,userCells:count,campaignCells:1,limitations:["Offline fixture: direct-wallet mint attribution only; pool coverage is not inferred."]}};
   return {period,network:"testnet",setupReady:true,preview:buildRewardSettlementPreview(snapshot),phase:"review",error:null,transactionHash:null,storageCkbShannons:"72000000000",ledgerIncreaseShannons:"3300000000",feeShannons:"12345",onPrepare:jest.fn().mockResolvedValue(undefined),onConfirm:jest.fn().mockResolvedValue(undefined),onCheckConfirmation:jest.fn().mockResolvedValue(undefined),onReset:jest.fn()};
 }
+
+test("an interrupted signature needs explicit review and a separate first submission, never another wallet prompt",async()=>{
+  const p={...fixture(2),transactionHash:h(23)},review=jest.fn(),submit=jest.fn();
+  const ui=render(<RewardPeriodSettlement {...p} phase="awaiting" preview={null} onReviewSigned={review}/>);
+  expect(screen.queryByText("Confirm & sign")).toBeNull();
+  expect(screen.queryByText("Submit saved transaction")).toBeNull();
+  await act(async()=>{fireEvent.click(screen.getByText("Review saved transaction"));});
+  expect(review).toHaveBeenCalledTimes(1);
+  ui.rerender(<RewardPeriodSettlement {...p} onSubmitSigned={submit}/>);
+  expect(screen.getByText("Check confirmation")).toBeVisible();
+  expect(screen.queryByText("Confirm & sign")).toBeNull();
+  expect(submit).not.toHaveBeenCalled();
+  await act(async()=>{fireEvent.click(screen.getByText("Submit saved transaction"));});
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(p.onConfirm).not.toHaveBeenCalled();
+  ui.rerender(<RewardPeriodSettlement {...p} phase="awaiting" onSubmitSigned={submit}/>);
+  expect(screen.queryByText("Submit saved transaction")).toBeNull();
+});
+
+describe("Settlement asset selection",()=>{
+  const scroll=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"scrollIntoView");
+  beforeAll(()=>{HTMLElement.prototype.scrollIntoView=jest.fn();});
+  afterAll(()=>{
+    if(scroll)Object.defineProperty(HTMLElement.prototype,"scrollIntoView",scroll);
+    else Reflect.deleteProperty(HTMLElement.prototype,"scrollIntoView");
+  });
+  const choose=async(name:string|RegExp)=>{
+    fireEvent.keyDown(screen.getByRole("combobox",{name:"Settlement asset"}),{key:"ArrowDown"});
+    fireEvent.click(await screen.findByRole("option",{name}));
+  };
+  it("reports only the confirmed asset and lets the admin check a different one without signing",async()=>{
+    const p=fixture(2),points=p.period!;
+    const root:AdminRewardPeriod={...points,asset:{kind:"ckb",symbol:"CKB",id:"ckb",decimals:8},totalAmount:"100000000",
+      additionalPools:[{asset:points.asset,totalAmount:points.totalAmount,tiers:points.tiers}]};
+    jest.mocked(useRewardPeriodSettlement).mockImplementation(({period})=>({
+      ...p,period,preview:null,phase:period?.id===root.id?"confirmed":"idle",
+      settledRecord:period?.id===root.id?{periodId:root.id,awardedAmount:"65000000",remainderAmount:"35000000"}:null,
+    }));
+    render(<RewardPeriodSettlementContainer period={root} enabled sessionKey="qa"/>);
+    expect(screen.getByRole("heading",{name:"CKB settlement"})).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("CKB settlement confirmed on chain.");
+    expect(screen.queryByText(/publish CKB first|this period has been settled/i)).toBeNull();
+    expect(screen.queryByRole("button",{name:"Prepare read-only review"})).toBeNull();
+    await choose("Points");
+    expect(screen.getByRole("heading",{name:"Points settlement"})).toBeVisible();
+    expect(screen.queryByText(/confirmed on chain|publish CKB first/i)).toBeNull();
+    expect(screen.getByRole("button",{name:"Prepare read-only review"})).toBeEnabled();
+    expect(p.onPrepare).not.toHaveBeenCalled();
+    expect(p.onConfirm).not.toHaveBeenCalled();
+  });
+  it("opens only the chosen saved settlement, even for matching token symbols and short IDs",()=>{
+    const p=fixture(2),base=p.period!;
+    const asset={...base.asset,kind:"udt" as const,symbol:"Token",id:h(1)};
+    const root={...base,additionalPools:[asset,{...asset,id:h(0x1000001)}].map(entry=>({asset:entry,totalAmount:base.totalAmount,tiers:base.tiers}))};
+    let busy=true;
+    jest.mocked(useRewardPeriodSettlement).mockImplementation(({period})=>({
+      ...p,period,preview:null,phase:busy?"signing":period===root?"idle":"awaiting",
+      transactionHash:period===root?null:h(90),pendingPoolIds:[root.id+"_asset2",root.id+"_asset3"],
+    }));
+    const container=()=> <RewardPeriodSettlementContainer period={root} enabled sessionKey="qa"/>;
+    const view=render(container());
+    const action=()=>screen.getByRole("button",{name:/View Token.*#3.*transaction/});
+    expect(action()).toBeDisabled();
+    fireEvent.click(action());
+    expect(screen.getByRole("heading",{name:"Points settlement"})).toBeVisible();
+    busy=false;
+    view.rerender(container());
+    fireEvent.click(action());
+    expect(screen.getByRole("heading",{name:/Token.*#3.*settlement/})).toBeVisible();
+    expect(screen.getByText(h(0x1000001))).toBeVisible();
+    expect(screen.queryByRole("button",{name:/View Token.*#3/})).toBeNull();
+    expect(screen.getByRole("button",{name:/View Token.*#2/})).toBeVisible();
+    expect(screen.getByRole("button",{name:"Check confirmation"})).toBeEnabled();
+    expect(p.onPrepare).not.toHaveBeenCalled();
+    expect(p.onConfirm).not.toHaveBeenCalled();
+    expect(p.onCheckConfirmation).not.toHaveBeenCalled();
+  });
+  it("keeps the selected token unambiguous when symbols and abbreviated IDs match",async()=>{
+    const p=fixture(2),base=p.period!;
+    const asset={...base.asset,kind:"udt" as const,symbol:"Token",id:h(1)};
+    const other={...asset,id:h(0x1000001)};
+    const root={...base,asset,additionalPools:[{asset:other,totalAmount:base.totalAmount,tiers:base.tiers}]};
+    jest.mocked(useRewardPeriodSettlement).mockImplementation(({period})=>({...p,period,preview:null,phase:"idle"}));
+    render(<RewardPeriodSettlementContainer period={root} enabled sessionKey="qa"/>);
+    expect(screen.getByText(asset.id)).toBeVisible();
+    expect(screen.getByRole("heading",{name:/Token.*#1.*settlement/})).toBeVisible();
+    await choose(/Token.*#2/);
+    expect(screen.getByText(other.id)).toBeVisible();
+    expect(screen.queryByText(asset.id)).toBeNull();
+    expect(screen.getByRole("heading",{name:/Token.*#2.*settlement/})).toBeVisible();
+  });
+});
 
 describe("Reward settlement explicit review and confirmation",()=>{
   it("keeps ranks while excluding ineligible wallets from the qualified count and shared tier",()=>{

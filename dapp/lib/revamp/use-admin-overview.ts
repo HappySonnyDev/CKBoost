@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { ccc } from "@ckb-ccc/connector-react";
 import { useProtocol } from "@/lib/providers/protocol-provider";
 import { currentDeployment } from "@/lib/ckb/current-deployment";
@@ -9,10 +9,12 @@ import { makeProfileReadScope, withProfileDeadline, type ProfileReadScope } from
 import { getDiscoveryReadClient } from "./discovery-read-client";
 import { shouldRetryDiscovery } from "./discovery-loader";
 import { readAdminRegistry } from "./admin-registry-service";
+import { campaignRejectionFor } from "./admin-registry-model";
+import { readCampaignReviewRegistry } from "./admin-campaigns-model";
 import { readAdminTipCapability } from "./admin-tipping-capability";
 import { buildAdminTipRows, legacyTipSettings, type AdminTipRow } from "./admin-tipping-model";
 import { useTipDeadline } from "./use-tip-deadline";
-import { adminNeedActions, adminRecordedActivity, isOverviewAdmin, readAdminCurrentSnapshot, readAdminFunding, readAdminOverviewMetrics,
+import { adminNeedActions, adminRecordedActivity, isOverviewAdmin, readAdminCurrentSnapshot, readAdminFunding, readAdminFundingSeries, readAdminOverviewMetrics,
   type AdminPeriod, type AdminResource, type AdminActionItem, type AdminActivityItem } from "./admin-overview-model";
 
 export type AdminOverviewAccess = "checking" | "disconnected" | "denied" | "allowed" | "error";
@@ -71,6 +73,17 @@ export function useAdminOverview() {
     queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminCurrentSnapshot(scope!, signal); await guard(captured); return result;}, signal, 20_000),
   });
   const snapshot = allowed && !recordsQuery.error ? recordsQuery.data ?? null : null;
+  const needsReviews = Boolean(scope?.network === "testnet" && process.env.NEXT_PUBLIC_CKBOOST_ADMIN_REGISTRY && snapshot?.campaigns.length);
+  const reviewsQuery = useQuery({
+    queryKey:[...key, "campaign-reviews", recordsQuery.dataUpdatedAt], enabled:needsReviews, retry:false, staleTime:30_000,
+    queryFn:({signal}) => withProfileDeadline(async active => {
+      const captured = current.current;
+      await guard(captured);
+      const result = await readCampaignReviewRegistry(scope!, active);
+      await guard(captured);
+      return result;
+    },signal,20_000),
+  });
   // Only proposals without an explicit lifetime depend on the live policy.
   // Keep this read independent of activity, funding and historical metrics.
   const needsPolicy = Boolean(snapshot?.tippings.some(({data}) =>
@@ -91,6 +104,20 @@ export function useAdminOverview() {
     queryKey: [...key, "funding", recordsQuery.dataUpdatedAt], enabled: Boolean(allowed && snapshot), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminFunding(scope!, snapshot!, signal); await guard(captured); return result;}, signal, 20_000),
   });
+  // Keep the balances visible while replaying each pool independently. A
+  // partial index or reorg may invalidate one series without hiding the other.
+  const historyEnabled = Boolean(snapshot && fundingQuery.data?.nativeOutpoints && !fundingQuery.error);
+  const [campaign, tipping] = useQueries({queries: (["campaign", "tipping"] as const).map(pool => ({
+    queryKey: [...key, "funding-history", pool, recordsQuery.dataUpdatedAt, fundingQuery.dataUpdatedAt],
+    enabled: historyEnabled, retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
+    queryFn: ({signal}: {signal: AbortSignal}) => withProfileDeadline(async active => {
+      const captured = current.current;
+      await guard(captured);
+      const result = await readAdminFundingSeries(scope!, snapshot!, fundingQuery.data!, pool, active);
+      await guard(captured);
+      return result;
+    }, signal, 45_000),
+  }))});
   // Historical proof is independent of the current records, action links and
   // funding. Changing the selected rolling period only reloads this query.
   const metricsQuery = useQuery({
@@ -102,31 +129,39 @@ export function useAdminOverview() {
   try {if (scope && snapshot) activityData = adminRecordedActivity(scope, snapshot);}
   catch (error) {recordsError = message(error);}
   const policy = resource(policyQuery, needsPolicy);
-  let actionError = recordsError ?? policy.error;
+  const reviews = resource(reviewsQuery, needsReviews);
+  let actionError = recordsError ?? policy.error ?? reviews.error;
   let tips: AdminTipRow[] | null = null;
   try {
-    if (scope && snapshot && !actionError && (!needsPolicy || policy.data)) {
+    if (scope && snapshot && !actionError && (!needsPolicy || policy.data) && (!needsReviews || reviews.data)) {
       tips = snapshot.tippings.length
         ? buildAdminTipRows(scope, snapshot.tippings, policy.data ?? legacyTipSettings(scope))
         : [];
-      actionsData = adminNeedActions(scope, {...snapshot, tippings: tips});
+      const campaigns = snapshot.campaigns.filter(row => !campaignRejectionFor(reviews.data?.rejections,row));
+      actionsData = adminNeedActions(scope, {...snapshot, campaigns, tippings: tips});
     }
   } catch (error) {actionError = message(error);}
   const [, setNow] = useState(0);
   useTipDeadline(tips, setNow);
-  const actions: AdminResource<AdminActionItem[]> = {data: actionError ? null : actionsData, loading: currentResource.loading || policy.loading, error: actionError};
+  const actions: AdminResource<AdminActionItem[]> = {data: actionError ? null : actionsData, loading: currentResource.loading || policy.loading || reviews.loading, error: actionError};
   const activity: AdminResource<AdminActivityItem[]> = {data: recordsError ? null : activityData, loading: currentResource.loading, error: recordsError};
   const funding = resource(fundingQuery, Boolean(allowed && snapshot));
+  if (funding.data && historyEnabled) funding.data = {
+    ...funding.data, campaignHistory: campaign.isSuccess ? campaign.data : null,
+    tippingHistory: tipping.isSuccess ? tipping.data : null,
+    historyStatus: {campaign: campaign.status, tipping: tipping.status},
+    historyUnavailableReason: "No confirmed native CKB funding changes.",
+  };
   if (allowed && recordsError) funding.error = recordsError;
   const metrics = resource(metricsQuery, Boolean(allowed && snapshot));
   if (allowed && recordsError) metrics.error = recordsError;
   return {access, error, period, onPeriodChange: (value: AdminPeriod) => setPeriod(value), metrics, actions, funding, activity,
     protocolTypeHash: scope?.protocolHash ?? null,
     metricsDescription: metrics.data?.coverageNote ?? "Rolling 7/90/365-day periods. Only verified registration births and current campaign creation records are counted; complete participant history is unavailable.",
-    currentDataDescription: "Current campaign and tip records and funding only. Activity shows up to 20 current record timestamps, not inferred approval events or a complete transaction ledger.",
+    currentDataDescription: "Charts show native CKB changes with six confirmations for current campaigns and the tipping pool. Typed-cell storage is excluded. Activity shows up to 20 current record timestamps.",
     onConnect: open, onRetry: () => {setRevision(value => value + 1); void protocol.refreshProtocolData().catch(() => {});},
     onRetryMetrics: () => {if (allowed && snapshot) void metricsQuery.refetch();},
-    onRetryActions: () => {if (allowed) void (policy.error ? policyQuery.refetch() : recordsQuery.refetch());},
+    onRetryActions: () => {if (allowed) void (policy.error ? policyQuery.refetch() : reviews.error ? reviewsQuery.refetch() : recordsQuery.refetch());},
     onRetryFunding: () => {if (allowed && snapshot) void fundingQuery.refetch(); else if (allowed) void recordsQuery.refetch();},
     onRetryActivity: () => {if (allowed) void recordsQuery.refetch();},
   };

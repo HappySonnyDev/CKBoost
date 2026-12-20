@@ -5,17 +5,18 @@ import {verifyCampaignOwnership} from "./campaign-permissions";
 import {getDiscoveryStatus, matchesDiscoveryStatus, type CampaignDiscoveryStatus} from "./campaign-discovery";
 import {profileTimestamp, readProfilePages, type ProfileReadScope} from "./profile-model";
 import {isOverviewAdmin, type AdminCampaignRecord} from "./admin-overview-model";
+import {campaignRejectionFor, type AdminCampaignRejection} from "./admin-registry-model";
 
-export type AdminCampaignStatus = "under-review" | CampaignDiscoveryStatus;
+export type AdminCampaignStatus = "under-review" | "rejected" | CampaignDiscoveryStatus;
 export type AdminCampaignFilter = AdminCampaignStatus | "all";
 export type AdminCampaignSort = "name" | "quests" | "organizer" | "created" | "start";
 export type AdminCampaignQuery = {status: AdminCampaignFilter; search: string; sort: AdminCampaignSort; direction: "asc" | "desc"; page: number};
-export type AdminCampaignRow = {id: string; title: string; questCount: number; organizerName: string; ownerLockHash: string | null; createdAt: number | null; startAt: number | null; endAt: number | null; status: AdminCampaignStatus; record: AdminCampaignRecord};
+export type AdminCampaignRow = {id: string; title: string; questCount: number; organizerName: string; ownerLockHash: string | null; createdAt: number | null; startAt: number | null; endAt: number | null; status: AdminCampaignStatus; record: AdminCampaignRecord; rejection?: AdminCampaignRejection};
 export const ADMIN_CAMPAIGNS_PAGE_SIZE = 10;
-export const ADMIN_CAMPAIGN_FILTERS: readonly AdminCampaignFilter[] = ["under-review", "all", "active", "upcoming", "completed", "ending-soon"];
+export const ADMIN_CAMPAIGN_FILTERS: readonly AdminCampaignFilter[] = ["under-review", "all", "active", "upcoming", "completed", "ending-soon", "rejected"];
 const sorts: readonly AdminCampaignSort[] = ["name", "quests", "organizer", "created", "start"];
 const hash = (value: ccc.BytesLike) => ccc.hexFrom(value).toLowerCase();
-export const ADMIN_CAMPAIGN_LABELS: Record<AdminCampaignFilter, string> = {"under-review": "Under review", all: "All campaigns", active: "Active", upcoming: "Upcoming", completed: "Completed", "ending-soon": "Ending soon"};
+export const ADMIN_CAMPAIGN_LABELS: Record<AdminCampaignFilter, string> = {"under-review": "Under review", all: "All campaigns", active: "Active", upcoming: "Upcoming", completed: "Completed", "ending-soon": "Ending soon", rejected:"Rejected"};
 export function parseAdminCampaignQuery(query: URLSearchParams): AdminCampaignQuery {
   const status = query.get("status"), sort = query.get("sort"), page = Number(query.get("page") || 1);
   return {status: ADMIN_CAMPAIGN_FILTERS.includes(status as AdminCampaignFilter) ? status as AdminCampaignFilter : "under-review", search: (query.get("q") ?? "").slice(0, 200), sort: sorts.includes(sort as AdminCampaignSort) ? sort as AdminCampaignSort : "start", direction: query.get("direction") === "desc" ? "desc" : "asc", page: Number.isSafeInteger(page) && page > 0 ? Math.min(page, 100_000) : 1};
@@ -27,7 +28,14 @@ export function adminCampaignQueryString(query: AdminCampaignQuery): string {
 }
 export function adminCampaignReturnQuery(value: string | null): string {return adminCampaignQueryString(parseAdminCampaignQuery(new URLSearchParams(value ?? "")));}
 export function adminCampaignDetailHref(id: string, query: AdminCampaignQuery): string {return `/revamp/admin/campaigns/${encodeURIComponent(id)}?from=${encodeURIComponent(adminCampaignQueryString(query))}`;}
-export function adminCampaignRows(scope: ProfileReadScope, records: readonly AdminCampaignRecord[], now = Date.now()): AdminCampaignRow[] {
+export async function readCampaignReviewRegistry(scope: ProfileReadScope, signal?: AbortSignal) {
+  if (scope.network !== "testnet" || !process.env.NEXT_PUBLIC_CKBOOST_ADMIN_REGISTRY) return null;
+  const {readAdminRegistry} = await import("./admin-registry-service");
+  const registry = await readAdminRegistry(scope, signal);
+  if (!registry.available || !registry.data || !registry.cell) throw new Error("Campaign decisions unavailable. Refresh before reviewing.");
+  return {outPoint:registry.cell.outPoint, rejections:registry.data.campaignRejections ?? []};
+}
+export function adminCampaignRows(scope: ProfileReadScope, records: readonly AdminCampaignRecord[], now = Date.now(), rejections?: AdminCampaignRejection[]): AdminCampaignRow[] {
   if (!isOverviewAdmin(scope)) throw new Error("Current platform Admin access is required.");
   const approved = new Set(scope.protocol.campaigns_approved.map(hash));
   return records.map(record => {
@@ -40,16 +48,20 @@ export function adminCampaignRows(scope: ProfileReadScope, records: readonly Adm
     const ownerLockHash = owner?.ownerLockHash ?? null;
     const startAt = profileTimestamp(data.starting_time), endAt = profileTimestamp(data.ending_time);
     if (startAt == null || endAt == null || endAt <= startAt) throw new Error(`Campaign ${data.metadata.title || record.id} has an invalid schedule.`);
-    const status = !approved.has(record.id) ? "under-review" : getDiscoveryStatus({startDate: startAt, endDate: endAt}, now);
-    return {id: record.id, title: data.metadata.title || "Untitled campaign", questCount: data.quests.length, organizerName: campaignOrganizerName(scope.protocol, ownerLockHash), ownerLockHash, createdAt: profileTimestamp(data.created_at), startAt, endAt, status, record: {...record, data}};
+    const rejection = !approved.has(record.id) ? campaignRejectionFor(rejections,record) : undefined;
+    const status = approved.has(record.id) ? getDiscoveryStatus({startDate:startAt, endDate:endAt}, now) : rejection ? "rejected" : "under-review";
+    return {id: record.id, title: data.metadata.title || "Untitled campaign", questCount: data.quests.length, organizerName: campaignOrganizerName(scope.protocol, ownerLockHash), ownerLockHash, createdAt: profileTimestamp(data.created_at), startAt, endAt, status, rejection, record: {...record, data}};
   });
 }
 export function adminCampaignCounts(rows: readonly AdminCampaignRow[]) {return {total: rows.length, underReview: rows.filter(row => row.status === "under-review").length, active: rows.filter(row => row.status === "active" || row.status === "ending-soon").length, completed: rows.filter(row => row.status === "completed").length};}
 export function selectAdminCampaignRows(rows: readonly AdminCampaignRow[], query: AdminCampaignQuery) {
   const search = query.search.trim().toLowerCase();
-  const filtered = rows.filter(row => (query.status === "all" || (query.status === "under-review" ? row.status === "under-review" : row.status !== "under-review" && matchesDiscoveryStatus(row.status, query.status))) && (!search || [row.title, row.organizerName, row.ownerLockHash ?? "", row.id].some(value => value.toLowerCase().includes(search))));
-  // Keep unapproved rows outside all schedule filters, regardless of their dates.
-  const matching = filtered.filter(row => query.status !== "under-review" || row.status === "under-review");
+  const matching = rows.filter(row => {
+    if (search && ![row.title,row.organizerName,row.ownerLockHash ?? "",row.id].some(value => value.toLowerCase().includes(search))) return false;
+    if (query.status === "all") return true;
+    if (query.status === "under-review" || query.status === "rejected") return row.status === query.status;
+    return row.status !== "under-review" && row.status !== "rejected" && matchesDiscoveryStatus(row.status,query.status);
+  });
   matching.sort((a, b) => {
     let value = query.sort === "name" ? a.title.localeCompare(b.title, "en") : query.sort === "organizer" ? a.organizerName.localeCompare(b.organizerName, "en") : query.sort === "quests" ? a.questCount - b.questCount : (query.sort === "created" ? a.createdAt ?? 0 : a.startAt ?? 0) - (query.sort === "created" ? b.createdAt ?? 0 : b.startAt ?? 0);
     if (query.direction === "desc") value = -value;

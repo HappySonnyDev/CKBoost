@@ -1,6 +1,10 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import {fireEvent, render, screen, within} from "@testing-library/react";
+import {createElement} from "react";
 import {ProtocolData} from "ssri-ckboost/types";
-import {makeProfileReadScope} from "../profile-model";
+import {ProfileWorkspace} from "@/components/revamp/profile-workspace";
+import {makeProfileReadScope, profilePointsType, readProfileRewards} from "../profile-model";
+import {readTaskClaimHistory} from "../profile-task-history";
 import {readWinnerClaimHistory} from "../profile-winner-history";
 import {QA_UDT_CODE_PIN, QA_UDT_TYPE_SCRIPT} from "../qa-udt-setup";
 import {rewardWorkflowPoolScript, WORKFLOW_CODE, workflowOperatorLock, workflowWalletDeps} from "../reward-workflow-code";
@@ -18,7 +22,8 @@ jest.mock("@/lib/pending-transactions",()=>({registerPendingTransaction:jest.fn(
 const time = 1797409872165;
 const units = (amount:bigint) => ccc.hexFrom(ccc.numToBytes(amount,16));
 
-function fixture(token = false, refund = false, older = false) {
+const assets = ["ckb", "qaudt", "points"] as const;
+function fixture(asset: typeof assets[number] = "ckb", refund = false, older = false, declaration?: bigint) {
   const f = rewardQaFixture(workflowOperatorLock());
   const {client,protocolCell,campaignCell,runtime,actor} = f;
   mockRuntime = runtime;
@@ -27,12 +32,19 @@ function fixture(token = false, refund = false, older = false) {
   protocolCell.outputData = ccc.hexFrom(ProtocolData.encode(protocol));
   const scope = makeProfileReadScope(client,protocolCell,ccc.Address.fromScript(actor,client),"testnet");
   const script = rewardWorkflowPoolScript(campaignCell.cellOutput.type!);
-  const type = ccc.Script.from(QA_UDT_TYPE_SCRIPT);
+  const token = asset !== "ckb", points = asset === "points";
+  const qaudt = ccc.Script.from(QA_UDT_TYPE_SCRIPT);
+  const type = points ? profilePointsType(scope) : qaudt;
+  const code = runtime.current.testnet.ckboostPointsUdt!;
+  const tokenDep = points ? {txHash:code.transactionHash as ccc.Hex,index:code.index} : QA_UDT_CODE_PIN.outPoint;
+  // An unused token slot must not be interpreted as the winner's asset.
+  const tokenAmounts = (n:bigint) => points ? [0n,0n,n] : [0n,n];
   const before:WorkflowState = {
-    owner:actor.hash(), revision:2n, concluded:true, reviewers:[], assets:["0x",ccc.hexFrom(type.toBytes())],
-    quotas:[{quest:1,balances:token ? [0n,refund ? 5n : 10n] : [CKB,0n]}],
+    owner:actor.hash(), revision:2n, concluded:true, reviewers:[],
+    assets:["0x",ccc.hexFrom(qaudt.toBytes()),...(points ? [ccc.hexFrom(type.toBytes())] : [])],
+    quotas:[{quest:1,balances:token ? tokenAmounts(refund ? 5n : 10n) : [CKB,0n]}],
     awards:[{quest:1,user:h(321),rank:token ? 1 : 0, lock:ccc.hexFrom(actor.toBytes()),
-      amounts:token ? [0n,5n] : [CKB,0n], mainnetCkb:55n*CKB, claimed:refund}],
+      amounts:token ? tokenAmounts(5n) : [CKB,0n], mainnetCkb:declaration ?? (points ? 0n : 55n*CKB), claimed:refund}],
   };
   const after = refund ? reclaimWorkflowUnused(before) : claimWorkflowAwards(before,actor.hash());
   const parent = ccc.Transaction.from({
@@ -47,7 +59,7 @@ function fixture(token = false, refund = false, older = false) {
   const tx = ccc.Transaction.from({
     inputs, cellDeps:[{outPoint:WORKFLOW_CODE.codeOutPoint,depType:"code"},
       {outPoint:point(1),depType:"code"},{outPoint:point(2),depType:"code"},
-      ...(token ? [{outPoint:QA_UDT_CODE_PIN.outPoint,depType:"code" as const}] : []),...workflowWalletDeps()],
+      ...(token ? [{outPoint:tokenDep,depType:"code" as const}] : []),...workflowWalletDeps()],
     outputs:[{lock:script,type:script,capacity:1200n*CKB},...(token ? [parent.outputs[4],body] : []),
       {lock:actor,capacity:1000n*CKB+(token ? -body.capacity : CKB)-100_000n}],
     outputsData:[encodeRewardWorkflow(after),...(token ? [units(refund ? 0n : 5n),units(5n)] : []),"0x"],
@@ -72,14 +84,15 @@ function fixture(token = false, refund = false, older = false) {
   const header = jest.fn(async () => ({number:100n,timestamp:BigInt(time),hash:h(65)}));
   const tip = jest.fn(async () => ({number:older ? 120n : 105n}));
   Object.assign(client,{url:runtime.rpcUrl,findTransactionsPaged:page,getTipHeader:tip,getTransactionNoCache:get,getHeaderByNumberNoCache:header});
-  return {scope,tx,page,get,header,tip,campaign:f.campaignId};
+  return {scope,tx,parent,runtime,page,get,header,tip,campaign:f.campaignId};
 }
 
-test.each([true,false])("verifies the winner and exact prize, ignoring mainnet and change (QAUDT %s)",async token => {
-  const f = fixture(token);
+test.each(assets)("verifies the winner and exact prize, ignoring mainnet and change (%s)",async asset => {
+  const f = fixture(asset), token = asset !== "ckb";
   expect(await readWinnerClaimHistory(f.scope)).toEqual([expect.objectContaining({
     transactionHash:f.tx.hash(),amount:token ? 5n : CKB, amountLabel:token ? undefined : "1 tCKB",
-    rewardLabel:token ? "1st place · Winner reward" : "Unranked · Winner reward",assetLabel:token ? "QAUDT" : "tCKB",
+    rewardLabel:token ? "1st place · Winner reward" : "Unranked · Winner reward",
+    assetLabel:asset === "points" ? "Points" : token ? "QAUDT" : "tCKB",
     occurredAt:time,campaignId:f.campaign,campaignTitle:"QA campaign",explorerUrl:"https://pudge.explorer.nervos.org/transaction/"+f.tx.hash(),
   })]);
   expect(f.page).toHaveBeenCalledWith(expect.objectContaining({script:f.scope.walletLock,scriptType:"lock",scriptSearchMode:"exact"}),"desc",20);
@@ -88,16 +101,82 @@ test.each([true,false])("verifies the winner and exact prize, ignoring mainnet a
 });
 
 test("older wallet history gets only one bounded continuation",async()=>{
-  const f = fixture(true,false,true);
+  const f = fixture("qaudt",false,true);
   expect(await readWinnerClaimHistory(f.scope)).toHaveLength(1);
   expect(f.page).toHaveBeenCalledTimes(3);
   expect(f.page).toHaveBeenLastCalledWith(expect.objectContaining({script:f.scope.walletLock}),"desc",108,"0xfe");
 });
 
-test.each([true,false])("does not mistake owner reclaim for a winner payout (QAUDT %s)",async token => {
-  const f = fixture(token,true);
+test.each(assets)("does not mistake owner reclaim for a winner payout (%s)",async asset => {
+  const f = fixture(asset,true);
   expect(await readWinnerClaimHistory(f.scope)).toEqual([]);
 });
+
+test.each([0n,55n*CKB])("only the Points payout replaces the generic delta and receipt in Profile (declaration %s)",async declaration => {
+  const {scope,tx} = fixture("points",false,false,declaration);
+  const [claims,tasks,deltas] = await Promise.all([
+    readWinnerClaimHistory(scope),readTaskClaimHistory(scope),
+    readProfileRewards(scope,undefined,async () => ({ok:true,json:async () => ({
+      address:scope.address,protocolTypeHash:scope.protocolHash,pointsTypeScript:profilePointsType(scope),
+      transactions:[{txHash:tx.hash(),netPoints:"5"}],
+    })} as Response)),
+  ]);
+  expect(tasks).toEqual([]);
+  expect(deltas).toHaveLength(1);
+  expect(claims).toEqual([expect.objectContaining({id:tx.hash(),transactionHash:deltas[0].transactionHash,amount:5n,assetLabel:"Points"})]);
+  const ready = <T>(data:T) => ({data,loading:false,error:null});
+  render(createElement(ProfileWorkspace,{
+    status:"ready",identity:{address:scope.address,lockHash:scope.lockHash,userTypeId:h(321),displayName:"Winner",lastActiveAt:time},
+    activities:ready([]),achievements:ready([]),campaigns:ready({participated:[],created:[]}),points:ready(5n),
+    rewards:ready(deltas),taskClaimHistory:ready(tasks),winnerClaimHistory:ready(claims),confirmedClaims:deltas,
+  }));
+  fireEvent.click(screen.getByRole("tab",{name:"Rewards"}));
+  const history=within(screen.getByRole("table",{name:"Reward history"}));
+  expect(history.getAllByRole("row")).toHaveLength(2); // header and one payout
+  expect(history.getByText(/1st place · Winner reward/).closest("tr")?.textContent).toContain("+5 Points");
+  expect(history.queryByText(/55\s*CKB/)).toBeNull();
+  expect(history.getByText("QA campaign")).toBeTruthy();
+  expect(history.queryByText("Points received")).toBeNull();
+});
+
+test.each(["task claim","transfer","different protocol","wrong executable","wrong escrow","wrong payout","wrong recipient"])(
+  "does not attribute a Points %s to a winner",async cause => {
+    const {scope,tx,runtime} = fixture("points");
+    if (cause === "task claim") tx.outputs[0].lock=ccc.Script.from({codeHash:runtime.claimablePool.typeHash,hashType:"type",args:h(78)});
+    if (cause === "transfer") tx.outputs[0].lock=scope.walletLock.clone();
+    if (cause === "different protocol") {
+      for (const i of [1,2]) tx.outputs[i].type=ccc.Script.from({...profilePointsType(scope),args:h(999)});
+    }
+    if (cause === "wrong executable") tx.cellDeps[3].outPoint=ccc.OutPoint.from(QA_UDT_CODE_PIN.outPoint);
+    if (cause === "wrong escrow") tx.outputsData[1]=units(4n);
+    if (cause === "wrong payout") tx.outputsData[2]=units(6n);
+    if (cause === "wrong recipient") tx.outputs[2].lock=ccc.Script.from({...scope.walletLock,args:"0x12"});
+    expect(await readWinnerClaimHistory(scope)).toEqual([]);
+  });
+
+test.each(["current protocol","historical protocol","second asset balance","changed declaration"])(
+  "rejects a Points winner with a mismatched %s", async cause => {
+    const {scope,tx,parent} = fixture("points");
+    if (cause === "current protocol") {
+      scope.protocol.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash=h(999);
+      scope.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(scope.protocol));
+    } else if (cause === "historical protocol") {
+      const historical=ProtocolData.decode(parent.outputsData[1]);
+      historical.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash=h(999);
+      parent.outputsData[1]=ccc.hexFrom(ProtocolData.encode(historical));
+    } else {
+      const before=decodeRewardWorkflow(parent.outputsData[0]);
+      if (cause === "second asset balance") before.quotas[0].balances[1]=1n;
+      parent.outputsData[0]=encodeRewardWorkflow(before);
+      const after=claimWorkflowAwards(before,scope.lockHash);
+      if (cause === "changed declaration") after.awards[0].mainnetCkb=CKB;
+      tx.outputsData[0]=encodeRewardWorkflow(after);
+    }
+    // Keep parent links and transaction IDs valid so only the policy check fails.
+    for (const input of tx.inputs) input.previousOutput.txHash=parent.hash();
+    for (const dep of tx.cellDeps.slice(1,3)) dep.outPoint.txHash=parent.hash();
+    expect(await readWinnerClaimHistory(scope)).toEqual([]);
+  });
 
 test.each(["mainnet","unbound runtime","different RPC","different wallet","different protocol"])("no queries on %s",async cause => {
   const f = fixture();
@@ -112,7 +191,7 @@ test.each(["mainnet","unbound runtime","different RPC","different wallet","diffe
 });
 
 test.each(["transfer","wrong claimant","altered rank","protocol","changed fee","token","escrow","wrong time","short chain","reorg","wrong code"])("rejects %s",async cause => {
-  const f = fixture(["token","escrow"].includes(cause));
+  const f = fixture(["token","escrow"].includes(cause) ? "qaudt" : "ckb");
   if (cause === "transfer") f.tx.outputs[0].lock=f.scope.walletLock.clone();
   if (cause === "wrong claimant") f.tx.outputs[1].lock.args="0x12";
   if (cause === "altered rank") {

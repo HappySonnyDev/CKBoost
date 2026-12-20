@@ -1,4 +1,6 @@
 import {getLeaderboardClaimPin,leaderboardClaimRecipient,verifyLeaderboardClaimCode} from "./leaderboard-claims";
+import {findRewardPool} from "./reward-period-pools";
+import {publishedPeriodRanking} from "./reward-period-settlements";
 import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData,ConnectedTypeID,ProtocolData,UserData} from "ssri-ckboost/types";
 import {decodeClaimablePoolData,encodeClaimablePoolData} from "ckb-claimable-pool-lock";
@@ -42,15 +44,19 @@ export async function readRewardSettlementSnapshot(options:RewardSettlementReadO
   const protocol=ProtocolData.decode(protocolCell.outputData);
   const registryType=registryCell.cellOutput.type,registryTypeHash=registryType?.hash(),registryArgs=registryType?ccc.bytesFrom(registryType.args):null;
   if(!registryTypeHash||registryType!.hashType!=="type"||registryArgs?.length!==64||ccc.hexFrom(registryArgs.slice(32))!==protocolHash||!registryCell.cellOutput.lock.eq(registryType!))throw new Error("The settlement Registry requires its exact protocol-bound type and authorization lock.");
-  const registry=decodeAdminRegistry(registryCell.outputData),period=registry.periods.find(p=>p.id===options.periodId);
-  if(registry.protocolTypeHash!==protocolHash||!period)throw new Error("The reward period is not configured in this protocol's Registry.");
+  const registry=decodeAdminRegistry(registryCell.outputData),selected=findRewardPool(registry.periods,options.periodId);
+  if(registry.protocolTypeHash!==protocolHash||!selected)throw new Error("The reward period is not configured in this protocol's Registry.");
+  const {root,period}=selected;
   validateSettlementPeriod(period,protocolHash);
   const pointsAsset=ccc.Script.from({codeHash:registryHash(protocol.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash),hashType:"type",args:protocolHash});
   if(period.asset.kind==="ckb"?(period.asset.id!=="ckb"||period.asset.decimals!==8||Boolean(period.asset.typeScript)):
     !period.asset.typeScript||ccc.Script.from(period.asset.typeScript).hash()!==period.asset.id||
     (period.asset.kind==="points"?!ccc.Script.from(period.asset.typeScript).eq(pointsAsset)||period.asset.decimals!==0:
       ccc.Script.from(period.asset.typeScript).eq(pointsAsset)||!protocol.protocol_config.script_code_hashes.accepted_udt_type_scripts.some(s=>ccc.Script.from(s).eq(period.asset.typeScript!))))throw new Error("The reward asset is no longer an exact configured protocol asset.");
-  const fixed=options.anchor?{...options.anchor}:null,requestedDepth=options.confirmationTarget??fixed?.confirmationTarget??6;if(!Number.isSafeInteger(requestedDepth)||requestedDepth<1||requestedDepth>1000)throw new Error("Invalid settlement confirmation target.");const depth=Math.max(6,requestedDepth);
+  const first = root===period ? null : await publishedPeriodRanking(scope,root,signal);
+  if(first && (first.registryTypeHash!==registryTypeHash || first.protocolHash!==protocolHash || !options.rankAllWallets ||
+    (options.anchor && registryCanonical(options.anchor)!==registryCanonical(first.anchor)))) throw new Error("The frozen reward period changed.");
+  const fixed=options.anchor?{...options.anchor}:first?.anchor??null,requestedDepth=options.confirmationTarget??fixed?.confirmationTarget??6;if(!Number.isSafeInteger(requestedDepth)||requestedDepth<1||requestedDepth>1000)throw new Error("Invalid settlement confirmation target.");const depth=Math.max(6,requestedDepth);
   if(fixed&&(fixed.confirmationTarget!==depth||!Number.isSafeInteger(fixed.timestampMs)||fixed.timestampMs<0||registryUint(fixed.tipNumber,64)-registryUint(fixed.number,64)<BigInt(depth)))throw new Error("Invalid reviewed settlement anchor metadata or confirmation depth.");
   if(fixed)registryHash(fixed.hash);
   const pageSize=bounded(options.limits?.pageSize,100,100),maxPages=bounded(options.limits?.maxPages,100,200),maxTransactions=bounded(options.limits?.maxTransactions,3000,10000),maxCells=bounded(options.limits?.maxCells,2000,5000),maxReads=bounded(options.limits?.maxReads,20000,40000),deadline=bounded(options.limits?.deadlineMs,60000,120000);

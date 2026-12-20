@@ -1,5 +1,7 @@
 import release from "@/config/community-tipping-release.json";
 import {COMMUNITY_RELEASE}from"@/lib/ckb/community-release-pins.mjs";
+import {QA_FUNDING_RELEASE} from "@/lib/ckb/qa-funding-release-pins.mjs";
+import {reviewedCommunityRevision} from "@/lib/ckb/qa-funding-upgrade-runtime.mjs";
 import {ccc} from "@ckb-ccc/connector-react";
 import {ADMIN_TIP_RELEASE_PINS,type AdminTipReleasePin} from "@/lib/ckb/admin-tipping-release-pins";
 import {getIsolatedRuntime,ISOLATED_QA_PINS} from "@/lib/ckb/isolated-runtime.mjs";
@@ -27,23 +29,33 @@ export function communityDeploymentError(scope:ProfileReadScope):string|null {
  if(!release.verified||r?.schema!=="ckboost-isolated-testnet-runtime/v6"||r.network!=="testnet"||
     r.profileHash!==release.profileHash||r.protocol.typeHash!==release.protocolHash||
     scope.protocolHash!==release.protocolHash||scope.network!=="testnet"||scope.client.addressPrefix!=="ckt"||
-    !proof||proof.releaseId!==release.releaseId||!r.revisionHash||proof.revisionHash!==r.revisionHash)
+    !proof||proof.releaseId!==release.releaseId||!r.revisionHash||proof.revisionHash!==reviewedCommunityRevision(r))
   return "The community proposal workflow requires the reviewed independent QA contract upgrade.";
  const fields={ckboostTippingType:"ckb_boost_tipping_type_code_hash",ckboostFundingLock:"ckb_boost_funding_lock_code_hash",ckboostProtocolLock:"ckb_boost_protocol_lock_code_hash"} as const;
  for(const name of ["ckboostTippingType","ckboostFundingLock","ckboostProtocolLock"] as const){
-  const expected=release.codes[name],code=r.current.testnet[name];
+  const replacement=name==="ckboostFundingLock"?r.fundingReclaim:undefined;
+  const expected=replacement?QA_FUNDING_RELEASE:release.codes[name],code=r.current.testnet[name];
   if(!expected||!code||code.dataHash!==expected.dataHash||code.contractSize!==expected.byteLength||
-     code.transactionHash!==proof.transactionHash||code.typeHash!==ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes[fields[name]])||
-     !proof.codes.some(c=>c.name===name&&c.transactionHash===code.transactionHash&&c.index===code.index&&c.typeHash===code.typeHash&&c.dataHash===code.dataHash))
+     code.transactionHash!==(replacement??proof).transactionHash||code.typeHash!==ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes[fields[name]])||
+     !(replacement?[{name,...replacement}]:proof.codes).some(c=>c.name===name&&c.transactionHash===code.transactionHash&&c.index===code.index&&c.typeHash===code.typeHash&&c.dataHash===code.dataHash))
    return "The independent QA community proposal contract upgrade is awaiting deployment confirmation.";
  }
  return null;
 }
 export function reviewerCompatibleTipHashes(scope:ProfileReadScope,pin:AdminTipReleasePin){
  const r=getIsolatedRuntime();if(r?.schema==="ckboost-isolated-testnet-runtime/v6"){
-  const proof=r.communityAuthorization,p=COMMUNITY_RELEASE; if(!p.verified||r.profileHash!==p.profileHash||scope.protocolHash!==p.protocolHash||pin.registryTypeHash!==p.registryTypeHash||proof?.releaseId!==p.releaseId||proof.revisionHash!==r.revisionHash)throw Error("The QA community upgrade has no exact reviewed financial compatibility proof.");
-  for(const name of ["ckboostTippingType","ckboostFundingLock","ckboostProtocolLock"] as const){const actual=r.current.testnet[name],expected=p.codes[name];if(actual?.dataHash!==expected.dataHash||actual.contractSize!==expected.byteLength||actual.transactionHash!==proof.transactionHash||!proof.codes.some(c=>c.name===name&&c.dataHash===expected.dataHash))throw Error("The QA community code differs from its reviewed proof.");}
-  return {tippingType:p.codes.ckboostTippingType.dataHash,fundingLock:p.codes.ckboostFundingLock.dataHash,protocolLock:p.codes.ckboostProtocolLock.dataHash};
+  const proof=r.communityAuthorization,p=COMMUNITY_RELEASE;
+  if(!p.verified||r.profileHash!==p.profileHash||scope.protocolHash!==p.protocolHash||pin.registryTypeHash!==p.registryTypeHash||
+    proof?.releaseId!==p.releaseId||!proof.revisionHash||proof.revisionHash!==reviewedCommunityRevision(r))
+   throw Error("The QA community upgrade has no exact reviewed financial compatibility proof.");
+  for(const name of ["ckboostTippingType","ckboostFundingLock","ckboostProtocolLock"] as const){
+   const replacement=name==="ckboostFundingLock"?r.fundingReclaim:undefined;
+   const actual=r.current.testnet[name],expected=replacement?QA_FUNDING_RELEASE:p.codes[name];
+   if(actual?.dataHash!==expected.dataHash||actual.contractSize!==expected.byteLength||actual.transactionHash!==(replacement??proof).transactionHash||
+     !proof.codes.some(c=>c.name===name&&c.dataHash===p.codes[name].dataHash))
+    throw Error("The QA community code differs from its reviewed proof.");
+  }
+  return {tippingType:p.codes.ckboostTippingType.dataHash,fundingLock:r.fundingReclaim?QA_FUNDING_RELEASE.dataHash:p.codes.ckboostFundingLock.dataHash,protocolLock:p.codes.ckboostProtocolLock.dataHash};
  }if(r?.schema!=="ckboost-isolated-testnet-runtime/v5")return pin.dataHashes;
  const p=REVIEWER_ACCESS_RELEASE.codes.ckboostProtocolLock,code=r.current.testnet.ckboostProtocolLock,proof=r.reviewerAuthorization;
  if(!REVIEWER_ACCESS_RELEASE.verified||r.profileHash!==REVIEWER_ACCESS_RELEASE.profileHash||scope.protocolHash!==REVIEWER_ACCESS_RELEASE.protocolTypeHash||pin.registryTypeHash!==REVIEWER_ACCESS_RELEASE.registryTypeHash||!proof||proof.revisionHash!==r.revisionHash||code?.dataHash!==p.dataHash||code.contractSize!==p.byteLength||proof.transactionHash!==code.transactionHash||!proof.codes.some(v=>v.name==="ckboostProtocolLock"&&v.dataHash===p.dataHash&&v.transactionHash===code.transactionHash))throw Error("The QA reviewer authorization upgrade has no exact reviewed financial compatibility proof.");
@@ -77,13 +89,17 @@ export async function readAdminTipCapability(scope:ProfileReadScope,registry:Adm
   if(runtime?.schema==="ckboost-isolated-testnet-runtime/v6"){
     const deployment=runtime.communityAuthorization;
     if(!deployment)throw new Error("The reviewed QA tipping deployment proof is unavailable.");
-    const read=reviewedQaDeploymentReaders(scope,signal).get(deployment.transactionHash as ccc.Hex);
+    const readers=reviewedQaDeploymentReaders(scope,signal);
+    const read=readers.get(deployment.transactionHash as ccc.Hex);
     if(!read)throw new Error("The reviewed QA tipping deployment proof is unavailable.");
-    const {transaction}=await read();
+    const {transaction:communityTransaction}=await read();
     const names={tippingType:"ckboostTippingType",fundingLock:"ckboostFundingLock",protocolLock:"ckboostProtocolLock"} as const;
     await Promise.all((["tippingType","fundingLock","protocolLock"] as const).map(async name=>{
       const code=runtime.current.testnet[names[name]],type=ccc.Script.from(manifest.scripts[name]);
-      if(!code||code.transactionHash!==deployment.transactionHash)throw new Error(`The reviewed ${name} deployment outpoint is missing.`);
+      const replacement=name==="fundingLock"?runtime.fundingReclaim:undefined;
+      if(!code||code.transactionHash!==(replacement??deployment).transactionHash)throw new Error(`The reviewed ${name} deployment outpoint is missing.`);
+      const transaction=replacement?(await readers.get(replacement.transactionHash as ccc.Hex)?.())?.transaction:communityTransaction;
+      if(!transaction)throw new Error("The reviewed QA funding deployment proof is unavailable.");
       const outPoint=ccc.OutPoint.from({txHash:code.transactionHash,index:code.index}),index=Number(outPoint.index);
       const output=transaction.outputs[index],data=transaction.outputsData[index];
       if(!output?.type?.eq(type)||!data||ccc.bytesFrom(data).length!==code.contractSize||ccc.hashCkb(data)!==dataHashes[name])throw new Error(`The ${name} executable differs from the reviewed release.`);

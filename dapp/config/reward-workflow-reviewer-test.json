@@ -1,0 +1,32 @@
+{
+  "schema": "ckboost-reward-workflow-reviewer-acceptance/v2",
+  "purpose": "reviewer-close-2026-12-19",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "campaignTypeId": "0x8206ed74ae944757b9cef7e30929614defaebe3994bb7ba34f09413326b23970",
+  "campaignType": "0x810000001000000030000000310000009004d12f500e558df19c14e08907e014dbfc50ae249500bb5c389f883a1487d2014c0000004c0000000c0000002c0000008206ed74ae944757b9cef7e30929614defaebe3994bb7ba34f09413326b239704eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "campaignTypeHash": "0x6ef98a7bf3a1bf39d6589bf11964c924e5fd84dcaac5bfc9d98e16c762c4aada",
+  "ownerLockHash": "0xfe1b4fb7a8166ec88a374f8ce32ee841251d993e294c1769b8742f2916292335",
+  "acceptedCampaignDataHash": "0x68eab3c585f0a2ceef70bd920922f89893644f2cdf80c88f12fcda3b34eeffd5",
+  "initializationSeed": {
+    "txHash": "0x5de6b0a6e3b551e875093b9eab81a0ba49370bcca706623b2e33a96a72fa7eba",
+    "index": 1
+  },
+  "seedCapacityShannons": "185098853310",
+  "stateTypeHash": "0xf754a0097e8dd24b94f4a5ce7d4488826b0cd233af4e34f84e3e1408888546c5",
+  "transactionHash": "0x799560787b91aeaf58b867c4a44809033e727bdeb852a8c64accf5837dd934b5",
+  "codeOutPoint": {
+    "txHash": "0x799560787b91aeaf58b867c4a44809033e727bdeb852a8c64accf5837dd934b5",
+    "index": "0x0"
+  },
+  "codeTypeScript": {
+    "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+    "hashType": "type",
+    "args": "0xbb43c31cd2c71b3f91648c49fa27c88e634d166f0dd2cd6de77ce7953187bc90"
+  },
+  "codeDataHash": "0x06909bd2028651548302660d2021b31aff206a37b48316f44fc4187dbdcc6cd3",
+  "codeBytes": 65112,
+  "codeCapacityShannons": "6524000000000",
+  "verifiedBlockNumber": "23440003",
+  "verifiedBlockHash": "0xd9c08de104822eee9d1fdc4fd13957a51d716265ab0f33eb68fac48dad67831c"
+}

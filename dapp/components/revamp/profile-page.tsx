@@ -4,6 +4,7 @@ import Link from "next/link";
 import {useCallback, useState} from "react";
 import dynamic from "next/dynamic";
 import {ccc} from "@ckb-ccc/connector-react";
+import mixedTest from "@/config/reward-workflow-mixed-test.json";
 import type {ProfileRewardRow} from "@/lib/revamp/profile-model";
 import type {CompletionClaimReceipt} from "@/lib/revamp/completion-claims";
 import { useProtocol } from "@/lib/providers/protocol-provider";
@@ -68,6 +69,7 @@ export function ProfilePage() {
     nameSaveUnavailable={missingQaVerifier}
     rewardsDescription={workspace.rewardsLabel}
     claimsPanel={qaClaims && scope && <TaskClaims key={scope.lockHash} scope={scope} userId={workspace.identity?.userTypeId ?? null}
+      mixedParticipant={workspace.campaigns.data?.participated.some(c => c.id === mixedTest.campaignTypeId)}
       onCount={updateCount} onConfirmed={confirmed}/>}
     claimCount={qaClaims && claims?.actor === actor ? claims?.count : undefined}
     confirmedClaims={qaClaims && claims?.actor === actor ? claims?.history : undefined}

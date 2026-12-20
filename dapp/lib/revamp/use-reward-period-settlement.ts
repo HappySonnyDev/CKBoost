@@ -10,19 +10,21 @@ import {readDiscoveryProtocol} from "./discovery-cells";
 import {makeProfileReadScope,withProfileDeadline,type ProfileReadScope} from "./profile-model";
 import {assertRewardsAdmin,type AdminRewardPeriod} from "./admin-rewards-model";
 import {readAdminRegistry} from "./admin-registry-service";
+import {findRewardPool,rewardPeriodPools} from "./reward-period-pools";
 import {registryCanonical} from "./admin-registry-model";
 import {buildRewardSettlementPreview,rewardSettlementConfigDigest,type RewardSettlementPreview} from "./reward-settlement-model";
 import {getLeaderboardClaimPin,readPublicLeaderboardSettlement} from "./leaderboard-claims";
 import {readRewardSettlementSnapshot,type RewardSettlementClaimablePoolIdentity} from "./reward-settlement-history";
 import {getRewardSettlementBinding,readRewardSettlementBinding} from "./reward-settlement-binding";
-import {prepareRewardSettlementTransaction,sendPreparedRewardSettlement,readRewardSettlementLedger,readRewardSettlementReceipt,confirmRewardSettlement} from "./reward-settlement-transactions";
+import {prepareRewardSettlementTransaction,sendPreparedRewardSettlement,submitSignedRewardSettlement,readRewardSettlementLedger,readRewardSettlementReceipt,confirmRewardSettlement} from "./reward-settlement-transactions";
 import type {RewardPeriodSettlementProps} from "@/components/revamp/reward-period-settlement";
 
 type Binding=NonNullable<ReturnType<typeof getRewardSettlementBinding>>;
 type Prepared=Awaited<ReturnType<typeof prepareRewardSettlementTransaction>>;
 type Receipt=NonNullable<ReturnType<typeof readRewardSettlementReceipt>>;
 type Ledger=Awaited<ReturnType<typeof readRewardSettlementLedger>>;
-type State=Pick<RewardPeriodSettlementProps,"phase"|"error"|"confirmationNotice"|"transactionHash"|"preview"|"setupReady"|"setupUnavailableReason"|"settledRecord"|"storageCkbShannons"|"ledgerIncreaseShannons"|"feeShannons">&{key:string};
+type PoolNotices={pendingPoolIds?:readonly string[]};
+type State=Pick<RewardPeriodSettlementProps,"phase"|"error"|"confirmationNotice"|"transactionHash"|"preview"|"setupReady"|"setupUnavailableReason"|"settledRecord"|"storageCkbShannons"|"ledgerIncreaseShannons"|"feeShannons">&PoolNotices&{key:string;recoverable?:boolean};
 const objects=new WeakMap<object,number>();let next=1;
 function objectId(value:object|undefined|null){if(!value)return 0;const old=objects.get(value);if(old)return old;objects.set(value,next);return next++;}
 function message(error: unknown, stage = "the reward settlement") {
@@ -34,10 +36,10 @@ function message(error: unknown, stage = "the reward settlement") {
 
 // A full QA review includes a bounded 60 s history scan plus independent
 // configuration and transaction checks. Keep setup and individual RPC limits.
-function reviewDeadline(network: string | null, cell: ccc.Cell | null | undefined) {
+function reviewDeadline(network: string | null, cell: ccc.Cell | null | undefined, fallback = 45_000) {
   const runtime = getIsolatedRuntime();
   return network === "testnet" && runtime?.network === network &&
-    runtime.protocol.typeHash === cell?.cellOutput.type?.hash() ? 120_000 : 45_000;
+    runtime.protocol.typeHash === cell?.cellOutput.type?.hash() ? 120_000 : fallback;
 }
 const digest=(value:RewardSettlementPreview)=>ccc.hashCkb(ccc.bytesFrom(registryCanonical(value),"utf8"));
 const point=(cell:ccc.Cell)=>`${cell.outPoint.txHash}:${cell.outPoint.index}`;
@@ -56,7 +58,22 @@ function qaWriteReason(scope:ProfileReadScope):string|null {
   return runtime&&scope.network==="testnet"&&runtime.protocol.typeHash===scope.protocolHash?null:"Settlement signing is limited to the explicitly configured isolated Testnet protocol.";
 }
 
-export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:AdminRewardPeriod|null;enabled:boolean;sessionKey:string}):RewardPeriodSettlementProps {
+// A reload selects the first asset. Surface other receipts only by pool ID
+// within the verified wallet and registry. Never start a check or a submission.
+function otherReceipts(scope:ProfileReadScope,binding:Binding,root:AdminRewardPeriod,selected:string){
+  return rewardPeriodPools(root).filter(pool=>{
+    if(pool.id===selected)return false;
+    try {
+      const saved=readRewardSettlementReceipt(scope,binding,pool.id);
+      return saved?.preview.configDigest===rewardSettlementConfigDigest(pool);
+    } catch {
+      // An unreadable sibling must not block this asset. Selecting it reports its own error.
+      return false;
+    }
+  }).map(pool=>pool.id);
+}
+
+export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:AdminRewardPeriod|null;enabled:boolean;sessionKey:string}):RewardPeriodSettlementProps & PoolNotices {
   const signer=ccc.useSigner(),{client:walletClient,signerInfo}=ccc.useCcc(),protocol=useProtocol();
   const [revision,setRevision]=useState(0);
   const configuration=useMemo(()=>{try{const network=currentDeployment.getCurrentNetwork();return{network,client:getDiscoveryReadClient(network),error:null};}catch(error){return{network:null,client:null,error:message(error)};}},[walletClient]);
@@ -65,7 +82,8 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
   const epoch=useMemo(()=>({}),[key]),current=useRef({epoch,signer,signerClient:signer?.client,walletClient,enabled,cell,period,configuration});
   current.current={epoch,signer,signerClient:signer?.client,walletClient,enabled,cell,period,configuration};
   const [stored,setStored]=useState<State>(()=>empty(key)),state=stored.key===key?stored:empty(key);
-  const busy=useRef<symbol|null>(null),review=useRef<{key:string;scope:ProfileReadScope;registryCell:ccc.Cell;binding:Binding;prepared:Prepared;preview:RewardSettlementPreview}|null>(null);
+  const busy=useRef<symbol|null>(null),review=useRef<{key:string;scope:ProfileReadScope;registryCell:ccc.Cell;binding:Binding;prepared:Prepared;saved?:Receipt;preview:RewardSettlementPreview}|null>(null);
+  const unsubmitted=useRef<Receipt|null>(null);
   const controllers=useRef(new Set<AbortController>());
   const mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;for(const controller of controllers.current)controller.abort();};},[]);
@@ -86,8 +104,9 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
   async function context(captured:typeof current.current,signal:AbortSignal,expected?:ProfileReadScope){
     const scope=await freshScope(captured,signal,expected),registry=await readAdminRegistry(scope,signal);await guard(captured,scope,signal);
     if(!registry.available||!registry.cell||!registry.data)throw new Error(registry.unavailableReason??"The reward-period Registry is unavailable.");
-    const actualPeriod=registry.data.periods.find(row=>row.id===captured.period!.id);
-    if(!actualPeriod||rewardSettlementConfigDigest(actualPeriod)!==rewardSettlementConfigDigest(captured.period!))throw new Error("The reward period changed. Reload its current configuration before preparing settlement.");
+    const selected=findRewardPool(registry.data.periods,captured.period!.id);
+    if(!selected||rewardSettlementConfigDigest(selected.period)!==rewardSettlementConfigDigest(captured.period!))throw new Error("The reward period changed. Reload its current configuration before preparing settlement.");
+    const {root,period:actualPeriod}=selected;
     const binding=getRewardSettlementBinding(scope),ready=await readRewardSettlementBinding(scope);await guard(captured,scope,signal);
     let ledger:Ledger|null=null,reason=ready.unavailableReason??null;
     if(binding){try{ledger=await readRewardSettlementLedger(scope,binding,signal);await guard(captured,scope,signal);}catch(error){assertSession(captured);if(signal.aborted)throw error;reason=message(error);}}
@@ -101,10 +120,12 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
     const settledRecord=record&&!receipt?{periodId:record.periodId,awardedAmount:record.awardedAmount.toString(),remainderAmount:record.remainderAmount.toString(),txHash}:null;
     const historicalRecord=settledRecord && matchesConfig && !txHash ? record : null;
     const unavailable=writeReason??reason??(!claimPin?"The independent QA leaderboard claim contract must be deployed and confirmed before publishing new rewards.":"The reviewed settlement ledger is not deployed. Configure it before signing.");
-    return{scope,registryCell:registry.cell,binding,ledger,receipt,settledRecord,historicalRecord,setupReady:available,setupUnavailableReason:available?null:!binding?`${unavailable} This is a preview only: prior settlement mints cannot be excluded until the canonical Ledger identity is configured.`:unavailable};
+    return{scope,root,registryCell:registry.cell,binding,ledger,receipt,settledRecord,historicalRecord,setupReady:available,setupUnavailableReason:available?null:!binding?`${unavailable} This is a preview only: prior settlement mints cannot be excluded until the canonical Ledger identity is configured.`:unavailable};
   }
-  function awaiting(receipt:Receipt, confirmationNotice = "Check confirmation for the saved transaction. Do not sign a replacement.") {
-    return {phase:"awaiting" as const, transactionHash:receipt.transactionHash, settledRecord:null, error:null, confirmationNotice};
+  function awaiting(receipt:Receipt, confirmationNotice = receipt.phase==="signed"
+    ? "Signature saved. No submission attempt is recorded. Check the transaction status before continuing. Do not sign again."
+    : "Submission was attempted. Check confirmation for the saved transaction. Do not sign a replacement.") {
+    return {phase:"awaiting" as const, transactionHash:receipt.transactionHash, settledRecord:null, error:null, confirmationNotice,recoverable:false};
   }
   async function bounded<T>(read:(signal:AbortSignal)=>Promise<T>,milliseconds=45_000){const controller=new AbortController();controllers.current.add(controller);try{return await withProfileDeadline(read,controller.signal,milliseconds);}finally{controllers.current.delete(controller);}}
   function restoreHistoricalHash({scope,historicalRecord:record,settledRecord}:Awaited<ReturnType<typeof context>>) {
@@ -123,7 +144,7 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
     }).catch(()=>{/* Keep the independently verified totals if history is unavailable. */});
   }
   useEffect(()=>{
-    review.current=null;busy.current=null;for(const controller of controllers.current)controller.abort();controllers.current.clear();setStored(empty(key));
+    review.current=null;unsubmitted.current=null;busy.current=null;for(const controller of controllers.current)controller.abort();controllers.current.clear();setStored(empty(key));
     const captured=current.current;
     if(!enabled||!period||!signer||!cell||protocol.isLoading||protocol.error||configuration.error)return;
     const token=Symbol();busy.current=token;publish(captured,{phase:"preparing"});
@@ -131,6 +152,7 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
       const latest=await context(captured,signal);
       if (busy.current !== token || signal.aborted) return;
       publish(captured,{
+        pendingPoolIds:latest.setupReady && latest.binding ? otherReceipts(latest.scope,latest.binding,latest.root,period.id) : [],
         setupReady:latest.setupReady,setupUnavailableReason:latest.setupUnavailableReason,
         settledRecord:latest.settledRecord,transactionHash:latest.settledRecord?.txHash??null,phase:latest.settledRecord?"confirmed":"idle",
         ...(latest.receipt ? awaiting(latest.receipt) : {})
@@ -146,20 +168,34 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
     };
   },[key,enabled,protocol.isLoading,protocol.error]);
 
-  async function onPrepare(){
+  async function onPrepare(saved?:Receipt){
+    if(saved && (saved!==unsubmitted.current || !state.recoverable || saved.transactionHash!==state.transactionHash))return;
     if(busy.current)return;const token=Symbol(),captured=current.current;busy.current=token;review.current=null;publish(captured,{phase:"preparing",error:null,preview:null,storageCkbShannons:null,ledgerIncreaseShannons:null,feeShannons:null});
     let stage = "the reward period and ledger";
     try{await bounded(async signal=>{
-      const latest=await context(captured,signal);publish(captured,{setupReady:latest.setupReady,setupUnavailableReason:latest.setupUnavailableReason,settledRecord:latest.settledRecord,transactionHash:latest.receipt?.transactionHash??null});
+      const latest=await context(captured,signal);
+      if(saved && (!latest.setupReady || !latest.binding || !latest.ledger ||
+          latest.receipt?.phase!=="signed" || registryCanonical(latest.receipt)!==registryCanonical(saved) ||
+          latest.ledger.data.records.some(r=>r.periodId===saved.periodId))){
+        throw new Error("The saved settlement or ledger changed. Check confirmation before continuing.");
+      }
+      publish(captured,{setupReady:latest.setupReady,setupUnavailableReason:latest.setupUnavailableReason,settledRecord:latest.settledRecord,transactionHash:latest.receipt?.transactionHash??null});
       if(latest.settledRecord){publish(captured,{phase:"confirmed",transactionHash:latest.settledRecord.txHash??null});restoreHistoricalHash(latest);return;}
-      if(latest.receipt){publish(captured,awaiting(latest.receipt));return;}
+      if(latest.receipt&&!saved){publish(captured,awaiting(latest.receipt));return;}
       stage = "Points history and eligibility";
-      const snapshot=await readRewardSettlementSnapshot({rankAllWallets:true,scope:latest.scope,registryCell:latest.registryCell,periodId:captured.period!.id,ledgerType:latest.binding?.ledgerTypeScript,claimablePool:claimablePool(latest.scope),signal,isCurrent:()=>{assertSession(captured);return true;}}),preview=buildRewardSettlementPreview(snapshot);
+      const snapshot=await readRewardSettlementSnapshot({rankAllWallets:true,scope:latest.scope,registryCell:latest.registryCell,periodId:captured.period!.id,ledgerType:latest.binding?.ledgerTypeScript,claimablePool:claimablePool(latest.scope),...(saved?{anchor:saved.preview.anchor}:{}),signal,isCurrent:()=>{assertSession(captured);return true;}}),preview=buildRewardSettlementPreview(snapshot);
       await guard(captured,latest.scope,signal);
       stage = "the allocation, funding and network fee";
       let prepared:Prepared|null=null;
-      if(latest.setupReady&&latest.binding){prepared=await prepareRewardSettlementTransaction({claimable:true,scope:latest.scope,signer:captured.signer!,registryCell:latest.registryCell,preview,binding:latest.binding,isCurrent:()=>{assertSession(captured);return true;},signal});await guard(captured,latest.scope,signal);review.current={key,scope:latest.scope,registryCell:latest.registryCell,binding:latest.binding,prepared,preview};}
-      publish(captured,{phase:"review",preview,storageCkbShannons:prepared?.storageCkbShannons.toString()??null,ledgerIncreaseShannons:prepared?.ledgerIncreaseShannons.toString()??null,feeShannons:prepared?.feeShannons.toString()??null});
+      if(latest.setupReady&&latest.binding){
+        prepared=await prepareRewardSettlementTransaction({claimable:true,scope:latest.scope,signer:captured.signer!,registryCell:latest.registryCell,preview,binding:latest.binding,isCurrent:()=>{assertSession(captured);return true;},signal});
+        await guard(captured,latest.scope,signal);
+        if(saved && (digest(preview)!==digest(saved.preview) || prepared.transaction.hash()!==saved.transactionHash)){
+          throw new Error("The current allocation, inputs or fees differ from the saved transaction. Nothing was submitted.");
+        }
+        review.current={key,scope:latest.scope,registryCell:latest.registryCell,binding:latest.binding,prepared,preview,saved};
+      }
+      publish(captured,{phase:"review",recoverable:false,preview,storageCkbShannons:prepared?.storageCkbShannons.toString()??null,ledgerIncreaseShannons:prepared?.ledgerIncreaseShannons.toString()??null,feeShannons:prepared?.feeShannons.toString()??null});
     }, reviewDeadline(captured.configuration.network, captured.cell));}
     catch(error) {
       const timeout = error instanceof Error && error.name === "DiscoveryTimeoutError";
@@ -167,15 +203,21 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
         (timeout ? " Retry the read-only review. No signature was requested." : "")});
     } finally {if(busy.current===token)busy.current=null;}
   }
-  async function onConfirm(){
-    if(busy.current)return;const chosen=review.current;if(!chosen||chosen.key!==key)return;
+  async function onConfirm(submitSaved=false){
+    if(busy.current)return;
+    const chosen=review.current;
+    if(!chosen||chosen.key!==key||Boolean(chosen.saved)!==submitSaved)return;
     const token=Symbol(),captured=current.current;busy.current=token;review.current=null;
     let receipt:Receipt|null=null;
     const isCurrent=()=>{assertSession(captured);return true;};
     try{
       await guard(captured,chosen.scope);if(qaWriteReason(chosen.scope))throw new Error(qaWriteReason(chosen.scope)!);
       const existing=readRewardSettlementReceipt(chosen.scope,chosen.binding,captured.period!.id);
-      if(existing){publish(captured,awaiting(existing));return;}
+      if(chosen.saved){
+        if(existing?.phase!=="signed" || registryCanonical(existing)!==registryCanonical(chosen.saved)){
+          throw new Error("The saved signature changed. Check confirmation before continuing.");
+        }
+      }else if(existing){publish(captured,awaiting(existing));return;}
       const revalidate=()=>bounded(async signal=>{
         const latest=await context(captured,signal,chosen.scope);
         if(!latest.setupReady||!latest.binding||!latest.ledger||latest.settledRecord)throw new Error(latest.settledRecord?"This reward period has already been settled.":latest.setupUnavailableReason??"Settlement setup changed.");
@@ -185,21 +227,45 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
         await guard(captured,chosen.scope,signal);
       }, reviewDeadline(captured.configuration.network, captured.cell));
       publish(captured,{phase:"validating",error:null});
-      receipt=await sendPreparedRewardSettlement({
+      const options={
         scope:chosen.scope,signer:captured.signer!,registryCell:chosen.registryCell,
         preview:chosen.preview,binding:chosen.binding,prepared:chosen.prepared,isCurrent,revalidate,
         onSigning:()=>publish(captured,{phase:"signing"}),
-        onSigned:transactionHash=>publish(captured,{phase:"signed",transactionHash}),
-        onBroadcast:saved=>{receipt=saved;publish(captured,{phase:"broadcasting",transactionHash:saved.transactionHash});}
-      });
+        onSigned:(transactionHash:ccc.Hex)=>publish(captured,{phase:"signed",transactionHash}),
+        onBroadcast:(saved:Receipt)=>{receipt=saved;publish(captured,{phase:"broadcasting",transactionHash:saved.transactionHash});}
+      };
+      receipt=chosen.saved
+        ? await submitSignedRewardSettlement({...options,receipt:chosen.saved})
+        : await sendPreparedRewardSettlement(options);
       await guard(captured,chosen.scope);review.current=null;publish(captured,{phase:"confirming",transactionHash:receipt.transactionHash});
       await checkReceipt(captured,chosen.scope,chosen.binding,receipt);
-    }catch(error){try{receipt=receipt??readRewardSettlementReceipt(chosen.scope,chosen.binding,captured.period!.id);}catch{/* Preserve the original receipt in its owning storage. */}publish(captured,{phase:"error",error:message(error),transactionHash:receipt?.transactionHash??null});}finally{if(busy.current===token)busy.current=null;}
+    }catch(error){try{receipt=receipt??readRewardSettlementReceipt(chosen.scope,chosen.binding,captured.period!.id);}catch{/* Preserve the original receipt in its owning storage. */}publish(captured,{phase:"error",error:message(error),transactionHash:receipt?.transactionHash??chosen.saved?.transactionHash??null});}finally{if(busy.current===token)busy.current=null;}
   }
   async function checkReceipt(captured:typeof current.current,scope:ProfileReadScope,binding:Binding,receipt:Receipt){
-    const result=await bounded(signal=>confirmRewardSettlement({scope,binding,receipt,isCurrent:()=>guard(captured,scope).then(()=>true),signal}),30_000);await guard(captured,scope);
+    // Confirmation verifies the original inputs, code, frozen ranking and ledger descendants.
+    // Its read budget is independent of the initial wallet and protocol lookup.
+    let result:Awaited<ReturnType<typeof confirmRewardSettlement>>;
+    try {
+      result=await bounded(signal=>confirmRewardSettlement({
+        scope,binding,receipt,signal,
+        isCurrent:async()=>{
+          await guard(captured,scope,signal);
+          return !signal.aborted;
+        },
+      }),reviewDeadline(captured.configuration.network,captured.cell,30_000));
+    } catch (error) {
+      if (!(error instanceof Error && error.name==="DiscoveryTimeoutError")) throw error;
+      publish(captured,awaiting(receipt,"Verification timed out. Your transaction is saved. Check confirmation again. No new signature is needed."));
+      return;
+    }
+    await guard(captured,scope);
     if(result.status==="pending"||result.status==="unknown"){
-      publish(captured,awaiting(receipt,result.message));
+      const notice = result.status==="unknown" && receipt.phase==="signed"
+        ? "Signature saved. No submission attempt is recorded and the node cannot find this transaction. Keep the receipt. Do not sign again."
+        : result.message;
+      const recoverable=result.status==="unknown" && receipt.phase==="signed" && !qaWriteReason(scope);
+      unsubmitted.current=recoverable?receipt:null;
+      publish(captured,{...awaiting(receipt,notice),recoverable});
       return;
     }
     if(result.status==="rejected"){publish(captured,{phase:"error",transactionHash:receipt.transactionHash,error:result.message});return;}
@@ -208,8 +274,24 @@ export function useRewardPeriodSettlement({period,enabled,sessionKey}:{period:Ad
   }
   async function onCheckConfirmation(){
     if(busy.current)return;const token=Symbol(),captured=current.current;busy.current=token;
-    try{await bounded(async signal=>{const scope=await freshScope(captured,signal),binding=getRewardSettlementBinding(scope);if(!binding)throw new Error("The original settlement deployment identity is unavailable.");const receipt=readRewardSettlementReceipt(scope,binding,captured.period!.id);if(!receipt)throw new Error("No saved settlement transaction is available for this wallet and period.");publish(captured,{phase:"confirming",error:null,transactionHash:receipt.transactionHash});await checkReceipt(captured,scope,binding,receipt);});}catch(error){publish(captured,{phase:"error",error:message(error)});}finally{if(busy.current===token)busy.current=null;}
+    review.current=null;
+    unsubmitted.current=null;
+    publish(captured,{phase:"confirming",error:null,recoverable:false});
+    try {
+      const scope=await bounded(signal=>freshScope(captured,signal));
+      assertSession(captured);
+      const binding=getRewardSettlementBinding(scope);
+      if(!binding)throw new Error("The original settlement deployment identity is unavailable.");
+      const receipt=readRewardSettlementReceipt(scope,binding,captured.period!.id);
+      if(!receipt)throw new Error("No saved settlement transaction is available for this wallet and period.");
+      publish(captured,{phase:"confirming",error:null,transactionHash:receipt.transactionHash});
+      await checkReceipt(captured,scope,binding,receipt);
+    }catch(error){publish(captured,{phase:"error",error:message(error)});}finally{if(busy.current===token)busy.current=null;}
   }
   function onReset(){if(busy.current||state.transactionHash||state.settledRecord)return;review.current=null;setStored(previous=>previous.key===key?{...previous,phase:"idle",error:null,preview:null,storageCkbShannons:null,ledgerIncreaseShannons:null,feeShannons:null}:previous);}
-  return{period,network:configuration.network??undefined,phase:state.phase,error:state.error,confirmationNotice:state.phase==="awaiting"?state.confirmationNotice:null,transactionHash:state.transactionHash,preview:state.preview,setupReady:state.setupReady,setupUnavailableReason:state.setupUnavailableReason,settledRecord:state.settledRecord,storageCkbShannons:state.storageCkbShannons,ledgerIncreaseShannons:state.ledgerIncreaseShannons,feeShannons:state.feeShannons,onPrepare,onConfirm,onCheckConfirmation,onReset};
+  const saved=unsubmitted.current;
+  const onReviewSigned=state.phase==="awaiting" && state.recoverable && saved ? ()=>onPrepare(saved) : undefined;
+  const onSubmitSigned=state.phase==="review" && review.current?.saved ? ()=>onConfirm(true) : undefined;
+  const pendingPoolIds=enabled&&state.setupReady&&!protocol.isLoading&&!protocol.error?state.pendingPoolIds:undefined;
+  return{period,pendingPoolIds,network:configuration.network??undefined,phase:state.phase,error:state.error,confirmationNotice:state.phase==="awaiting"?state.confirmationNotice:null,transactionHash:state.transactionHash,preview:state.preview,setupReady:state.setupReady,setupUnavailableReason:state.setupUnavailableReason,settledRecord:state.settledRecord,storageCkbShannons:state.storageCkbShannons,ledgerIncreaseShannons:state.ledgerIncreaseShannons,feeShannons:state.feeShannons,onPrepare:()=>onPrepare(),onConfirm:()=>onConfirm(),onReviewSigned,onSubmitSigned,onCheckConfirmation,onReset};
 }

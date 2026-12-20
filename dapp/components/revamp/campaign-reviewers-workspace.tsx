@@ -1,4 +1,6 @@
 "use client";
+import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
+import {hasFixedCampaignSettings} from "@/lib/revamp/campaign-mutation";
 import {useEffect,useRef,useState}from"react";
 import Link from"next/link";
 import {ccc}from"@ckb-ccc/connector-react";
@@ -29,9 +31,11 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
  },[prepared,receipt?.transactionHash]);
  const currentSnapshot=snapshot&&snapshot.signer===signer&&snapshot.campaignTypeId===campaignTypeId?snapshot:null;
  const original=currentSnapshot?.campaignData?.staff_lock_hash_vec.map(v=>ccc.hexFrom(v))??[];
- const activated=reviewerPermissionsEnabled(),canManage=Boolean(currentSnapshot?.capabilities.canManageStaff),actor=currentSnapshot?.lockHash;
+ const fixedSettings=hasFixedCampaignSettings(campaignTypeId,currentSnapshot?.protocolCell?.cellOutput?.type?.hash());
+ const activated=reviewerPermissionsEnabled(),canManage=Boolean(!fixedSettings&&currentSnapshot?.capabilities.canManageStaff),actor=currentSnapshot?.lockHash;
  const policy=currentSnapshot?decodeCampaignReviewers(original,REVIEWER_QA_PROTOCOL):null,mine=policy?.version===2?policy.reviewers.find(r=>r.lock===actor):undefined;
  const pendingInvitation=activated&&!canManage&&mine&&!mine.accepted;
+ const mutationBlock=useCampaignMutationBlock(currentSnapshot,pendingInvitation?"accept":"mutate");
  const heading=canManage?"Manage reviewers":pendingInvitation?"Reviewer invitation":"Campaign reviewers";
  useEffect(()=>{let cancelled=false;setSnapshot(null);setPrepared(null);setReceipt(null);setError(null);if(!signer)return;const captured=state.current;const guard=()=>!cancelled&&mounted.current&&state.current===captured;
   void readCreationAuthorization(signer,campaignTypeId,guard).then(value=>{if(!guard())return;assertRewardQaScope(value);if(!value.campaignData)throw Error("Campaign not found.");decodeCampaignReviewers(value.campaignData.staff_lock_hash_vec.map(v=>ccc.hexFrom(v)),REVIEWER_QA_PROTOCOL);setSnapshot(value);setWords(value.campaignData.staff_lock_hash_vec.map(v=>ccc.hexFrom(v)));setReceipt(campaignReviewerAction.read(campaignTypeId,value.lockHash as ccc.Hex));}).catch(e=>{if(guard())setError(message(e));});return()=>{cancelled=true;};
@@ -116,22 +120,26 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
   <Link className={styles.back} href={`/revamp/campaign/${campaignTypeId}`}>← Campaign</Link><RevampTag tone="green">Independent Testnet QA</RevampTag><div className={styles.heading}><div><h1>{heading}</h1>{currentSnapshot?.campaignData&&<p>{currentSnapshot.campaignData.metadata.title}</p>}</div><RevampButton variant="secondary" disabled={busy} onClick={()=>setAttempt(n=>n+1)}>Refresh permissions</RevampButton></div>
   {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{signer&&!currentSnapshot&&!error&&<p role="status">Loading current campaign permissions…</p>}{!prepared&&!receipt&&alert}{notice&&!receipt&&<p role="status">{notice}</p>}
   {currentSnapshot&&<>
+   {mutationBlock&&<p role="status">{mutationBlock}</p>}
    {!activated&&<p>Permission updates are not available in this environment yet.</p>}
    <CampaignReviewersEditor snapshot={currentSnapshot}
-    changeLabel={receipt ? receipt.phase==="signed" ? "Signature saved" : "Unconfirmed" : "Draft"} key={actor+":"+currentSnapshot.campaignCell?.outPoint.txHash} client={currentSnapshot.client} words={words} original={original} disabled={!activated||!canManage||busy||Boolean(receipt)||Boolean(prepared)} onChange={next=>{setWords(next);setNotice("");setError(null);setPrepared(null);}}/>
+    changeLabel={receipt ? receipt.phase==="signed" ? "Signature saved" : "Unconfirmed" : "Draft"} key={actor+":"+currentSnapshot.campaignCell?.outPoint.txHash} client={currentSnapshot.client} words={words} original={original} disabled={!activated||!!mutationBlock||!canManage||busy||Boolean(receipt)||Boolean(prepared)} onChange={next=>{setWords(next);setNotice("");setError(null);setPrepared(null);}}/>
    {activity==="prepare"&&!prepared&&!receipt&&<p role="status">Preparing the Testnet transaction for review… No signature requested yet.</p>}
-   {canManage&&activated&&!receipt&&!prepared&&<div className={styles.actions}>
+   {!mutationBlock&&canManage&&activated&&!receipt&&!prepared&&<div className={styles.actions}>
     <RevampButton ref={previewButton} disabled={busy||JSON.stringify(words)===JSON.stringify(original)} onClick={()=>void review("manage")}>Review permission changes</RevampButton>
    </div>}
-   {pendingInvitation&&!receipt&&!prepared&&<section className={styles.panel} aria-label="Accept reviewer invitation">
+   {!mutationBlock&&pendingInvitation&&!receipt&&!prepared&&<section className={styles.panel} aria-label="Accept reviewer invitation">
     <h2>Accept reviewer invitation</h2>
     <p>Only this wallet can accept the <strong>{mine.permission==="edit"?"Edit":"View"}</strong> invitation.</p>
-    <p>{mine.permission==="edit" ? "After confirmation, you can review submissions, edit this campaign and manage rewards. Only the owner and platform admins can manage reviewers." : "After confirmation, you can view this campaign, its quests and submissions, and export submissions. You cannot edit or approve."}</p>
+    <p>{mine.permission==="edit" ? fixedSettings
+      ? "After both reviewers accept and the organizer initializes the QA pool, you can conclude this campaign without winners."
+      : "After confirmation, you can review submissions, edit this campaign and manage rewards. Only the owner and platform admins can manage reviewers."
+      : "After confirmation, you can view this campaign, its quests and submissions, and export submissions. You cannot edit or approve."}</p>
     <div className={styles.actions}><RevampButton ref={previewButton} disabled={busy} onClick={()=>void review("accept")}>Review acceptance</RevampButton></div></section>}
    {mine?.accepted&&<p>Your {mine.permission==="edit"?"Edit":"View"} permission is accepted.</p>}
    {(currentSnapshot.capabilities.canViewSubmissions||currentSnapshot.capabilities.canEditCampaign)&&<div className={styles.actions}>
    {currentSnapshot.capabilities.canViewSubmissions&&<Link href={`/revamp/campaign/${campaignTypeId}/review`}>View submissions and export →</Link>}
-   {currentSnapshot.capabilities.canEditCampaign&&<p><Link href={`/revamp/campaign/${campaignTypeId}/edit`}>Edit campaign →</Link></p>}
+   {!fixedSettings&&!mutationBlock&&currentSnapshot.capabilities.canEditCampaign&&<p><Link href={`/revamp/campaign/${campaignTypeId}/edit`}>Edit campaign →</Link></p>}
    </div>}
   </>}
   {currentSnapshot&&prepared&&prepared.actorLockHash===actor&&!receipt&&<section className={styles.panel} ref={reviewPanel} tabIndex={-1} aria-label="Reviewer transaction review">
@@ -157,7 +165,7 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
     {activity==="submit"&&<p role="status">Checking the transaction and requesting your wallet signature… Keep this page open.</p>}
     {alert}
     <div className={styles.actions}>
-      <RevampButton loading={busy} disabled={busy} onClick={()=>void submit()}>Confirm &amp; sign</RevampButton>
+      <RevampButton loading={busy} disabled={busy||!!mutationBlock} onClick={()=>void submit()}>Confirm &amp; sign</RevampButton>
       <RevampButton variant="secondary" disabled={busy} onClick={()=>{returnToPreview.current=true;setError(null);setPrepared(null);}}>Back</RevampButton>
     </div>
   </section>}
@@ -174,7 +182,7 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
           ? "Your signature is saved. No submission is recorded. Use the saved signature without signing again."
           : "Check the transaction status before making another change. No new signature is needed.")}</p>
       <div className={styles.actions}>
-        {receipt.phase==="signed"&&<RevampButton disabled={busy} loading={activity==="submit"} onClick={()=>void submit()}>Submit saved signature</RevampButton>}
+        {receipt.phase==="signed"&&<RevampButton disabled={busy||!!mutationBlock} loading={activity==="submit"} onClick={()=>void submit()}>Submit saved signature</RevampButton>}
         <RevampButton disabled={busy} loading={activity==="check"} variant="secondary" onClick={()=>void confirm()}>Check confirmation</RevampButton>
         <RevampButton variant="secondary" onClick={exportReceipt}>Save transaction receipt</RevampButton>
         {receipt.phase==="broadcast-attempted"&&<a href={`https://pudge.explorer.nervos.org/transaction/${receipt.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a>}

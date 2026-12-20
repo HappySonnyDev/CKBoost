@@ -151,6 +151,7 @@ function dualAllocation() {
 }
 
 afterEach(()=>{localStorage.clear();jest.restoreAllMocks();});
+const canLeave=()=>window.dispatchEvent(new Event("beforeunload",{cancelable:true}));
 
 it("marks an allocation claimed only when the payout output is spent on chain", async () => {
   const {first:{scope},periodId,payout,reserved,spent,getLive}=dualAllocation();
@@ -177,15 +178,18 @@ it("reports wallet only after validation, saves the signature before submit and 
     phases.push(phase);
     expect(send).not.toHaveBeenCalled();
     if(phase==="wallet"){
+      expect(canLeave()).toBe(false);
       expect(first.sign).not.toHaveBeenCalled();
       expect(first.saved()).toBeNull();
     }else{
+      expect(canLeave()).toBe(true);
       expect(first.sign).toHaveBeenCalledTimes(1);
       expect(first.saved()).toMatchObject({phase:"signed",transactionHash:prepared.transaction.hash()});
     }
   });
   expect(phases).toEqual(["wallet","submit"]);
   expect(first.saved()).toEqual(result);
+  expect(localStorage.length).toBe(1);
   await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared)).rejects.toThrow(/saved claim/);
   expect(first.sign).toHaveBeenCalledTimes(1);
   expect(send).toHaveBeenCalledTimes(1);
@@ -207,11 +211,38 @@ it("does not submit or persist a rejected signature and releases that owner's lo
   const prepared=await first.prepare();
   first.sign.mockRejectedValueOnce(new Error("User rejected the signature"));
   await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared,phase)).rejects.toThrow(/User rejected/);
+  expect(canLeave()).toBe(true);
   expect(phase.mock.calls).toEqual([["wallet"]]);
   expect(first.saved()).toBeNull();
   expect(send).not.toHaveBeenCalled();
+  expect(localStorage.length).toBe(0);
   await signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared);
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("keeps only an ID if the wallet reply is lost and checks both the transaction and the live allocation",async()=>{
+  const {first,second,parents,send,payout,reserved}=dualAllocation();
+  const reviewed=await first.prepare();
+  first.sign.mockRejectedValueOnce(new Error("Lost connection"));
+  await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,reviewed)).rejects.toThrow("Lost connection");
+  const hash=reviewed.transaction.hash();
+  expect(localStorage.length).toBe(1);
+  expect(localStorage.getItem(localStorage.key(0)!)).toBe(hash);
+  expect(first.saved()).toBeNull();
+  expect((await second.prepare()).interruptedHash).toBeUndefined();
+  await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,reviewed)).rejects.toThrow(/needs review/);
+  reserved.add(payout);
+  await expect(first.prepare()).rejects.toThrow(/reserved or spent/);
+  reserved.clear();
+  const retry=await first.prepare();
+  expect(retry.interruptedHash).toBe(hash);
+  first.sign.mockRejectedValueOnce({code:4001});
+  await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,retry)).rejects.toEqual({code:4001});
+  expect((await first.prepare()).interruptedHash).toBe(hash);
+  parents.set(hash,reviewed.transaction);
+  await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,retry)).rejects.toThrow(/previous claim was found/);
+  expect(first.sign).toHaveBeenCalledTimes(2);
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("blocks the same owner concurrently while another claimant can sign and confirm independently",async()=>{
@@ -248,11 +279,29 @@ it("blocks the same owner concurrently while another claimant can sign and confi
   expect(second.saved()?.transactionHash).toBe(b.transaction.hash());
 });
 
-it("stops before submit if the signed receipt cannot be stored",async()=>{
+it("detects insufficient storage before requesting a signature",async()=>{
   const {first,send}=dualAllocation(),phase=jest.fn();
   const prepared=await first.prepare();
   jest.spyOn(Storage.prototype,"setItem").mockImplementationOnce(()=>{throw new Error("Storage quota exceeded");});
+  await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared,phase)).rejects.toThrow(/before signing/);
+  expect(phase).not.toHaveBeenCalled();
+  expect(first.sign).not.toHaveBeenCalled();
+  expect(first.saved()).toBeNull();
+  expect(canLeave()).toBe(true);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("stops before submit if the signed receipt cannot be stored after a successful probe",async()=>{
+  const {first,send}=dualAllocation(),phase=jest.fn(p=>{
+    if(p==="wallet"){
+      expect(localStorage.length).toBe(1);
+      expect(localStorage.getItem(localStorage.key(0)!)).toBe(prepared.transaction.hash());
+      jest.spyOn(Storage.prototype,"setItem").mockImplementationOnce(()=>{throw new Error("Storage quota exceeded");});
+    }
+  });
+  const prepared=await first.prepare();
   await expect(signAndSubmitLeaderboardClaim(first.scope,first.signer,prepared,phase)).rejects.toThrow(/quota/);
+  expect(canLeave()).toBe(true);
   expect(phase.mock.calls).toEqual([["wallet"]]);
   expect(first.sign).toHaveBeenCalledTimes(1);
   expect(first.saved()).toBeNull();

@@ -72,6 +72,7 @@ describe("current profile chain facts", () => {
     const data = buildProfileCampaignData(f.scope, f.identity, [f.campaign()]);
     expect(data.participated).toEqual([{id: h("b"), title: "Real campaign", questsSubmitted: 1, pointsEarned: 5n}]);
     expect(data.created).toHaveLength(1); // actual owner lock, despite different endorsement metadata
+    expect(data.created[0].createdAt).toBe(100_000);
     expect(data.activities).toEqual([{id: `${h("b")}:1`, campaignId: h("b"), campaignTitle: "Real campaign", questId: 1, questTitle: "Real quest", submittedAt: 1700000000000, status: "approved"}]);
     expect(data.approvedPoints).toBe(5n);
     expect(buildProfileCampaignData(f.scope, f.identity, [f.campaign(h("b"), [])]).activities[0].status).toBe("pending");

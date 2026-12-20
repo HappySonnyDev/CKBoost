@@ -1,0 +1,22 @@
+{
+  "schema": "ckboost-reward-workflow-mixed-acceptance/v2",
+  "purpose": "mixed-awards-r142",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "campaignTypeId": "0xa299308e0c40311723fd5dfa797f36a66e955f8a8cd49b20fddb2a14c35ed7cb",
+  "campaignType": "0x810000001000000030000000310000009004d12f500e558df19c14e08907e014dbfc50ae249500bb5c389f883a1487d2014c0000004c0000000c0000002c000000a299308e0c40311723fd5dfa797f36a66e955f8a8cd49b20fddb2a14c35ed7cb4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "campaignTypeHash": "0x12a7cf69c6d3df3d5e68760eff90be72547553536c79ea01ebf65c6f78bf9751",
+  "ownerLockHash": "0xfe1b4fb7a8166ec88a374f8ce32ee841251d993e294c1769b8742f2916292335",
+  "campaignDataHash": "0x0450aee8f5d65687653c912168d8350290f64e11943cce37774366a985447b89",
+  "initializationSeed": {
+    "txHash": "0xa56ad427335d719952947c137008e4ee9fdee558568129f3026eefa0d5c19091",
+    "index": 1
+  },
+  "seedCapacityShannons": "65498722750",
+  "stateTypeHash": "0xebc678d1e8ea478966d6ab7b752388bc8dbf90a10f1574f014dbb851b8476d17",
+  "codeOutPoint": {
+    "txHash": "0x799560787b91aeaf58b867c4a44809033e727bdeb852a8c64accf5837dd934b5",
+    "index": "0x0"
+  },
+  "codeDataHash": "0x06909bd2028651548302660d2021b31aff206a37b48316f44fc4187dbdcc6cd3"
+}

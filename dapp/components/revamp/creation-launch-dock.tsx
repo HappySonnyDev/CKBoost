@@ -95,23 +95,34 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onCo
     : defaultSteps;
   const confirmed = stage === "confirmed";
   const canCancel = onCancel && stage === "storage" && !txHash && !launch.error;
-  const icon = minimized ? "expand-progress" : confirmed ? "close" : "minimize";
+  const [cancelHint, setCancelHint] = useState(false);
+  const [closedReceipt, setClosedReceipt] = useState<string>();
+  const receipt = txHash ?? campaignId ?? "confirmed";
+  const closed = confirmed && closedReceipt === receipt;
+  const waitingForWallet = stage === "wallet" && !txHash && !launch.error;
+  const icon = confirmed ? "close" : minimized ? "expand-progress" : "minimize";
   const count = completed[stage];
   const title = editing ? "Campaign update" : confirmed && minimized ? "Campaign created" : "Campaign launch";
   const status = confirmed ? (editing ? "Changes confirmed" : "Campaign created · Under review")
     : launch.error ? (txHash ? "Check transaction status" : "Publishing stopped")
     : launch.detail;
 
-  return <section className={styles.dock} aria-label="Campaign publishing progress">
+  return <>
+    {!closed && <section className={styles.dock} aria-label="Campaign publishing progress">
     <div className={styles.header}>
       <ProgressWheel count={count} steps={steps} label="Campaign publishing steps"/>
       <div className={styles.heading}>
         <strong>{title}</strong>
-        <p role="status" data-review={confirmed && !editing}>{status}</p>
+        <p role="status" data-review={confirmed && !editing}>
+          {waitingForWallet && cancelHint ? "Reject the signature request in your wallet to cancel." : status}
+        </p>
       </div>
       {canCancel && <button type="button" className={styles.cancel} onClick={onCancel}>Cancel</button>}
-      <button type="button" className={styles.toggle} onClick={onMinimize}
-        aria-expanded={!minimized} aria-label={minimized ? "Expand publishing progress" : "Minimize publishing progress"}>
+      {waitingForWallet && <button type="button" className={styles.cancel}
+        title="Cancel in your wallet" onClick={()=>setCancelHint(!cancelHint)}>{cancelHint ? "Back" : "Cancel"}</button>}
+      <button type="button" className={styles.toggle} onClick={confirmed ? ()=>setClosedReceipt(receipt) : onMinimize}
+        aria-expanded={confirmed ? undefined : !minimized}
+        aria-label={confirmed ? "Close publishing progress" : minimized ? "Expand publishing progress" : "Minimize publishing progress"}>
         <img src={`/assets/revamp/creation-${icon}.svg`} alt=""/>
       </button>
     </div>
@@ -122,15 +133,22 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onCo
         <strong>{launch.localContent?"Local QA event IDs":"Nostr event IDs"}</strong>
         {references.map(({label, id}) => <ReferenceRow key={`${label}:${id}`} label={label} id={id} local={launch.localContent}/>)}
       </div>}
-      {txHash && <div className={styles.transaction}>
-        <ReferenceRow key={`${stage}:${txHash}`} label="CKB transaction ID" id={txHash} explorer={explorer} compact={confirmed}/>
+      {txHash && confirmed && <div className={styles.transaction}>
+        <ReferenceRow key={txHash} label="CKB transaction ID" id={txHash} explorer={explorer}/>
       </div>}
-      {txHash && !confirmed && <RevampButton variant="secondary" size="small" onClick={onCheck}>
-        Check confirmation
-      </RevampButton>}
-      {confirmed && <div className={styles.footer}>
+    </div>}
+    </section>}
+    {txHash && !confirmed && !minimized && <div className={styles.pendingReceipt}>
+      <ReferenceRow key={txHash} label="CKB transaction ID" id={txHash} explorer={explorer} compact={false}/>
+      <RevampButton variant="secondary" size="small" onClick={onCheck}>Check confirmation</RevampButton>
+    </div>}
+    {confirmed && <div className={styles.footer}>
         {!editing && <p className={styles.note}>Public listing depends on platform approval.</p>}
         <div className={styles.actions}>
+          {(closed || minimized) && <RevampButton variant="secondary" size="small" onClick={()=>{
+            setClosedReceipt(undefined);
+            if (minimized) onMinimize();
+          }}>Show receipt</RevampButton>}
           {campaignId && <RevampButton asChild size="small">
             <Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(campaignId)}`}>View campaign</Link>
           </RevampButton>}
@@ -138,7 +156,6 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onCo
             {editing ? "Reload campaign" : "Create another campaign"}
           </RevampButton>
         </div>
-      </div>}
     </div>}
-  </section>;
+  </>;
 }

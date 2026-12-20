@@ -7,7 +7,10 @@ import {readConfirmedRewardWorkflowCode,rewardWorkflowPoolScript,workflowOperato
 import {qaCompletionTokenDependency} from "../qa-completion-token";
 import {QA_UDT_CODE_PIN,QA_UDT_TYPE_SCRIPT} from "../qa-udt-setup";
 import {encodeRewardWorkflow,type WorkflowState} from "../reward-workflow-codec";
-import {parseWorkflowQaudt,readWorkflowQaudt,prepareWorkflowQaudt,validateWorkflowQaudt,describeWorkflowQaudtClaim,workflowQaudtAction} from "../reward-workflow-qaudt";
+import {readEmptyWorkflowTokenKind,parseWorkflowQaudt,readWorkflowQaudt,prepareWorkflowQaudt,validateWorkflowQaudt,describeWorkflowQaudtClaim,workflowQaudtAction} from "../reward-workflow-qaudt";
+import {verifyOriginalClaimPins} from "../completion-claim-code";
+import {workflowTokenScript,workflowTokenLabel} from "../reward-workflow-token";
+jest.mock("../completion-claim-code",()=>({verifyOriginalClaimPins:jest.fn()}));
 let mockRuntime:unknown;
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime}));
@@ -69,4 +72,189 @@ test.each(["recipient","payout","claimed","budget","operation","state-storage","
 });
 test("lost claim acknowledgement is never resent and stale eligibility is checked before signing",async()=>{
  const f=fixture();f.ended(10n,5n);const p=await f.preview("claim",0,"0");f.state.awards[0].claimed=true;f.sync();await expect(workflowQaudtAction.sign(f.signer,p,()=>true,f.storage)).rejects.toThrow();expect(f.signOnly).not.toHaveBeenCalled();const g=fixture();g.ended(10n,5n);const q=await g.preview("claim",0,"0");await workflowQaudtAction.sign(g.signer,q,()=>true,g.storage);g.rawSend.mockRejectedValue(Error("lost claim ACK"));await expect(workflowQaudtAction.broadcast(g.signer,g.campaignId,q.actorLockHash,()=>true,g.storage)).rejects.toThrow("lost claim ACK");await expect(workflowQaudtAction.broadcast(g.signer,g.campaignId,q.actorLockHash,()=>true,g.storage)).rejects.toThrow(/no unsubmitted/i);expect(g.rawSend).toHaveBeenCalledTimes(1);
+});
+
+function pointsFixture(ended = false) {
+  const f = fixture(), points = workflowTokenScript("points");
+  Object.assign(f.client, {url: f.runtime.rpcUrl});
+  const codes = f.snapshot.protocolData.protocol_config.script_code_hashes;
+  codes.ckb_boost_points_udt_type_code_hash = points.codeHash;
+  codes.accepted_udt_type_scripts = [];
+  f.state.assets[1] = ccc.hexFrom(points.toBytes());
+  f.wallet.cellOutput.type = points.clone();
+  if (ended) {
+    f.ended(10n, 6n);
+    f.escrow!.cellOutput.type = points.clone();
+  }
+  f.sync();
+  const preparePoints = (operation: "fund" | "conclude" | "claim" | "reclaim", amount = "0") =>
+    prepareWorkflowQaudt(f.signer, f.campaignId, operation, operation === "fund" ? 1 : 0, amount, () => true, "points");
+  return Object.assign(f, {points, preparePoints});
+}
+
+test("Points funding transfers existing units, preserves storage and uses the reviewed dependency", async () => {
+  const f = pointsFixture(), large = (1n << 110n) + 99n;
+  const code = f.runtime.current.testnet.ckboostPointsUdt!;
+  f.wallet.outputData = ccc.hexFrom(ccc.numToBytes(large + 1n, 16));
+  const loaded = await readWorkflowQaudt(f.signer, f.campaignId, () => true, "points");
+  expect(loaded).toMatchObject({tokenKind: "points", tokenIndex: 1, total: 0n, canDeposit: true});
+  const p = await f.preparePoints("fund", large.toString()), v = validateWorkflowQaudt(p);
+  expect(p.tokenKind).toBe("points");
+  expect(v.tx.outputs[1].type?.eq(f.points)).toBe(true);
+  expect(v.tx.outputs[2].type?.eq(f.points)).toBe(true);
+  expect(v.tx.outputs[2].capacity).toBe(f.wallet.cellOutput.capacity);
+  expect(ccc.numFromBytes(v.tx.outputsData[1])).toBe(large);
+  expect(ccc.numFromBytes(v.tx.outputsData[2])).toBe(1n);
+  expect(v.tx.cellDeps[3].outPoint.eq({txHash: code.transactionHash, index: code.index})).toBe(true);
+  expect(verifyOriginalClaimPins).toHaveBeenCalledWith(f.client, [{
+    typeHash: code.typeHash, dataHash: code.dataHash, byteLength: code.contractSize,
+    outPoint: {txHash: code.transactionHash, index: code.index},
+  }], expect.any(Function));
+  expect(qaCompletionTokenDependency).not.toHaveBeenCalled();
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test.each(["claim", "reclaim"] as const)("Points %s leaves a separate declaration unchanged and creates no external output", async operation => {
+  const f = pointsFixture(true);
+  f.state.awards[0].mainnetCkb = 25000001n;
+  f.sync();
+  const loaded = await readWorkflowQaudt(f.signer, f.campaignId, () => true, "points");
+  expect(loaded).toMatchObject({claimable:6n, unused:4n, reserved:6n});
+  const p = await f.preparePoints(operation), v = validateWorkflowQaudt(p);
+  expect(v.tx.outputs).toHaveLength(4);
+  expect(v.tx.outputs[2].type?.eq(f.points)).toBe(true);
+  expect(ccc.numFromBytes(v.tx.outputsData[2])).toBe(operation === "claim" ? 6n : 4n);
+  expect(v.tx.outputs[3].capacity).toBe(f.plain.cellOutput.capacity - v.storage - BigInt(p.feeShannons));
+  expect(v.after.awards[0]).toMatchObject({mainnetCkb:25000001n, claimed:operation === "claim"});
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test("a declaration without an in-pool allocation cannot produce a claim or reduce the refundable amount", async () => {
+  const f = pointsFixture(true);
+  f.state.awards[0].mainnetCkb = 25000001n;
+  f.state.awards[0].amounts[1] = 0n;
+  f.sync();
+  const loaded = await readWorkflowQaudt(f.signer, f.campaignId, () => true, "points");
+  expect(loaded).toMatchObject({claimable:0n, unused:10n, reserved:0n, canClaim:false, canReclaim:true});
+  await expect(f.preparePoints("claim")).rejects.toThrow();
+  const {after, tx} = validateWorkflowQaudt(await f.preparePoints("reclaim"));
+  expect(ccc.numFromBytes(tx.outputsData[2])).toBe(10n);
+  expect(after.awards[0]).toMatchObject({mainnetCkb:25000001n, claimed:false});
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test.each(["claim", "reclaim"] as const)("Points %s preserves storage and pays only the frozen liability or surplus", async operation => {
+  const f = pointsFixture(true);
+  const loaded = await readWorkflowQaudt(f.signer, f.campaignId, () => true, "points");
+  expect(loaded).toMatchObject({claimable: 6n, unused: 4n, canClaim: true, canReclaim: true});
+  const p = await f.preparePoints(operation), v = validateWorkflowQaudt(p);
+  const paid = operation === "claim" ? 6n : 4n;
+  expect(v.tx.outputs[1].capacity).toBe(f.escrow!.cellOutput.capacity);
+  expect(v.tx.outputs[1].type?.eq(f.points)).toBe(true);
+  expect(v.tx.outputs[2].type?.eq(f.points)).toBe(true);
+  expect(v.tx.outputs[2].lock.eq(f.actor)).toBe(true);
+  expect(ccc.numFromBytes(v.tx.outputsData[1])).toBe(10n - paid);
+  expect(ccc.numFromBytes(v.tx.outputsData[2])).toBe(paid);
+  expect(v.after.awards[0].claimed).toBe(operation === "claim");
+  if (operation === "claim") expect(describeWorkflowQaudtClaim(p).awards[0].amountUnits).toBe("6");
+});
+
+test.each(["insufficient", "wallet script", "protocol", "network", "rpc", "code", "mixed", "unknown", "escrow", "spent", "changed deployment", "approval"])(
+  "Points blocks %s before the wallet", async mode => {
+    const f = pointsFixture(mode === "escrow");
+    if (mode === "insufficient") f.wallet.outputData = ccc.hexFrom(ccc.numToBytes(9n, 16));
+    if (mode === "wallet script") f.wallet.cellOutput.type = f.qaudt;
+    if (mode === "protocol") f.snapshot.protocolData.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash = h(999);
+    if (mode === "network") Object.assign(f.client, {addressPrefix: "ckb"});
+    if (mode === "rpc") Object.assign(f.client, {url: "https://example.invalid"});
+    if (mode === "code") jest.mocked(verifyOriginalClaimPins).mockRejectedValueOnce(Error("spent code"));
+    if (mode === "mixed") f.state.quotas[0].balances[0] = 1n;
+    if (mode === "unknown") f.state.assets[1] = ccc.hexFrom(f.qaudt.toBytes());
+    if (mode === "escrow") f.escrow!.cellOutput.type = f.qaudt;
+    if (mode === "changed deployment") f.runtime.current.testnet.ckboostPointsUdt!.transactionHash = h(124);
+    if (mode === "approval") f.snapshot.protocolData.protocol_config.admin_lock_hash_vec = [];
+    f.sync();
+    if (mode === "spent") f.lives.delete(f.point(f.wallet.outPoint));
+    await expect(f.preparePoints(mode === "escrow" ? "claim" : "fund", "10")).rejects.toThrow();
+    expect(f.signOnly).not.toHaveBeenCalled();
+    expect(f.rawSend).not.toHaveBeenCalled();
+  });
+
+test("absent v1 kinds mean QAUDT only and neither the receipt nor dependency can be relabelled", async () => {
+  const legacy = fixture(), old = await legacy.preview();
+  expect(old.tokenKind).toBeUndefined();
+  expect(workflowTokenLabel()).toBe("QAUDT");
+  expect(workflowTokenLabel("points")).toBe("Points");
+  expect(validateWorkflowQaudt({...old, tokenKind: "qaudt"}).tx.hash()).toBe(old.transactionHash);
+  for (const tokenKind of ["points", null, "other"]) {
+    expect(() => validateWorkflowQaudt({...old, tokenKind: tokenKind as never})).toThrow();
+  }
+  const f = pointsFixture(), p = await f.preparePoints("fund", "10");
+  expect(() => validateWorkflowQaudt({...p, tokenKind: undefined})).toThrow();
+  const tx = ccc.Transaction.fromBytes(p.transactionHex);
+  tx.cellDeps[3].outPoint = ccc.OutPoint.from(QA_UDT_CODE_PIN.outPoint);
+  expect(() => validateWorkflowQaudt({...p, transactionHash: tx.hash(), transactionHex: ccc.hexFrom(tx.toBytes())})).toThrow();
+  await workflowQaudtAction.sign(f.signer, p, () => true, f.storage);
+  expect(workflowQaudtAction.read(f.campaignId, p.actorLockHash, f.storage)?.tokenKind).toBe("points");
+  await expect(workflowQaudtAction.sign(f.signer, old, () => true, f.storage)).rejects.toThrow(/already saved/);
+  expect(f.signOnly).toHaveBeenCalledTimes(1);
+});
+
+test("Points deployment is checked again after preparation and before sending a saved signature", async () => {
+  const f = pointsFixture(), p = await f.preparePoints("fund", "10");
+  f.prepare.mockImplementationOnce(async tx => {
+    jest.mocked(verifyOriginalClaimPins).mockRejectedValueOnce(Error("changed code"));
+    return tx;
+  });
+  await expect(workflowQaudtAction.sign(f.signer, p, () => true, f.storage)).rejects.toThrow("changed code");
+  expect(f.signOnly).not.toHaveBeenCalled();
+  await workflowQaudtAction.sign(f.signer, p, () => true, f.storage);
+  f.client.estimateCycles = jest.fn(async () => {
+    jest.mocked(verifyOriginalClaimPins).mockRejectedValueOnce(Error("changed again"));
+    return 1n;
+  });
+  await expect(workflowQaudtAction.broadcast(f.signer, f.campaignId, p.actorLockHash, () => true, f.storage)).rejects.toThrow("changed again");
+  expect(f.rawSend).not.toHaveBeenCalled();
+  expect(workflowQaudtAction.read(f.campaignId, p.actorLockHash, f.storage)?.phase).toBe("signed");
+});
+
+test("an empty balance distinguishes no escrow, retained QAUDT, and retained Points", async () => {
+  const f = fixture(), read = () => readEmptyWorkflowTokenKind(f.client, f.pool, () => true);
+  expect(await read()).toBeNull();
+  f.funded(0n);
+  expect(await read()).toBe("qaudt");
+  f.escrow!.cellOutput.type = workflowTokenScript("points");
+  expect(await read()).toBe("points");
+});
+
+test.each(["unknown", "nonzero", "wrong lock", "missing type", "stale", "multiple", "short amount", "cancelled"])(
+  "zero-balance routing refuses %s", async mode => {
+    const f = fixture();
+    f.funded(mode === "nonzero" ? 10n : 0n);
+    if (mode === "unknown") f.escrow!.cellOutput.type!.args = h(111);
+    if (mode === "wrong lock") f.escrow!.cellOutput.lock = f.actor;
+    if (mode === "missing type") f.escrow!.cellOutput.type = undefined;
+    if (mode === "stale") f.lives.delete(f.point(f.escrow!.outPoint));
+    if (mode === "multiple") Object.assign(f.client, {findCells: async function* () { yield f.escrow; yield f.escrow; }});
+    if (mode === "short amount") f.escrow!.outputData = "0x";
+    await expect(readEmptyWorkflowTokenKind(f.client, f.pool, () => mode !== "cancelled")).rejects.toThrow();
+  });
+
+test("Points top-up and no-winner conclusion retain escrow capacity and block aggregate uint128 overflow", async () => {
+  const f = pointsFixture();
+  f.funded(9n);
+  f.escrow!.cellOutput.type = f.points.clone();
+  f.escrow!.cellOutput.capacity += CKB;
+  const topup = validateWorkflowQaudt(await f.preparePoints("fund", "10"));
+  expect(topup.remaining).toBe(19n);
+  expect(topup.tx.outputs[1].capacity).toBe(f.escrow!.cellOutput.capacity);
+  const closed = validateWorkflowQaudt(await f.preparePoints("conclude"));
+  expect(closed.after).toMatchObject({concluded: true, awards: []});
+  expect(closed.tx.outputs[1].eq(f.escrow!.cellOutput)).toBe(true);
+  expect(closed.tx.outputsData[1]).toBe(f.escrow!.outputData);
+  f.wallet.outputData = ccc.hexFrom(ccc.numToBytes((1n << 128n) - 1n, 16));
+  await expect(f.preparePoints("fund", "1")).rejects.toThrow(/balance exactly/);
 });

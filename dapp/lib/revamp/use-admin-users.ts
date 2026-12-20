@@ -16,7 +16,7 @@ import {useVerifiedWinBadges} from "./use-verified-win-badges";
 import {createContributorSigner} from "./contributor-transaction";
 import {observeAdminTransactionAttempt} from "./admin-pending-transaction";
 import {assertCreationEditDeployment} from "./creation-deployment";
-import {ADMIN_USERS_PAGE_SIZE, DEFAULT_USER_SORT, sortAdminUsers, type AdminUserSort, adminTargetProfile, applyAdminManualVerifications, filterAdminUsers, makeAdminAccessPlan, makeAdminVerificationPayload, readAdminUser, readAdminUserJoinDates, readAdminUsers,
+import {ADMIN_USERS_PAGE_SIZE, DEFAULT_USER_SORT, sortAdminUsers, type AdminUserSort, adminTargetProfile, applyAdminManualVerifications, filterAdminUsers, makeAdminAccessPlan, makeAdminVerificationPayload, readAdminUser, readAdminUserJoinDates, readAdminUsers, readAdminTelegramVerifiedAt,
   type AdminAccessPlan, type AdminUserRecord, type AdminUserRole, type AdminUsersRegistryAdapter, type AdminUserVerification} from "./admin-users-model";
 
 const objectIds = new WeakMap<object, number>(); let nextId = 0;
@@ -33,6 +33,7 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
   const protocol = useProtocol(), {confirmationTarget} = usePendingTransactions(), queryClient = useQueryClient();
   const [revision, setRevision] = useState(0), [search, setSearch] = useState(""), [role, setRole] = useState<AdminUserRole | "all">("all"), [verification, setVerification] = useState<AdminUserVerification>("all"), [page, setPage] = useState(0), [rewardsRequested, setRewardsRequested] = useState<string | null>(null);
   const [sort, setSort] = useState(DEFAULT_USER_SORT);
+  const [activityRequested, setActivityRequested] = useState(false);
   function onSort(field: AdminUserSort["field"]) {
     setSort(current => ({field, direction: current.field === field
       ? current.direction === "ascending" ? "descending" : "ascending"
@@ -88,6 +89,10 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
   const target = userId ? rows?.[0] ?? null : null;
   const targetKey = target ? `${target.typeHash}:${target.cell.outPoint.txHash}:${ccc.hashCkb(target.cell.outputData)}` : null;
   const rewardsKey = `${session}:${targetKey}`;
+  const readTelegram = Boolean(allowed && target?.telegram && activityRequested);
+  const telegramQuery = useQuery({queryKey: [...key, "telegram-verified-at", targetKey], enabled: readTelegram,
+    staleTime: 120_000, retry: false, refetchOnWindowFocus: false,
+    queryFn: ({signal}) => guarded(active => readAdminTelegramVerifiedAt(scope!, target!, active), signal)});
   const campaignsQuery = useQuery({queryKey: [...key, "campaigns", targetKey], enabled: Boolean(allowed && target), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => guarded(active => {const subject = adminTargetProfile(scope!, target!); return readProfileCampaigns(subject.scope, subject.identity, active);}, signal)});
   const pointsQuery = useQuery({queryKey: [...key, "wallet-points", targetKey], enabled: Boolean(allowed && target), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
@@ -153,6 +158,7 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     visible, filteredCount: filtered?.length ?? null, page: actualPage, pageSize: ADMIN_USERS_PAGE_SIZE,
     search, role, verification, onSearch: (value: string) => {setSearch(value); setPage(0);}, onRole: (value: AdminUserRole | "all") => {setRole(value); setPage(0);}, onVerification: (value: AdminUserVerification) => {setVerification(value); setPage(0);}, onPage: setPage,
     joined, target, sort, onSort,
+    telegramVerifiedAt: readTelegram && !telegramQuery.error ? telegramQuery.data ?? null : null,
     campaigns: resource(campaignsQuery, Boolean(allowed && target)), points: resource(pointsQuery, Boolean(allowed && target)), badges: {...badges, data:verifiedBadges ?? null}, rewards: resource(rewardsQuery, Boolean(allowed && target && rewardsRequested === rewardsKey)),
     manualAvailable: Boolean(allowed && registryQuery.data?.available), manualLoading: allowed && Boolean(registry) && (registryQuery.isPending || registryQuery.isFetching),
     manualUnavailableReason: registryQuery.error ? message(registryQuery.error) : registryQuery.data?.unavailableReason ?? "Manual verification requires the scoped Admin registry capability. It is not deployed for this protocol yet.",
@@ -160,6 +166,6 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     previewAccess, changeAccess, verifyIdentity, onConnect: open,
     onRetry: () => {setRevision(value => value + 1); void protocol.refreshProtocolData().catch(() => {});},
     onRetryDates: () => {void datesQuery.refetch();}, onRetryCampaigns: () => {void campaignsQuery.refetch();}, onRetryPoints: () => {void pointsQuery.refetch();}, onRetryBadges: () => {void badgesQuery.refetch();}, onRetryRewards: () => {setRewardsRequested(rewardsKey); void rewardsQuery.refetch();},
-    onTabChange: (tab: string) => {if (tab === "rewards") setRewardsRequested(rewardsKey);},
+    onTabChange: (tab: string) => {if (tab === "rewards") setRewardsRequested(rewardsKey); setActivityRequested(tab === "activities");},
   };
 }

@@ -5,8 +5,10 @@ import {decodeAdminRegistry,encodeAdminRegistry} from "../admin-registry-model";
 import {makeProfileReadScope} from "../profile-model";
 import {buildRewardSettlementPreview,rewardSettlementConfigDigest,type RewardSettlementSnapshot} from "../reward-settlement-model";
 import {decodeRewardSettlementLedger,encodeRewardSettlementLedger,rewardSettlementPeriodKey} from "../reward-settlement-codec";
-import {confirmRewardSettlement,prepareRewardSettlementTransaction,readRewardSettlementLedger,readRewardSettlementReceipt,rewardSettlementReceiptKey,sendPreparedRewardSettlement,type RewardSettlementReceipt,type RewardSettlementStorage} from "../reward-settlement-transactions";
+import {confirmRewardSettlement,prepareRewardSettlementTransaction,readRewardSettlementLedger,readRewardSettlementReceipt,rewardSettlementReceiptKey,sendPreparedRewardSettlement,submitSignedRewardSettlement,type RewardSettlementReceipt,type RewardSettlementStorage} from "../reward-settlement-transactions";
 import type {RewardSettlementBinding} from "../reward-settlement-binding";
+import {rewardPeriodPools} from "../reward-period-pools";
+import {readPeriodPoolResults} from "../reward-period-settlements";
 import type {AdminRewardPeriod} from "../admin-rewards-model";
 let mockBinding:RewardSettlementBinding|null=null,mockCode:ccc.Cell,mockAssetCode:ccc.Cell,mockRuntime:unknown;
 let sequence=0;
@@ -48,7 +50,7 @@ function fixture(kind:"ckb"|"points"|"udt"="points",eligible=true){
  const preview=buildRewardSettlementPreview(snapshot),values=new Map<string,string>(),storage:RewardSettlementStorage={getItem:key=>values.get(key)??null,setItem:(key,value)=>{values.set(key,value);},removeItem:key=>{values.delete(key);}};let valid=true;
  const options={scope,binding,signer,registryCell:registryParent.cell,preview,isCurrent:()=>valid};
  const commit=(receipt:RewardSettlementReceipt)=>{const tx=ccc.Transaction.fromBytes(receipt.signedTransaction);for(const input of tx.inputs)lives.delete(key(input.previousOutput));seed(tx,tx.outputs.map((_v,i)=>i),200n);return tx;};
- return{options,scope,binding,signer,client,preview,storage,values,parents,lives,headers,actorLock,recipient,ledgerParent,protocolParent,registryParent,native,token,user,points,udt,ledgerCode,pointsCode,udtCode,address,prepare,sign,markTransactions,seed,parent,key,commit,setCurrent:(value:boolean)=>{valid=value;}};
+ return{options,scope,binding,signer,client,preview,storage,values,makeCode,snapshot,parents,lives,headers,actorLock,recipient,ledgerParent,protocolParent,registryParent,native,token,user,points,udt,ledgerCode,pointsCode,udtCode,address,prepare,sign,markTransactions,seed,parent,key,commit,setCurrent:(value:boolean)=>{valid=value;}};
 }
 beforeEach(()=>{jest.clearAllMocks();mockBinding=null;mockRuntime=null;});
 afterEach(()=>jest.restoreAllMocks());
@@ -272,4 +274,136 @@ test("a mined settlement reports progress until six confirmations without consum
  expect(readRewardSettlementReceipt(f.scope,f.binding,f.preview.period.id,f.storage)).toBeNull();
  expect(f.sign).toHaveBeenCalledTimes(1);
  expect(f.client.sendTransactionNoCache).toHaveBeenCalledTimes(1);
+});
+
+test("prepares CKB, newly minted Points and conserved UDT against the same immutable QA standings, recovering at the next missing asset",async()=>{
+  const f=fixture("ckb");
+  const {profileHash,protocolHash,registryTypeScript}=f.binding;
+  const code=f.makeCode(4);
+  f.headers.set(5n,{number:5n,hash:h(5),timestamp:1799990000000n} as ccc.ClientBlockHeader);
+  Object.assign(f.client,{findCellsPaged:f.client.findCellsPagedNoCache,getTransaction:f.client.getTransactionNoCache});
+  Object.assign(mockRuntime as object,{profileHash,protocol:{typeHash:protocolHash},leaderboardClaim:{
+    profileHash,protocolHash,typeScript:code.type,outPoint:code.cell.outPoint,
+    dataHash:ccc.hashCkb(code.cell.outputData),byteLength:ccc.bytesFrom(code.cell.outputData).length,
+  }});
+  const data=decodeAdminRegistry(f.registryParent.cell.outputData);
+  const root=data.periods[0];
+  root.additionalPools=[
+    {asset:{id:f.points.hash(),kind:"points",symbol:"Points",decimals:0,typeScript:f.points},totalAmount:"100",tiers:root.tiers},
+    {asset:{id:f.udt.hash(),kind:"udt",symbol:"QAUDT",decimals:0,typeScript:f.udt},totalAmount:"100",tiers:root.tiers},
+  ];
+  f.lives.delete(f.key(f.registryParent.cell.outPoint));
+  const registryCell=f.parent(16,f.registryParent.cell.cellOutput,encodeAdminRegistry(data)).cell;
+  const [first,points,udt]=rewardPeriodPools(root);
+  function options(period:AdminRewardPeriod){
+    const preview=buildRewardSettlementPreview({...f.snapshot,period,coverage:{...f.snapshot.coverage,rankAllWallets:true},
+      periodKey:rewardSettlementPeriodKey(protocolHash,registryTypeScript.hash(),period.id),configDigest:rewardSettlementConfigDigest(period)});
+    return {...f.options,registryCell,preview,claimable:true};
+  }
+  await expect(prepareRewardSettlementTransaction({...options(first),claimable:false})).rejects.toThrow(/complete standings/);
+  await expect(prepareRewardSettlementTransaction(options(points))).rejects.toThrow(/Publish CKB first/);
+  for(const [index,pool] of [first,points,udt].entries()){
+    const {transaction,record}=await prepareRewardSettlementTransaction(options(pool));
+    expect(record.assetKind).toBe(index);
+    expect(record.periodId).toBe(pool.id);
+    expect(transaction.inputs.some(i=>i.previousOutput.eq(f.token.cell.outPoint))).toBe(pool===udt);
+    expect(transaction.inputs.some(i=>f.lives.get(f.key(i.previousOutput))?.cellOutput.type?.eq(f.points))).toBe(false);
+    // Install only in this test's synthetic client. No signer or RPC call.
+    for(const input of transaction.inputs)f.lives.delete(f.key(input.previousOutput));
+    f.seed(transaction,undefined,200n);
+    const report=await readPeriodPoolResults(f.scope,root);
+    expect(report?.results.map(r=>!!r.settlement)).toEqual([true,index>=1,index===2]);
+    for(const result of report!.results.slice(0,index+1)){
+      expect(result.settlement!.claims[0].recipient.eq(f.recipient)).toBe(true);
+      expect(result.settlement!.claims[0].claimed).toBe(false);
+    }
+    await expect(prepareRewardSettlementTransaction(options(pool))).rejects.toThrow(/already settled/);
+  }
+  expect(f.sign).not.toHaveBeenCalled();
+  expect(f.client.sendTransaction).not.toHaveBeenCalled();
+});
+
+describe("first submission after an interrupted Points settlement",()=>{
+  async function signedOnly(){
+    const f=fixture("points");
+    const {profileHash,protocolHash}=f.binding,code=f.makeCode(4);
+    f.headers.set(5n,{number:5n,hash:h(5),timestamp:1799990000000n} as ccc.ClientBlockHeader);
+    Object.assign(mockRuntime as object,{profileHash,protocol:{typeHash:protocolHash},leaderboardClaim:{
+      profileHash,protocolHash,typeScript:code.type,outPoint:code.cell.outPoint,
+      dataHash:ccc.hashCkb(code.cell.outputData),byteLength:ccc.bytesFrom(code.cell.outputData).length,
+    }});
+    const preview=buildRewardSettlementPreview({...f.snapshot,coverage:{...f.snapshot.coverage,rankAllWallets:true}});
+    const options={...f.options,preview,claimable:true,storage:f.storage};
+    const prepared=await prepareRewardSettlementTransaction(options);
+    await expect(sendPreparedRewardSettlement({...options,prepared,onSigned:()=>{throw Error("interrupted after signing");}}))
+      .rejects.toThrow("interrupted after signing");
+    const key=rewardSettlementReceiptKey(f.scope,f.binding,preview.period.id);
+    const receipt=readRewardSettlementReceipt(f.scope,f.binding,preview.period.id,f.storage)!;
+    expect(receipt.phase).toBe("signed");
+    expect(f.sign).toHaveBeenCalledTimes(1);
+    expect(f.client.sendTransactionNoCache).not.toHaveBeenCalled();
+    const submission={...options,prepared:await prepareRewardSettlementTransaction(options),receipt,revalidate:jest.fn(async()=>{})};
+    return {f,key,receipt,submission};
+  }
+
+  test("submits exactly the saved signed bytes once despite concurrent clicks",async()=>{
+    const {f,key,receipt,submission}=await signedOnly();
+    const raw=jest.mocked(f.client.sendTransactionNoCache);
+    raw.mockImplementationOnce(async value=>{
+      expect(JSON.parse(f.storage.getItem(key)!)).toMatchObject({...receipt,phase:"broadcast-attempted"});
+      const tx=ccc.Transaction.from(value);
+      expect(ccc.hexFrom(tx.toBytes())).toBe(receipt.signedTransaction);
+      return tx.hash();
+    });
+    const results=await Promise.allSettled([submitSignedRewardSettlement(submission),submitSignedRewardSettlement(submission)]);
+    expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+    expect(submission.revalidate).toHaveBeenCalled();
+    expect(raw).toHaveBeenCalledTimes(1);
+    expect(f.sign).toHaveBeenCalledTimes(1);
+    expect(f.markTransactions).toHaveBeenCalledTimes(1);
+  });
+
+  test("a lost acknowledgement leaves the attempt marker and prevents a stale page from resubmitting",async()=>{
+    const {f,key,receipt,submission}=await signedOnly();
+    jest.mocked(f.client.sendTransactionNoCache).mockRejectedValueOnce(Error("acknowledgement lost"));
+    await expect(submitSignedRewardSettlement(submission)).rejects.toThrow(/acknowledgement lost/);
+    const attempted=JSON.parse(f.storage.getItem(key)!) as RewardSettlementReceipt;
+    expect(attempted).toEqual({...receipt,phase:"broadcast-attempted"});
+    await expect(submitSignedRewardSettlement({...submission,receipt:attempted})).rejects.toThrow();
+    await expect(submitSignedRewardSettlement(submission)).rejects.toThrow();
+    expect(f.client.sendTransactionNoCache).toHaveBeenCalledTimes(1);
+    expect(f.sign).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["pending","proposed","committed","rejected"] as const)("blocks submission when the node reports %s",async status=>{
+    const {f,key,receipt,submission}=await signedOnly();
+    f.parents.set(receipt.transactionHash,{transaction:ccc.Transaction.fromBytes(receipt.signedTransaction),status} as ccc.ClientTransactionResponse);
+    await expect(submitSignedRewardSettlement(submission)).rejects.toThrow();
+    expect(JSON.parse(f.storage.getItem(key)!)).toEqual(receipt);
+    expect(f.client.sendTransactionNoCache).not.toHaveBeenCalled();
+    expect(f.sign).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["spent input","input spent during review","changed review","changed witness","attempt in another tab"] as const)("blocks %s without replacing the receipt",async change=>{
+    const {f,key,receipt,submission}=await signedOnly();
+    if(change==="spent input")f.lives.delete(f.key(f.native.cell.outPoint));
+    if(change==="input spent during review")submission.revalidate.mockImplementationOnce(async()=>{f.lives.delete(f.key(f.native.cell.outPoint));});
+    if(change==="changed review")submission.prepared.transaction.outputs[1].capacity++;
+    if(change==="changed witness"){
+      const changed=ccc.Transaction.fromBytes(receipt.signedTransaction);
+      changed.witnesses[1]=ccc.hexFrom(ccc.WitnessArgs.from({lock:new Uint8Array(85).fill(2)}).toBytes());
+      expect(changed.hash()).toBe(receipt.transactionHash);
+      f.storage.setItem(key,JSON.stringify({...receipt,signedTransaction:ccc.hexFrom(changed.toBytes())}));
+    }
+    if(change==="attempt in another tab")submission.revalidate.mockImplementationOnce(async()=>{
+      f.storage.setItem(key,JSON.stringify({...receipt,phase:"broadcast-attempted"}));
+    });
+    const before=f.storage.getItem(key);
+    await expect(submitSignedRewardSettlement(submission)).rejects.toThrow();
+    if(change==="attempt in another tab")expect(JSON.parse(f.storage.getItem(key)!)).toEqual({...receipt,phase:"broadcast-attempted"});
+    else expect(f.storage.getItem(key)).toBe(before);
+    expect(f.client.sendTransactionNoCache).not.toHaveBeenCalled();
+    expect(f.markTransactions).not.toHaveBeenCalled();
+    expect(f.sign).toHaveBeenCalledTimes(1);
+  });
 });

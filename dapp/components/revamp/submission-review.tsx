@@ -1,6 +1,9 @@
 "use client";
+import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
+import {usePublishedCampaign} from "@/lib/revamp/use-campaign-results";
+import {isMixedCloseCase, isReviewerCloseCase} from "@/lib/revamp/campaign-mutation";
 
-import { useCallback, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ccc } from "@ckb-ccc/connector-react";
@@ -24,6 +27,8 @@ import { FigmaIcon } from "./figma-icon";
 import { CampaignHero } from "./contributor-header";
 import { SubmissionNostrEvidence, SubmissionResponseFields } from "./submission-evidence";
 import styles from "./submission-review.module.css";
+
+const CampaignConclusionActions=lazy(()=>import("./reward-conclusion-actions"));
 
 // The header and the footer describe different chain events. Each uses the
 // viewer's local time zone at that instant, including any daylight saving.
@@ -52,7 +57,7 @@ function SubmissionQueue({rows, users, selectedKey, sort, onSort, onSelect}: {
 }) {
   const sortDescription = useId();
   // Only reorder the displayed rows. Selection, approval and export use the original queue.
-  const entries = rows.map(row => ({row, name: reviewContributorName(row.userTypeId, users.get(row.userTypeId)), time: reviewTime(row.submission_timestamp)}));
+  const entries = rows.map(row => ({row, name: reviewContributorName(row.userTypeId, users.get(row.userTypeId), row.walletAddress), time: reviewTime(row.submission_timestamp)}));
   const sharedOffset = entries.every(item => item.time?.offset === entries[0].time?.offset) ? entries[0]?.time?.offset : null;
   if (sort) {
     entries.sort((a, b) => {
@@ -79,7 +84,7 @@ function SubmissionQueue({rows, users, selectedKey, sort, onSort, onSelect}: {
     <ul className={styles.rowList} aria-label="Contributors">{entries.map(({row, name, time}) => <li key={row.key}>
       <button type="button" className={`${styles.submissionRow} ${selectedKey === row.key ? styles.selectedRow : ""}`}
         aria-pressed={selectedKey === row.key} onClick={() => onSelect(row.key)}>
-        <code title={row.userTypeId}>{name}</code>
+        <code title={row.walletAddress ?? row.userTypeId}>{name}</code>
         <span>{time ? `${time.date}, ${time.clock}${sharedOffset ? "" : " " + time.offset}` : "-"}</span>
       </button>
     </li>)}</ul>
@@ -147,7 +152,7 @@ function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, 
 
   return <div className={styles.evidence} aria-label="Selected submission details">
     <div className={styles.detailHeading}>
-      <div className={styles.detailTitle}><h3 title={row.userTypeId}>{reviewContributorName(row.userTypeId, user)}</h3><RevampTag pill tone={row.status === "pending" ? "amber" : "green"}>{row.status === "pending" ? "Pending review" : "Approved"}</RevampTag></div>
+      <div className={styles.detailTitle}><h3 title={row.walletAddress ?? row.userTypeId}>{reviewContributorName(row.userTypeId, user, row.walletAddress)}</h3><RevampTag pill tone={row.status === "pending" ? "amber" : "green"}>{row.status === "pending" ? "Pending review" : "Approved"}</RevampTag></div>
       <p>Quest {index + 1} · {submitted ? `Submitted ${submitted.date} · ${submitted.clock} ${submitted.offset}` : "Submission time unavailable"}</p>
     </div>
     {loading ? <div className={styles.evidenceLoading} role="status">Loading submitted evidence…</div> : <>
@@ -255,10 +260,20 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   }, [feedback, count, data.context.lockHash, campaignTypeId, show, clear]);
   const {portalContainer} = useRevampTheme();
   const {fetchSubmission} = useNostrFetch();
-  const [questFilter, setQuestFilter] = useState("all");
-  const [status, setStatus] = useState<ReviewStatus>("pending");
+  // A results link can only focus an existing approved row in the authorized dataset.
+  const [winner] = useState(()=>{
+    if (typeof window==="undefined" || review.access!=="allowed" || !data.context.capabilities.canViewSubmissions) return null;
+    const params=new URLSearchParams(window.location.search);
+    const user=params.get("winner"),quest=params.get("quest");
+    if (!user || !/^0x[0-9a-f]{64}$/.test(user) || !quest || !/^\d+$/.test(quest)) return null;
+    const queue=buildReviewQueue(campaign.quests,data.submissions);
+    const row=queue.byQuest.get(Number(quest))?.find(r=>r.status==="approved" && r.userTypeId===user);
+    return row ? {quest:String(Number(quest)),key:row.key} : null;
+  });
+  const [questFilter, setQuestFilter] = useState(winner?.quest ?? "all");
+  const [status, setStatus] = useState<ReviewStatus>(winner?"approved":"pending");
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [selected, setSelected] = useState<Record<number, string | null>>({});
+  const [selected, setSelected] = useState<Record<number, string | null>>(winner ? {[Number(winner.quest)]:winner.key} : {});
   const [restored, setRestored] = useState<ReturnType<typeof takeReviewFundingSelection> & {dataset:ReviewDataset}>();
   const [sorts, setSorts] = useState<Partial<Record<number, QueueSort>>>({});
   const [exporting, setExporting] = useState<number | null>(null);
@@ -342,9 +357,26 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   }, [campaign.metadata.title, campaignTypeId, queue, data.userDetails, fetchSubmission, authorizeExport]);
 
   const isApproved = data.context.capabilities.isApproved;
+  const concluded = usePublishedCampaign(data.signer?.client, data.context.protocolCell,
+    isApproved && Number(campaign.ending_time) * 1000 <= now ? data.context.campaignCell : undefined, campaignTypeId);
+  const snapshot = useMemo(() => data.signer?.client && data.context.capabilities.canReviewSubmissions ?
+    {...data.context, campaignTypeId, signer:data.signer, client:data.signer.client} : null, [campaignTypeId,data]);
+  const reviewerCase = isReviewerCloseCase(campaignTypeId, data.context.protocolCell?.cellOutput?.type?.hash());
+  const mixedCase = isMixedCloseCase(campaignTypeId, data.context.protocolCell?.cellOutput?.type?.hash());
+  // The reviewer-only campaign has no approval or funding actions. Publication
+  // is independently gated by the confirmed pool and verified Edit permission.
+  const mutationBlock = useCampaignMutationBlock(reviewerCase || mixedCase ? null : snapshot);
+  const canApprove = !reviewerCase && (!mixedCase || campaign.quests[0]?.accepted_submission_user_type_ids.length === 0) &&
+    data.context.capabilities.canReviewSubmissions && !mutationBlock;
+  const readyToConclude = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" &&
+    (!reviewerCase || data.context.capabilities.roles.reviewerEdit) &&
+    (!mixedCase || data.context.capabilities.roles.owner) &&
+    isApproved && data.context.capabilities.canEditCampaign && data.context.capabilities.canReviewSubmissions &&
+    Number(campaign.ending_time) > 0 && now >= Number(campaign.ending_time) * 1000 &&
+    queue.totals.pending === 0 && !busy && !review.error && !review.refreshing;
   return <>
     {snackbar}
-    <CampaignHero campaign={heroCampaign} now={now} platformApproved={isApproved} banner={<><strong>Campaign results</strong><span>{countLabel(queue.totals.participants, "participant")} · {countLabel(queue.totals.submissions, "submission")}</span></>} />
+    <CampaignHero campaign={heroCampaign} now={now} platformApproved={isApproved} concluded={concluded} banner={<><strong>Campaign results</strong><span>{countLabel(queue.totals.participants, "participant")} · {countLabel(queue.totals.submissions, "submission")}</span></>} />
     <section className={styles.workspace} aria-label="Campaign submission review">
       <nav className={styles.tabs} aria-label="Campaign pages"><Link href={`/revamp/campaign/${campaignTypeId}`}>Overview</Link><Link href={`/revamp/campaign/${campaignTypeId}?tab=quests`}>Quests ({campaign.quests.length})</Link><Link href={`/revamp/campaign/${campaignTypeId}/review`} aria-current="page">Submissions</Link></nav>
       <div className={styles.toolbar}>
@@ -357,12 +389,18 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
         <RevampButton variant="secondary" className={status === "pending" ? styles.activeFilter : undefined} aria-pressed={status === "pending"} onClick={() => {setStatus("pending"); setSelected({});}}>Pending review ({counts.pending})</RevampButton>
         <RevampButton variant="secondary" className={status === "approved" ? styles.activeFilter : undefined} aria-pressed={status === "approved"} onClick={() => {setStatus("approved"); setSelected({});}}>Approved ({counts.approved})</RevampButton>
         <div className={styles.tools}>
-          {reviewerPermissionsEnabled() && data.context.capabilities.canEditCampaign &&
+          {!reviewerCase && !mixedCase && !mutationBlock && reviewerPermissionsEnabled() && data.context.capabilities.canEditCampaign &&
             <Link href={`/revamp/campaign/${campaignTypeId}/funding`}>Top up campaign rewards →</Link>}
+          {reviewerCase && !readyToConclude &&
+            <Link href={`/revamp/rewards/qa/${campaignTypeId}/results`}>Reward results →</Link>}
           <RevampButton variant="secondary" loading={review.refreshing} disabled={busy} onClick={() => void review.refresh()}>Refresh</RevampButton>
+          {readyToConclude && <Suspense fallback={<span role="status">Checking reward pool…</span>}>
+            <CampaignConclusionActions data={data} publicationBlocked={!!mutationBlock} onRefresh={()=>void review.refresh()}/>
+          </Suspense>}
         </div>
       </div>
       {review.error && <p role="alert" className={styles.error}>{review.error}</p>}
+      {mutationBlock && <p role="status">{mutationBlock}</p>}
       {exportError && <p role="alert" className={styles.error}>{exportError}</p>}
       {restored?.dataset === data && !review.approval && status === "pending" && expandedId === restored.questId &&
         selected[restored.questId] === restored.key && <p role="status">
@@ -406,7 +444,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
                   </DropdownMenu.Content>
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
-              {status === "pending" && data.context.capabilities.canReviewSubmissions && pendingRows.length > 0 &&
+              {status === "pending" && canApprove && pendingRows.length > 0 &&
                 <RevampButton disabled={busy || Boolean(unsupported)}
                   aria-describedby={unsupported ? `review-quest-${questId}-unsupported` : undefined}
                   className={styles.batchButton} onClick={() => void review.approve(questId, pendingRows)}>
@@ -425,7 +463,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
               user={data.userDetails.get(currentRow.userTypeId)} rewardDisplay={data.rewardDisplay} busy={busy}
               signing={signing?.questId === questId && signing.userTypeIds.includes(currentRow.userTypeId)}
               retryApproval={retryIds.length === 1 && retryIds[0] === currentRow.userTypeId}
-              canApprove={data.context.capabilities.canReviewSubmissions} approvedAt={review.approvalTimes[currentRow.key]}
+              canApprove={canApprove} approvedAt={review.approvalTimes[currentRow.key]}
               historyDataset={review.access === "allowed" && !review.refreshing ? data : undefined}
               onApprove={() => void review.approve(questId, [currentRow])} />
           </div> : <div id={`review-quest-${questId}`} className={styles.empty}>

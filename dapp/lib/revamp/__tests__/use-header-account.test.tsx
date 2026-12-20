@@ -50,6 +50,18 @@ beforeEach(() => {jest.clearAllMocks();jest.spyOn(ProtocolData,"decode").mockImp
 afterEach(() => {clients.splice(0).forEach(query => query.clear());});
 
 describe("lean header account", () => {
+  it("refreshes confirmed Points without invalidating the open wallet identity", async () => {
+    const cells = [points(1n)];
+    connected(wallet().signer, client(cells));
+    const {result} = mount();
+    await waitFor(() => expect(result.current.points).toBe(1n));
+    cells.push(points(5n));
+    act(() => result.current.refreshPoints());
+    expect(result.current.lockHash).toBe(ownerA);
+    await waitFor(() => expect(result.current.points).toBe(6n));
+    expect(result.current.lockHash).toBe(ownerA);
+  });
+
   it("does not query Points while disconnected or while protocol loading; a completed empty lookup is a real zero", async () => {
     const rpc = client(); connected(undefined, rpc);
     const {result, rerender} = mount();

@@ -8,7 +8,7 @@ import { readAdminRegistry } from "../admin-registry-service";
 import { readAdminTipCapability } from "../admin-tipping-capability";
 import { useAdminOverview } from "../use-admin-overview";
 import { makeProfileReadScope, type ProfileReadScope } from "../profile-model";
-import { adminNeedActions, adminRecordedActivity, readAdminCurrentSnapshot, readAdminFunding, readAdminOverviewMetrics, type AdminCurrentSnapshot, type AdminOverviewMetrics } from "../admin-overview-model";
+import { adminNeedActions, adminRecordedActivity, readAdminCurrentSnapshot, readAdminFunding, readAdminFundingSeries, readAdminOverviewMetrics, type AdminCurrentSnapshot, type AdminOverviewMetrics } from "../admin-overview-model";
 
 let mockSigner: ccc.Signer | undefined, mockSignerInfo: object | undefined;
 let mockWalletClient: object = {}, mockProtocolCell: unknown;
@@ -21,7 +21,7 @@ jest.mock("../discovery-read-client", () => ({getDiscoveryReadClient: () => mock
 jest.mock("../admin-registry-service", () => ({readAdminRegistry: jest.fn()}));
 jest.mock("../admin-tipping-capability", () => ({readAdminTipCapability: jest.fn()}));
 jest.mock("../profile-model", () => ({...jest.requireActual("../profile-model"), makeProfileReadScope: jest.fn()}));
-jest.mock("../admin-overview-model", () => ({...jest.requireActual("../admin-overview-model"), readAdminCurrentSnapshot: jest.fn(), readAdminFunding: jest.fn(), readAdminOverviewMetrics: jest.fn(), adminNeedActions: jest.fn(), adminRecordedActivity: jest.fn()}));
+jest.mock("../admin-overview-model", () => ({...jest.requireActual("../admin-overview-model"), readAdminCurrentSnapshot: jest.fn(), readAdminFunding: jest.fn(), readAdminFundingSeries:jest.fn(), readAdminOverviewMetrics: jest.fn(), adminNeedActions: jest.fn(), adminRecordedActivity: jest.fn()}));
 const snapshot = {protocolTypeHash: h("2"), campaigns: [], tippings: []} satisfies AdminCurrentSnapshot;
 const metrics = {newUsers: {value: null, deltaPercent: null}, campaignsCreated: {value: 0, deltaPercent: null}, questParticipants: {value: null, deltaPercent: null}, coverageNote: "Current records; not a complete historical ledger."} satisfies AdminOverviewMetrics;
 function deferred<T>() {let resolve!: (value: T) => void; const promise = new Promise<T>(yes => {resolve = yes;}); return {promise, resolve};}
@@ -138,6 +138,22 @@ describe("Admin overview authorization and independent data", () => {
     mockSigner = signer("b"); mockSignerInfo = {signer: mockSigner};
     const {result} = setup(); await waitFor(() => expect(result.current.access).toBe("denied"));
     expect(readAdminCurrentSnapshot).not.toHaveBeenCalled(); expect(readAdminFunding).not.toHaveBeenCalled(); expect(readAdminOverviewMetrics).not.toHaveBeenCalled();
+  });
+  it("loads both histories independently and retains current funding when one cannot be verified", async () => {
+    const pending = deferred<{at:number; value:bigint}[]>();
+    jest.mocked(readAdminFunding).mockResolvedValueOnce({campaignCkbShannons:75n, tippingCkbShannons:8n, assets:[],
+      campaignHistory:null, tippingHistory:null, historyUnavailableReason:"", nativeOutpoints:{campaign:["a:0"], tipping:["b:1"]}});
+    jest.mocked(readAdminFundingSeries).mockImplementation(async (_scope,_snapshot,_funding,kind) => {
+      if (kind === "campaign") return pending.promise;
+      throw new Error("Unconfirmed");
+    });
+    const {result} = setup();
+    await waitFor(() => expect(result.current.funding.data?.historyStatus).toEqual({campaign:"pending", tipping:"error"}));
+    expect(result.current.funding.data?.tippingCkbShannons).toBe(8n);
+    pending.resolve([{at:123, value:75n}]);
+    await waitFor(() => expect(result.current.funding.data?.campaignHistory).toEqual([{at:123, value:75n}]));
+    expect(result.current.funding.data?.tippingHistory).toBeNull();
+    expect(result.current.funding.error).toBeNull();
   });
   it("shows current records and funding before slow historical proof completes", async () => {
     const slow = deferred<AdminOverviewMetrics>(); jest.mocked(readAdminOverviewMetrics).mockReturnValue(slow.promise);

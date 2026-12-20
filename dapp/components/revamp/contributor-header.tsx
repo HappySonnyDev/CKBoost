@@ -10,7 +10,8 @@ import styles from "./contributor.module.css";
 
 const topicTones:Record<string,TagTone>={development:"blue",education:"teal",fiber:"cyan",ai:"violet",agents:"magenta",hackathon:"amber"};
 
-export function CampaignHero({ campaign, now, platformApproved, actions, banner, deadline, editHref, reopened, timeZone }: {
+export function CampaignHero({ campaign, now, platformApproved, actions, banner, deadline, editHref, reopened, timeZone, concluded }: {
+  concluded?: boolean;
   campaign: Pick<CampaignDisplay, "title" | "shortDescription" | "categories" | "difficulty" | "startDate" | "endDate" | "endorserName">;
   now: number;
   platformApproved: boolean;
@@ -22,12 +23,12 @@ export function CampaignHero({ campaign, now, platformApproved, actions, banner,
   timeZone?: string;
 }) {
   const status = getDiscoveryStatus(campaign, now);
-  const open = platformApproved && (status === "active" || status === "ending-soon");
+  const open = !concluded && platformApproved && (status === "active" || status === "ending-soon");
   const difficulty=campaign.difficulty.toLowerCase();
   const difficultyTone:TagTone=difficulty==="hard"?"rose":difficulty==="medium" || difficulty==="intermediate"?"amber":difficulty==="easy"?"green":"neutral";
   const difficultyLabel=difficulty==="medium" || difficulty==="intermediate"?"Intermediate":difficulty==="easy"?"Easy":difficulty==="hard"?"Hard":campaign.difficulty;
   const closed = platformApproved && status === "completed" && Boolean(editHref);
-  const label = !platformApproved ? "Under review" : closed ? "Submissions closed" : {active:"Active", "ending-soon":"Ending soon", upcoming:"Upcoming", completed:"Completed"}[status];
+  const label = concluded ? "Concluded" : !platformApproved ? "Under review" : closed ? "Submissions closed" : {active:"Active", "ending-soon":"Ending soon", upcoming:"Upcoming", completed:"Completed"}[status];
   return <header className={styles.hero}>
     <div className={styles.stars} aria-hidden="true"><img src="/assets/revamp/starlight.svg" alt="" /></div>
     <div className={styles.heroInner}>

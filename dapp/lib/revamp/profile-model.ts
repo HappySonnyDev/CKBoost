@@ -17,7 +17,7 @@ export interface ProfileIdentity {
   userCell: ccc.Cell | null; user: ReturnType<typeof UserData.decode> | null;
 }
 export interface ProfileCampaignData {
-  participated: ProfileCampaignRow[]; created: ProfileCampaignRow[]; activities: ProfileActivityRow[];
+  participated: ProfileCampaignRow[]; created: Array<ProfileCampaignRow & {createdAt?: number | null}>; activities: ProfileActivityRow[];
   reviewerAssigned: boolean;
   /** Current accepted quest awards, including Points not yet claimed. Not wallet balance or lifetime history. */
   approvedPoints: bigint;
@@ -144,7 +144,7 @@ export function buildProfileCampaignData(scope: ProfileReadScope, identity: Prof
     const key = `${campaign}:${quest}`, timestamp = profileTimestamp(record.submission_timestamp), old = submissions.get(key);
     if (!old || (timestamp ?? 0) >= (old.timestamp ?? 0)) submissions.set(key, {campaign, quest, timestamp});
   }
-  const participated: ProfileCampaignRow[] = [], created: ProfileCampaignRow[] = [], activities: ProfileActivityRow[] = [];
+  const participated: ProfileCampaignRow[] = [], created: ProfileCampaignData["created"] = [], activities: ProfileActivityRow[] = [];
   let reviewerAssigned = false, approvedPoints = 0n;
   const seen = new Set<string>();
   for (const cell of cells) {
@@ -171,7 +171,7 @@ export function buildProfileCampaignData(scope: ProfileReadScope, identity: Prof
     }
     // These are current accepted quest awards, not a reconstructed historical ledger.
     const row = {id, title, questsSubmitted: submitted, pointsEarned: earned};
-    if (own) created.push(row);
+    if (own) created.push({...row, createdAt: profileTimestamp(data.created_at)});
     if (submitted > 0 || acceptedAny) { participated.push(row); approvedPoints += earned; }
   }
   // An unavailable/deleted quest must remain visible as a real submitted record,

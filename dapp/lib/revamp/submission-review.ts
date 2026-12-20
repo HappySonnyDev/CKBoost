@@ -5,13 +5,14 @@ import { buildQuestResponseEntries, resolveSubmissionContent, type SubmissionFet
 import { getQuestContentNeventId, mergeQuestContentPayload, parseQuestContentPayload } from "@/lib/utils/campaign-nostr-content";
 
 export type ReviewStatus = "pending" | "approved";
-export type ReviewSubmission = UserSubmissionRecordLike & {userTypeId: string};
+export type ReviewSubmission = UserSubmissionRecordLike & {userTypeId: string; walletAddress?: string};
 export type ReviewRow = ReviewSubmission & {key: string; status: ReviewStatus};
 
 // Keep list, detail and export labels identical. A user type ID is not a wallet address.
-export function reviewContributorName(id: string, user?: UserDataLike) {
+export function reviewContributorName(id: string, user?: UserDataLike, address?: string) {
   return getLatestDisplayName(user?.profile_data)?.trim() ||
     extractIdentityDisplayName(user?.verification_data?.identity_verification_data) ||
+    (address && `${address.slice(0,4)}…${address.slice(-4)}`) ||
     (id.length > 24 ? `${id.slice(0, 10)}…${id.slice(-8)}` : id);
 }
 
@@ -139,7 +140,7 @@ export async function buildReviewExport(options: {
   // Keep export fetching bounded instead of opening every relay request at once.
   for (let index = 0; index < rows.length; index += 4) {
     prepared.push(...await Promise.all(rows.slice(index, index + 4).map(async row => {
-      const name = reviewContributorName(row.userTypeId, userDetails.get(row.userTypeId));
+      const name = reviewContributorName(row.userTypeId, userDetails.get(row.userTypeId), row.walletAddress);
       const resolved = await resolveSubmissionContent(row.submission_content, cachedFetch);
       const timestamp = new Date(Number(row.submission_timestamp));
       return {row, name, timestamp: Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : "", responses: buildQuestResponseEntries(quest, resolved.resolvedContent), sources: resolved.events.map(event => event.error ? `${event.neventId} (${event.error})` : event.neventId).join("\n")};

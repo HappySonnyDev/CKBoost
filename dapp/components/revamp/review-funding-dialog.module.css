@@ -1,3 +1,11 @@
+.walletRow {
+  width: fit-content;
+  max-width: 100%;
+}
+.walletRow > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .walletIcon {
   display: grid;
   place-items: center;

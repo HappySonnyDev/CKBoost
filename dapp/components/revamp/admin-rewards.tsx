@@ -9,6 +9,7 @@ import { useRevampTheme } from "./theme";
 import { ContributorRichText } from "./contributor-rich-text";
 import { formatCampaignSchedule } from "@/lib/revamp/campaign-discovery";
 import { formatRewardAmount, periodStatus, type AdminAchievement, type AdminAchievementClaim, type AdminRewardPeriod } from "@/lib/revamp/admin-rewards-model";
+import {periodAssetLabel,rewardPeriodPools} from "@/lib/revamp/reward-period-pools";
 import type { AdminClaimProvenance } from "@/lib/revamp/admin-rewards-provenance";
 import styles from "./admin-rewards.module.css";
 
@@ -75,6 +76,7 @@ export function AdminRewards(props:AdminRewardsProps){
   useEffect(()=>{setMounted(true);setNow(Date.now());const timer=setInterval(()=>setNow(Date.now()),60_000);return()=>clearInterval(timer);},[]);
   useEffect(()=>{setSettingsOpen(false);setCopied(null);setCopyError(null);},[props.scopeKey]);
   const ready=props.access==="allowed",achievement=ready?props.achievement:null,period=ready?props.period:null;
+  const pools=period ? rewardPeriodPools(period) : [];
   const badges=[...(props.achievements.data??[])].sort((a,b)=>{if(!registrySort.key)return 0;const value=registrySort.key==="count"?a.claims.length-b.claims.length:a.title.localeCompare(b.title);return(registrySort.direction==="ascending"?value:-value)||a.id.localeCompare(b.id);});
   const periods=[...(props.periods.data??[])].sort((a,b)=>
     (periodSort==="ascending"?a.startAtMs-b.startAtMs:b.startAtMs-a.startAtMs)||a.id.localeCompare(b.id));
@@ -132,7 +134,9 @@ export function AdminRewards(props:AdminRewardsProps){
             </tr></thead>
             <tbody>{periods.map(item=><tr key={item.id} data-selected={period?.id===item.id}>
               <td><Link prefetch={false} aria-current={period?.id===item.id?"true":undefined} href={href("leaderboard",item.id)}>{item.name}</Link></td>
-              <td>{formatRewardAmount(item.totalAmount,item.asset.decimals)} {item.asset.symbol}</td>
+              <td>{rewardPeriodPools(item).map(pool=><div key={pool.id}>
+                {formatRewardAmount(pool.totalAmount,pool.asset.decimals)} {periodAssetLabel(pool.asset,rewardPeriodPools(item))}
+              </div>)}</td>
               <td><span className={styles.periodStatus} data-status={mounted?periodStatus(item,now):undefined}>{mounted?periodStatus(item,now):"—"}</span></td>
             </tr>)}</tbody>
           </table>
@@ -140,8 +144,22 @@ export function AdminRewards(props:AdminRewardsProps){
         <section className={styles.detail} aria-label="Reward period details">{period?<>
           <div className={styles.periodHeading}><h2>{period.name}</h2><span className={styles.periodStatus} data-status={mounted?periodStatus(period,now):undefined}>{mounted?periodStatus(period,now):"—"}</span></div>
           <PeriodSchedule period={period} mounted={mounted}/>
-          <div className={styles.section}><h3>Total rewards</h3><p className={styles.prize}>{formatRewardAmount(period.totalAmount,period.asset.decimals)} {period.asset.symbol}</p></div>
-          <div className={`${styles.section} ${styles.allocation}`}><h3>Reward allocation</h3><table className={styles.tiers}><thead><tr><th scope="col">Rank</th><th scope="col">Share</th><th scope="col">Reward</th></tr></thead><tbody>{period.tiers.map((tier,index)=><tr key={index}><td>{index===0?"1st place":index===1?"2nd place":index===2?"3rd place":"4th–10th, combined"}</td><td>{tier.shareBps/100}%</td><td>{formatRewardAmount(BigInt(period.totalAmount)*BigInt(tier.shareBps)/10000n,period.asset.decimals)} {period.asset.symbol}</td></tr>)}</tbody></table></div>
+          <div className={styles.section}><h3>Total rewards</h3>
+            {pools.map(pool=><p key={pool.id} className={styles.prize} title={pool.asset.id}>
+              {formatRewardAmount(pool.totalAmount,pool.asset.decimals)} {periodAssetLabel(pool.asset,pools)}
+            </p>)}
+          </div>
+          {pools.map(pool=><div key={pool.id} className={`${styles.section} ${styles.allocation}`}>
+            <h3>Reward allocation{pools.length>1 ? " · "+periodAssetLabel(pool.asset,pools) : ""}</h3>
+            <table className={styles.tiers}>
+              <thead><tr><th scope="col">Rank</th><th scope="col">Share</th><th scope="col">Reward</th></tr></thead>
+              <tbody>{pool.tiers.map((tier,index)=><tr key={tier.fromRank}>
+                <td>{["1st place","2nd place","3rd place","4th–10th, combined"][index]}</td>
+                <td>{tier.shareBps/100}%</td>
+                <td>{formatRewardAmount(BigInt(pool.totalAmount)*BigInt(tier.shareBps)/10000n,pool.asset.decimals)} {pool.asset.symbol}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>)}
           <div className={styles.section}><h3>Eligibility</h3><p className={styles.caption}>{period.eligibility.minimumPoints} {period.eligibility.minimumPoints==="1"?"point":"points"} · {period.eligibility.minimumApprovedQuests} approved {period.eligibility.minimumApprovedQuests===1?"quest":"quests"}{period.eligibility.verification!=="none"?` · ${period.eligibility.verification==="telegram"?"Telegram verified":period.eligibility.verification==="manual"?"Manually verified":"Verified account"}`:""}</p></div>
           {props.settlementPanel}
         </>:<p className={styles.notice}>The selected reward period is unavailable.</p>}</section>

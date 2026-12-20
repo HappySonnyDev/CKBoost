@@ -1,5 +1,7 @@
+import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
+import {ReviewerPoolPendingError} from "@/lib/revamp/campaign-mutation";
 import {StrictMode} from "react";
-import {fireEvent,render,screen,waitFor} from "@testing-library/react";
+import {fireEvent,render,screen} from "@testing-library/react";
 import {RewardWorkflowConclusion} from "../reward-workflow-conclusion";
 import {RevampThemeProvider} from "../theme";
 import {readWorkflowConclusion,prepareWorkflowConclusion,signWorkflowConclusion,broadcastWorkflowConclusion,checkWorkflowConclusion,type WorkflowConclusionReceipt} from "@/lib/revamp/reward-workflow-conclusion";
@@ -32,3 +34,52 @@ test("confirmation refreshes the concluded state and frozen winners",async()=>{
   mockReceipt=receipt;jest.mocked(checkWorkflowConclusion).mockResolvedValue({status:"confirmed",confirmations:6});mount();await screen.findByRole("button",{name:"Check results confirmation"});jest.mocked(readWorkflowConclusion).mockResolvedValue({...data,canPublish:false,state:{...data.state,concluded:true,awards:[{quest:1,user,rank:1,amounts:[100000000n,0n],claimed:false}]}}as never);fireEvent.click(screen.getByRole("button",{name:"Check results confirmation"}));await screen.findByText(/Results confirmed/);expect(screen.getByRole("heading",{name:"Published winners"})).toBeInTheDocument();expect(screen.getByText("1 tCKB · Unclaimed")).toBeInTheDocument();expect(signWorkflowConclusion).not.toHaveBeenCalled();
 });
 test("StrictMode read-only load completes; disconnected users can only connect",async()=>{const view=mount(true);await screen.findByRole("button",{name:"Review final results"});expect(signWorkflowConclusion).not.toHaveBeenCalled();view.unmount();mockSigner=undefined;mount();fireEvent.click(screen.getByRole("button",{name:"Connect wallet"}));expect(mockOpen).toHaveBeenCalledTimes(1);expect(signWorkflowConclusion).not.toHaveBeenCalled();});
+
+describe("isolated reviewer campaign conclusion", () => {
+  const campaign = reviewerTest.campaignTypeId;
+  test("explains the prerequisites without suggesting a signature when no pool exists yet", async () => {
+    jest.mocked(readWorkflowConclusion).mockRejectedValueOnce(new ReviewerPoolPendingError());
+    render(<RevampThemeProvider><RewardWorkflowConclusion campaignTypeId={campaign}/></RevampThemeProvider>);
+    expect(await screen.findByText(/Both reviewers must accept/)).toHaveAttribute("role","status");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button",{name:/Review conclusion|Sign/})).toBeNull();
+    expect(prepareWorkflowConclusion).not.toHaveBeenCalled();
+  });
+  function show(canPublish: boolean, concluded = false) {
+    jest.mocked(readWorkflowConclusion).mockResolvedValue({...data, canPublish,
+      state: {concluded, quotas:[{quest:1, balances:[0n]}], awards:[]}, candidates:[], nativeTotal:0n, storage:34900000000n,
+    } as never);
+    return render(<RevampThemeProvider><RewardWorkflowConclusion campaignTypeId={campaign}/></RevampThemeProvider>);
+  }
+  test("only the explicit no-winner path can be previewed, with acknowledgement required before signing", async () => {
+    jest.mocked(prepareWorkflowConclusion).mockResolvedValue({...prepared, campaignTypeId:campaign, mode:"no-winners", winners:[],
+      reservedShannons:"0", unusedShannons:"0", addedStorageShannons:"0"} as never);
+    show(true);
+    const review = await screen.findByRole("button", {name:"Review conclusion without winners"});
+    expect(screen.queryByLabelText("Conclusion mode")).toBeNull();
+    expect(screen.queryByText("Add winner")).toBeNull();
+    expect(prepareWorkflowConclusion).not.toHaveBeenCalled();
+    fireEvent.click(review);
+    const sign = await screen.findByRole("button", {name:"Sign & publish results"});
+    expect(prepareWorkflowConclusion).toHaveBeenCalledWith(mockSigner, campaign, "no-winners", [], expect.any(Function));
+    expect(screen.getByText("Conclude this QA reward pool without winners.")).toBeInTheDocument();
+    expect(sign).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(sign).toBeEnabled();
+    expect(signWorkflowConclusion).not.toHaveBeenCalled();
+    expect(broadcastWorkflowConclusion).not.toHaveBeenCalled();
+  });
+  test("read-only roles have no publisher controls and closed results have no claim or refund action", async () => {
+    const view = show(false);
+    await screen.findByText(/Only the accepted Edit reviewer/);
+    expect(screen.queryByRole("button", {name:/Review conclusion|publish results/})).toBeNull();
+    expect(screen.queryByText(/organizer, administrator/)).toBeNull();
+    view.unmount();
+    show(false, true);
+    await screen.findByText("This QA reward pool was concluded without winners.");
+    expect(screen.queryByRole("link", {name:/Claim|Return unused/})).toBeNull();
+    expect(screen.queryByRole("button", {name:/Review conclusion|publish results/})).toBeNull();
+    expect(prepareWorkflowConclusion).not.toHaveBeenCalled();
+    expect(signWorkflowConclusion).not.toHaveBeenCalled();
+  });
+});

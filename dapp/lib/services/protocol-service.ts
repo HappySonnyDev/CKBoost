@@ -4,10 +4,7 @@
 import { ccc, ssri } from "@ckb-ccc/connector-react";
 import {
   type ProtocolDataLike,
-  CampaignDataLike,
-  ConnectedTypeID,
   ProtocolData,
-  TippingDataLike,
 } from "ssri-ckboost/types";
 import { ProtocolMetrics, ProtocolTransaction } from "../types/protocol";
 import {
@@ -77,7 +74,7 @@ export class ProtocolService {
     }
   }
 
-  async updateProtocol(updatedData: ProtocolDataLike): Promise<ccc.Hex> {
+  async updateProtocol(updatedData: ProtocolDataLike, reviewDependencies: readonly ccc.OutPoint[] = [], decisionInput?: ccc.Cell): Promise<ccc.Hex> {
     if (!this.signer) {
       throw new Error("Signer is required to update protocol");
     }
@@ -96,6 +93,14 @@ export class ProtocolService {
       this.signer,
       updatedData
     );
+    // A review can depend on live records that this update must not consume.
+    for (const outPoint of reviewDependencies) tx.addCellDeps({outPoint, depType:"code"});
+    if (decisionInput) {
+      if (decisionInput.cellOutput.type || decisionInput.outputData !== "0x" || !decisionInput.cellOutput.lock.eq(actorLock)) {
+        throw Error("The campaign decision input must be plain Admin capacity.");
+      }
+      if (!tx.inputs.some(i => i.previousOutput.eq(decisionInput.outPoint))) tx.addInput(decisionInput);
+    }
 
     // Ensure protocol output capacity matches updated data using CCC factory
     try {

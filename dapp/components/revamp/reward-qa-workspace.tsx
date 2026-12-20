@@ -5,6 +5,8 @@ import Link from "next/link";
 import {useRouter} from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import {ccc} from "@ckb-ccc/connector-react";
+import mixedTest from "@/config/reward-workflow-mixed-test.json";
+import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
 import {useCreationAuthorization} from "@/lib/revamp/creation-access";
 import {creationUnixTime} from "@/lib/revamp/creation-content";
 import {formatCampaignSchedule} from "@/lib/revamp/campaign-discovery";
@@ -43,7 +45,13 @@ export function RewardQaWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
  let scopeError:string|undefined;
  try{if(snapshot)assertRewardQaScope(snapshot);}catch(error){scopeError=message(error);}
  const data=scopeError?undefined:snapshot?.campaignData,capabilities=scopeError?undefined:snapshot?.capabilities;
- const canExtend=Boolean(data&&capabilities?.canEditCampaign&&ccc.numFrom(data.status)<5n);
+ const reviewerCase=campaignTypeId?.toLowerCase()===reviewerTest.campaignTypeId;
+ const mixedCase=campaignTypeId?.toLowerCase()===mixedTest.campaignTypeId;
+ const canExtend=Boolean(!reviewerCase&&!mixedCase&&data&&capabilities?.canEditCampaign&&ccc.numFrom(data.status)<5n);
+ const roles=capabilities?.roles;
+ const roleLabel=roles?.admin?"Platform admin":roles?.owner&&roles.organizer?"Campaign Organizer":
+   reviewerCase&&roles?.reviewerPending?"Reviewer invitation pending":reviewerCase&&roles?.reviewerEdit?"Reviewer · Edit":
+   reviewerCase&&roles?.reviewerView?"Reviewer · View":roles?.staff?"Assigned reviewer":"Contributor / read only";
  const explorer="https://testnet.explorer.nervos.org/transaction/";
 
  function review(){
@@ -93,24 +101,45 @@ export function RewardQaWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
   </>}
   {data&&capabilities&&<>
    <div className={styles.grid}><div className={styles.stat}><span>Quests</span><strong>{data.quests.length}</strong></div><div className={styles.stat}><span>Participants</span><strong>{ccc.numFrom(data.participants_count).toString()}</strong></div><div className={styles.stat}><span>Completed submissions</span><strong>{ccc.numFrom(data.total_completions).toString()}</strong></div></div>
-   <section className={styles.panel}><h2>Campaign actions</h2><p>{capabilities.roles.admin?"Platform admin":capabilities.roles.owner&&capabilities.roles.organizer?"Campaign Organizer":capabilities.roles.staff?"Assigned reviewer":"Contributor / read only"}</p><div className={styles.actions}>
+   <section className={styles.panel}><h2>Campaign actions</h2><p>{roleLabel}</p><div className={styles.actions}>
     <RevampButton asChild variant="secondary"><Link href={`/revamp/campaign/${campaignTypeId}`}>View campaign</Link></RevampButton>
+    {mixedCase ? <>
+      {roles?.owner&&capabilities.canEditCampaign&&<>
+        <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/funding`}>Fund quest rewards</Link></RevampButton>
+        <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/tokens?asset=points`}>Fund bonus points</Link></RevampButton>
+      </>}
+      <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/token-results?asset=points`}>Reward results</Link></RevampButton>
+      <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/token-claims?asset=points`}>Claim winner bonus</Link></RevampButton>
+      {capabilities.canViewSubmissions&&<RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/review`}>{capabilities.canReviewSubmissions?"Review & export submissions":"View & export submissions"}</Link></RevampButton>}
+    </> : reviewerCase ? <>
+      {(capabilities.canManageStaff||roles?.reviewerView||roles?.reviewerPending)&&<RevampButton asChild variant="secondary"><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>{roles?.reviewerPending?"View invitation":"Campaign permissions"}</Link></RevampButton>}
+      <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/results`}>Reward results</Link></RevampButton>
+      {capabilities.canViewSubmissions&&<RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/review`}>{capabilities.canReviewSubmissions?"Review & export submissions":"View & export submissions"}</Link></RevampButton>}
+    </> : <>
     <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/reviewers`}>Reward reviewers</Link></RevampButton>
     <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/funding`}>Fund quest rewards</Link></RevampButton>
+    {capabilities.canEditCampaign&&<RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/tokens?asset=points`}>Fund bonus points</Link></RevampButton>}
     <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/results`}>Reward results</Link></RevampButton>
     <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/claims`}>Claim reward bonuses</Link></RevampButton>
+    <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/token-claims?asset=points`}>Claim bonus points</Link></RevampButton>
     <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/refunds`}>Return unused rewards</Link></RevampButton>
     {capabilities.canEditCampaign&&<RevampButton asChild variant="secondary"><Link href={`/revamp/campaign/${campaignTypeId}/edit`}>Edit campaign &amp; reviewers</Link></RevampButton>}
     {capabilities.canReviewSubmissions&&<RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/review`}>Review &amp; export submissions</Link></RevampButton>}
+    </>}
    </div></section>
-   <section className={styles.panel}><h2>Extend deadline</h2><p>Current deadline: <strong>{date(ccc.numFrom(data.ending_time),zone)}</strong></p>
+   <section className={styles.panel}><h2>{reviewerCase||mixedCase?"Campaign deadline":"Extend deadline"}</h2><p>Current deadline: <strong>{date(ccc.numFrom(data.ending_time),zone)}</strong></p>
+    {!reviewerCase&&!mixedCase&&<>
     <CreationTimeZoneSelect value={zone} disabled={busy||Boolean(view?.review)} onChange={next=>{setZone(next);setNewEnd("");}} dateValue={newEnd}/>
     {canExtend?<><label className={styles.label}>New deadline<RevampInput aria-label="New deadline" type="datetime-local" value={newEnd} onChange={event=>setNewEnd(event.target.value)} disabled={busy||Boolean(view?.receipt)}/></label><p>Quest deadlines that exactly match the current campaign deadline will move with it. Separate quest deadlines stay as configured.</p><RevampButton disabled={busy||Boolean(view?.receipt)||!newEnd} onClick={review}>Review deadline change</RevampButton></>:<p>{ccc.numFrom(data.status)>=5n?"This campaign is concluded. Its deadline cannot be reopened here.":"A current platform admin or the authorized campaign Organizer can extend this deadline. Assigned reviewers can review submissions."}</p>}
+    </>}
     {view?.progress&&<p role="status" className={view.confirmed?styles.success:undefined}>{view.progress}</p>}
     {view?.receipt&&<div className={styles.actions}><a href={`${explorer}${view.receipt.transactionHash}`} target="_blank" rel="noreferrer">View transaction</a><RevampButton loading={busy} variant="secondary" onClick={check}>Check confirmation</RevampButton></div>}
    </section>
   </>}
-  <section className={styles.panel}><h2>QA scope</h2><p>Protocol <code>{REWARD_QA_PROTOCOL}</code></p><p>Reward reviewer invitations use the separate QA reward pool. Campaign editing and submission review keep their current permissions. Native bonus funding, result publication and winner claims use the separate QA reward pool. Non-native reward integration remains separate.</p></section>
+  <section className={styles.panel}><h2>QA scope</h2><p>Protocol <code>{REWARD_QA_PROTOCOL}</code></p>{mixedCase?
+    <p>The organizer publishes tCKB and Points together after the campaign ends. Each winner collects their own allocation in one claim.</p>:reviewerCase?
+    <p>This campaign uses its own reviewer permissions. Only the accepted Edit reviewer can close it without winners. There are no rewards to fund, claim or return.</p>:
+    <p>Reward reviewer invitations use the separate QA reward pool. Campaign editing and submission review keep their current permissions. Native bonus funding, result publication and winner claims use the separate QA reward pool. Non-native reward integration remains separate.</p>}</section>
   <Dialog.Root open={Boolean(view?.review)} onOpenChange={value=>{if(!value&&!busy)setState(null);}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.modal} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onInteractOutside={event=>{if(busy)event.preventDefault();}}>
    <Dialog.Title>Extend campaign deadline</Dialog.Title><Dialog.Description>This updates the current QA campaign. Your wallet will confirm the transaction.</Dialog.Description>
    {view?.review&&<><dl className={styles.details}><dt>Campaign</dt><dd>{view.review.title}</dd><dt>Current deadline</dt><dd>{date(view.review.oldEndSeconds,zone)}</dd><dt>New deadline</dt><dd>{date(view.review.newEndSeconds,zone)}</dd><dt>Time zone</dt><dd>{zone}</dd><dt>Linked quest deadlines</dt><dd>{view.review.followingQuestIds.length?view.review.followingQuestIds.map(id=>`Quest ${id}`).join(", "):"None"}</dd><dt>Maximum network fee</dt><dd>1 tCKB</dd></dl><p>Rewards, reviewer assignments and submission records remain as configured.</p><div className={styles.actions}><RevampButton variant="secondary" disabled={busy} onClick={()=>setState(null)}>Cancel</RevampButton><RevampButton loading={busy} onClick={submit}>Confirm &amp; sign</RevampButton></div>{view.progress&&<p role="status">{view.progress}</p>}</>}

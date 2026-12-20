@@ -1,4 +1,5 @@
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, ReactNode, Ref } from "react";
+import {periodAssetLabel,rewardPeriodPools} from "@/lib/revamp/reward-period-pools";
 import { formatRewardAmount, type AdminRewardPeriod } from "@/lib/revamp/admin-rewards-model";
 import { leaderboardEligibility, type LeaderboardRow } from "@/lib/revamp/public-leaderboard-model";
 import { LeaderboardWalletHint } from "./leaderboard-wallet-hint";
@@ -39,6 +40,7 @@ function Requirement({ met, children, progress }: { met: boolean | null; childre
 }
 
 type StandingProps = {
+  headingRef?: Ref<HTMLHeadingElement>;
   row: LeaderboardRow | null;
   count: number;
   connected: boolean;
@@ -47,26 +49,27 @@ type StandingProps = {
   period: AdminRewardPeriod | null;
   concluded: boolean;
   now: number;
-  claim: "checking" | "ready" | "saved" | "claimed" | "paid" | "unallocated" | null;
+  claim: "checking" | "ready" | "saved" | "claimed" | "paid" | "unallocated" | "publishing" | null;
   rankingUnavailable?: boolean;
   walletLabel?: string;
   accountProvider?: ComponentProps<typeof LeaderboardWalletHint>["provider"];
-  onClaim: () => void;
+  onClaim: (trigger: HTMLButtonElement) => void;
+  onRefreshRewards?: () => void;
   onConnect: () => void;
 };
 
-export function LeaderboardStanding({ row, count, connected, ready, manual, period, concluded, now, claim, rankingUnavailable, walletLabel, accountProvider, onClaim, onConnect }: StandingProps) {
+export function LeaderboardStanding({ headingRef, row, count, connected, ready, manual, period, concluded, now, claim, rankingUnavailable, walletLabel, accountProvider, onClaim, onConnect, onRefreshRewards }: StandingProps) {
   const showResult = period && ready && connected && concluded;
   const checks = period && ready && connected && !rankingUnavailable ? leaderboardEligibility({ row, period, manual, concluded }) : null;
   const showProgress = period && checks && !concluded && now >= period.startAtMs && now < period.endAtMs;
-  const label = claim === "checking" ? "Checking claim…" : claim === "claimed" || claim === "paid" ? "Claimed" :
+  const label = claim === "publishing" ? "Publishing rewards" : claim === "checking" ? "Checking claim…" : claim === "claimed" || claim === "paid" ? "Claimed" :
     checks?.eligible === false ? "Not eligible" : checks?.eligible || claim === "unallocated" ? "No allocation" : null;
   return <section className={`${styles.card} ${styles.standing}`}
     data-view={!connected ? "disconnected" : showProgress ? "active" : concluded ? "final" : "default"}>
     <div className={styles.standingHeader}>
-      <h2>Your standing</h2>
+      <h2 ref={headingRef} tabIndex={-1}>Your standing</h2>
       {showResult && (claim === "ready" || claim === "saved" ?
-        <RevampButton size="small" onClick={onClaim}>{claim === "saved" ? "Check claim" : "Claim reward"}</RevampButton>
+        <RevampButton size="small" onClick={event=>onClaim(event.currentTarget)}>{claim === "saved" ? "Check claim" : "Claim reward"}</RevampButton>
         : label && <span role="status" className={styles.concluded}>{label}</span>)}
     </div>
     {!connected ? <>
@@ -99,6 +102,10 @@ export function LeaderboardStanding({ row, count, connected, ready, manual, peri
       {checks && concluded && claim === "unallocated" && walletLabel &&
         <LeaderboardWalletHint key={walletLabel} walletLabel={walletLabel} provider={accountProvider} />}
       {showResult && claim === "paid" && <p className={styles.note}>Your reward was paid directly to your wallet.</p>}
+      {showResult && onRefreshRewards && <div className={styles.poolAction}>
+        <p className={styles.note}>Some reward assets are still being published.</p>
+        <RevampButton size="small" variant="secondary" onClick={onRefreshRewards}>Check rewards</RevampButton>
+      </div>}
     </>}
   </section>;
 }
@@ -110,25 +117,35 @@ function ordinal(n: number) {
 }
 
 export function LeaderboardPrizePool({ period, showRules }: { period: AdminRewardPeriod; showRules: boolean }) {
-  const { asset, eligibility, totalAmount } = period;
-  const label = asset.kind === "points" ? "Bonus Points" : asset.symbol;
+  const {eligibility}=period;
   const floor = minimumPoints(period);
-  // Each persisted period has exactly one asset. Never merge unrelated periods by name.
-  const amount = (value: string | bigint) => formatRewardAmount(value, asset.decimals).replace(/^\d+/, part => BigInt(part).toLocaleString("en-US"));
+  const order={points:0,ckb:1,udt:2};
+  const pools=rewardPeriodPools(period).sort((a,b)=>order[a.asset.kind]-order[b.asset.kind]);
+  const amount=(value:string|bigint,decimals:number)=>formatRewardAmount(value,decimals).replace(/^\d+/,part=>BigInt(part).toLocaleString("en-US"));
+  const label=(pool:AdminRewardPeriod)=>pool.asset.kind==="points"?"Bonus Points":periodAssetLabel(pool.asset,pools);
+  // Three assets per table at most. Larger catalogues wrap into another
+  // labelled table rather than introducing a horizontal scrollbar.
+  const groups=Array.from({length:Math.ceil(pools.length/3)},(_,i)=>pools.slice(i*3,i*3+3));
   return <section className={`${styles.card} ${styles.prizes}`}>
     <div><h2>Prize pool</h2><p className={styles.note}>{period.name}</p></div>
-    <div className={styles.prizeTotal}>
-      <strong>
-        {asset.kind === "ckb" ? <span aria-hidden="true" className={styles.prizeIcon} /> :
-          <FigmaIcon name={asset.kind === "points" ? "trophy" : "udt"} size={16} />}
-        {amount(totalAmount)}
-      </strong>
-      <small>{label}</small>
-    </div>
-    <div className={styles.tierHead}><span>Place</span><span>{label}</span></div>
-    {period.tiers.map(t => <div key={t.fromRank} className={styles.tier}>
-      <span>{t.fromRank === t.toRank ? `${ordinal(t.fromRank)} place` : `${ordinal(t.fromRank)}–${ordinal(t.toRank)}, combined`}</span>
-      <strong>{amount(BigInt(totalAmount) * BigInt(t.shareBps) / 10000n)}</strong>
+    {groups.map(group=><div className={styles.prizeGroup} key={group[0].id} data-count={group.length}>
+      <div className={styles.prizeTotal}>
+        {group.map(pool=><div key={pool.id} title={pool.asset.id}>
+          <strong>
+            {pool.asset.kind==="ckb"?<span aria-hidden="true" className={styles.prizeIcon}/>:
+              <FigmaIcon name={pool.asset.kind==="points"?"trophy":"udt"} size={14}/>}
+            <span>{amount(pool.totalAmount,pool.asset.decimals)}</span>
+          </strong>
+          <small>{label(pool)}</small>
+        </div>)}
+      </div>
+      <div className={styles.tierHead}>
+        <span>Place</span>{group.map(pool=><span key={pool.id} title={pool.asset.id}>{label(pool)}</span>)}
+      </div>
+      {period.tiers.map((t,i)=><div key={t.fromRank} className={styles.tier}>
+        <span>{t.fromRank===t.toRank ? ordinal(t.fromRank)+" place" : ordinal(t.fromRank)+"–"+ordinal(t.toRank)+", combined"}</span>
+        {group.map(pool=><strong key={pool.id}>{amount(BigInt(pool.totalAmount)*BigInt(pool.tiers[i].shareBps)/10000n,pool.asset.decimals)}</strong>)}
+      </div>)}
     </div>)}
     {showRules && <>
       <hr className={styles.divider} /><h3>Eligibility</h3>

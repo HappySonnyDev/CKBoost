@@ -49,8 +49,47 @@ describe("Admin Users working presentation", () => {
   });
   it("shows a rejected access preview and never advances to wallet save", async () => {
     const workspace = adminUsersPresentationFixture(); workspace.previewAccess = jest.fn().mockRejectedValue(new Error("The last platform Admin cannot be removed.")); workspace.changeAccess = jest.fn(); mount(<AdminUsersWorkspace workspace={workspace} />);
-    fireEvent.click(screen.getByRole("button", {name: /Change access for Fiber Builder/})); const dialog = screen.getByRole("dialog"); fireEvent.click(within(dialog).getByRole("radio", {name: /Member/})); fireEvent.click(within(dialog).getByRole("button", {name: "Change access"}));
+    fireEvent.keyDown(screen.getByRole("button", {name: /Change access for Fiber Builder/}), {key:"ArrowDown"});
+    fireEvent.click(screen.getByRole("menuitemradio", {name: "Member"}));
+    const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("last platform Admin"); expect(workspace.changeAccess).not.toHaveBeenCalled();
+  });
+  it.each([
+    [0, "Platform admin", "Organizer", "organizer"],
+    [1, "Member", "Platform admin", "platform-admin"],
+    [2, "Organizer", "Member", "member"],
+  ] as const)("shows each row's current role and checks the selected change for user %i before saving", async (i, current, next, selected) => {
+    const workspace = adminUsersPresentationFixture();
+    workspace.previewAccess = jest.fn(workspace.previewAccess);
+    workspace.changeAccess = jest.fn();
+    mount(<AdminUsersWorkspace workspace={workspace} />);
+    const record = workspace.visible[i];
+    fireEvent.keyDown(screen.getByRole("button", {name:"Change access for "+record.displayName}), {key:"ArrowDown"});
+    const menu = within(screen.getByRole("menu",{name:"Change access for "+record.displayName}));
+    expect(menu.getAllByRole("menuitemradio")).toHaveLength(3);
+    expect(menu.getByRole("menuitemradio", {checked:true})).toHaveAccessibleName(current);
+    expect(menu.getByText("Join campaigns and submit responses.")).toBeVisible();
+    expect(menu.getByText("Create campaigns and review quest submissions.")).toBeVisible();
+    expect(menu.getByText("Approve campaigns and manage platform access.")).toBeVisible();
+    fireEvent.click(menu.getByRole("menuitemradio", {name:next}));
+    const dialog = await screen.findByRole("dialog", {name:"Confirm access changes"});
+    expect(workspace.previewAccess).toHaveBeenCalledTimes(1);
+    expect(workspace.previewAccess).toHaveBeenCalledWith(record.address, selected);
+    expect(dialog).toHaveTextContent(record.address);
+    expect(dialog).toHaveTextContent("Selected role: "+next);
+    expect(workspace.changeAccess).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", {name:"Close modal"}));
+    expect(workspace.changeAccess).not.toHaveBeenCalled();
+    expect(record.role).not.toEqual(selected);
+  });
+  it("keeps the selected role unchanged when re-selecting it from a user profile", () => {
+    const workspace=adminUsersPresentationFixture();
+    workspace.previewAccess=jest.fn();
+    mount(<AdminUserProfile workspace={workspace} />);
+    fireEvent.keyDown(screen.getByRole("button", {name:"Change this user's access"}), {key:"ArrowDown"});
+    fireEvent.click(screen.getByRole("menuitemradio",{checked:true}));
+    expect(workspace.previewAccess).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
   it("keeps an unavailable manual registry explicit instead of showing a fake success", () => {
     const workspace = adminUsersPresentationFixture(); mount(<AdminUserProfile workspace={workspace} />); fireEvent.click(screen.getByRole("button", {name: "Verify identity"})); const dialog = screen.getByRole("dialog");
@@ -116,14 +155,33 @@ describe("Admin Users working presentation", () => {
     const panel = within(screen.getByRole("tabpanel", {name:"Activities"}));
     const events = panel.getAllByRole("listitem");
     expect(events.map(event => event.querySelector("strong")?.textContent)).toEqual([
-      "Badge claimed", "Quest submitted", "Quest submitted", "Joined CKBoost", "Telegram verified",
+      "Badge claimed", "Quest submitted", "Quest submitted", "Joined CKBoost", "Campaign created", "Telegram verified",
     ]);
     expect(events[0]).toHaveTextContent("First Submission");
     expect(events[0].querySelector("time")).toHaveAttribute("datetime", new Date(accepted.submittedAt! + 1_000).toISOString());
     expect(events[1]).toHaveTextContent("Approved");
     expect(within(events[1]).getByRole("link")).toHaveAttribute("href", `/revamp/campaign/${accepted.campaignId}?tab=quests`);
     expect(events[4]).toHaveTextContent("Time unavailable");
+    expect(events[5]).toHaveTextContent("Time unavailable");
     expect(panel.queryByText(/Telegram Verification|Quest approved|First quest submitted|Points earned|Tip received/)).not.toBeInTheDocument();
+  });
+  it("orders the organizer's creation, verification and registration events and links to the correct campaign", () => {
+    const workspace = adminUsersPresentationFixture();
+    workspace.target = workspace.visible[2];
+    workspace.badges.data!.badges = [];
+    workspace.campaigns.data!.activities = [];
+    const joined = workspace.joined.data![workspace.target.id].at!;
+    workspace.telegramVerifiedAt = joined + 10_000;
+    const created = workspace.campaigns.data!.created[0];
+    workspace.campaigns.data!.created = [{...created,id:"earlier",title:"Earlier",createdAt:joined+20_000},{...created,createdAt:joined+40_000}];
+    mount(<AdminUserProfile workspace={workspace} />);
+    fireEvent.click(screen.getByRole("tab",{name:"Activities"}));
+    const rows = within(screen.getByRole("tabpanel", {name:"Activities"})).getAllByRole("listitem");
+    expect(rows.map(event => event.querySelector("strong")?.textContent)).toEqual([
+      "Campaign created", "Campaign created", "Telegram verified", "Joined CKBoost",
+    ]);
+    expect(within(rows[0]).getByRole("link",{name:created.title})).toHaveAttribute("href","/revamp/campaign/"+created.id);
+    expect(rows[2].querySelector("time")).toHaveAttribute("datetime", new Date(joined+10_000).toISOString());
   });
   it("uses mouse hover only for previews and lets a click pin the badge until dismissed", async () => {
     mount(<AdminUserProfile workspace={adminUsersPresentationFixture()} />);

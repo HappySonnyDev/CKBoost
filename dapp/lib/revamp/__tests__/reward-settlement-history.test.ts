@@ -4,13 +4,59 @@ import {decodeClaimablePoolData,encodeClaimablePoolData} from "ckb-claimable-poo
 import {encodeAdminRegistry,registryCanonical,type AdminRegistryData} from "../admin-registry-model";
 import {readRewardSettlementSnapshot} from "../reward-settlement-history";
 import {buildRewardSettlementPreview} from "../reward-settlement-model";
+import * as claims from "../leaderboard-claims";
+jest.mock("../leaderboard-claims",()=>({...jest.requireActual("../leaderboard-claims"),readPublicLeaderboardSettlement:jest.fn()}));
+import {findRewardPool,rewardPeriodPools} from "../reward-period-pools";
+import {readPeriodPoolResults} from "../reward-period-settlements";
+import {finalLeaderboardWitness,readFinalLeaderboardEvidence} from "../leaderboard-final-evidence";
 import {makeProfileReadScope} from "../profile-model";
 import {adminCampaignsFixture} from "./admin-campaigns-fixtures";
 import {userHash as h} from "./admin-users-fixtures";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
 const START=1800000000000,END=START+20000;
-function fixture(){
+
+test("a registry entry freezes one ranking for three independent settlement ids and rejects gaps or conflicting evidence",async()=>{
+  const token=ccc.Script.from({codeHash:h("3"),hashType:"type",args:h("1")});
+  const f=fixture(token),root=f.registryData.periods[0];
+  root.additionalPools=[
+    {asset:{id:f.pointsType.hash(),kind:"points",symbol:"Points",decimals:0,typeScript:f.pointsType},totalAmount:"1000",tiers:root.tiers},
+    {asset:{id:token.hash(),kind:"udt",symbol:"QAUDT",decimals:0,typeScript:token},totalAmount:"200",tiers:root.tiers},
+  ];
+  const [base,points,udt]=rewardPeriodPools(root);
+  expect(findRewardPool([root],points.id)?.period).toEqual(points);
+  expect(findRewardPool([{...root,id:"different"}],points.id)).toBeUndefined();
+  expect(()=>encodeAdminRegistry({...f.registryData,periods:[root,points]})).toThrow();
+  expect(()=>encodeAdminRegistry({...f.registryData,periods:[{...root,additionalPools:[root]}]})).toThrow();
+  const registryCell=f.state(f.registryCell.cellOutput,encodeAdminRegistry(f.registryData),4n);
+  const options={...f.options,registryCell,rankAllWallets:true};
+  const records=new Map<string,claims.PublicLeaderboardSettlement>();
+  const reader=jest.mocked(claims.readPublicLeaderboardSettlement).mockImplementation(async(_,id)=>records.get(id)??null);
+  try{
+    await expect(readRewardSettlementSnapshot({...options,periodId:points.id})).rejects.toThrow(/Publish CKB first/);
+    for (const [i,pool] of [base,points,udt].entries()){
+      const preview=buildRewardSettlementPreview(await readRewardSettlementSnapshot({...options,periodId:pool.id}));
+      const {anchor,configDigest}=preview;
+      const tx=ccc.Transaction.from({witnesses:[finalLeaderboardWitness(preview)]});
+      const evidenceHash=ccc.hashCkb(ccc.bytesFrom(registryCanonical(preview),"utf8"));
+      const finalPreview=readFinalLeaderboardEvidence(tx,evidenceHash);
+      records.set(pool.id,{transactionHash:tx.hash(),finalPreview,claims:preview.payouts.map(()=>({claimed:false})),
+        record:{periodId:pool.id,configHash:configDigest,anchorHash:anchor.hash,anchorHeight:BigInt(anchor.number),
+          anchorTimeMs:BigInt(anchor.timestampMs),payouts:preview.payouts}} as unknown as claims.PublicLeaderboardSettlement);
+      const checked=await readPeriodPoolResults(f.scope,root);
+      expect(checked?.results.map(p=>!!p.settlement)).toEqual([true,i>=1,i>=2]);
+    }
+    const previews=Array.from(records.values(),r=>r.finalPreview!);
+    expect(new Set(previews.map(p=>p.periodKey)).size).toBe(3);
+    expect(previews.map(p=>p.payouts[0].amount)).toEqual(["40","400","80"]);
+    await expect(readRewardSettlementSnapshot({...options,periodId:udt.id,anchor:{...previews[0].anchor,hash:h("4")}})).rejects.toThrow(/frozen/);
+    previews[1].ranking[0].points="90";
+    await expect(readPeriodPoolResults(f.scope,root)).rejects.toThrow(/same frozen leaderboard/);
+    expect(f.client.sendTransaction).not.toHaveBeenCalled();
+  }finally{reader.mockReset();}
+});
+function fixture(acceptedToken?:ccc.Script){
   const f=adminCampaignsFixture(),userId=h("b"),protocol=ProtocolData.decode(f.protocolCell.outputData);protocol.campaigns_approved=[f.campaignId];
+  if(acceptedToken)protocol.protocol_config.script_code_hashes.accepted_udt_type_scripts.push(acceptedToken);
   const headers=new Map<bigint,ccc.ClientBlockHeader>();for(let i=0n;i<=20n;i++)headers.set(i,{number:i,hash:`0x${(i+100n).toString(16).padStart(64,"0")}`,timestamp:BigInt(i<5n?START+Number(i-5n)*1000:i<14n?START+Number(i-5n)*1000:END+1000+Number(i-14n)*1000)} as ccc.ClientBlockHeader);
   const parents=new Map<ccc.Hex,ccc.ClientTransactionResponse>(),live=new Map<string,ccc.Cell>();let seed=1000n;
   const key=(p:ccc.OutPointLike)=>{const point=ccc.OutPoint.from(p);return `${point.txHash}:${point.index}`;};

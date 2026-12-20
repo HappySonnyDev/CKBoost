@@ -1,6 +1,8 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import {COMMUNITY_RELEASE} from "@/lib/ckb/community-release-pins.mjs";
+import {QA_FUNDING_RELEASE} from "@/lib/ckb/qa-funding-release-pins.mjs";
+import {reviewedCommunityRevision} from "@/lib/ckb/qa-funding-upgrade-runtime.mjs";
 import {REVIEWER_ACCESS_RELEASE} from "@/lib/ckb/reviewer-access-release-pins.mjs";
 import {withProfileDeadline,type ProfileReadScope} from "./profile-model";
 
@@ -65,6 +67,9 @@ export function reviewedQaDeploymentReaders(scope:ProfileReadScope,signal?:Abort
    COMMUNITY_RELEASE.codes.ckboostProtocolLock,COMMUNITY_RELEASE.codes.ckboostTippingType,
    COMMUNITY_RELEASE.codes.ckboostFundingLock,COMMUNITY_RELEASE.claimCode,
   ],runtime.rpcUrl);
+ }
+ if(runtime.fundingReclaim && reviewedCommunityRevision(runtime)===QA_FUNDING_RELEASE.parentRevisionHash) {
+  add(runtime.fundingReclaim,runtime.sources.fundingUpgradeBundle?.transactionSkeletonHex,[QA_FUNDING_RELEASE],runtime.rpcUrl);
  }
  return readers;
 }

@@ -5,12 +5,14 @@ import {ProtocolData} from "ssri-ckboost/types";
 import {useAdminCampaignsApproval} from "../use-admin-campaigns-approval";
 import type {useAdminCampaigns} from "../use-admin-campaigns";
 import {readDiscoveryProtocol,readDiscoveryCampaignExact} from "../discovery-cells";
-import {adminCampaignRows} from "../admin-campaigns-model";
+import {adminCampaignRows,readCampaignReviewRegistry} from "../admin-campaigns-model";
 import {adminCampaignApprovalFixture} from "./admin-campaigns-fixtures";
+import {qaApprovalFixture} from "./qa-approval-fixtures";
 import type {AdminCampaignApprovalPlan} from "../admin-campaigns-approval";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
 jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:()=>({confirmationTarget:mockConfirmationTarget})}));
 jest.mock("../discovery-cells",()=>({readDiscoveryProtocol:jest.fn(),readDiscoveryCampaignExact:jest.fn()}));
+jest.mock("../admin-campaigns-model",()=>({...jest.requireActual("../admin-campaigns-model"),readCampaignReviewRegistry:jest.fn().mockResolvedValue(null)}));
 let mockConfirmationTarget=1;
 let mockFixture:ReturnType<typeof adminCampaignApprovalFixture>,mockWritten:ReturnType<typeof ProtocolData.decode>|undefined,mockRuntime:unknown;
 const mockHash=(v:string)=>`0x${v.repeat(64)}` as ccc.Hex;
@@ -30,6 +32,55 @@ function setup(){const f=mockFixture;let current=true,committed=false;const tx=m
  const hook=renderHook(({value})=>useAdminCampaignsApproval(value),{initialProps:{value:data}});return{...hook,data,address,send,noCache,client,tx,reload,replaceData:(value:ReturnType<typeof useAdminCampaigns>)=>hook.rerender({value}),setCurrent:(value:boolean)=>{current=value;}};
 }
 beforeEach(()=>{mockConfirmationTarget=1;localStorage.clear();jest.clearAllMocks();mockFixture=adminCampaignApprovalFixture();jest.spyOn(Date,"now").mockReturnValue(mockFixture.now);mockRuntime={network:"testnet",protocol:{typeHash:mockFixture.scope.protocolHash}};mockWritten=undefined;});
+describe("isolated R142 approval",()=>{
+ function campaign(){
+  const f=qaApprovalFixture();
+  mockRuntime=f.runtime;
+  mockFixture=f;
+  jest.mocked(readCampaignReviewRegistry).mockResolvedValue({outPoint:f.registry.outPoint,rejections:[]});
+  return f;
+ }
+ afterEach(()=>{jest.mocked(readCampaignReviewRegistry).mockResolvedValue(null);});
+ it("reviews and submits the protocol and its own shared change, never the older R134 input",async()=>{
+  const f=campaign(),h=setup();
+  await act(async()=>{await h.result.current.preview(f.campaign);});
+  expect(h.result.current.plan?.campaignId).toBe(f.campaignId);
+  expect(h.send).not.toHaveBeenCalled();
+  await act(async()=>{await h.result.current.approve();});
+  expect(h.result.current.operation?.phase).toBe("confirmed");
+  expect(h.noCache).toHaveBeenCalledTimes(1);
+  expect(f.live).toHaveBeenCalledWith({txHash:f.protocolCell.outPoint.txHash,index:1},true,true);
+  expect(f.client.estimateCycles).toHaveBeenCalledTimes(1);
+ });
+ it("stops if an opposing decision spends the shared input while the wallet is open",async()=>{
+  const f=campaign(),h=setup();
+  await act(async()=>{await h.result.current.preview(f.campaign);});
+  f.client.estimateCycles=jest.fn(async()=>{
+   f.live.mockImplementation(async point=>[f.registry,f.protocolCell].find(c=>c.outPoint.eq(point)));
+   return 1000n;
+  });
+  await act(async()=>{await h.result.current.approve();});
+  expect(h.result.current.operation?.error).toMatch(/funding input changed/);
+  expect(h.noCache).not.toHaveBeenCalled();
+  expect(h.result.current.pending).toHaveLength(0);
+ });
+ it("recovers a committed approval after rotation without reading the spent decision inputs as live",async()=>{
+  const f=campaign(), tx=f.transaction();
+  const receipt={schema:"ckboost-admin-campaign-approval/v1",network:"testnet",protocolHash:f.scope.protocolHash,
+   actorLockHash:f.scope.lockHash,campaignId:f.campaignId,transactionHash:tx.hash()};
+  localStorage.setItem("ckboost-revamp:admin-campaign-approvals:v1",JSON.stringify([receipt]));
+  f.scope.protocolCell=ccc.Cell.from({outPoint:{txHash:tx.hash(),index:0},cellOutput:tx.outputs[0],outputData:tx.outputsData[0]});
+  f.scope.protocol=f.approved;
+  f.parents.set(tx.hash(),{transaction:tx,status:"committed",blockNumber:10n} as ccc.ClientTransactionResponse);
+  f.live.mockResolvedValue(undefined);
+  const h=setup();
+  jest.mocked(readDiscoveryProtocol).mockResolvedValue(f.scope.protocolCell);
+  await waitFor(()=>expect(h.result.current.operation?.phase).toBe("confirmed"));
+  expect(f.live).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.result.current.pending).toHaveLength(0);
+ });
+});
 it("prepares without a wallet send; explicit approve signs once then verifies committed body and fresh membership before refreshing",async()=>{const h=setup();let plan:AdminCampaignApprovalPlan|undefined;await act(async()=>{plan=await h.result.current.preview(mockFixture.campaign);});expect(h.send).not.toHaveBeenCalled();await act(async()=>{await h.result.current.approve(plan);});expect(h.send).toHaveBeenCalledTimes(1);expect(mockWritten?.campaigns_approved).toEqual([mockFixture.campaignId]);expect(h.result.current.operation?.phase).toBe("confirmed");expect(h.reload).toHaveBeenCalledTimes(1);expect(h.result.current.pending).toEqual([]);});
 it("blocks changed wallet and changed protocol snapshot before any send",async()=>{const h=setup();let plan:AdminCampaignApprovalPlan|undefined;await act(async()=>{plan=await h.result.current.preview(mockFixture.campaign);});h.address.mockResolvedValue(mockFixture.targetAddress);await act(async()=>{await h.result.current.approve(plan);});expect(h.send).not.toHaveBeenCalled();expect(h.result.current.operation?.error).toMatch(/wallet account changed/);h.address.mockResolvedValue(mockFixture.address);await act(async()=>{plan=await h.result.current.preview(mockFixture.campaign);});jest.mocked(readDiscoveryProtocol).mockResolvedValue(ccc.Cell.from({...mockFixture.protocolCell,outPoint:{txHash:mockHash("f"),index:0}}));await act(async()=>{await h.result.current.approve(plan);});expect(h.send).not.toHaveBeenCalled();expect(h.result.current.operation?.error).toMatch(/changed after review/);});
 it("persists a public hash before an ambiguous network error and prevents repeat sends after remount; rejected check releases it",async()=>{const h=setup();h.noCache.mockRejectedValue(Error("RPC timed out"));let plan:AdminCampaignApprovalPlan|undefined;await act(async()=>{plan=await h.result.current.preview(mockFixture.campaign);await h.result.current.approve(plan);});expect(localStorage.getItem("ckboost-revamp:admin-campaign-approvals:v1")).toContain(h.tx.hash());expect(h.result.current.pending).toHaveLength(1);h.unmount();const resumed=setup();await waitFor(()=>expect(resumed.result.current.pending).toHaveLength(1));await act(async()=>{await resumed.result.current.preview(mockFixture.campaign);});expect(resumed.send).not.toHaveBeenCalled();expect(resumed.result.current.operation?.error).toMatch(/awaiting confirmation/);resumed.client.getTransaction=jest.fn().mockResolvedValue({status:"rejected"});await act(async()=>{await resumed.result.current.check(resumed.result.current.pending[0]);});expect(resumed.result.current.pending).toEqual([]);expect(resumed.send).not.toHaveBeenCalled();});
@@ -37,6 +88,46 @@ it("retains the pre-broadcast public receipt even if the page leaves while a sen
 it("does not confirm or clear a receipt for a wrong committed transaction body",async()=>{const h=setup();h.client.getTransaction=jest.fn().mockResolvedValue({status:"committed",transaction:ccc.Transaction.from({})});let plan:AdminCampaignApprovalPlan|undefined;await act(async()=>{plan=await h.result.current.preview(mockFixture.campaign);await h.result.current.approve(plan);});expect(h.result.current.operation?.error).toMatch(/body/);expect(h.result.current.pending).toHaveLength(1);expect(h.reload).not.toHaveBeenCalled();});
 it("fails closed outside isolated Testnet QA before even starting the approval read",async()=>{mockRuntime=null;const h=setup();await act(async()=>{await h.result.current.preview(mockFixture.campaign);});expect(h.result.current.writeUnavailableReason).toMatch(/read-only/);expect(readDiscoveryProtocol).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();});
 
+it("blocks a stale approve button after another administrator rejected the same live version",async()=>{
+ const h=setup(), {campaignCell, campaignId, scope}=mockFixture;
+ jest.mocked(readCampaignReviewRegistry).mockResolvedValueOnce({outPoint:mockFixture.protocolCell.outPoint,rejections:[{
+   campaignId, typeHash:campaignCell.cellOutput.type!.hash(), dataHash:ccc.hashCkb(campaignCell.outputData),
+   outPoint:{txHash:campaignCell.outPoint.txHash,index:"0x0"}, adminLockHash:scope.lockHash, reason:"Missing proof",
+ }]});
+ await act(async()=>{await h.result.current.preview(mockFixture.campaign);});
+ expect(h.result.current.operation?.error).toMatch(/was rejected/);
+ expect(h.result.current.plan).toBeNull();
+ expect(h.send).not.toHaveBeenCalled();
+});
+it("does not broadcast when the reviewed registry is replaced during approval",async()=>{
+ const h=setup();
+ const entry={outPoint:ccc.OutPoint.from({txHash:mockHash("f"),index:0}),rejections:[]};
+ jest.mocked(readCampaignReviewRegistry).mockResolvedValueOnce(entry).mockResolvedValueOnce(entry);
+ h.client.getCellLive=jest.fn().mockResolvedValue(undefined);
+ await act(async()=>{const plan=await h.result.current.preview(mockFixture.campaign);await h.result.current.approve(plan);});
+ expect(h.result.current.operation?.error).toMatch(/decisions changed/);
+ expect(h.send).not.toHaveBeenCalled();
+ expect(h.noCache).not.toHaveBeenCalled();
+});
+it("blocks a different registry head even when the replacement has no rejections",async()=>{
+ const h=setup();
+ for(const char of ["f","e"]) jest.mocked(readCampaignReviewRegistry).mockResolvedValueOnce({
+   outPoint:ccc.OutPoint.from({txHash:mockHash(char),index:0}),rejections:[]
+ });
+ await act(async()=>{const plan=await h.result.current.preview(mockFixture.campaign);await h.result.current.approve(plan);});
+ expect(h.result.current.operation?.error).toMatch(/decisions changed/);
+ expect(h.send).not.toHaveBeenCalled();
+});
+it("does not archive another approval when a node returns unknown",async()=>{
+ const h=setup();
+ h.noCache.mockRejectedValue(Error("RPC timeout"));
+ await act(async()=>{const plan=await h.result.current.preview(mockFixture.campaign);await h.result.current.approve(plan);});
+ h.client.getTransaction=jest.fn().mockResolvedValue(undefined);
+ await act(async()=>{await h.result.current.check(h.result.current.pending[0]);});
+ expect(h.result.current.operation?.phase).toBe("waiting");
+ expect(h.result.current.pending).toHaveLength(1);
+ expect(h.noCache).toHaveBeenCalledTimes(1);
+});
 it("keeps an included approval checkable without a failure or another signature, then verifies at the target",async()=>{
  mockConfirmationTarget=6;
  const h=setup();

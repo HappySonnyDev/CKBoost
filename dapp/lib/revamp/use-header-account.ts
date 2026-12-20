@@ -155,6 +155,8 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
     lockHash: identity?.lockHash ?? null,
     points: pointsStatus === "ready" ? balance.data ?? null : null,
     pointsStatus,
+    // A confirmed Points payout changes the balance, not the current identity.
+    refreshPoints: () => { if (enabled) void balance.refetch(); },
     isLoading: pointsStatus === "loading",
     error: !signer ? null : identity?.error || protocolError || protocol.error || (balance.isError ? "The Points balance could not be loaded." : null),
     refresh,

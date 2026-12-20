@@ -2,7 +2,7 @@ import { ccc } from "@ckb-ccc/connector-react";
 import { CampaignData, ConnectedTypeID, ProtocolData, TippingData, UserData } from "ssri-ckboost/types";
 import { buildAdminTipRows, legacyTipSettings } from "../admin-tipping-model";
 import { adminUsersFixture } from "./admin-users-fixtures";
-import { adminNeedActions, adminRecordedActivity, isOverviewAdmin, readAdminCurrentSnapshot, readAdminFunding, readAdminOverviewMetrics, readAdminUserBirth, type AdminCurrentSnapshot } from "../admin-overview-model";
+import { adminNeedActions, adminRecordedActivity, isOverviewAdmin, readAdminCurrentSnapshot, readAdminFunding, readAdminFundingSeries, readAdminOverviewMetrics, readAdminUserBirth, type AdminCurrentSnapshot } from "../admin-overview-model";
 import { makeProfileReadScope } from "../profile-model";
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
 jest.mock("@/lib/services/udt-registry", () => ({udtRegistry: {getTokenByScriptHash: () => undefined}}));
@@ -36,6 +36,71 @@ function fixture() {
   });
   return {scope, client, lock, typedCell, campaign, tipping, snapshot, queue};
 }
+function historyFixture() {
+  const {client, scope, snapshot, campaign, lock} = fixture();
+  snapshot.campaigns.push(campaign(h("c")));
+  const [a, b] = snapshot.campaigns.map(({cell}) => ccc.Script.from({
+    codeHash: scope.protocol.protocol_config.script_code_hashes.ckb_boost_funding_lock_code_hash,
+    hashType:"type", args:cell.cellOutput.type!.hash(),
+  }));
+  const deposit = ccc.Transaction.from({
+    inputs:[{previousOutput:{txHash:h("8"), index:0}}],
+    outputs:[{lock:a, capacity:500_0000_0000n}, {lock:a, type:lock, capacity:700_0000_0000n}], outputsData:["0x","0x"],
+  });
+  const transfer = ccc.Transaction.from({
+    inputs:[{previousOutput:{txHash:deposit.hash(), index:0}}],
+    outputs:[{lock:b, capacity:300_0000_0000n}, {lock, capacity:200_0000_0000n}], outputsData:["0x","0x"],
+  });
+  const header = (number: bigint) => ({number, hash:h(String(number)), timestamp:BigInt(NOW)+number});
+  const getHeaderByNumberNoCache = jest.fn(async number => header(number));
+  const getTransactionNoCache = jest.fn(async id => {
+    const number = id === deposit.hash() ? 1n : 2n;
+    return {status:"committed", blockNumber:number, blockHash:header(number).hash, transaction:number === 1n ? deposit : transfer};
+  });
+  const indexes = new Map([
+    [a.args, [
+      {txHash:deposit.hash(), blockNumber:1n, txIndex:1n, cells:[{isInput:false,cellIndex:0n},{isInput:false,cellIndex:1n}]},
+      {txHash:transfer.hash(), blockNumber:2n, txIndex:1n, cells:[{isInput:true,cellIndex:0n}]},
+    ]],
+    [b.args, [{txHash:transfer.hash(), blockNumber:2n, txIndex:1n, cells:[{isInput:false,cellIndex:0n}]}]],
+  ]);
+  const findTransactionsPaged = jest.fn(async query => ({transactions:indexes.get(query.script.args) ?? []}));
+  Object.assign(client, {getTipHeader:async () => ({number:8n}), getHeaderByNumberNoCache, getTransactionNoCache, findTransactionsPaged});
+  const funding = {campaignCkbShannons:300_0000_0000n, tippingCkbShannons:0n, assets:[], campaignHistory:null, tippingHistory:null,
+    historyUnavailableReason:"", nativeOutpoints:{campaign:[transfer.hash()+":0"], tipping:[]}};
+  return {scope, snapshot, funding, indexes, a, getHeaderByNumberNoCache, getTransactionNoCache, findTransactionsPaged};
+}
+describe("confirmed admin funding observations", () => {
+  it("counts a transfer between campaigns once, ignores typed capacity and verifies current native cells", async () => {
+    const f = historyFixture();
+    await expect(readAdminFundingSeries(f.scope,f.snapshot,f.funding,"campaign")).resolves.toEqual([
+      {at:NOW+1,value:500_0000_0000n}, {at:NOW+2,value:300_0000_0000n}, {at:NOW+3,value:300_0000_0000n},
+    ]);
+    expect(f.getTransactionNoCache).toHaveBeenCalledTimes(2);
+    await expect(readAdminFundingSeries(f.scope,f.snapshot,f.funding,"tipping")).resolves.toEqual([]);
+    expect(f.findTransactionsPaged.mock.calls.at(-1)?.[0]).toMatchObject({
+      script:{args:f.scope.protocolHash}, scriptSearchMode:"exact", filter:{blockRange:[0,4n]},
+    });
+  });
+  it("rejects a missing indexed deposit even when the remaining balance happens to match", async () => {
+    const f = historyFixture();
+    f.indexes.get(f.a.args)!.shift();
+    await expect(readAdminFundingSeries(f.scope,f.snapshot,f.funding,"campaign")).rejects.toThrow("missing earlier");
+  });
+  it("rejects a different current outpoint with equal capacity", async () => {
+    const f = historyFixture();
+    f.funding.nativeOutpoints.campaign = [h("9")+":0"];
+    await expect(readAdminFundingSeries(f.scope,f.snapshot,f.funding,"campaign")).rejects.toThrow("changed");
+  });
+  it("rejects reorganized history and refuses unauthorized reads", async () => {
+    const f = historyFixture();
+    f.getHeaderByNumberNoCache.mockResolvedValueOnce({number:3n, timestamp:BigInt(NOW+3), hash:h("9")});
+    await expect(readAdminFundingSeries(f.scope,f.snapshot,f.funding,"campaign")).rejects.toThrow("changed during");
+    f.scope.protocol.protocol_config.admin_lock_hash_vec = [];
+    await expect(readAdminFundingSeries(f.scope,f.snapshot,f.funding,"campaign")).rejects.toThrow(/Only a current/);
+    expect(f.findTransactionsPaged).toHaveBeenCalledTimes(2);
+  });
+});
 function birthFixture() {
   const f = fixture();
   const parent = ccc.Transaction.from({inputs: [{previousOutput: {txHash: h("1"), index: 0}}], outputs: [{capacity: 100000000000n, lock: f.lock}], outputsData: ["0x"]});

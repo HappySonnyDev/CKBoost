@@ -22,14 +22,21 @@ export interface AdminRewardsAsset {
 }
 export interface AdminRewardTier {fromRank: number; toRank: number; shareBps: number}
 export type AdminRewardVerification = "none" | "telegram" | "manual" | "any";
-export interface AdminRewardPeriod {
-  id: string; name: string; startAtMs: number; endAtMs: number; timeZone: string;
+export interface AdminRewardPool {
   asset: AdminRewardsAsset; totalAmount: string; tiers: AdminRewardTier[];
+}
+export interface AdminRewardPeriod extends AdminRewardPool {
+  id: string; name: string; startAtMs: number; endAtMs: number; timeZone: string;
+  additionalPools?: AdminRewardPool[];
   eligibility: {minimumPoints: string; minimumApprovedQuests: number; verification: AdminRewardVerification};
 }
-export interface AdminRewardPeriodDraft {
-  name: string; start: string; end: string; timeZone: string; assetId: string; totalAmount: string;
-  shares: [string, string, string, string]; minimumPoints: string; minimumApprovedQuests: string; verification: AdminRewardVerification;
+export interface RewardPoolDraft {
+  assetId: string; totalAmount: string; shares: [string, string, string, string];
+}
+export interface AdminRewardPeriodDraft extends RewardPoolDraft {
+  name: string; start: string; end: string; timeZone: string;
+  additionalPools?: RewardPoolDraft[];
+  minimumPoints: string; minimumApprovedQuests: string; verification: AdminRewardVerification;
 }
 export type AdminRewardValidation = Record<string, string>;
 export const ADMIN_REWARD_TIERS = [{fromRank:1,toRank:1},{fromRank:2,toRank:2},{fromRank:3,toRank:3},{fromRank:4,toRank:10}] as const;
@@ -157,7 +164,7 @@ export function newAdminRewardPeriodDraft(): AdminRewardPeriodDraft {
   return {name:"",start:"",end:"",timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",assetId:"ckb",totalAmount:"",shares:["40","25","15","20"],minimumPoints:"0",minimumApprovedQuests:"0",verification:"none"};
 }
 
-export function validateRewardPool(draft: AdminRewardPeriodDraft, assets: readonly AdminRewardsAsset[]) {
+export function validateRewardPool(draft: RewardPoolDraft, assets: readonly AdminRewardsAsset[]) {
   const errors: AdminRewardValidation = {};
   const asset=assets.find(item=>item.id===draft.assetId);
   if (!asset) errors.assetId="Choose a configured reward asset.";
@@ -171,6 +178,18 @@ export function validateRewardPool(draft: AdminRewardPeriodDraft, assets: readon
 
 export async function validateAdminRewardPeriod(draft: AdminRewardPeriodDraft, assets: readonly AdminRewardsAsset[], id: string): Promise<{errors:AdminRewardValidation;period:AdminRewardPeriod|null}> {
   const {asset,total,shares,errors}=validateRewardPool(draft,assets);
+  const additionalPools: AdminRewardPool[]=[];
+  const selected=new Set([draft.assetId]);
+  for (const [index,pool] of (draft.additionalPools ?? []).entries()) {
+    const result=validateRewardPool(pool,assets);
+    if (selected.has(pool.assetId)) result.errors.assetId="Choose a different asset for each pool.";
+    selected.add(pool.assetId);
+    for (const [key,message] of Object.entries(result.errors)) errors[`pool${index}-${key}`]=message;
+    if (result.asset) additionalPools.push({
+      asset:result.asset,totalAmount:result.total.toString(),
+      tiers:ADMIN_REWARD_TIERS.map((rank,i)=>({...rank,shareBps:result.shares[i]})),
+    });
+  }
   if (!draft.name.trim() || draft.name.trim().length > 120) errors.name="Enter a period name of 1–120 characters.";
   let minimumPoints=0n, minimumApprovedQuests=0;
   try{minimumPoints=parseRewardAmount(draft.minimumPoints,0,true);}catch{errors.minimumPoints="Enter non-negative whole Points within Uint128.";}
@@ -184,6 +203,7 @@ export async function validateAdminRewardPeriod(draft: AdminRewardPeriodDraft, a
   if (!errors.start&&!errors.end&&endAtMs<=startAtMs) errors.end="End time must be after start time.";
   if (Object.keys(errors).length||!asset)return{errors,period:null};
   return {errors,period:{id,name:draft.name.trim(),startAtMs,endAtMs,timeZone:draft.timeZone,asset,totalAmount:total.toString(),
+    ...(additionalPools.length ? {additionalPools} : {}),
     tiers:ADMIN_REWARD_TIERS.map((rank,index)=>({...rank,shareBps:shares[index]})),eligibility:{minimumPoints:minimumPoints.toString(),minimumApprovedQuests,verification:draft.verification}}};
 }
 

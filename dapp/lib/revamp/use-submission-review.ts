@@ -18,6 +18,7 @@ import { contributorRewardDisplay } from "./contributor-rewards";
 import type { CampaignRewardDisplay } from "./campaign-rewards";
 import { takeReviewFundingReturn, walletRequestCanceled } from "./submission-review-feedback";
 import { createReviewReadSigner, REVIEW_AUTH_TIMEOUT_MS, REVIEW_SCAN_TIMEOUT_MS, withReviewDeadline } from "./review-request";
+import {assertCampaignMutable, assertCampaignResultsOpen} from "./campaign-mutation";
 
 type ReviewContext = {
   protocolCell: ccc.Cell;
@@ -128,6 +129,39 @@ function createReviewService(signer: ccc.Signer, context: ReviewContext, forAppr
   return new CampaignAdminService(signer, userCodeHash, protocolTypeHash, codeHash, context.protocolCell, campaign);
 }
 
+/** Concluding the winner pool must never rely on a quest filter or a stale
+ * review queue. Re-scan all participants and recheck the campaign after it. */
+export async function assertReviewComplete(
+  data: Pick<ReviewDataset, "signer" | "campaignTypeId" | "context">,
+  current: () => boolean
+) {
+  const {signer, campaignTypeId, context} = data;
+  async function check() {
+    const fresh = await readReviewContext(signer, campaignTypeId, current);
+    assertSameReviewScope(context, fresh);
+    if (!current() || !fresh.capabilities.isApproved || fresh.capabilities.status !== "completed" ||
+        !fresh.capabilities.canEditCampaign || !fresh.capabilities.canReviewSubmissions ||
+        fresh.campaignCell.outPoint.txHash !== context.campaignCell.outPoint.txHash ||
+        fresh.campaignCell.outPoint.index !== context.campaignCell.outPoint.index ||
+        fresh.protocolCell.outPoint.txHash !== context.protocolCell.outPoint.txHash ||
+        fresh.protocolCell.outPoint.index !== context.protocolCell.outPoint.index) {
+      throw Error("Campaign status or access changed. Refresh submissions before concluding.");
+    }
+    return fresh;
+  }
+  const snapshot = await check();
+  const rows = await withReviewDeadline(active => createReviewService(createReviewReadSigner(signer, active), snapshot)
+    .fetchCampaignSubmissions(campaignTypeId.toLowerCase() as ccc.Hex, false, true), REVIEW_SCAN_TIMEOUT_MS,
+    "Could not verify the submission queue. Refresh submissions before concluding.", current);
+  const latest = await check();
+  if (buildReviewQueue(latest.campaignData.quests, rows.submissions).totals.pending) {
+    throw Error("Review all pending submissions before concluding.");
+  }
+  // The campaign cell can remain unchanged while a different pool publishes
+  // results. Recheck all seeds before preview and again before wallet dispatch.
+  await assertCampaignResultsOpen({ ...latest, signer, client: signer.client, campaignTypeId }, current);
+}
+
 async function readCurrentContributorResponseOnce(signer: ccc.Signer, context: ReviewContext, userTypeId: string, questId: number, campaignTypeId: string) {
   const protocolHash = context.protocolCell.cellOutput.type!.hash();
   const typeScript = {
@@ -202,7 +236,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       const context = await readReviewContext(signer, campaignTypeId, isCurrent);
       if (!isCurrent()) return;
       if (!context.capabilities.canViewSubmissions) return deny(context);
-      const data = await withReviewDeadline(active => createReviewService(createReviewReadSigner(signer, active), context).fetchCampaignSubmissions(campaignTypeId.toLowerCase() as ccc.Hex), REVIEW_SCAN_TIMEOUT_MS, "Submission scan timed out after 30 seconds. Try again to reload this campaign's responses.", isCurrent);
+      const data = await withReviewDeadline(active => createReviewService(createReviewReadSigner(signer, active), context).fetchCampaignSubmissions(campaignTypeId.toLowerCase() as ccc.Hex,true), REVIEW_SCAN_TIMEOUT_MS, "Submission scan timed out after 30 seconds. Try again to reload this campaign's responses.", isCurrent);
       if (!isCurrent()) return;
       // Review membership and accepted IDs can change during the contributor scan.
       const latestContext = await readReviewContext(signer, campaignTypeId, isCurrent);
@@ -295,6 +329,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
 
   const readActionContext = useCallback(async (
     queue: ReviewDataset, action: "approve" | "broadcast" | "export", isCurrent: () => boolean,
+    approvals?: readonly string[],
   ) => {
     let fresh: ReviewContext;
     try {
@@ -315,6 +350,9 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       if (action === "broadcast") throw new Error("Review permission was revoked before broadcast.");
       throw new Error("You are no longer assigned to review this campaign.");
     }
+    if(action!=="export")await assertCampaignMutable({
+      ...fresh,signer:queue.signer,client:queue.signer.client,campaignTypeId:queue.campaignTypeId,
+    },isCurrent,approvals);
     return fresh;
   }, [deny, dropQueue]);
 
@@ -336,7 +374,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     let funding: CompletionFundingRequirement | undefined;
     setApproval(state);
     try {
-      let context = await readActionContext(dataset, "approve", isScopeCurrent);
+      let context = await readActionContext(dataset, "approve", isScopeCurrent, state.userTypeIds);
       assertScope();
       const quest = context.campaignData.quests.find(quest => Number(quest.quest_id) === questId);
       if (!quest) throw new Error("This quest is no longer available. Refresh the queue.");
@@ -353,7 +391,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
         }));
         assertScope();
       }
-      const finalContext = await readActionContext(dataset, "approve", isScopeCurrent);
+      const finalContext = await readActionContext(dataset, "approve", isScopeCurrent, state.userTypeIds);
       assertScope();
       const finalQuest = finalContext.campaignData.quests.find(item => Number(item.quest_id) === questId);
       if (!finalQuest) throw new Error("This quest is no longer available. Refresh the queue.");
@@ -379,7 +417,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       if(context.capabilities.roles.reviewerEdit)await verifyReviewerCodes(signer.client,assertScope);
       const guardedSigner = createContributorSigner(signer, async () => {
         assertScope();
-        const latest = await readActionContext(dataset, "broadcast", isScopeCurrent);
+        const latest = await readActionContext(dataset, "broadcast", isScopeCurrent, state.userTypeIds);
         assertScope();
         if(latest.capabilities.roles.reviewerEdit)await verifyReviewerCodes(signer.client,assertScope);
         assertScope();

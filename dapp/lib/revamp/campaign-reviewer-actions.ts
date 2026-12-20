@@ -5,6 +5,7 @@ import {assertRewardQaRuntime,assertRewardQaScope,REWARD_QA_PROFILE} from "./rew
 import {acceptCampaignReviewer,assertReviewerTransition,decodeCampaignReviewers,REVIEWER_QA_PROTOCOL,type CampaignReviewer} from "./reviewer-access";
 import {reviewerCodePins,verifyReviewerCodes} from "./reviewer-access-code";
 import {assertCampaignReviewerInvitations} from "./reviewer-invitation";
+import {assertCampaignMutable, assertReviewerInvitationAcceptable} from "./campaign-mutation";
 import {createWorkflowSignedAction} from "./reward-workflow-signed-action";
 import {sameWorkflowCell,workflowCellJson,workflowWalletDeps} from "./reward-workflow-code";
 import type {WorkflowDeploymentCell,WorkflowDeploymentStorage} from "./reward-workflow-deployment";
@@ -46,6 +47,8 @@ export function validateCampaignReviewer(value:Review){
 async function fresh(signer:ccc.Signer,value:Review,guard:Guard){
  current(guard);const client=signer.client,e=validateCampaignReviewer(value),snap=await readCreationAuthorization(signer,value.campaignTypeId,guard);current(guard);assertRewardQaScope(snap);
  check(signer.client===client&&snap.lockHash===value.actorLockHash&&sameWorkflowCell(snap.protocolCell,e.protocol)&&sameWorkflowCell(snap.campaignCell,e.campaign),"Wallet, current permissions or campaign state changed. Review again.");await verifyReviewerCodes(client,()=>current(guard));
+ if(value.operation==="accept")await assertReviewerInvitationAcceptable(snap,guard);
+ else await assertCampaignMutable(snap,guard);
  const known=await client.getTransactionNoCache(value.transactionHash);current(guard);check(!known,"This exact reviewer transaction is already known. Check its confirmation.");
  await Promise.all([e.protocol,e.campaign,e.funds].map(async cell=>{const [live,parent]=await Promise.all([client.getCellLiveNoCache(cell.outPoint,true,true),client.getTransactionNoCache(cell.outPoint.txHash)]);current(guard);check(sameWorkflowCell(live,cell)&&parent?.status==="committed"&&parent.blockNumber!=null&&parent.blockHash&&parent.transaction.hash()===cell.outPoint.txHash&&parent.transaction.outputs[Number(cell.outPoint.index)]?.eq(cell.cellOutput)&&parent.transaction.outputsData[Number(cell.outPoint.index)]===cell.outputData,"A reviewer prerequisite changed, was spent or lacks a canonical parent.");const header=await client.getHeaderByNumberNoCache(parent.blockNumber);current(guard);check(header?.hash===parent.blockHash,"A reviewer prerequisite was reorganized.");}));
  check((await signer.getRecommendedAddressObj()).script.eq(e.actor)&&signer.client===client,"The signing wallet changed during reviewer verification.");current(guard);return e.tx;
@@ -54,6 +57,8 @@ export const campaignReviewerReceiptKey=(id:string,actor:ccc.Hex)=>`ckboost:camp
 export const campaignReviewerAction=createWorkflowSignedAction<CampaignReviewerPrepared,CampaignReviewerReceipt>({receiptSchema:"ckboost-campaign-reviewers-receipt/v2",key:campaignReviewerReceiptKey,label:"Update campaign reviewer permissions",validate:validateCampaignReviewer,fresh,receipt:(v,hex)=>({...v,schema:"ckboost-campaign-reviewers-receipt/v2",transactionHex:hex,phase:"signed"})});
 export async function prepareCampaignReviewers(signer:ccc.Signer,id:string,nextWords:readonly string[],operation:"manage"|"accept",guard:Guard=()=>true,storage:WorkflowDeploymentStorage=localStorage):Promise<CampaignReviewerPrepared>{
  current(guard);assertRewardQaRuntime();const snap=await readCreationAuthorization(signer,id,guard);assertRewardQaScope(snap);check(snap.campaignCell&&snap.campaignData,"Choose a current QA campaign.");check(!campaignReviewerAction.read(id,snap.lockHash as ccc.Hex,storage),"A reviewer signature is already saved. Check that transaction before preparing another.");
+ if(operation==="accept")await assertReviewerInvitationAcceptable(snap,guard);
+ else await assertCampaignMutable(snap,guard);
  if(operation==="manage")assertCampaignReviewerInvitations(snap,nextWords);
  await verifyReviewerCodes(signer.client,()=>current(guard));const actor=(await signer.getRecommendedAddressObj()).script;current(guard);check(actor.hash()===snap.lockHash,"The wallet changed.");
  const data=ccc.hexFrom(CampaignData.encode({...snap.campaignData,staff_lock_hash_vec:nextWords as ccc.Hex[]})),minimum=ccc.CellOutput.from({lock:snap.campaignCell.cellOutput.lock,type:snap.campaignCell.cellOutput.type},data).capacity,growth=minimum>snap.campaignCell.cellOutput.capacity?minimum-snap.campaignCell.cellOutput.capacity:0n;

@@ -1,4 +1,5 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import {assertCampaignMutable} from "./campaign-mutation";
 import {CampaignData,ProtocolData} from "ssri-ckboost/types";
 import {getCreationCapabilities,readCreationAuthorization} from "./creation-authorization";
 import {assertRewardQaRuntime,assertRewardQaScope,REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "./reward-qa-scope";
@@ -44,7 +45,7 @@ export function fundingBalanceIssue(value:Value,balances:Pick<FundingReviewState
   ?"Campaign funding changed. This signature was saved but not submitted. Keep the receipt and check confirmation. Do not sign again."
   :"Campaign funding changed. Return to review submissions before adding rewards.";
 }
-function context(protocol:ccc.Cell,campaign:ccc.Cell,actor:ccc.Script,id:string){
+function context(protocol:ccc.Cell,campaign:ccc.Cell,actor:ccc.Script,id:string,purpose:"deposit"|"original"="deposit"){
  const r=assertRewardQaRuntime(),data=ProtocolData.decode(protocol.outputData),campaignData=CampaignData.decode(campaign.outputData);
  check(protocol.cellOutput.type?.eq(r.protocol.typeScript)&&protocol.cellOutput.type.hash()===REWARD_QA_PROTOCOL&&protocol.cellOutput.lock.eq(r.sources.protocolManifest.protocolLockScript as ccc.ScriptLike),"The deposit Protocol is outside independent QA.");
  const hashes=data.protocol_config.script_code_hashes;
@@ -52,7 +53,12 @@ function context(protocol:ccc.Cell,campaign:ccc.Cell,actor:ccc.Script,id:string)
  const args=ccc.bytesFrom(actor.args);
  check(actor.codeHash==="0xf329effd1c475a2978453c8600e1eaf0bc2087ee093c3ee64cc96ec6847752cb"&&actor.hashType==="type"&&args.length===22&&args[0]===0x12&&args[21]===0,"Use a QA Testnet EVM wallet for this deposit.");
  const access=getCreationCapabilities(actor.hash(),protocol,data,{id,cell:campaign,data:campaignData});
- check(access.canEditCampaign&&ccc.numFrom(campaignData.status)<5n,"Only a current admin, authorized Organizer owner or accepted Edit reviewer can add rewards to an unconcluded campaign.");
+ if(purpose==="original"){
+  check(access.canEditCampaign&&access.isApproved&&access.roles.owner&&access.status==="completed"&&ccc.numFrom(campaignData.status)<=5n,
+   "Only the owner can inspect original funding after an approved campaign ends.");
+ }else{
+  check(access.canEditCampaign&&ccc.numFrom(campaignData.status)<5n,"Only a current admin, authorized Organizer owner or accepted Edit reviewer can add rewards to an unconcluded campaign.");
+ }
  let native=false,udt=false;
  for(const quest of campaignData.quests)for(const reward of quest.rewards_on_completion){
   check(!reward.nft_assets.length,"NFT reward funding is unavailable.");native ||= ccc.numFrom(reward.ckb_amount)>0n;
@@ -96,6 +102,7 @@ async function fresh(signer:ccc.Signer,value:Value,guard:()=>boolean){
  const review = value.schema==="ckboost-completion-funding-prepared/v1" && reviewChecks.get(value);
  check(signer.client.addressPrefix==="ckt"&&signer.client.url.replace(/\/$/,"")===r.rpcUrl.replace(/\/$/,""),"Use the configured independent QA Testnet client.");
  const snapshot=await readCreationAuthorization(signer,value.campaignTypeId,guard);assertRewardQaScope(snapshot);current(guard);
+ await assertCampaignMutable(snapshot,guard);
  check(snapshot.lockHash===value.actorLockHash&&sameWorkflowCell(snapshot.protocolCell,checked.protocol)&&sameWorkflowCell(snapshot.campaignCell,checked.campaign),review?"The wallet, permissions or campaign changed. Return to review submissions.":"The funding wallet, permissions or campaign changed. Review the deposit again.");
  await verifyReviewerCodes(signer.client,()=>current(guard));
  for(const name of ["ckboostFundingLock","ckboostProtocolType"]as const){
@@ -115,19 +122,46 @@ async function fresh(signer:ccc.Signer,value:Value,guard:()=>boolean){
  if(review)review({campaignData:checked.campaignData,lock:checked.lock,snapshot,...balances});
  return checked.tx;
 }
-export async function readCompletionFunding(signer:ccc.Signer,id:string,guard:()=>boolean=()=>true){
+async function fundingContext(signer:ccc.Signer,id:string,guard:()=>boolean,purpose:"deposit"|"original"){
  const snapshot=await readCreationAuthorization(signer,id,guard);assertRewardQaScope(snapshot);current(guard);
  check(snapshot.campaignCell&&snapshot.campaignData,"A current QA campaign is required.");const actor=(await signer.getRecommendedAddressObj()).script;current(guard);
- const facts=context(snapshot.protocolCell,snapshot.campaignCell,actor,id);
- return {snapshot,actor,...facts,...await fundingBalances(signer,facts.lock,guard)};
+ check(snapshot.lockHash===actor.hash()&&snapshot.campaignTypeId===id,"The wallet or campaign changed.");
+ return {snapshot,actor,...context(snapshot.protocolCell,snapshot.campaignCell,actor,id,purpose)};
+}
+export async function readCompletionFunding(signer:ccc.Signer,id:string,guard:()=>boolean=()=>true){
+ const facts=await fundingContext(signer,id,guard,"deposit");
+ const {nativeBalance,tokenBalance}=await fundingBalances(signer,facts.lock,guard);
+ return {...facts,nativeBalance,tokenBalance};
+}
+// A concluded campaign is still readable. Never use this path to prepare a deposit or a refund.
+export async function readOriginalQuestFunding(signer:ccc.Signer,id:string,guard:()=>boolean=()=>true){
+ const {snapshot,actor,lock,native,udt}=await fundingContext(signer,id,guard,"original");
+ const balances=await fundingBalances(signer,lock,guard);
+ const wallet=await signer.getRecommendedAddressObj();current(guard);
+ check(wallet.script.eq(actor)&&signer.client===snapshot.client,"The wallet changed during the funding scan.");
+ return {snapshot,actor,native,udt,...balances};
 }
 async function fundingBalances(signer:ccc.Signer,lock:ccc.Script,guard:()=>boolean){
- let nativeBalance=0n,tokenBalance=0n,after:string|undefined;const seen=new Set<string>();
- for(let page=0;page<8;page++){const rows=await signer.client.findCellsPagedNoCache({script:lock,scriptType:"lock",scriptSearchMode:"exact",withData:true},"asc",100,after);current(guard);for(const cell of rows.cells){check(!seen.has(key(cell.outPoint)),"The funding indexer repeated a cell.");seen.add(key(cell.outPoint));if(!cell.cellOutput.type&&cell.outputData==="0x")nativeBalance+=cell.cellOutput.capacity;else if(cell.cellOutput.type?.eq(token()))tokenBalance+=units(cell.outputData);}if(rows.cells.length<100)return{nativeBalance,tokenBalance};check(rows.lastCursor&&rows.lastCursor!==after,"Funding pagination did not finish.");after=rows.lastCursor;}
+ let nativeBalance=0n,tokenBalance=0n,tokenCapacity=0n,after:string|undefined;const seen=new Set<string>();
+ for(let page=0;page<8;page++){
+  const rows=await signer.client.findCellsPagedNoCache({script:lock,scriptType:"lock",scriptSearchMode:"exact",withData:true},"asc",100,after);current(guard);
+  for(const cell of rows.cells){
+   check(cell.cellOutput.lock.eq(lock),"The funding indexer returned a different lock.");
+   check(!seen.has(key(cell.outPoint)),"The funding indexer repeated a cell.");seen.add(key(cell.outPoint));
+   if(!cell.cellOutput.type&&cell.outputData==="0x")nativeBalance+=cell.cellOutput.capacity;
+   else if(cell.cellOutput.type?.eq(token())){
+    tokenBalance+=units(cell.outputData);
+    tokenCapacity+=cell.cellOutput.capacity;
+   }
+  }
+  if(rows.cells.length<100)return{nativeBalance,tokenBalance,tokenCapacity};
+  check(rows.lastCursor&&rows.lastCursor!==after,"Funding pagination did not finish.");after=rows.lastCursor;
+ }
  throw Error("The funding query exceeds the current complete-scan limit.");
 }
 export async function prepareCompletionFunding(signer:ccc.Signer,id:string,nativeText:string,tokenText:string,guard:()=>boolean=()=>true,review?:ReviewCheck):Promise<CompletionFundingPrepared>{
  const loaded=await readCompletionFunding(signer,id,guard),native=!nativeText||nativeText==="0"?0n:creationRewardUnits(nativeText,CREATION_CKB),udt=!tokenText||tokenText==="0"?0n:creationRewardUnits(tokenText,{id:token().hash(),symbol:"QAUDT",decimals:0,max:CREATION_TOKEN_MAX});
+ await assertCampaignMutable(loaded.snapshot,guard);
  review?.(loaded);
  const tokens:ccc.Cell[]=[];let amount=0n,funds:ccc.Cell|undefined,count=0;
  const required=native+FEE+ccc.CellOutput.from({lock:loaded.actor},"0x").capacity+(udt>0n?ccc.CellOutput.from({lock:loaded.lock,type:token()},ccc.hexFrom(ccc.numLeToBytes(udt,16))).capacity:0n);

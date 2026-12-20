@@ -1,8 +1,10 @@
 import "@testing-library/jest-dom";
+import pin from "@/config/reward-workflow-reviewer-test.json";
 import { ccc } from "@ckb-ccc/connector-react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { CampaignDataLike, UserDataLike } from "ssri-ckboost/types";
 import { useSubmissionReview } from "@/lib/revamp/use-submission-review";
+import { usePublishedCampaign } from "@/lib/revamp/use-campaign-results";
 import { readReviewApprovalTime } from "@/lib/revamp/contributor-approval-time";
 import { reviewerPermissionsEnabled } from "@/lib/revamp/reviewer-access-code";
 import { SubmissionReviewPage, SubmissionReviewWorkspace } from "../submission-review";
@@ -11,6 +13,10 @@ import {currentReviewFunding} from "@/lib/revamp/submission-review-feedback";
 import {markReviewedDeposit,returnAfterConfirmedDeposit,startReviewFunding,takeReviewFundingReturn} from "@/lib/revamp/submission-review-feedback";
 
 const mockFetchSubmission = jest.fn();
+let mockMutationBlock="";
+jest.mock("@/lib/revamp/use-campaign-results",()=>({usePublishedCampaign:jest.fn(()=>false)}));
+jest.mock("@/lib/revamp/use-campaign-mutation",()=>({useCampaignMutationBlock:()=>mockMutationBlock}));
+jest.mock("../reward-conclusion-actions",()=>({__esModule:true,default:()=> <button>Conclude campaign</button>}));
 jest.mock("@/lib/revamp/review-funding-wallet", () => ({
   readReviewFundingWallet: async () => ({address:"ckt1test2rlz",native:50000000000n,token:0n,
     largest:50000000000n,fee:100000n,storage:15400000000n,change:6300000000n}),
@@ -56,6 +62,113 @@ function fixture(single = false) {
 }
 
 describe("review workspace interactions", () => {
+  it("uses the verified pool status for the review header even when there were no winners", () => {
+    const {campaign,review}=fixture(true);
+    campaign.ending_time=1;
+    review.dataset!.submissions=new Map();
+    const workspace=()=> <SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>;
+    const page=render(workspace());
+    expect(screen.queryByText("Concluded")).toBeNull();
+    jest.mocked(usePublishedCampaign).mockReturnValueOnce(true);
+    page.rerender(workspace());
+    expect(screen.getByText("Concluded")).toBeVisible();
+    expect(screen.getByText("No pending submissions")).toBeVisible();
+  });
+  it.each(["owner", "admin", "reviewerView", "reviewerEdit"])("restricts the reviewer campaign to Edit closure, role=%s", async role => {
+    const previous=process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    try {
+      process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
+      jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+      const {campaign, review}=fixture(true);
+      const context=review.dataset!.context;
+      context.protocolCell={cellOutput:{type:{hash:()=>pin.protocolTypeHash}}} as ccc.Cell;
+      context.capabilities.roles={...context.capabilities.roles, [role]: true};
+      context.capabilities.canEditCampaign=role!=="reviewerView";
+      campaign.ending_time=1;
+      const workspace = () => <SubmissionReviewWorkspace campaignTypeId={pin.campaignTypeId} campaign={campaign} review={review}/>;
+      const view=render(workspace());
+      expect(screen.queryByRole("button",{name:/^Approve\b/})).toBeNull();
+      expect(screen.queryByRole("link",{name:/Top up/})).toBeNull();
+      expect(screen.getByRole("button",{name:"Export Quest 1"})).toBeEnabled();
+      review.dataset!.submissions=new Map();
+      view.rerender(workspace());
+      if (role==="reviewerEdit") expect(await screen.findByText("Conclude campaign")).toBeVisible();
+      else {
+        expect(screen.queryByText("Conclude campaign")).toBeNull();
+        expect(screen.getByRole("link",{name:/Reward results/})).toHaveAttribute("href",`/revamp/rewards/qa/${pin.campaignTypeId}/results`);
+      }
+    } finally {
+      if(previous===undefined)delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+      else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=previous;
+      jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+    }
+  });
+  it("keeps exports available while hiding approval and top-up after conclusion",async()=>{
+    const {campaign,review}=fixture(true);
+    mockMutationBlock="Campaign concluded.";
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+    review.dataset!.context.capabilities.canEditCampaign=true;
+    try {
+      render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);
+      expect(await screen.findByText("Campaign concluded.")).toBeVisible();
+      expect(screen.queryByRole("button",{name:/^Approve\b/})).not.toBeInTheDocument();
+      expect(screen.queryByRole("link",{name:/Top up/})).not.toBeInTheDocument();
+      expect(screen.getByRole("button",{name:"Export Quest 1"})).toBeEnabled();
+    } finally {
+      mockMutationBlock="";jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+    }
+  });
+  it("only opens a linked winner in the approved queue of the current campaign",async()=>{
+    const {campaign,review}=fixture();
+    window.history.replaceState(null,"","?quest=0&winner="+cam);
+    try {
+      render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);
+      expect(await screen.findByRole("heading",{name:"Cam"})).toBeVisible();
+      expect(screen.queryByRole("heading",{name:"Ada"})).toBeNull();
+      expect(review.approve).not.toHaveBeenCalled();
+    } finally { window.history.replaceState(null,"","/"); }
+  });
+  it("gates the QA conclusion entry on deadline, all submissions, and edit access",async()=>{
+    const previous=process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    try {
+      process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
+      const {campaign,review}=fixture();
+      const access=review.dataset!.context.capabilities;
+      access.canEditCampaign=true;campaign.ending_time=1;
+      const workspace=()=> <SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>;
+      const view=render(workspace());
+      const entry=()=>screen.queryByText("Conclude campaign");
+      expect(entry()).toBeNull();
+      review.dataset!.submissions=new Map();
+      campaign.ending_time=Math.ceil(Date.now()/1000)+120;
+      view.rerender(workspace());expect(entry()).toBeNull();
+      campaign.ending_time=1;access.canEditCampaign=false;
+      view.rerender(workspace());expect(entry()).toBeNull();
+      access.canEditCampaign=true;
+      view.rerender(workspace());await screen.findByText("Conclude campaign");
+      process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="0";
+      view.rerender(workspace());expect(entry()).toBeNull();
+    } finally {
+      if(previous===undefined)delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+      else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=previous;
+    }
+  });
+  it("uses the cell address for an unnamed contributor while keeping direct evidence distinct",async()=>{
+    const {campaign,review}=fixture(true);
+    const walletAddress="ckt1"+"q".repeat(90)+"9x4k";
+    const row={...response(ada,0,1000),walletAddress};
+    campaign.quests[0].accepted_submission_user_type_ids=[ada];
+    review.dataset!.submissions=new Map([[0,[row]]]);
+    review.dataset!.userDetails=new Map();
+    render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Approved (1)"}));
+    expect(await screen.findByText("Direct response")).toBeVisible();
+    expect(screen.getByRole("heading",{name:"ckt1…9x4k"})).toHaveAttribute("title",walletAddress);
+    expect(within(screen.getByRole("list",{name:"Contributors"})).getByTitle(walletAddress)).toHaveTextContent("ckt1…9x4k");
+    expect(screen.queryByText("Storage verified")).toBeNull();
+    expect(screen.getByText(/Quest 1 approved/)).toBeVisible();
+    expect(review.approve).not.toHaveBeenCalled();
+  });
   it("shows wallet progress on the requested quest and contributor only, without resending", async () => {
     const {campaign, review} = fixture();
     const props = {campaignTypeId:campaignId, campaign, review};

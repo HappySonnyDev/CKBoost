@@ -12,6 +12,8 @@ let mockFixture: ReturnType<typeof adminCampaignApprovalFixture>;
 let mockRows: ReturnType<typeof adminCampaignRows>;
 let mockSession: string;
 const mockWallet = jest.fn();
+const mockRejection = jest.fn();
+jest.mock("@/lib/revamp/admin-registry-service",()=>({saveAdminCampaignRejection:(...args:unknown[])=>mockRejection(...args)}));
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc:jest.requireActual("@ckb-ccc/core")}));
 jest.mock("next/navigation", () => ({
@@ -28,7 +30,7 @@ jest.mock("@/lib/revamp/discovery-cells",()=>({
   readDiscoveryProtocol:async()=>mockFixture.protocolCell, readDiscoveryCampaignExact:async()=>mockFixture.campaignCell,
 }));
 jest.mock("@/lib/revamp/use-admin-campaigns",()=>({useAdminCampaigns:()=>({
-  access:"allowed", session:mockSession, campaigns:{data:mockRows,loading:false,error:null},
+  access:"allowed", canReject:true, session:mockSession, campaigns:{data:mockRows,loading:false,error:null},
   scope:mockFixture.scope, signer:mockSigner, isCurrent:()=>true, reload:mockReload,
 })}));
 jest.mock("@/lib/revamp/use-admin-campaigns-content",()=>({
@@ -48,6 +50,7 @@ beforeEach(()=>{
   localStorage.clear();
   mockSession="admin";
   mockReload.mockClear();
+  mockRejection.mockReset();
   mockFixture=adminCampaignApprovalFixture();
   mockRows=adminCampaignRows(mockFixture.scope,[mockFixture.campaign],mockFixture.now);
   mockWallet.mockReset().mockRejectedValue(Error("Stopped at mock wallet"));
@@ -55,6 +58,50 @@ beforeEach(()=>{
 
 const list = () => <RevampThemeProvider><AdminCampaignsPage/></RevampThemeProvider>;
 const detail = (id:string=mockFixture.campaignId) => <RevampThemeProvider><AdminCampaignDetailPage campaignTypeId={id}/></RevampThemeProvider>;
+it("requires a public reason, supports cancellation and only checks the same saved rejection after an interrupted confirmation",async()=>{
+  const hash = mockFixture.protocolCell.outPoint.txHash;
+  mockRejection.mockImplementationOnce(async (_scope,_signer,_record,_reason,_guard,options) => {
+    options.onPending(hash);
+    throw new Error("Confirmation unavailable");
+  }).mockResolvedValueOnce({transactionHash:hash});
+  render(detail());
+  const trigger = screen.getByRole("button",{name:"Reject campaign"});
+  fireEvent.click(trigger);
+  const first = within(screen.getByRole("dialog",{name:"Reject campaign?"}));
+  expect(first.getByRole("button",{name:"Continue to wallet"})).toBeDisabled();
+  fireEvent.click(first.getByRole("button",{name:"Cancel"}));
+  await waitFor(()=>expect(trigger).toHaveFocus());
+  expect(mockRejection).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  fireEvent.change(screen.getByRole("textbox",{name:"Reason for rejection"}),{target:{value:"  "}});
+  expect(screen.getByRole("button",{name:"Continue to wallet"})).toBeDisabled();
+  fireEvent.change(screen.getByRole("textbox"),{target:{value:"Missing quest details"}});
+  fireEvent.click(screen.getByRole("button",{name:"Continue to wallet"}));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Confirmation unavailable");
+  expect(screen.getByRole("textbox")).toBeDisabled();
+  expect(mockRejection.mock.calls[0][3]).toBe("Missing quest details");
+  expect(mockReload).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"Close"}));
+  expect(screen.getByRole("button",{name:"Approve campaign"})).toBeDisabled();
+  fireEvent.click(screen.getByRole("button",{name:"Check rejection"}));
+  fireEvent.click(screen.getByRole("button",{name:"Check confirmation"}));
+  await waitFor(()=>expect(mockReload).toHaveBeenCalledTimes(1));
+  expect(mockRejection.mock.calls[1][5].confirmOnly).toBe(hash);
+  expect(mockWallet).not.toHaveBeenCalled();
+});
+it("shows the recorded reason on the matching rejected detail and removes the actions without claiming public approval",()=>{
+  const {campaignCell, campaignId, scope}=mockFixture;
+  mockRows=adminCampaignRows(scope,[mockFixture.campaign],mockFixture.now,[{
+    campaignId, typeHash:campaignCell.cellOutput.type!.hash(), dataHash:ccc.hashCkb(campaignCell.outputData),
+    outPoint:{txHash:campaignCell.outPoint.txHash,index:"0x0"}, adminLockHash:scope.lockHash, reason:"Incomplete instructions",
+  }]);
+  render(detail());
+  expect(screen.getByText("Incomplete instructions")).toBeVisible();
+  expect(screen.queryByText("Platform approval confirmed.")).toBeNull();
+  expect(screen.queryByRole("link",{name:"View public campaign"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"Approve campaign"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"Reject campaign"})).toBeNull();
+});
 async function preview(name:string) {
   fireEvent.click(screen.getByRole("button",{name}));
   const dialog=await screen.findByRole("dialog",{name:"Approve campaign?"});

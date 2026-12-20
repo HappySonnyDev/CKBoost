@@ -1,4 +1,5 @@
 "use client";
+import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
@@ -139,9 +140,10 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
   scopeRef.current=scope;
   const capabilities=authorization.snapshot?.capabilities??getCampaignCapabilities({signerLockHash:null,protocol:null});
   const allowed=campaignTypeId?capabilities.canEditCampaign:capabilities.canCreateCampaign;
+  const mutationBlock=useCampaignMutationBlock(campaignTypeId&&allowed?authorization.snapshot:null);
   const busy=Boolean(launch&&launch.stage!=="confirmed"&&(!launch.error||launch.txHash));
-  const readOnly=Boolean(campaignTypeId && (manage && (!scope || scope!==editScope) || !allowed));
-  const canResumeDraft=allowed&&!loading&&!loadError&&!busy&&launch?.stage!=="confirmed"&&Boolean(scope&&loadedScope===scope);
+  const readOnly=Boolean(campaignTypeId && (manage && (!scope || scope!==editScope) || !allowed || mutationBlock));
+  const canResumeDraft=allowed&&!mutationBlock&&!loading&&!loadError&&!busy&&launch?.stage!=="confirmed"&&Boolean(scope&&loadedScope===scope);
   const editable=canResumeDraft&&!readOnly;
   const canEditStaff=editable&&(!campaignTypeId||capabilities.canManageStaff);
   editableRef.current=editable;
@@ -531,7 +533,7 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
   const cancelButton=<RevampButton variant="secondary" disabled={busy} onClick={cancelEdit}>Cancel</RevampButton>;
   const actions=readOnly ? <>
     {!signer?<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>:
-      allowed&&<RevampButton variant="secondary" disabled={!canResumeDraft} onClick={()=>setEditScope(scope)}>
+      allowed&&!mutationBlock&&<RevampButton variant="secondary" disabled={!canResumeDraft} onClick={()=>setEditScope(scope)}>
         <span className={styles.editIcon} aria-hidden="true">{Array.from({length:16},(_,i)=><i key={i}/>)}</span>Edit campaign
       </RevampButton>}
   </> : campaignTypeId ? <>
@@ -560,6 +562,8 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
       </div>
     </div>
     {(compactActions||qaEdit)&&(!appliedTemplate||accessMessage)&&issue}
+    {mutationBlock&&<RevampAlert tone="info">{mutationBlock}</RevampAlert>}
+    {launch&&<LaunchDock key={launch.scope ?? 'publish'} launch={launch} onCancel={cancelUpload} onMinimize={()=>setLaunch(value=>value?{...value,minimized:!value.minimized}:null)} onCheck={()=>void pending.refresh()} explorer={pending.explorerBaseUrl} editing={Boolean(campaignTypeId)} onContinue={()=>{if(scope){try{localStorage.removeItem(`${scope}:receipt`);}catch{}}setLaunch(null);setLoadAttempt(value=>value+1);}}/>}
     {pendingReviewerInvitation&&<RevampAlert tone="info">
       This campaign is read-only. Accept your reviewer invitation with this wallet to view or export submissions.{" "}
       <Link className={styles.textButton} href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View invitation</Link>
@@ -619,7 +623,7 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
     </>}
     {!compactActions&&!qaEdit&&<><div className={styles.previewDivider}/><div className={styles.launchActions}>
       {issue}
-      {rewardCreation&&launch&&(busy||launch.stage==="confirmed")&&<div className={styles.warning}><p>{launch.stage==="confirmed"?"This draft has already been published. Open its progress and choose Create another campaign to continue.":"This draft has a publishing transaction in progress. Check it before launching again."}</p><RevampButton variant="secondary" size="small" onClick={()=>setLaunch(value=>value?{...value,minimized:false}:null)}>Show publishing progress</RevampButton></div>}
+      {rewardCreation&&launch&&busy&&<div className={styles.warning}><p>This draft has a publishing transaction in progress. Check it before launching again.</p><RevampButton variant="secondary" size="small" onClick={()=>setLaunch(value=>value?{...value,minimized:false}:null)}>Show publishing progress</RevampButton></div>}
       <div className={styles.draftLaunchButtons}>{actions}</div>
       {!campaignTypeId&&<p className={styles.caption}>Launching requires a wallet signature. Public listing depends on platform approval.</p>}
     </div></>}</aside></div>
@@ -671,6 +675,5 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
     <CreationModal open={modal==="review-launch"} title="Review campaign funding" description="Your wallet will create the campaign and deposit the amounts below in the same Testnet transaction. Public listing still requires platform approval." onClose={()=>setModal(null)}>
       {localContent&&<p className={styles.caption}>Independent QA. The full description and quest content are saved in this browser without publishing to public relays. Campaign metadata, event IDs and rewards are public on Testnet.</p>}
       <CreationFundingSummary review model={model} assets={rewardAssets}/><p className={styles.caption}>Points are awarded through the existing approval flow. No Points are purchased or transferred during this launch.</p><div className={styles.modalActions}><RevampButton variant="secondary" onClick={()=>setModal(null)}>Back to editing</RevampButton><RevampButton disabled={!editable||blocked} onClick={()=>void startLaunch(true)}>Continue to wallet</RevampButton></div></CreationModal>
-    {launch&&<LaunchDock launch={launch} onCancel={cancelUpload} onMinimize={()=>setLaunch(value=>value?{...value,minimized:!value.minimized}:null)} onCheck={()=>void pending.refresh()} explorer={pending.explorerBaseUrl} editing={Boolean(campaignTypeId)} onContinue={()=>{if(scope){try{localStorage.removeItem(`${scope}:receipt`);}catch{}}setLaunch(null);setLoadAttempt(value=>value+1);}}/>}
   </main></RevampSiteShell>;
 }

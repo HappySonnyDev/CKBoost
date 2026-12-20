@@ -19,6 +19,17 @@ function fixture(): AdminOverviewProps {
 }
 
 describe("Admin Overview presentation", () => {
+  it("shows an independently verified campaign chart alongside a retry for an unavailable pool", () => {
+    const props = fixture();
+    props.funding.data!.historyStatus = {campaign:"success", tipping:"error"};
+    props.funding.data!.campaignHistory = [{at:17,value:1n},{at:19,value:0n}];
+    render(<AdminOverview {...props}/>);
+    expect(screen.getByRole("img", {name:"Campaign funding balance history"})).toBeVisible();
+    expect(screen.queryByRole("img", {name:"Tipping pool balance history"})).toBeNull();
+    expect(screen.getByText("Unable to verify tipping pool history.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", {name:"Retry"}));
+    expect(props.onRetryFunding).toHaveBeenCalledTimes(1);
+  });
   it("uses supplied navigation and exact pending IDs without inventing charts or percentage changes", () => {
     render(<AdminOverview {...fixture()} />);
     const nav = screen.getByRole("navigation", {name: "Admin navigation"});

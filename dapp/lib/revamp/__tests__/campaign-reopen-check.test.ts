@@ -2,6 +2,7 @@ import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData, ConnectedTypeID, ProtocolData} from "ssri-ckboost/types";
 import pools from "@/config/reward-workflow-pools.json";
 import {assertCampaignCanReopen, CampaignConcludedError} from "../campaign-reopen-check";
+import {assertCampaignMutable} from "../campaign-mutation";
 import {getCreationCapabilities, readCreationAuthorization} from "../creation-authorization";
 import {createCreationCampaignService} from "../creation-service";
 import {encodeCampaignReviewers} from "../reviewer-access";
@@ -65,6 +66,24 @@ function fixture() {
   const submit = () => submitRewardQaDeadline(f.signer, reviewRewardQaDeadline(snapshot, String(now + 600)), () => true, jest.fn(), f.storage);
   return {...f, check, submit, sync, cells, addPool, page, protocol};
 }
+
+test("the mutation gate checks an independent QA result even for a non-deadline edit",async()=>{
+  const f=fixture();
+  await expect(assertCampaignMutable(f.snapshot,()=>true)).resolves.toBeUndefined();
+  f.addPool(true);
+  await expect(assertCampaignMutable(f.snapshot,()=>true)).rejects.toThrow("changes are locked");
+  expect(f.page).toHaveBeenCalledTimes(2);
+  expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test("a missing QA pool read fails closed without changing other protocols",async()=>{
+  const f=fixture();
+  f.page.mockRejectedValueOnce(Error("offline"));
+  await expect(assertCampaignMutable(f.snapshot,()=>true)).rejects.toThrow("verify campaign results");
+  const foreign={...f.snapshot,protocolCell:{cellOutput:{type:{hash:()=>h(123)}}}} as unknown as typeof f.snapshot;
+  await expect(assertCampaignMutable(foreign,()=>true)).resolves.toBeUndefined();
+  expect(f.page).toHaveBeenCalledTimes(1);
+});
 
 test("an ordinary approved QA campaign is eligible exactly at the deadline without an independent pool", async () => {
   const f = fixture();

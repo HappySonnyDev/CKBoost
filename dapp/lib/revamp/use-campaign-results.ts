@@ -1,0 +1,58 @@
+"use client";
+
+import {useEffect, useMemo, useState} from "react";
+import type {ccc} from "@ckb-ccc/connector-react";
+import type {CampaignDisplay} from "@/lib/utils/campaign-utils";
+import {REWARD_QA_PROTOCOL} from "./reward-qa-scope";
+import type {CampaignResults} from "./campaign-results";
+
+export function usePublishedCampaign(client:ccc.Client|undefined, protocol:ccc.Cell|undefined, cell:ccc.Cell|undefined, id:string) {
+  const request = useMemo(() => {
+    if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA !== "1" || client?.addressPrefix!=="ckt" ||
+        protocol?.cellOutput.type?.hash()!==REWARD_QA_PROTOCOL || !cell) return null;
+    return {client, protocol, cell, id};
+  }, [client,protocol,cell,id]);
+  const [published,setPublished] = useState<typeof request>(null);
+  useEffect(()=>{
+    if (!request) return;
+    let active=true;
+    import("./campaign-results").then(({readPublishedPool})=>
+      readPublishedPool(request.client,request.protocol,request.cell,request.id,()=>active)
+    ).then(value=>{
+      if (active && value) setPublished(request);
+    }).catch(()=>{ /* The deadline alone cannot prove publication. */ });
+    return ()=>{active=false;};
+  },[request]);
+  return !!request && published===request;
+}
+
+export function useCampaignResults(client:ccc.Client, protocol:ccc.Cell|null|undefined, campaign?:CampaignDisplay|null, walletKey?:string) {
+  const request = useMemo(() => {
+    if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA !== "1" || client?.addressPrefix!=="ckt" ||
+        protocol?.cellOutput.type?.hash()!==REWARD_QA_PROTOCOL || !campaign?.cell) return null;
+    return {client, protocol, campaign, walletKey};
+  }, [client,protocol,campaign,walletKey]);
+  const [snapshot, setSnapshot] = useState<{request:typeof request; results:CampaignResults|null; failed:boolean}>();
+  useEffect(()=>{
+    if (!request) return;
+    let active=true;
+    let publication: Promise<number | undefined> | undefined;
+    import("./campaign-results").then(({readCampaignResults})=>
+      readCampaignResults(request.client,request.protocol,request.campaign,()=>active,time=>{publication=time;})
+    ).then(results=>{
+      if (!active) return;
+      const verified = {request,results,failed:false};
+      setSnapshot(verified);
+      // Claims are already available. A late date can enrich only this snapshot.
+      if (results) publication?.then(publishedAt=>{
+        if (active && publishedAt) setSnapshot(previous=>previous===verified
+          ? {...verified,results:{...results,publishedAt}} : previous);
+      });
+    },()=>{
+      if (active) setSnapshot({request,results:null,failed:true});
+    });
+    return ()=>{active=false;};
+  },[request]);
+  const value = request && snapshot?.request===request ? snapshot : null;
+  return { results:value?.results, failed:value?.failed, loading:Boolean(request && !value) };
+}

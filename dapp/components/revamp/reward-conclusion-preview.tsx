@@ -6,6 +6,7 @@ import {formatRewardPreviewAmount as units} from "@/lib/revamp/reward-creation";
 import {RevampButton,RevampInput,RevampIcon} from "./ui";
 import {RewardPreviewSelect as RevampSelect,RewardPreviewField as Field,RewardPreviewModal} from "./reward-preview-ui";
 import styles from "./reward-workflow-preview.module.css";
+import {OrganizerPayoutInfo,RewardConclusionSteps} from "./reward-conclusion-dialog";
 
 export function RewardConclusionPreview({screen,approvedNames=previewCandidates,onClose,onConclude}:{screen:RewardScreen;approvedNames?:string[];onClose:()=>void;onConclude:(quests:PreviewQuestAwards[])=>void}){
  const key=screen.key;
@@ -37,11 +38,11 @@ export function RewardConclusionPreview({screen,approvedNames=previewCandidates,
        <RevampButton variant="secondary" size="icon" className={styles.danger} aria-label={`Remove token ${tokenIndex+1} for Quest ${index+1} ${name??"all winners"}`} onClick={()=>isPrimary?patchAward(index,name,{token:false}):patchAward(index,name,{extra:award.extra?.filter((_,i)=>i!==extraIndex)})}><span className={styles.trash}/></RevampButton>
      </div>;
    })}
-   {previewAwardTokens(award).some(token=>token.asset==="ckb-mainnet")&&<p className={styles.info}>Mainnet CKB is paid separately by the organizer. Contributors claim their Points in CKBoost.</p>}
+   {previewAwardTokens(award).some(token=>token.asset==="ckb-mainnet")&&<p className={styles.info}>Mainnet CKB is paid separately by the organizer. Contributors claim their Points in CKBoost. <OrganizerPayoutInfo/></p>}
    <RevampButton variant="secondary" size="small" disabled={previewAwardTokens(award).length>=3} onClick={()=>addToken(index,name,award)}>+ Add token award</RevampButton>
  </div>;
  return <RewardPreviewModal wide title="Conclude campaign" description={step===1?"Choose winners from approved submissions for each quest.":step===2?"Expand a quest to set bonus points and token awards.":"Expand each quest to check its awards before publishing all campaign results."} onClose={onClose}>
-   <ol className={styles.steps}>{["Winners","Rewards","Review"].map((label,index)=><li key={label} data-active={step===index+1} data-complete={step>index+1}><button disabled={step<index+1} onClick={()=>setStep(index+1)}><span>{step>index+1?"✓":index+1}</span>{label}</button></li>)}</ol>
+   <RewardConclusionSteps step={step} onStep={setStep}/>
    {step===1?<div className={styles.winnerSelection}>
      <div className={styles.pills}>{previewQuestTitles.map((title,index)=><button key={title} aria-pressed={quest===index} onClick={()=>setQuest(index)}>Quest {index+1} · {index===0?"Multi-hop tutorial":"Payment receipt"}<small>{awards[index].winners.length} selected</small></button>)}</div>
      <div className={styles.search}><RevampIcon name="search"/><RevampInput aria-label="Search contributors" placeholder="Search contributors" value={query} onChange={event=>setQuery(event.target.value)}/></div>

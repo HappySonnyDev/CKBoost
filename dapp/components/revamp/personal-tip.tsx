@@ -242,7 +242,7 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
   {!poolDeposit&&!declined&&<label className={styles.formField}>Message (optional)<RevampTextarea aria-label="Tip message" maxLength={500} disabled={busy} placeholder={`Add a short note for ${recipient.name||"the recipient"}…`} value={message} onChange={e=>update(()=>setMessage(e.target.value))}/></label>}
   {prepared&&!declined&&<div className={styles.modalText}><p>Network: CKB Testnet</p><p>Network fee: {formatRewardAmount(prepared.fee,8)} tCKB</p>{asset.kind==="udt"&&<p>Recipient cell storage: {formatRewardAmount(prepared.recipientCapacity,8)} tCKB</p>}<p>{amount} {asset.symbol} will be sent to the recipient above.</p></div>}
   {balance.error&&<p role="alert" className={styles.error}>{balance.error.message}</p>}{error&&<p role="alert" className={styles.error}>{error}</p>}{notice&&<p role="status" className={styles.note}>{notice}</p>}
-  <div className={styles.modalActions}>{declined?<RevampButton disabled={busy} onClick={()=>setWalletOutcome(null)}>Try again</RevampButton>:<RevampButton loading={busy} disabled={!hasAmount||!canSpend} onClick={()=>void run(reviewOrSign)}>{prepared?"Continue to wallet":"Review transaction"}</RevampButton>}</div>
+  <div className={styles.modalActions}>{declined?<RevampButton disabled={busy} onClick={()=>setWalletOutcome(null)}>Try again</RevampButton>:<RevampButton key={prepared?"ready":"input"} loading={busy} disabled={!hasAmount||!canSpend} onClick={()=>void run(reviewOrSign)}>{proposal||poolDeposit ? (prepared?"Continue to wallet":"Review transaction") : (prepared?"Confirm in wallet":"Continue to wallet")}</RevampButton>}</div>
   </>}
  </CommunityModal>;
 }

@@ -7,7 +7,7 @@ import {
   broadcastCompletionClaim, checkCompletionClaim, describeCompletionClaim, hasArchivedCompletionClaim, prepareCompletionClaim,
   readCompletionClaimReceipt, signCompletionClaim, type CompletionClaimPrepared, type CompletionClaimReceipt,
 } from "@/lib/revamp/completion-claims";
-import {claimSteps, readTaskRewards, rewardLabel, type ClaimStep, type TaskReward} from "@/lib/revamp/profile-task-rewards";
+import {claimSteps, readProfileMixedWinner, readTaskRewards, rewardLabel, type ClaimStep, type TaskReward} from "@/lib/revamp/profile-task-rewards";
 import type {ProfileReadScope} from "@/lib/revamp/profile-model";
 import {FigmaIcon} from "./figma-icon";
 import {RevampButton} from "./ui";
@@ -27,6 +27,7 @@ type View = {
 type Props = {
   scope: ProfileReadScope;
   userId: string | null;
+  mixedParticipant?: boolean;
   onCount: (count: number) => void;
   onConfirmed: (receipt: CompletionClaimReceipt) => void;
 };
@@ -117,7 +118,7 @@ function TaskRows({rows, disabled, select}: {rows: TaskReward[]; disabled: boole
   </div>;
 }
 
-export function ProfileTaskClaims({scope, userId, onCount, onConfirmed}: Props) {
+export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onConfirmed}: Props) {
   const signer = ccc.useSigner();
   const {client} = ccc.useCcc();
   const account = useMemo(() => signer && signer.client === client ? {signer, scope, userId} : null, [signer, client, scope, userId]);
@@ -159,7 +160,23 @@ export function ProfileTaskClaims({scope, userId, onCount, onConfirmed}: Props) 
     }
     return () => { stopped = true; active.current = null; };
   }, [account, attempt, scope, userId]);
-  useEffect(() => { onCount(rows?.length ?? 0); }, [onCount, rows]);
+  const [winner, setWinner] = useState<{account: Wallet; data?: Awaited<ReturnType<typeof readProfileMixedWinner>>; error?: boolean}>();
+  const bonus = mixedParticipant && winner?.account === account ? winner : undefined;
+  const checkingBonus = !!(mixedParticipant && userId && !bonus);
+  const prize = bonus?.data;
+  useEffect(() => {
+    setWinner(undefined);
+    if (!account || !mixedParticipant || !userId) return;
+    let stopped = false;
+    const valid = () => !stopped && active.current === account;
+    void readProfileMixedWinner(account.signer, scope, userId, valid).then(data => {
+      if (valid()) setWinner({account, data});
+    }, () => {
+      if (valid()) setWinner({account, error:true});
+    });
+    return () => { stopped = true; };
+  }, [account, mixedParticipant, scope, userId, attempt]);
+  useEffect(() => { onCount((rows?.length ?? 0) + (prize && !prize.pending ? 1 : 0)); }, [onCount, rows, prize]);
 
   async function run(action: (signer: ccc.Signer, wallet: Wallet) => Promise<void>) {
     if (!account || !current() || running.current) return;
@@ -270,19 +287,38 @@ export function ProfileTaskClaims({scope, userId, onCount, onConfirmed}: Props) 
   const inProgress = Boolean(review || pending);
   const tx = receipt?.transactionHash ?? lastHash;
   const next = plan?.length && !review && !pending && !error ? plan[0] : null;
-  if (rows?.length === 0 && !tx && !error) return <section className={styles.panel} aria-label="Available to claim">
+  if (rows?.length === 0 && !tx && !error && !prize && !bonus?.error && !checkingBonus) return <section className={styles.panel} aria-label="Available to claim">
     <div className={styles.empty}>
       <h2>Available to claim</h2>
       <p>You’re caught up with your task rewards.</p>
     </div>
   </section>;
-  return <section className={styles.panel} aria-label="Available to claim" aria-busy={pending}>
+  return <section className={styles.panel} aria-label="Available to claim" aria-busy={pending || checkingBonus}>
     <div className={styles.heading}>
       <h2>Available to claim</h2>
-      {!!rows?.length && <RevampButton size="small" disabled={inProgress} onClick={() => prepare(claimSteps(rows))}>Claim all</RevampButton>}
+      {!!rows?.length && <RevampButton size="small" disabled={inProgress} onClick={() => prepare(claimSteps(rows))}>{prize ? "Claim all task rewards" : "Claim all"}</RevampButton>}
     </div>
+    {prize && <div className={styles.table}>
+      <div className={styles.row}>
+        <div className={styles.source}>
+          <Link prefetch={false} href={"/revamp/campaign/" + prize.id}>{prize.title}</Link>
+          <span>Winner bonus · Place {prize.rank}</span>
+        </div>
+        <div><div className={styles.amounts}>
+          <span><FigmaIcon name="ckb" size={16}/>{rewardLabel("ckb", prize.native)}</span>
+          {prize.points > 0n && <span><FigmaIcon name="trophy" size={16}/>{rewardLabel("points", prize.points)}</span>}
+        </div></div>
+        {!inProgress && <Link prefetch={false} className={styles.claim} href={`/revamp/rewards/qa/${prize.id}/token-claims?asset=points`}>
+          {prize.pending ? "Check confirmation" : "Claim winner bonus"}
+        </Link>}
+      </div>
+    </div>}
+    {bonus?.error && !inProgress && <div className={styles.actions}>
+      <span role="alert">Could not verify the winner bonus.</span>
+      <RevampButton size="small" variant="secondary" onClick={() => setAttempt(n => n + 1)}>Refresh winner bonus</RevampButton>
+    </div>}
     {!!rows?.length && <TaskRows rows={rows} disabled={inProgress} select={selected => prepare(claimSteps(selected))}/>}
-    {!review && !rows && !status && !error && <p role="status">Checking your rewards…</p>}
+    {!review && (!rows || checkingBonus) && !status && !error && <p role="status">Checking your rewards…</p>}
     {review && details && <div className={styles.review} aria-label="Review reward claim" role="group">
       <strong>{receipt ? "Claim transaction" : "Review claim"} · {rewardLabel(review.asset, BigInt(review.amountUnits))}</strong>
       {(plan?.length ?? 0) > 1 && <p>Each transaction needs a separate signature. Remaining after this one · {plan!.slice(1).map(s => rewardLabel(s.asset, s.amount)).join(", ")}</p>}

@@ -1,5 +1,5 @@
 import {readFinalLeaderboardEvidence} from "./leaderboard-final-evidence";
-import {leaderboardClaimReceiptKey} from "./leaderboard-claim-key";
+import {claimWalletDeclined,leaderboardClaimReceiptKey} from "./leaderboard-claim-key";
 import type {RewardSettlementPreview} from "./reward-settlement-model";
 import {ccc} from "@ckb-ccc/connector-react";
 import configured from "@/config/leaderboard-claim.json";
@@ -76,7 +76,22 @@ export async function readPublicLeaderboardSettlement(scope:ProfileReadScope,per
   const previous=(await readProtocolTipTransactionInputs(scope,parent.transaction)).filter(c=>c.cellOutput.type?.eq(type));assert(previous.length===1&&previous[0].cellOutput.lock.eq(type),"The reward ledger does not descend from its canonical identity.");const before=decodeRewardSettlementLedger(previous[0].outputData);assertRewardSettlementAppend(before,data);cursor=previous[0];data=before;
  }throw new Error("The reward ledger history exceeds the complete read limit.");
 }
-export interface PreparedLeaderboardClaim {transaction:ccc.Transaction;pool:ccc.Cell;actor:ccc.Hex;periodId:string;fee:bigint;claim:PublicLeaderboardSettlement["claims"][number]}
+export interface PreparedLeaderboardClaim {transaction:ccc.Transaction;pool:ccc.Cell;actor:ccc.Hex;periodId:string;fee:bigint;claim:PublicLeaderboardSettlement["claims"][number];interruptedHash?:ccc.Hex}
+
+// A reload while the wallet is open can interrupt its response. A transaction
+// ID is only a lookup hint. It can't authorize submission or mark a payout.
+const attemptKey=(key:string,pool:ccc.Cell)=>key+":reviewed:"+point(pool.outPoint);
+async function checkInterruptedClaim(scope:ProfileReadScope,key:string,pool:ccc.Cell){
+ const hash=localStorage.getItem(attemptKey(key,pool));
+ if(hash===null)return;
+ assert(/^0x[0-9a-f]{64}$/.test(hash),"The previous claim ID is invalid. Check browser storage before continuing.");
+ const id=hash as ccc.Hex;
+ const previous=await scope.client.getTransactionNoCache(id);
+ assert(!previous||previous.status==="rejected","The previous claim was found. Refresh your standing before trying again.");
+ const live=await scope.client.getCellLiveNoCache(pool.outPoint,true,true);
+ assert(live&&live.cellOutput.eq(pool.cellOutput)&&live.outputData===pool.outputData,"The allocation is already reserved or spent. Refresh your standing.");
+ return id;
+}
 async function validateClaimTransaction(scope:ProfileReadScope,tx:ccc.Transaction,pool:ccc.Cell){
  const inputs=await readProtocolTipTransactionInputs(scope,tx);
  assert(tx.version===0n&&tx.inputs.length<=100&&tx.outputs.length===tx.outputsData.length&&tx.toBytes().length<200_000&&tx.inputs.every(i=>i.since===0n)&&new Set(tx.inputs.map(i=>point(i.previousOutput))).size===tx.inputs.length,"Unexpected claim transaction shape.");
@@ -89,9 +104,11 @@ async function validateClaimTransaction(scope:ProfileReadScope,tx:ccc.Transactio
 }
 export async function prepareLeaderboardClaim(scope:ProfileReadScope,signer:ccc.Signer,periodId:string):Promise<PreparedLeaderboardClaim>{
  const fresh=await personalTipScope(scope,signer),settled=await readPublicLeaderboardSettlement(fresh,periodId),claim=settled?.claims.find(c=>c.recipient.eq(fresh.walletLock));assert(claim&&!claim.claimed,"There is no unclaimed allocation for this wallet.");const code=await verifyLeaderboardClaimCode(fresh),pool=claim.cell;
+ const interruptedHash=await checkInterruptedClaim(fresh,leaderboardClaimReceiptKey(fresh,periodId,fresh.lockHash),pool);
  const tx=ccc.Transaction.from({inputs:[pool],outputs:[{capacity:pool.cellOutput.capacity,lock:fresh.walletLock,type:pool.cellOutput.type}],outputsData:[pool.outputData],cellDeps:[{outPoint:code.outPoint,depType:"code"}]});
  if(pool.cellOutput.type){const runtime=getIsolatedRuntime()!,pointType=runtime.current.testnet.ckboostPointsUdt;if(pointType&&pool.cellOutput.type.codeHash===pointType.typeHash)tx.addCellDeps({outPoint:{txHash:pointType.transactionHash,index:pointType.index},depType:"code"});else{const {qaCompletionTokenDependency}=await import("./qa-completion-token");const dep=await qaCompletionTokenDependency(fresh.client,fresh.protocolCell,pool.cellOutput.type,{requireAccepted:false});assert(dep,"The claim asset executable is not configured.");tx.addCellDeps(dep);}}
- await tx.completeFeeBy(signer,2000);const ready=await signer.prepareTransaction(tx);const inputs=await readProtocolTipTransactionInputs(fresh,ready);assert(inputs[0].outPoint.eq(pool.outPoint)&&inputs.slice(1).length>0&&inputs.slice(1).every(c=>c.cellOutput.lock.eq(fresh.walletLock)&&!c.cellOutput.type&&c.outputData==="0x"),"Claim fees require this wallet's separate plain capacity.");assert(ready.outputs.every(o=>o.lock.eq(fresh.walletLock))&&ready.outputs[0].capacity===pool.cellOutput.capacity&&ready.outputs[0].type?.hash()===pool.cellOutput.type?.hash()&&ready.outputsData[0]===pool.outputData,"The claim does not return the complete allocation to its recipient.");const fee=inputs.reduce((n,c)=>n+c.cellOutput.capacity,0n)-ready.getOutputsCapacity();assert(fee>0n&&fee<=100_000_000n,"Invalid claim network fee.");return {transaction:ready,pool,actor:fresh.lockHash,periodId,fee,claim};
+ await tx.completeFeeBy(signer,2000);const ready=await signer.prepareTransaction(tx);const inputs=await readProtocolTipTransactionInputs(fresh,ready);assert(inputs[0].outPoint.eq(pool.outPoint)&&inputs.slice(1).length>0&&inputs.slice(1).every(c=>c.cellOutput.lock.eq(fresh.walletLock)&&!c.cellOutput.type&&c.outputData==="0x"),"Claim fees require this wallet's separate plain capacity.");assert(ready.outputs.every(o=>o.lock.eq(fresh.walletLock))&&ready.outputs[0].capacity===pool.cellOutput.capacity&&ready.outputs[0].type?.hash()===pool.cellOutput.type?.hash()&&ready.outputsData[0]===pool.outputData,"The claim does not return the complete allocation to its recipient.");const fee=inputs.reduce((n,c)=>n+c.cellOutput.capacity,0n)-ready.getOutputsCapacity();assert(fee>0n&&fee<=100_000_000n,"Invalid claim network fee.");
+ return {transaction:ready,pool,actor:fresh.lockHash,periodId,fee,claim,interruptedHash};
 }
 export interface LeaderboardClaimReceipt{schema:"ckboost-leaderboard-claim-receipt/v1";protocolHash:ccc.Hex;periodId:string;actor:ccc.Hex;pool:{txHash:ccc.Hex;index:string};transactionHash:ccc.Hex;transactionHex:ccc.Hex;phase:"signed"|"broadcast-attempted"}
 export {leaderboardClaimReceiptKey};
@@ -119,6 +136,22 @@ async function withClaimWrite(key:string, write:()=>Promise<LeaderboardClaimRece
  }
 }
 
+// Check the size of this claim (hex, receipt fields and signature headroom).
+// The storage quota can still change while the wallet is open, so the real
+// signed receipt must also be read back before attempting a broadcast.
+function checkClaimStorage(key:string, reviewed:ccc.Transaction){
+ const probe=key+":probe";
+ const value="0".repeat(2*reviewed.toBytes().length+2048);
+ try{
+  localStorage.setItem(probe,value);
+  assert(localStorage.getItem(probe)===value,"Receipt storage unavailable.");
+ }catch{
+  throw new Error("Cannot save the claim receipt. Check browser storage and available space before signing.");
+ }finally{
+  localStorage.removeItem(probe);
+ }
+}
+
 export async function signAndSubmitLeaderboardClaim(
  scope:ProfileReadScope, signer:ccc.Signer, prepared:PreparedLeaderboardClaim,
  onPhase?:(phase:"wallet"|"submit")=>void,
@@ -131,6 +164,7 @@ export async function signAndSubmitLeaderboardClaim(
   assert(fresh.lockHash===actor,"The wallet changed before claiming.");
   checkUnused();
   const actual=await prepareLeaderboardClaim(scope,signer,periodId);
+  assert(actual.interruptedHash===prepared.interruptedHash,"A previous wallet request needs review. Reopen this claim.");
   assert(actual.actor===actor&&actual.pool.outPoint.eq(pool.outPoint)&&actual.claim.payout.amount===prepared.claim.payout.amount,"The allocation changed before signing.");
   const reviewed=ccc.Transaction.fromBytes(prepared.transaction.toBytes());
   const fee=await validateClaimTransaction(fresh,reviewed,actual.pool);
@@ -138,17 +172,40 @@ export async function signAndSubmitLeaderboardClaim(
   const expectedHash=reviewed.hash();
   assert((await signer.getRecommendedAddressObj()).script.hash()===actor,"The wallet changed before signing.");
   checkUnused();
-  onPhase?.("wallet");
-  const signed=await signer.signOnlyTransaction(reviewed.clone());
-  assert(signed.hash()===expectedHash&&(await signer.getRecommendedAddressObj()).script.hash()===actor,"The wallet changed the reviewed claim or account.");
-  checkUnused();
-  const receipt:LeaderboardClaimReceipt={
-   schema:"ckboost-leaderboard-claim-receipt/v1",protocolHash:scope.protocolHash,periodId,actor,
-   pool:{txHash:pool.outPoint.txHash,index:ccc.numToHex(pool.outPoint.index)},
-   transactionHash:signed.hash(),transactionHex:ccc.hexFrom(signed.toBytes()),phase:"signed",
-  };
-  localStorage.setItem(key,JSON.stringify(receipt));
-  assert(localStorage.getItem(key)===JSON.stringify(receipt),"The signed claim receipt could not be saved. It was not broadcast.");
+  const attempt=attemptKey(key,pool);
+  assert(localStorage.getItem(attempt)===(actual.interruptedHash??null),"The previous claim changed. Review it again.");
+  checkClaimStorage(key,reviewed);
+  localStorage.setItem(attempt,expectedHash);
+  assert(localStorage.getItem(attempt)===expectedHash,"The claim ID could not be saved. Nothing was signed.");
+  // Keep the response channel open until the wallet reply is durable.
+  const warn=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue="";};
+  window.addEventListener("beforeunload",warn);
+  let receipt:LeaderboardClaimReceipt;
+  try{
+   onPhase?.("wallet");
+   let signed:ccc.Transaction;
+   try {
+    signed=await signer.signOnlyTransaction(reviewed.clone());
+   } catch (reason) {
+    if(claimWalletDeclined(reason)&&localStorage.getItem(attempt)===expectedHash){
+     if(prepared.interruptedHash)localStorage.setItem(attempt,prepared.interruptedHash);
+     else localStorage.removeItem(attempt);
+    }
+    throw reason;
+   }
+   assert(signed.hash()===expectedHash&&(await signer.getRecommendedAddressObj()).script.hash()===actor,"The wallet changed the reviewed claim or account.");
+   checkUnused();
+   receipt={
+    schema:"ckboost-leaderboard-claim-receipt/v1",protocolHash:scope.protocolHash,periodId,actor,
+    pool:{txHash:pool.outPoint.txHash,index:ccc.numToHex(pool.outPoint.index)},
+    transactionHash:signed.hash(),transactionHex:ccc.hexFrom(signed.toBytes()),phase:"signed",
+   };
+   localStorage.setItem(key,JSON.stringify(receipt));
+   assert(localStorage.getItem(key)===JSON.stringify(receipt),"The signed claim receipt could not be saved. It was not broadcast.");
+   if(localStorage.getItem(attempt)===expectedHash)localStorage.removeItem(attempt);
+  }finally{
+   window.removeEventListener("beforeunload",warn);
+  }
   onPhase?.("submit");
   return broadcastSavedClaim(scope,signer,receipt);
  });

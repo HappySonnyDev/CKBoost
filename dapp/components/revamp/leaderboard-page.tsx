@@ -2,6 +2,7 @@
 import {useEffect,useMemo,useRef,useState,useSyncExternalStore} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {usePublicLeaderboard} from "@/lib/revamp/use-public-leaderboard";
+import type {AdminRewardPeriod} from "@/lib/revamp/admin-rewards-model";
 import {leaderboardClaimReceiptKey} from "@/lib/revamp/leaderboard-claim-key";
 import {orderedRewardPeriods,type LeaderboardRow,type PublicContributor} from "@/lib/revamp/public-leaderboard-model";
 import {useHeaderAccount} from "@/lib/revamp/use-header-account";
@@ -11,6 +12,7 @@ import {RevampButton,RevampSelect} from "./ui";
 import {CommunityHero,CommunityModal,ContributorIdentity,shortWallet} from "./community-shared";
 import {metaMaskProvider} from "./leaderboard-wallet-hint";
 import {LeaderboardClaimModal} from "./leaderboard-claim";
+import {LeaderboardPoolClaims} from "./leaderboard-pool-claims";
 import {DirectTipModal} from "./personal-tip";
 import styles from "./public-community.module.css";
 
@@ -19,14 +21,15 @@ function watchReceipts(notify: () => void) {
   return () => window.removeEventListener("storage", notify);
 }
 
-// Presence only changes the entry label. The dialog validates the saved
-// transaction before offering confirmation or submission.
-function useSavedClaim(key: string | null) {
-  return useSyncExternalStore(watchReceipts, () => {
-    if (!key) return false;
-    try { return window.localStorage.getItem(key) !== null; }
-    catch { return true; }
-  }, () => false);
+// Spent allocations can still have receipts awaiting six confirmations.
+// Snapshot presence per pool, leaving validation to the recipient dialog.
+function useSavedClaims(keys: (string | null)[]) {
+  const snapshot = useSyncExternalStore(watchReceipts, () => keys.map(key => {
+    if (!key) return "0";
+    try { return window.localStorage.getItem(key) === null ? "0" : "1"; }
+    catch { return "1"; }
+  }).join(""), () => "");
+  return keys.map((_, i) => snapshot[i] === "1");
 }
 
 export function LeaderboardPage({selectedPeriod, onSelectPeriod}: {
@@ -58,14 +61,49 @@ export function LeaderboardPage({selectedPeriod, onSelectPeriod}: {
   const missingPeriod = state.missingPeriod;
   const standingReady = !missingPeriod && !state.loading && !state.error && (alltime || !state.periodError) && (!account.isConnected || Boolean(account.lockHash));
   const ongoing = Boolean(period && !concluded && now >= period.startAtMs && now < period.endAtMs);
-  const allocation = state.claimAllocations.find(c => c.recipient.hash() === account.lockHash);
+  const pools=state.poolResults??[];
+  const multiple=pools.length>1;
+  const publishing=multiple && pools.some(p=>!p.settlement);
+  const allocations=pools.flatMap(({period,settlement})=>{
+    const allocation=settlement?.claims.find(c=>c.recipient.hash()===account.lockHash);
+    return allocation?[{period,allocation}]:[];
+  });
+  const allocation = multiple
+    ? (allocations.find(p=>!p.allocation.claimed)??allocations[0])?.allocation
+    : state.claimAllocations.find(c => c.recipient.hash() === account.lockHash);
   const paid = state.settlement?.payouts.some(p => p.fullLock.hash() === account.lockHash);
   const claim = !standingReady || !account.isConnected || !concluded ? null :
+    publishing && (!allocation || allocation.claimed) ? (state.checkingClaim ? "checking" : "publishing") :
     allocation?.claimed ? "claimed" : allocation ? (state.checkingClaim ? "checking" : "ready") : paid ? "paid" :
-    !own && !state.checkingClaim && !state.finalRankingUnavailable ? "unallocated" : null;
-  const claimKey = period && account.isConnected && account.lockHash && state.scope && allocation
-    ? leaderboardClaimReceiptKey(state.scope, period.id, account.lockHash) : null;
-  const savedClaim = useSavedClaim(claim === "ready" ? claimKey : null);
+    (multiple || !own) && !state.checkingClaim && !state.finalRankingUnavailable ? "unallocated" : null;
+  const receiptKey = (id: string) => account.isConnected && account.lockHash && state.scope
+    ? leaderboardClaimReceiptKey(state.scope, id, account.lockHash) : null;
+  const claimKey = period && allocation ? receiptKey(period.id) : null;
+  // The list and each review mount separate dialogs. The intermediate
+  // dialog's trigger is gone by the time the final dialog closes.
+  const standingHeading=useRef<HTMLHeadingElement>(null);
+  const claimTrigger=useRef<{key:string;button:HTMLButtonElement;period:typeof period;confirmed:boolean}|null>(null);
+  const {refreshClaim}=state;
+  function claimConfirmed(kind:AdminRewardPeriod["asset"]["kind"]) {
+    const trigger=claimTrigger.current;
+    if(!trigger || trigger.key!==claimKey)return;
+    trigger.confirmed=true;
+    void state.markClaimStale();
+    if(kind==="points")account.refreshPoints();
+  }
+  useEffect(()=>{
+    if(claimFor!==null)return;
+    const trigger=claimTrigger.current;
+    claimTrigger.current=null;
+    if(!trigger)return;
+    if(trigger.confirmed && trigger.period===period)void refreshClaim();
+    if(trigger.key!==claimKey || (document.activeElement!==document.body && document.activeElement!==trigger.button))return;
+    // A confirmed claim replaces its button with a status during the refresh.
+    const target=trigger.confirmed ? standingHeading.current : trigger.button;
+    if(target?.isConnected)target.focus({preventScroll:true});
+  },[claimFor,claimKey,period,refreshClaim]);
+  const saved = useSavedClaims(multiple ? allocations.map(a => receiptKey(a.period.id)) : [claimKey]);
+  const savedClaim = claim && !state.checkingClaim && saved.some(Boolean);
   // Forget the open dialog as soon as its account or period changes.
   if (claimFor !== null && claimFor !== claimKey) setClaimFor(null);
   function selectTimeframe(value: string) {
@@ -133,21 +171,29 @@ export function LeaderboardPage({selectedPeriod, onSelectPeriod}: {
             </div>
           </section>
           <aside className={styles.aside}>
-            <LeaderboardStanding row={own} count={state.rows?.length ?? 0} connected={account.isConnected}
+            <LeaderboardStanding headingRef={standingHeading} row={own} count={state.rows?.length ?? 0} connected={account.isConnected}
               ready={standingReady} manual={manual} period={period} concluded={concluded} now={now}
               accountProvider={metaMaskProvider(wallet?.name, signerInfo?.signer)}
               walletLabel={claim === "unallocated" && account.address ? shortWallet(account.address) : undefined}
               claim={savedClaim ? "saved" : claim} rankingUnavailable={state.finalRankingUnavailable}
-              onClaim={()=>setClaimFor(claimKey)} onConnect={open}/>
+              onRefreshRewards={publishing&&!state.checkingClaim ? ()=>void state.refreshClaim() : undefined}
+              onClaim={button=>{
+                if(!claimKey)return;
+                claimTrigger.current={key:claimKey,button,period,confirmed:false};
+                setClaimFor(claimKey);
+              }} onConnect={open}/>
             {period && <LeaderboardPrizePool period={period} showRules={!ongoing || !standingReady || !account.isConnected} />}
           </aside>
         </div>}
       </div>
     </main>
     {info&&<CommunityModal title="How rankings work" onClose={()=>setInfo(false)}><div className={styles.modalText}><h3>All-time</h3><p>All CKBoost Points minted to your wallet count. Wallets rank from highest to lowest Points. Ties are ordered by wallet lock hash.</p></div><div className={styles.modalText}><h3>Reward period</h3><p>Only Points earned during the selected period count. Rankings use the same tie-breaker and can change while the period is ongoing. Once results are final, the period is marked Concluded.</p></div></CommunityModal>}
-    {claimFor && claimFor === claimKey && period && state.scope && allocation && (
+    {claimFor && claimFor === claimKey && period && state.scope && allocation && (multiple ?
+      <LeaderboardPoolClaims key={claimKey} scope={state.scope} publishing={publishing}
+        allocations={allocations.map((a,i)=>({...a,saved:saved[i]}))}
+        address={account.address} onClose={() => setClaimFor(null)} onConfirmed={claimConfirmed} /> :
       <LeaderboardClaimModal key={claimKey} scope={state.scope} period={period} allocation={allocation}
-        address={account.address} onClose={() => setClaimFor(null)} onConfirmed={() => void state.refreshClaim()} />
+        address={account.address} onClose={() => setClaimFor(null)} onConfirmed={claimConfirmed} />
     )}
     {tip&&state.scope&&<DirectTipModal scope={state.scope} recipient={tip} onClose={()=>setTip(null)}/>}</RevampSiteShell>;
 }

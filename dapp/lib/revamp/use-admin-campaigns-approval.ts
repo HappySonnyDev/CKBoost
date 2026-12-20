@@ -6,6 +6,9 @@ import {usePendingTransactions} from "@/lib/providers/pending-transaction-provid
 import {readDiscoveryProtocol,readDiscoveryCampaignExact} from "./discovery-cells";
 import {makeProfileReadScope,withProfileDeadline} from "./profile-model";
 import {isOverviewAdmin,type AdminCampaignRecord} from "./admin-overview-model";
+import {readCampaignReviewRegistry} from "./admin-campaigns-model";
+import {campaignRejectionFor} from "./admin-registry-model";
+import {approvalDependencies, assertQaApprovalBody, assertRecordedQaApproval, isFailedQaAttempt, qaDecision, readDecisionCells, verifyFailedAttempt} from "./qa-approval-compat";
 import {makeAdminCampaignApprovalPlan,assertAdminCampaignApprovalPlan,assertAdminQaScope,adminCampaignPoint,parseAdminCampaignApprovals,readAdminCampaignApprovalEvidence,type AdminCampaignApprovalPlan,type PendingAdminCampaignApproval} from "./admin-campaigns-approval";
 import type {useAdminCampaigns} from "./use-admin-campaigns";
 const STORAGE="ckboost-revamp:admin-campaign-approvals:v1";
@@ -41,7 +44,7 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
  const [confirmed, setConfirmed] = useState<{receipt:PendingAdminCampaignApproval; viewer:ccc.Hex} | null>(null);
  // Keep one live preview. Even an old event handler cannot confirm a
  // cancelled, superseded or previously consumed review.
- const reviewed = useRef<{plan: AdminCampaignApprovalPlan; session: string} | null>(null);
+ const reviewed = useRef<{plan: AdminCampaignApprovalPlan; session: string; registry?: ccc.OutPoint} | null>(null);
  function clearReview() {
   reviewed.current = null;
   setPlan(null);
@@ -82,6 +85,11 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   if(!sameSession(captured)||actual!==captured.scope.lockHash)throw Error("The wallet account changed. Reopen this review.");
  }
  async function fresh(id:string,captured=current.current){await guard(captured);const initial=captured.scope!;return withProfileDeadline(async signal=>{const protocolCell=await readDiscoveryProtocol(initial.client,initial.protocolCell.cellOutput.type!,signal);await guard(captured);const address=await captured.signer!.getRecommendedAddressObj(),scope=makeProfileReadScope(initial.client,protocolCell,address,initial.network);if(!isOverviewAdmin(scope)||scope.protocolHash!==initial.protocolHash)throw Error("Current platform Admin access is no longer granted.");const cell=await readDiscoveryCampaignExact(scope.client,{protocolTypeHash:scope.protocolHash,campaignCodeHash:ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash)},id,signal);if(!cell)throw Error("The campaign is unavailable. Reload before signing.");await guard(captured);const campaign:AdminCampaignRecord={id:id as ccc.Hex,cell,data:CampaignData.decode(cell.outputData)};return{scope,campaign};},undefined,20_000);}
+ async function reviewRegistry(facts:Awaited<ReturnType<typeof fresh>>) {
+  const registry = await withProfileDeadline(signal => readCampaignReviewRegistry(facts.scope, signal));
+  if (campaignRejectionFor(registry?.rejections, facts.campaign)) throw Error("This campaign version was rejected. Reload its current status.");
+  return registry?.outPoint;
+ }
  async function preview(record: AdminCampaignRecord) {
   if (busy.current) return;
   setBusy(true);
@@ -97,12 +105,17 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
    if (adminCampaignPoint(latest.campaign.cell)!==adminCampaignPoint(record.cell) || latest.campaign.cell.outputData!==record.cell.outputData) {
     throw Error("This campaign changed. Reload its latest details before approving.");
    }
+   const registry = await reviewRegistry(latest);
+   if (qaDecision(latest.scope, record.id)) {
+    if (!registry) throw Error("The QA decision registry is unavailable.");
+    await readDecisionCells(latest.scope, registry, record.id);
+   }
    const next = makeAdminCampaignApprovalPlan(latest.scope, latest.campaign);
    await guard(captured);
    if (current.current.session !== captured.session || !matchesCurrentReview(current.current, next)) {
     throw Error("The campaign or administrator changed. Reload before reviewing.");
    }
-   reviewed.current = {plan:next, session:captured.session};
+   reviewed.current = {plan:next, session:captured.session, registry};
    setPlan(next);
    setOperation(null);
    return next;
@@ -120,8 +133,28 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   setConfirmed(null);
   setOperation({phase:"confirming", campaignId, transactionHash});
   const client = captured.signer!.client;
-  const result = await withProfileDeadline(() => client.getTransaction(transactionHash), undefined, 12_000);
+  const recovering = !restoring && isFailedQaAttempt(receipt);
+  const result = await withProfileDeadline(() => recovering ? client.getTransactionNoCache(transactionHash) : client.getTransaction(transactionHash), undefined, 12_000);
   await guard(captured);
+  if (recovering && (!result || result.status === "unknown" || result.status === "rejected")) {
+   const latest = await fresh(campaignId,captured);
+   const review = makeAdminCampaignApprovalPlan(latest.scope,latest.campaign);
+   await verifyFailedAttempt(latest.scope,review,receipt,await reviewRegistry(latest));
+   await guard(captured);
+   const all = saved();
+   if (all.filter(isFailedQaAttempt).length!==1) throw Error("The saved approval changed. Reload before continuing.");
+   const key = STORAGE + ":rejected:" + transactionHash;
+   const entry = JSON.stringify({receipt,reason:"UnidentifiedCells (66)",protocol:review.protocolOutPoint,campaign:review.campaignOutPoint});
+   localStorage.setItem(key,entry);
+   if (localStorage.getItem(key)!==entry) throw Error("Could not archive the original approval. Keep the receipt.");
+   const remaining = all.filter(item => !isFailedQaAttempt(item));
+   const value = JSON.stringify(remaining);
+   localStorage.setItem(STORAGE,value);
+   if (localStorage.getItem(STORAGE)!==value) throw Error("Could not verify the saved approvals. Reload before continuing.");
+   setReceipts(remaining);
+   setOperation({phase:"error",campaignId,transactionHash,error:"The previous approval failed protocol validation (66). Its receipt was archived. Review the corrected approval before signing."});
+   return;
+  }
   if (result?.status === "rejected") {
    if (restoring) throw Error("The node reports a rejection. Check the saved approval manually before another action.");
    forget(transactionHash);
@@ -156,6 +189,7 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
    }
   }
   await readAdminCampaignApprovalEvidence(captured.scope!, receipt, result);
+  assertRecordedQaApproval(result.transaction, receipt);
   await guard(captured);
   const latest = await fresh(campaignId, captured);
   if (!latest.scope.protocol.campaigns_approved.some(id => ccc.hexFrom(id).toLowerCase() === campaignId)) {
@@ -171,6 +205,7 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
  async function approve(selected?:AdminCampaignApprovalPlan){
  const chosen=selected??plan, captured=current.current;
  if (busy.current || !chosen || reviewed.current?.plan !== chosen || reviewed.current.session !== captured.session || !captured.isCurrent()) return;
+ const reviewedRegistry=reviewed.current.registry;
  setBusy(true);
  clearReview();
  setOperation({phase:"checking",campaignId:chosen.campaignId});
@@ -178,9 +213,18 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
  try{
  if (!matchesCurrentReview(captured, chosen)) throw Error("The campaign or administrator changed. Review the current campaign again.");
  if(saved().some(r=>r.protocolHash===chosen.protocolHash&&r.network===captured.scope?.network))throw Error("A saved approval still needs confirmation. Check it before sending another.");const latest=await fresh(chosen.campaignId,captured);assertAdminCampaignApprovalPlan(chosen,latest.scope,latest.campaign);
+ const registry = await reviewRegistry(latest);
+ if (registry ? !reviewedRegistry?.eq(registry) : reviewedRegistry) throw Error("Campaign decisions changed. Reload before approving.");
+ const qa=qaDecision(latest.scope,chosen.campaignId);
+ const dependencies=approvalDependencies(qa,registry,latest.campaign.cell.outPoint);
+ const decisionInput=qa ? await readDecisionCells(latest.scope,registry!,chosen.campaignId) : undefined;
  const check=async()=>{
   const facts=await fresh(chosen.campaignId,captured);
   assertAdminCampaignApprovalPlan(chosen,facts.scope,facts.campaign);
+  if (qa) {
+   if (!qaDecision(facts.scope,chosen.campaignId)) throw Error("The QA review scope changed.");
+   await readDecisionCells(facts.scope,registry!,chosen.campaignId);
+  } else if (registry && !(await withProfileDeadline(() => facts.scope.client.getCellLive(registry)))) throw Error("Campaign decisions changed. Reload before approving.");
   if (!matchesCurrentReview(current.current, chosen)) throw Error("The campaign or administrator changed. Review the current campaign again.");
  };
  const original=captured.signer!;
@@ -198,9 +242,18 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   if(key==="sendTransactionNoCache")return async(...args:Parameters<ccc.Client["sendTransactionNoCache"]>)=>{
    assertSession();if(signedBytes===undefined||broadcastStarted)throw Error("No unique fee-validated signed approval is available. Nothing was sent.");
    const actual=ccc.Transaction.fromBytes(ccc.hexFrom(ccc.Transaction.from(args[0]).toBytes()));
+   if (dependencies.some(point => !actual.cellDeps.some(dep => dep.depType === "code" && dep.outPoint.eq(point)) || actual.inputs.some(input => input.previousOutput.eq(point))))
+    throw Error("The campaign approval dependencies changed before submission.");
    if(ccc.hexFrom(actual.toBytes())!==signedBytes)throw Error("The signed approval body changed before broadcast. Nothing was sent.");
    await check();const{assertActorNetCapacitySpend}=await import("ssri-ckboost");
-   await assertActorNetCapacitySpend(original,actual,chosen.actorLockHash);await guard(captured);assertSession();
+   await assertActorNetCapacitySpend(original,actual,chosen.actorLockHash);
+   if (qa) {
+    assertQaApprovalBody(actual,latest.scope,registry!,latest.campaign.cell.outPoint,chosen);
+    const cycles=await withProfileDeadline(()=>walletClient.estimateCycles(actual.clone()),undefined,20_000);
+    if (!(cycles>0n)) throw Error("The signed QA approval did not pass validation. Nothing was broadcast.");
+    await readDecisionCells(latest.scope,registry!,chosen.campaignId);
+   }
+   await guard(captured);assertSession();
    if(ccc.hexFrom(ccc.Transaction.from(args[0]).toBytes())!==signedBytes||ccc.hexFrom(actual.toBytes())!==signedBytes)throw Error("The signed approval body changed during broadcast verification. Nothing was sent.");
    const receipt:PendingAdminCampaignApproval={schema:"ckboost-admin-campaign-approval/v1",network:latest.scope.network,protocolHash:chosen.protocolHash,campaignId:chosen.campaignId,actorLockHash:chosen.actorLockHash,transactionHash:actual.hash()};
    remember(receipt);known=receipt;assertSession();broadcastStarted=true;
@@ -211,11 +264,21 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   };
   return typeof value==="function"?value.bind(target):value;
  }});
- const scopedSigner=new Proxy(original,{get(target,key,receiver){if(key==="client")return client;const value=Reflect.get(target,key,target);if(key==="sendTransaction")return async(...args:Parameters<ccc.Signer["sendTransaction"]>)=>{await check();return target.sendTransaction.apply(receiver,args);};return typeof value==="function"?value.bind(target):value;}});
+ const scopedSigner=new Proxy(original,{get(target,key,receiver){
+  if(key==="client")return client;
+  const value=Reflect.get(target,key,target);
+  if(key==="sendTransaction")return async(...args:Parameters<ccc.Signer["sendTransaction"]>)=>{
+   await check();
+   if(qa)assertQaApprovalBody(ccc.Transaction.from(args[0]),latest.scope,registry!,latest.campaign.cell.outPoint,chosen);
+   return target.sendTransaction.apply(receiver,args);
+  };
+  return typeof value==="function"?value.bind(target):value;
+ }});
  const{ProtocolService}=await import("@/lib/services/protocol-service");await check();const service=new ProtocolService(scopedSigner,{allowFeeRetry:false});const serviceCell=await service.getProtocolCell();if(!serviceCell.cellOutput.type?.eq(latest.scope.protocolCell.cellOutput.type!)||adminCampaignPoint(serviceCell)!==chosen.protocolOutPoint||ccc.hashCkb(serviceCell.outputData)!==chosen.protocolDataHash)throw Error("The write service resolved a different protocol. Reload before signing.");
  assertSession();
  setOperation({phase:"signing",campaignId:chosen.campaignId});
- const txHash=await service.updateProtocol(chosen.updated);
+ const txHash=decisionInput ? await service.updateProtocol(chosen.updated,dependencies,decisionInput) :
+  dependencies.length ? await service.updateProtocol(chosen.updated, dependencies) : await service.updateProtocol(chosen.updated);
  if(!known||known.transactionHash!==txHash)throw Error("The node acknowledgement has no matching saved approval body. Inspect the existing receipt before another wallet action.");
  // The updated cell can reach the query before the original RPC acknowledges.
  if(!sameSession(captured))return;

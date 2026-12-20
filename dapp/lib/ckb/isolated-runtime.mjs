@@ -3,6 +3,7 @@ import { ConnectedTypeID, ProtocolData } from "../../../packages/ssri-ckboost/di
 import { PERMISSION_REVIEW_RELEASES } from "./permissions-release-pins.mjs";
 import {deriveAdminUpgradedRuntime} from "./admin-upgrade-runtime.mjs";
 import {deriveCommunityUpgradedRuntime} from "./community-upgrade-runtime.mjs";
+import {verifyFundingUpgradeProof} from "./qa-funding-upgrade-proof.mjs";
 import {deriveReviewerUpgradedRuntime} from "./reviewer-upgrade-runtime.mjs";
 
 // Public immutable trust anchors. A regression test compares these with the
@@ -156,6 +157,7 @@ export function makeReviewerUpgradedIsolatedRuntimeConfig(baseV4,bundle){
   return deriveReviewerUpgradedRuntime(validateIsolatedRuntimeConfig(baseV4),bundle);
 }
 export function validateIsolatedRuntimeConfig(value){
+  if(fundingChildren.has(value)) return value; // reconstructed and recursively frozen
   const v=object(value);check(["ckboost-isolated-testnet-runtime/v1","ckboost-isolated-testnet-runtime/v2","ckboost-isolated-testnet-runtime/v3","ckboost-isolated-testnet-runtime/v4","ckboost-isolated-testnet-runtime/v5","ckboost-isolated-testnet-runtime/v6"].includes(v.schema)&&v.network==="testnet","wrong runtime schema/network");
   const source=object(v.sources),base=makeIsolatedRuntimeConfig(source.protocolManifest,source.protocolCodeManifest,source.campaignCodeManifest,source.profile);
   const v2=v.schema==="ckboost-isolated-testnet-runtime/v1"?null:makeIndependentUserRuntimeConfig(base,source.userCodeDeploymentManifest);
@@ -163,7 +165,8 @@ export function validateIsolatedRuntimeConfig(value){
   const parent=upgrades?makeUpgradedIsolatedRuntimeConfig(v2,upgrades.protocolLock,upgrades.campaignType):v2??base;
   const admin=["ckboost-isolated-testnet-runtime/v4","ckboost-isolated-testnet-runtime/v5","ckboost-isolated-testnet-runtime/v6"].includes(v.schema)?makeAdminUpgradedIsolatedRuntimeConfig(parent,source.adminUpgradeBundle):parent;
   const reviewed=["ckboost-isolated-testnet-runtime/v5","ckboost-isolated-testnet-runtime/v6"].includes(v.schema)?deriveReviewerUpgradedRuntime(admin,source.reviewerUpgradeBundle):admin;
-  const expected=v.schema==="ckboost-isolated-testnet-runtime/v6"?deriveCommunityUpgradedRuntime(reviewed,source.communityUpgradeBundle):reviewed;
+  const community=v.schema==="ckboost-isolated-testnet-runtime/v6"?deriveCommunityUpgradedRuntime(reviewed,source.communityUpgradeBundle):reviewed;
+  const expected=Object.hasOwn(source,"fundingUpgradeBundle")?applyFundingUpgrade(community,source.fundingUpgradeBundle):community;
   check(same(v,expected),"runtime derived fields or profile hash changed");return expected;
 }
 /** Opt-in only. Missing/invalid data in QA mode never falls back to shared data. */
@@ -196,3 +199,23 @@ export function getIsolatedRuntime(env){
 export function isolatedRuntimeEnvironment(value){const config=validateIsolatedRuntimeConfig(value);return{CKBOOST_ISOLATED_QA:"1",NEXT_PUBLIC_CKBOOST_ISOLATED_QA:"1",NEXT_PUBLIC_CKBOOST_ISOLATED_RUNTIME_PROFILE:JSON.stringify(config),NEXT_PUBLIC_CKBOOST_CURRENT_DEPLOYMENTS:JSON.stringify(config.current),NEXT_PUBLIC_CKBOOST_ADMIN_REGISTRY:config.adminRegistry?JSON.stringify(config.adminRegistry):"",NEXT_PUBLIC_CKBOOST_ADMIN_TIPPING:config.adminTipping?JSON.stringify(config.adminTipping):"",NEXT_PUBLIC_CKB_NETWORK:"testnet",NEXT_PUBLIC_PROTOCOL_TYPE_ARGS:config.protocol.typeScript.args,NEXT_PUBLIC_CKB_RPC_URL:config.rpcUrl,NEXT_PUBLIC_CKB_INDEXER_URL:config.rpcUrl,NEXT_PUBLIC_SSRI_EXECUTOR_URL:config.executorUrl,CKBOOST_NEXT_DIST_DIR:`.next-isolated-${(config.revisionHash??config.profileHash).slice(2,14)}`};}
 
 export function makeCommunityUpgradedIsolatedRuntimeConfig(baseV5,bundle){return deriveCommunityUpgradedRuntime(validateIsolatedRuntimeConfig(baseV5),bundle);}
+// The public entry point must validate the ancestor even if the caller presents
+// a copied parent hash. The parser above already rebuilt it from v1 sources.
+export function makeFundingUpgradedIsolatedRuntimeConfig(parent, bundle, executable) {
+  return applyFundingUpgrade(validateIsolatedRuntimeConfig(parent), bundle, executable);
+}
+const fundingChildren = new WeakSet();
+function applyFundingUpgrade(base, bundle, executable) {
+  const old = verifyFundingUpgradeProof(base, bundle, executable);
+  const {parentRevisionHash, transactionHash, blockNumber, dataHash, byteLength} = bundle;
+  const revisionHash = ccc.hashCkb(ccc.bytesFrom(canonical({parentRevisionHash, bundle}), "utf8"));
+  const index = "0x0";
+  const next = {...old, transactionHash, index, dataHash, contractSize: byteLength, tag: "isolated-qa-quest-refund-v1"};
+  const fundingReclaim = {parentRevisionHash, revisionHash, transactionHash, blockNumber, index, typeHash: old.typeHash, dataHash, byteLength};
+  const runtime = freeze({...base, revisionHash, fundingReclaim,
+    current: {...base.current, testnet: {...base.current.testnet, ckboostFundingLock: next}},
+    sources: {...base.sources, fundingUpgradeBundle: JSON.parse(canonical(bundle))},
+  });
+  fundingChildren.add(runtime);
+  return runtime;
+}

@@ -58,7 +58,7 @@ export const createDisplayNameRecord = (name: string): string =>
 export const appendProfileRecord = (
   records: ProfileDataBytes[] = [],
   newRecord: ProfileDataRecord
-): string[] => [...records, encodeRecord(newRecord)];
+): ProfileDataBytes[] => [...records, encodeRecord(newRecord)];
 
 export const decodeProfileRecords = (
   records: ProfileDataBytes[] | undefined

@@ -1,3 +1,5 @@
+import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
+import mixedTest from "@/config/reward-workflow-mixed-test.json";
 import {act,fireEvent,render,screen,waitFor} from "@testing-library/react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {RewardQaWorkspace} from "../reward-qa-workspace";
@@ -41,4 +43,55 @@ test("an account change invalidates the in-flight signing scope and closes the o
  const view=mount();fireEvent.change(screen.getByLabelText("New deadline"),{target:{value:"2033-05-18T12:00"}});fireEvent.click(screen.getByRole("button",{name:"Review deadline change"}));fireEvent.click(screen.getByRole("button",{name:"Confirm & sign"}));expect(valid?.()).toBe(true);
  mockSigner={client:mockClient};mockSnapshot=undefined;view.rerender(<RevampThemeProvider><RewardQaWorkspace campaignTypeId={id}/></RevampThemeProvider>);expect(valid?.()).toBe(false);expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
  await act(async()=>{finish(hash as ccc.Hex);});expect(screen.queryByText(/Transaction submitted/)).not.toBeInTheDocument();
+});
+
+describe("isolated V2 reviewer campaign", () => {
+  const campaign = reviewerTest.campaignTypeId;
+  test.each(["Admin", "Owner", "Edit", "View", "Pending", "Revoked"])("shows the live %s role without legacy pool actions", role => {
+    const value = snapshot();
+    const manages = role === "Admin" || role === "Owner";
+    const reviews = manages || role === "Edit";
+    const reads = reviews || role === "View";
+    mockSnapshot = {...value, campaignTypeId: campaign, capabilities: {
+      canManageStaff: manages, canReviewSubmissions: reviews, canViewSubmissions: reads, canEditCampaign: reviews,
+      roles: {admin: role === "Admin", organizer: role === "Owner", owner: role === "Owner", staff: role === "Edit",
+        reviewerPending: role === "Pending", reviewerView: ["View","Edit"].includes(role), reviewerEdit: role === "Edit"},
+    }};
+    mount(campaign);
+    expect(screen.getByRole("link", {name: "Reward results"})).toHaveAttribute("href", `/revamp/rewards/qa/${campaign}/results`);
+    const reviewerLink = screen.queryByRole("link", {name: role === "Pending" ? "View invitation" : "Campaign permissions"});
+    if (role === "Revoked") expect(reviewerLink).toBeNull();
+    else expect(reviewerLink).toHaveAttribute("href", `/revamp/campaign/${campaign}/reviewers`);
+    if (reads) {
+      expect(screen.getByRole("link", {name: reviews ? "Review & export submissions" : "View & export submissions"}))
+        .toHaveAttribute("href", `/revamp/campaign/${campaign}/review`);
+    } else expect(screen.queryByRole("link", {name: /export submissions/})).toBeNull();
+    if (role === "Edit" || role === "View") expect(screen.getByText(`Reviewer · ${role}`)).toBeInTheDocument();
+    expect(screen.queryByRole("link", {name: /Fund|Claim|Return unused|Reward reviewers|Edit campaign/})).toBeNull();
+    expect(screen.queryByLabelText("New deadline")).toBeNull();
+    expect(screen.getByText(/Only the accepted Edit reviewer/)).toBeInTheDocument();
+    expect(submitRewardQaDeadline).not.toHaveBeenCalled();
+  });
+
+  test.each([true,false])("V2 mixed rewards use one claim route and only the owner can fund (owner %s)", owner => {
+    const campaign = mixedTest.campaignTypeId;
+    const value = snapshot();
+    mockSnapshot = {...value, campaignTypeId:campaign, capabilities:{
+      canEditCampaign:owner,canViewSubmissions:owner,canReviewSubmissions:owner,roles:{owner,organizer:owner},
+    }};
+    mount(campaign);
+    expect(screen.getByRole("link",{name:/^Claim/})).toHaveAttribute("href",`/revamp/rewards/qa/${campaign}/token-claims?asset=points`);
+    expect(screen.getByRole("link",{name:"Reward results"})).toHaveAttribute("href",`/revamp/rewards/qa/${campaign}/token-results?asset=points`);
+    expect(screen.queryAllByRole("link",{name:/^Fund/})).toHaveLength(owner ? 2 : 0);
+    expect(screen.queryAllByRole("link",{name:/export submissions/})).toHaveLength(owner ? 1 : 0);
+    expect(screen.queryByRole("link",{name:/Return unused|Reward reviewers|Edit campaign/})).toBeNull();
+    expect(screen.queryByLabelText("New deadline")).toBeNull();
+  });
+  test("V1 campaigns keep their separate reviewer, funding, claim and refund paths", () => {
+    mount();
+    for (const [name, path] of [["Reward reviewers", "reviewers"], ["Fund quest rewards", "funding"],
+      ["Claim reward bonuses", "claims"], ["Return unused rewards", "refunds"]]) {
+      expect(screen.getByRole("link", {name})).toHaveAttribute("href", `/revamp/rewards/qa/${id}/${path}`);
+    }
+  });
 });

@@ -1,5 +1,7 @@
+import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
+import RewardReviewersPage from "@/app/revamp/rewards/qa/[campaignTypeId]/reviewers/page";
 import {StrictMode} from "react";
-import {fireEvent,render,screen,waitFor} from "@testing-library/react";
+import {fireEvent,render,screen} from "@testing-library/react";
 import pools from "@/config/reward-workflow-pools.json";
 import {RewardWorkflowReviewers} from "../reward-workflow-reviewers";
 import {RevampThemeProvider} from "../theme";
@@ -7,6 +9,7 @@ import {readWorkflowReviewers,prepareWorkflowReviewer,signWorkflowReviewer,broad
 const id=pools.pools[0].campaignTypeId,address=pools.testReviewer.address,owner="0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192",mockClient={},mockOpen=jest.fn();
 let mockSigner:unknown,mockReceipt:WorkflowReviewerReceipt|null=null;
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{...jest.requireActual("@ckb-ccc/core"),useSigner:()=>mockSigner,useCcc:()=>({client:mockClient,open:mockOpen})}}));
+jest.mock("next/navigation",()=>({redirect:(path:string)=>{throw Error(path);},notFound:()=>{throw Error("Not found");}}));
 jest.mock("../site-shell",()=>({RevampSiteShell:({children}:{children:React.ReactNode})=><div>{children}</div>}));
 jest.mock("../reward-workflow-acceptance",()=>({RewardWorkflowAcceptance:()=> <div>Accept invitation panel</div>}));
 jest.mock("@/lib/revamp/reward-workflow-deployment",()=>({REWARD_WORKFLOW_OWNER:"0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192"}));
@@ -33,3 +36,13 @@ test("a disconnected wallet gets one connect action and no chain mutation",()=>{
 test("a pool read error cannot expose an invitation signing action",async()=>{jest.mocked(readWorkflowReviewers).mockRejectedValue(Error("Pool verification failed"));mount();expect(await screen.findByRole("alert")).toHaveTextContent("Pool verification failed");expect(screen.queryByRole("button",{name:"Sign & invite reviewer"})).not.toBeInTheDocument();});
 test("only the pending invited wallet sees the acceptance panel",async()=>{const actor=pools.testReviewer.lockHash;jest.mocked(readWorkflowReviewers).mockResolvedValue({...data,snapshot:{...data.snapshot,lockHash:actor,capabilities:{roles:{admin:false}}},state:{reviewers:[{lock:actor,edit:false,accepted:false}]}}as never);mockReceipt=receipt;mount();await screen.findByText("Accept invitation panel");expect(screen.queryByText("Switch to Account 1 to invite reward reviewers.")).not.toBeInTheDocument();expect(screen.queryByRole("button",{name:"Check invitation confirmation"})).not.toBeInTheDocument();});
 test("an accepted wallet sees its current active permission instead of another acceptance action",async()=>{const actor=pools.testReviewer.lockHash;jest.mocked(readWorkflowReviewers).mockResolvedValue({...data,snapshot:{...data.snapshot,lockHash:actor,capabilities:{roles:{admin:false}}},state:{reviewers:[{lock:actor,edit:false,accepted:true}]}}as never);mount();await screen.findByText("Your View reviewer permission is accepted.");expect(screen.queryByText("Accept invitation panel")).not.toBeInTheDocument();});
+
+test("old V2 reward-reviewer URLs redirect to campaign permissions while V1 keeps its own workspace", async () => {
+  const campaign = reviewerTest.campaignTypeId;
+  const path = `/revamp/campaign/${campaign}/reviewers`;
+  await expect(RewardReviewersPage({params: Promise.resolve({campaignTypeId: campaign.toUpperCase()})})).rejects.toThrow(path);
+  const old = await RewardReviewersPage({params: Promise.resolve({campaignTypeId: id})});
+  expect(old.type).toBe(RewardWorkflowReviewers);
+  expect(old.props.campaignTypeId).toBe(id);
+  expect(prepareWorkflowReviewer).not.toHaveBeenCalled();
+});

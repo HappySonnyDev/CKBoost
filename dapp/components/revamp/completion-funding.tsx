@@ -1,4 +1,5 @@
 "use client";
+import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -166,6 +167,7 @@ export function CompletionFundingWorkspace({campaignTypeId,initialNative="",init
   clear();
  }
  const preview=actionScope.current===scope?receipt??prepared:null;
+ const mutationBlock=useCampaignMutationBlock(view?.snapshot);
  const savedIssue=receipt?.phase==="signed"&&view?fundingBalanceIssue(receipt,view):"";
  return <RevampSiteShell><main id="revamp-main" className={styles.main} data-deposit="">
   {snackbar}
@@ -174,7 +176,8 @@ export function CompletionFundingWorkspace({campaignTypeId,initialNative="",init
   {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{loading&&<p role="status">Checking current permissions and reward balances…</p>}{error&&<p role="alert" className={styles.error}>{error}</p>}{notice&&<p role="status">{notice}</p>}
   {confirmed&&<RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/review`}>Return to review submissions</Link></RevampButton>}
   {view&&<section className={styles.panel}><h2>Available campaign funding</h2><p>These balances are shared across this campaign’s quests. Existing earned rewards are held separately for their recipients.</p>{view.native&&<p>{ckb(view.nativeBalance)} tCKB</p>}{view.udt&&<p>{view.tokenBalance.toString()} QAUDT</p>}{!view.native&&!view.udt&&<p>This campaign uses Points only. Points are created when submissions are approved.</p>}</section>}
-  {view&&(view.native||view.udt)&&!receipt&&!prepared&&!(selection&&confirmed)&&<section className={styles.panel}>
+  {mutationBlock&&<p role="status">{mutationBlock}</p>}
+  {view&&!mutationBlock&&(view.native||view.udt)&&!receipt&&!prepared&&!(selection&&confirmed)&&<section className={styles.panel}>
    <h2>Add rewards</h2>
    {minimum&&<p>The selected submissions require a top-up of at least {minimum}.</p>}
    {selectionError&&<p className={styles.amountError} role="alert">{selectionError}</p>}
@@ -197,9 +200,9 @@ export function CompletionFundingWorkspace({campaignTypeId,initialNative="",init
     {busy&&<span role="status">Checking balances and preparing the deposit…</span>}
    </div>
   </section>}
-  {preview&&<section className={styles.panel} aria-label="Reward deposit review"><h2>{receipt?"Saved reward deposit":"Review reward deposit"}</h2><dl className={styles.details}><dt>Campaign</dt><dd>{preview.campaignTitle}</dd>{BigInt(preview.nativeShannons)>0n&&<><dt>Deposit</dt><dd>{ckb(preview.nativeShannons)} tCKB</dd></>}{BigInt(preview.tokenUnits)>0n&&<><dt>Deposit</dt><dd>{preview.tokenUnits} QAUDT</dd></>}<dt>Additional storage</dt><dd>{ckb(preview.storageShannons)} tCKB</dd><dt>Network fee</dt><dd>{ckb(preview.feeShannons)} tCKB</dd></dl><p>Campaign details, existing funding and earned rewards are preserved.</p><div className={styles.actions}>{!receipt&&<><RevampButton disabled={busy} onClick={submit}>Confirm &amp; sign</RevampButton><RevampButton variant="secondary" disabled={busy} onClick={()=>setPrepared(null)}>Back</RevampButton></>}{receipt&&<><p>Transaction <code>{receipt.transactionHash}</code></p>{receipt.phase==="signed"&&<>
+  {preview&&<section className={styles.panel} aria-label="Reward deposit review"><h2>{receipt?"Saved reward deposit":"Review reward deposit"}</h2><dl className={styles.details}><dt>Campaign</dt><dd>{preview.campaignTitle}</dd>{BigInt(preview.nativeShannons)>0n&&<><dt>Deposit</dt><dd>{ckb(preview.nativeShannons)} tCKB</dd></>}{BigInt(preview.tokenUnits)>0n&&<><dt>Deposit</dt><dd>{preview.tokenUnits} QAUDT</dd></>}<dt>Additional storage</dt><dd>{ckb(preview.storageShannons)} tCKB</dd><dt>Network fee</dt><dd>{ckb(preview.feeShannons)} tCKB</dd></dl><p>Campaign details, existing funding and earned rewards are preserved.</p><div className={styles.actions}>{!receipt&&<><RevampButton disabled={busy||!!mutationBlock} onClick={submit}>Confirm &amp; sign</RevampButton><RevampButton variant="secondary" disabled={busy} onClick={()=>setPrepared(null)}>Back</RevampButton></>}{receipt&&<><p>Transaction <code>{receipt.transactionHash}</code></p>{receipt.phase==="signed"&&<>
     {savedIssue&&savedIssue!==error&&<p role="alert" className={styles.error}>{savedIssue}</p>}
-    <RevampButton disabled={busy||!view||!!savedIssue||!!error} onClick={submit}>Submit saved signature</RevampButton>
+    <RevampButton disabled={busy||!!mutationBlock||!view||!!savedIssue||!!error} onClick={submit}>Submit saved signature</RevampButton>
    </>}<RevampButton variant="secondary" disabled={busy} onClick={confirm}>Check confirmation</RevampButton><RevampButton variant="secondary" onClick={save}>Save transaction receipt</RevampButton></>}</div></section>}
  </main></RevampSiteShell>;
 }

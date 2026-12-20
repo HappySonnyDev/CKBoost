@@ -43,6 +43,42 @@ describe("Leaderboard prize pool drafts",()=>{
   const submit=()=>fireEvent.click(screen.getByRole("button",{name:"Add reward period"}));
   const fractional=/fractional base-unit reward/;
 
+  it("adds, edits and removes independent assets under one schedule and validates every tier before saving",async()=>{
+    const p=formProps();
+    p.assets.data!.push(points,udt);
+    render(<AdminRewardPeriodForm {...p}/>);
+    fireEvent.change(screen.getByLabelText(/Period name/),{target:{value:"Three rewards"}});
+    fireEvent.change(screen.getByLabelText("Start time",{selector:"input"}),{target:{value:"2026-12-01T10:00"}});
+    fireEvent.change(screen.getByLabelText("End time",{selector:"input"}),{target:{value:"2026-12-02T10:00"}});
+    fill("1");
+    const add=()=>fireEvent.click(screen.getByRole("button",{name:"Add asset"}));
+    add();
+    const edit=(label:RegExp,value:string)=>fireEvent.change(screen.getByLabelText(label),{target:{value}});
+    edit(/Total prize pool · Points/,"1");
+    add();
+    expect(screen.queryByRole("button",{name:"Add asset"})).toBeNull();
+    edit(/Total prize pool · QAUDT/,"200");
+    fireEvent.click(screen.getByRole("button",{name:"Remove Points"}));
+    expect(screen.getByLabelText(/Total prize pool · QAUDT/)).toHaveValue("200");
+    add();
+    edit(/Total prize pool · Points/,"1");
+    submit();
+    expect(await screen.findAllByText(fractional)).toHaveLength(4);
+    expect(p.onSave).not.toHaveBeenCalled();
+    edit(/Total prize pool · Points/,"100");
+    edit(/Points 1st place share/,"30");
+    edit(/Points 2nd place share/,"35");
+    await act(async()=>submit());
+    expect(screen.queryAllByRole("alert").map(a=>a.textContent)).toEqual([]);
+    await waitFor(()=>expect(p.onSave).toHaveBeenCalledTimes(1));
+    expect(p.onSave).toHaveBeenCalledWith(expect.objectContaining({
+      totalAmount:"100000000",additionalPools:[
+        expect.objectContaining({asset:udt,totalAmount:"200"}),
+        expect.objectContaining({asset:points,totalAmount:"100",tiers:expect.arrayContaining([expect.objectContaining({fromRank:1,shareBps:3000})])}),
+      ],
+    }));
+  });
+
   it("focuses each invalid date input and associates the corresponding error",async()=>{
     const p=formProps();
     render(<AdminRewardPeriodForm {...p}/>);

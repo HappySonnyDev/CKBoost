@@ -1,0 +1,88 @@
+import "@testing-library/jest-dom";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { adminCampaignsFixture } from "@/lib/revamp/__tests__/admin-campaigns-fixtures";
+import { adminCampaignRows } from "@/lib/revamp/admin-campaigns-model";
+import { AdminCampaignDetail, type AdminCampaignDetailProps } from "../admin-campaigns-detail";
+
+jest.mock("@ckb-ccc/connector-react", () => ({ ccc: jest.requireActual("@ckb-ccc/core") }));
+
+function fixture(): AdminCampaignDetailProps {
+  const { scope, campaign, now } = adminCampaignsFixture();
+  return {
+    row: adminCampaignRows(scope, [campaign], now)[0],
+    now,
+    backHref: "/revamp/admin/campaigns?status=under-review",
+    tab: "overview",
+    onTabChange: jest.fn(),
+    onApprove: jest.fn(),
+    onRetryContent: jest.fn(),
+    onRetryStats: jest.fn(),
+    content: { data: null, loading: false, error: null },
+    stats: { data: { submissions: 27, participants: 18 }, loading: false, error: null },
+  };
+}
+
+it("keeps decisions in the summary on both tabs, with status messages outside the card", () => {
+  const props = fixture();
+  const reject = jest.fn();
+  props.rejectionControl = <button onClick={reject}>Reject campaign</button>;
+  props.approvalStatus = <section>Approval history</section>;
+  const { rerender } = render(<AdminCampaignDetail {...props} />);
+  const summary = screen.getByRole("region", { name: "Campaign summary" });
+  expect(within(summary).getByRole("progressbar")).toBeVisible();
+  expect(within(summary).getByText("Created by")).toBeVisible();
+  expect(screen.getByText("Approval history")).toBeVisible();
+  expect(summary).not.toContainElement(screen.getByText("Approval history"));
+  const actions = within(summary).getByRole("group", { name: "Review actions" });
+  const [rejectButton, approveButton] = within(actions).getAllByRole("button");
+  expect(rejectButton).toHaveAccessibleName("Reject campaign");
+  expect(approveButton).toHaveAccessibleName("Approve campaign");
+  fireEvent.click(rejectButton);
+  expect(reject).toHaveBeenCalledTimes(1);
+  expect(props.onApprove).not.toHaveBeenCalled();
+  rerender(<AdminCampaignDetail {...props} tab="quests" />);
+  expect(within(summary).getByRole("group", { name: "Review actions" })).toBe(actions);
+  fireEvent.click(approveButton);
+  expect(props.onApprove).toHaveBeenCalledTimes(1);
+});
+
+it("preserves read-only reasons and pending decision locks in the joined card", () => {
+  const props = fixture();
+  const { rerender } = render(<AdminCampaignDetail {...props} writeUnavailableReason="Read-only environment" />);
+  const actions = screen.getByRole("group", { name: "Review actions" });
+  expect(within(actions).getByText("Read-only environment")).toBeVisible();
+  expect(within(actions).getByRole("button", { name: "Reject campaign" })).toBeDisabled();
+  const approve = within(actions).getByRole("button", { name: "Approve campaign" });
+  expect(approve).toBeDisabled();
+  rerender(<AdminCampaignDetail {...props} pendingApproval />);
+  expect(approve).toBeDisabled();
+  rerender(<AdminCampaignDetail {...props} rejectionPending />);
+  expect(approve).toBeDisabled();
+  expect(props.onApprove).not.toHaveBeenCalled();
+});
+
+it("labels an expired admin detail as concluded only with published results", () => {
+  const props = fixture();
+  const row = {...props.row, status:"completed" as const};
+  const page = render(<AdminCampaignDetail {...props} row={row}/>);
+  expect(screen.queryByText("Concluded")).toBeNull();
+  page.rerender(<AdminCampaignDetail {...props} row={row} concluded/>);
+  expect(screen.getByText("Concluded")).toBeVisible();
+  expect(screen.queryByRole("group", {name:"Review actions"})).toBeNull();
+  page.rerender(<AdminCampaignDetail {...props} concluded/>);
+  expect(screen.queryByText("Concluded")).toBeNull();
+});
+
+it("keeps decided states separate and never offers another review", () => {
+  const props = fixture();
+  const { rerender } = render(<AdminCampaignDetail {...props} row={{ ...props.row, status: "active" }} />);
+  const summary = screen.getByRole("region", { name: "Campaign summary" });
+  expect(screen.queryByRole("group", { name: "Review actions" })).not.toBeInTheDocument();
+  const link = screen.getByRole("link", { name: "View public campaign" });
+  expect(summary).not.toContainElement(link);
+  expect(link).toHaveAttribute("href", `/revamp/campaign/${props.row.id}`);
+  rerender(<AdminCampaignDetail {...props} row={{ ...props.row, status: "rejected" }} />);
+  expect(summary).not.toContainElement(screen.getByText("Reason for rejection"));
+  expect(screen.queryByRole("link", { name: "View public campaign" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Review actions" })).not.toBeInTheDocument();
+});

@@ -185,3 +185,12 @@
 }
 .tiers tr:last-child td { border-bottom: 1px solid var(--ckb-border-subtle); }
 .periodStatus { display: inline-flex; align-items: center; height: 24px; font-weight: 500; text-transform: capitalize; }
+
+.poolTitle { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.poolTitle h2, .poolTitle button { overflow-wrap: anywhere; min-width: 0; }
+.poolTitle .retry { margin: 0; padding: 0; font-size: 14px; line-height: 20px; }
+.distribution + .distribution { border-top: 1px solid var(--ckb-border-subtle); padding-top: 24px; }
+.distribution .formRow > .field, .poolSelection, .poolSelection > * { min-width: 0; overflow-wrap: anywhere; }
+.poolSelection { display: flex; flex-direction: column; gap: 8px; margin-block: 16px; }
+.poolSelection label { font-size: 14px; font-weight: 700; }
+.poolSelection p { font-size: 14px; line-height: 20px; color: var(--ckb-text-secondary); }

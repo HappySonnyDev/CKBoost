@@ -52,6 +52,8 @@
 .reviewFacts dd { margin:4px 0 0; overflow-wrap:anywhere; }
 .reviewFacts code { font-size:13px; white-space:normal; }
 .reviewButtons { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
+.rejectionReason {display:grid; gap:8px; font-size:14px; line-height:20px; color:var(--ckb-text-secondary);}
+.rejectionReason textarea {min-width:0; width:100%; padding:8px 12px; font:inherit; border:1px solid var(--ckb-border-subtle); border-radius:8px; color:var(--ckb-text-primary); background:var(--ckb-background-surface); resize:vertical;}
 @media(max-width:440px) { .reviewButtons > button { width:100%; } }
 
 /* The desktop columns retain their design proportions. When labels and

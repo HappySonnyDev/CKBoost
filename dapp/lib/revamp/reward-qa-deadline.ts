@@ -5,6 +5,7 @@ import {registerPendingTransaction} from "@/lib/pending-transactions";
 import {readCreationAuthorization,type CreationAuthorizationSnapshot} from "./creation-authorization";
 import {assertCreationEditDeployment} from "./creation-deployment";
 import {assertCampaignCanReopen,CampaignConcludedError} from "./campaign-reopen-check";
+import {hasFixedCampaignSettings, REVIEWER_CLOSE_READ_ONLY} from "./campaign-mutation";
 import {createCreationCampaignService} from "./creation-service";
 import {assertRewardQaRuntime,assertRewardQaScope,REWARD_QA_PROFILE} from "./reward-qa-scope";
 import {saveRewardQaDeadlineReceipt,readRewardQaDeadlineReceipt,type RewardQaReceiptStorage} from "./reward-qa-receipt";
@@ -27,6 +28,7 @@ export function buildRewardQaDeadlineData(data:CampaignDataLike,newEndSeconds:st
 function authority(snapshot:CreationAuthorizationSnapshot){
  assertRewardQaScope(snapshot);
  check(snapshot.campaignCell&&snapshot.campaignData&&snapshot.campaignTypeId,"A current QA campaign is required.");
+ check(!hasFixedCampaignSettings(snapshot.campaignTypeId, snapshot.protocolCell.cellOutput.type?.hash()), REVIEWER_CLOSE_READ_ONLY);
  check(snapshot.capabilities.canEditCampaign,"Only a current platform admin, authorized Organizer owner or accepted Edit reviewer can extend this deadline.");
  assertCreationEditDeployment(snapshot.capabilities.roles.admin,snapshot.campaignCell.cellOutput.lock.codeHash);
  return {cell:snapshot.campaignCell,data:snapshot.campaignData,id:snapshot.campaignTypeId};

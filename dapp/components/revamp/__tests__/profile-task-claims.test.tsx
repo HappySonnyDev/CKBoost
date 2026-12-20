@@ -6,7 +6,7 @@ import {
   type CompletionClaimReceipt,
 } from "@/lib/revamp/completion-claims";
 import type {ProfileReadScope} from "@/lib/revamp/profile-model";
-import {claimSteps, readTaskRewards, type TaskReward} from "@/lib/revamp/profile-task-rewards";
+import {claimSteps, readProfileMixedWinner, readTaskRewards, type TaskReward} from "@/lib/revamp/profile-task-rewards";
 
 const mockClient = {};
 const lock = ccc.Script.from({codeHash: "0x" + "12".repeat(32), hashType:"type", args:"0x11"});
@@ -21,7 +21,7 @@ jest.mock("@/lib/revamp/completion-claims", () => ({
   broadcastCompletionClaim: jest.fn(), checkCompletionClaim: jest.fn(), describeCompletionClaim: () => ({address: "ckt1-test"}),
 }));
 jest.mock("@/lib/revamp/profile-task-rewards", () => ({
-  ...jest.requireActual("@/lib/revamp/profile-task-rewards"), readTaskRewards: jest.fn(),
+  ...jest.requireActual("@/lib/revamp/profile-task-rewards"), readTaskRewards: jest.fn(), readProfileMixedWinner: jest.fn(),
 }));
 
 const scope = {lockHash: lock.hash(), walletLock: lock} as ProfileReadScope;
@@ -59,6 +59,33 @@ test("shows the empty task panel only after a successful read and never offers a
   await screen.findByText(/caught up with your task rewards/);
   expect(count).toHaveBeenLastCalledWith(0);
   expect(screen.queryByRole("button", {name: /claim/i})).toBeNull();
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+  expect(readProfileMixedWinner).not.toHaveBeenCalled();
+});
+
+const prize = {id:hash, title:"Two answers", rank:1, pending:false, native:100_000_000n, points:1n};
+test.each([1, 2])("a mixed winner in place %i can open their personal claim even without task rewards", async rank => {
+  jest.mocked(readTaskRewards).mockResolvedValue([]);
+  jest.mocked(readProfileMixedWinner).mockResolvedValue({...prize, rank, points:rank === 1 ? 1n : 0n});
+  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
+  expect(await screen.findByRole("link", {name:"Claim winner bonus"}))
+    .toHaveAttribute("href", "/revamp/rewards/qa/" + hash + "/token-claims?asset=points");
+  expect(screen.getByText("Winner bonus · Place " + rank)).toBeVisible();
+  expect(screen.getByText("1 tCKB")).toBeVisible();
+  expect(screen.queryAllByText("1 point")).toHaveLength(rank === 1 ? 1 : 0);
+  expect(screen.queryByText(/caught up/)).toBeNull();
+  expect(count).toHaveBeenLastCalledWith(1);
+  expect(prepareCompletionClaim).not.toHaveBeenCalled();
+});
+test("claim all excludes the separate winner payout and pending winner claims are check-only", async () => {
+  jest.mocked(readProfileMixedWinner).mockResolvedValue({...prize,pending:true});
+  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
+  expect(await screen.findByRole("link", {name:"Check confirmation"})).toHaveAttribute("href", "/revamp/rewards/qa/" + hash + "/token-claims?asset=points");
+  expect(screen.queryByText("Claim winner bonus")).toBeNull();
+  expect(count).toHaveBeenLastCalledWith(1);
+  await click("Claim all task rewards");
+  await screen.findByText("Review claim · 100 tCKB");
+  expect(prepareCompletionClaim).toHaveBeenCalledWith(mockSigner,"ckb",expect.any(Function),[row.pools[0].outPoint]);
   expect(signCompletionClaim).not.toHaveBeenCalled();
 });
 

@@ -1,4 +1,5 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import mixedTest from "@/config/reward-workflow-mixed-test.json";
 import {taskPoolSources} from "./profile-task-history";
 import {readCompletionClaims, type CompletionClaimAsset} from "./completion-claims";
 import {assertRewardQaRuntime, REWARD_QA_PROTOCOL} from "./reward-qa-scope";
@@ -26,6 +27,32 @@ export type ClaimStep = {
 export function rewardLabel(asset: CompletionClaimAsset, amount: bigint) {
   if (asset === "ckb") return ccc.fixedPointToString(amount) + " tCKB";
   return amount.toLocaleString("en-US") + (asset === "points" ? (amount === 1n ? " point" : " points") : " QAUDT");
+}
+
+// Winner payouts are separate from task rewards and cannot join Claim all.
+export async function readProfileMixedWinner(signer: ccc.Signer, scope: ProfileReadScope, userId: string, current: () => boolean) {
+  const id = mixedTest.campaignTypeId;
+  if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA !== "1" || scope.network !== "testnet" ||
+      scope.protocolHash !== REWARD_QA_PROTOCOL || signer.client !== scope.client || scope.client.addressPrefix !== "ckt" ||
+      !scope.protocol.campaigns_approved.some(c => ccc.hexFrom(c) === id)) return null;
+  return withProfileDeadline(async signal => {
+    const active = () => !signal.aborted && current();
+    const {readWorkflowQaudt, workflowQaudtAction} = await import("./reward-workflow-qaudt");
+    if (!active()) return null;
+    const data = await readWorkflowQaudt(signer, id, active, "points");
+    if (!active() || !data.mixed || data.tokenKind !== "points" || !data.state.concluded ||
+        !data.actor.eq(scope.walletLock) || data.actor.hash() !== scope.lockHash ||
+        data.snapshot.campaignCell?.cellOutput.type?.hash() !== mixedTest.campaignTypeHash) return null;
+    const winner = data.state.awards.find(a => a.user === userId && a.lock === ccc.hexFrom(scope.walletLock.toBytes()));
+    if (!winner) return null;
+    const receipt = workflowQaudtAction.read(id, scope.lockHash);
+    const pending = receipt?.operation === "claim" && receipt.tokenKind === "points" &&
+      receipt.actorLockHash === scope.lockHash && receipt.campaignTypeId === id;
+    if (!pending && (!data.canClaim || winner.claimed || !data.escrow ||
+        data.nativeClaimable !== winner.amounts[0] || data.claimable !== winner.amounts[1])) return null;
+    return {id, title:data.snapshot.campaignData!.metadata.title, rank:winner.rank, pending,
+      native:winner.amounts[0], points:winner.amounts[1]};
+  }, undefined, 45_000);
 }
 
 // The pool contract accounts for one asset per lock group. Never mix groups

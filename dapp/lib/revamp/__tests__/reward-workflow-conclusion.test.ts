@@ -1,4 +1,7 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import {readConclusionScope,readCampaignWinners,prepareCampaignResults} from "../campaign-conclusion-action";
+import {assertReviewComplete,type ReviewDataset} from "../use-submission-review";
+import {newQuestWinners,summarizeWinners} from "../campaign-conclusion";
 import {ProtocolData,CampaignData,ConnectedTypeID,UserData} from "ssri-ckboost/types";
 import {rewardQaFixture,h,CKB} from "./reward-qa.fixture";
 import {readCreationAuthorization} from "../creation-authorization";
@@ -6,7 +9,12 @@ import {readConfirmedRewardWorkflowCode,rewardWorkflowPoolScript,workflowOperato
 import {REWARD_WORKFLOW_OWNER} from "../reward-workflow-deployment";
 import {encodeRewardWorkflow,decodeRewardWorkflow,workflowTotals,type WorkflowState} from "../reward-workflow-codec";
 import {readWorkflowConclusion,prepareWorkflowConclusion,validateWorkflowConclusion,describeWorkflowConclusion,signWorkflowConclusion,broadcastWorkflowConclusion,checkWorkflowConclusion,readWorkflowConclusionReceipt,type WorkflowNativeWinner} from "../reward-workflow-conclusion";
+import {workflowTokenScript} from "../reward-workflow-token";
+import {verifyOriginalClaimPins} from "../completion-claim-code";
+import {validateWorkflowQaudtResults} from "../reward-workflow-qaudt-results";
 let mockRuntime:unknown;
+jest.mock("../completion-claim-code",()=>({verifyOriginalClaimPins:jest.fn()}));
+jest.mock("../use-submission-review",()=>({assertReviewComplete:jest.fn()}));
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime}));
 jest.mock("@/lib/ckb/protocol-cells",()=>({fetchProtocolCell:jest.fn()}));
@@ -36,6 +44,40 @@ function fixture(){
   return {...f,pool,state,recipient,user,userCell,users,winners,known,getTransactionNoCache,sync,wallet,addUser,register,preview:()=>prepareWorkflowConclusion(f.signer,f.campaignId,"winners",winners)};
 }
 beforeEach(()=>jest.clearAllMocks());
+test("campaign wizard prepares only after checking owner, current queue, pool, and selected wallet",async()=>{
+  const f=fixture(),current=()=>true;
+  const data={signer:f.signer,campaignTypeId:f.campaignId,context:f.snapshot} as unknown as ReviewDataset;
+  const access=f.snapshot.capabilities;
+  Object.assign(access,{status:"completed",canEditCampaign:true,isApproved:true});
+  const scope=await readConclusionScope(data,current);
+  expect(scope.canPublish).toBe(true);
+  const quests=await readCampaignWinners(data,scope,current);
+  const choice=newQuestWinners("native");
+  choice.selected=[f.user];choice.same.amount="0.5";
+  const summary=summarizeWinners(quests,[choice],"native");
+  jest.mocked(assertReviewComplete).mockRejectedValueOnce(Error("pending submissions"));
+  await expect(prepareCampaignResults(data,scope,summary,current)).rejects.toThrow("pending submissions");
+  const preview=await prepareCampaignResults(data,scope,summary,current);
+  expect(preview).toMatchObject({mode:"winners",reservedShannons:"50000000"});
+  const empty=await prepareCampaignResults(data,scope,null,current);
+  expect(empty).toMatchObject({mode:"no-winners",reservedShannons:"0"});
+  summary.rows[0].candidate.address="different";
+  await expect(prepareCampaignResults(data,scope,summary,current)).rejects.toThrow("changed wallets");
+  Object.assign(access,{canEditCampaign:false});
+  await expect(readConclusionScope(data,current)).rejects.toThrow("access");
+  expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();
+});
+test("records an organizer-paid Mainnet declaration without reserving or sending CKB",async()=>{
+  const f=fixture(),winner={...f.winners[0],amountShannons:"0",rank:0,mainnetCkbShannons:"12345"};
+  const preview=await prepareWorkflowConclusion(f.signer,f.campaignId,"winners",[winner]);
+  expect(validateWorkflowConclusion(preview).next.awards[0].mainnetCkb).toBe(12345n);
+  expect(preview.reservedShannons).toBe("0");
+  expect(preview.unusedShannons).toBe(CKB.toString());
+  for(const amount of ["-1","1.5",(1n<<64n).toString()]){
+    await expect(prepareWorkflowConclusion(f.signer,f.campaignId,"winners",[{...winner,mainnetCkbShannons:amount}])).rejects.toThrow();
+  }
+  expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();
+});
 test("publishes fixed winner/recipient and reserves the existing bonus, charging only exact added result storage plus fee",async()=>{
   const f=fixture(),p=await f.preview(),{tx,next,before}=validateWorkflowConclusion(p);
   expect(next.concluded).toBe(true);expect(next.revision).toBe(4n);expect(next.quotas).toEqual(before.quotas);expect(next.reviewers).toEqual(before.reviewers);expect(next.assets).toEqual(before.assets);expect(next.owner).toBe(before.owner);
@@ -87,4 +129,130 @@ test("storage failure blocks signing and an account change preserves the signatu
 test("only six canonical confirmations complete publication; later claims keep historical publication confirmed",async()=>{
   const f=fixture(),p=await f.preview(),r=await signWorkflowConclusion(f.signer,p,()=>true,f.storage),tx=ccc.Transaction.fromBytes(r.transactionHex);f.register(tx);const live=ccc.Cell.from({outPoint:{txHash:r.transactionHash,index:0},cellOutput:tx.outputs[0],outputData:tx.outputsData[0]});f.lives.set(f.point(live.outPoint),live);
   expect(await checkWorkflowConclusion(f.client,r)).toEqual({status:"confirmed",confirmations:6});f.client.getTipHeader=jest.fn(async()=>({number:104n}))as never;expect(await checkWorkflowConclusion(f.client,r)).toEqual({status:"pending",confirmations:5});f.client.getHeaderByNumberNoCache=jest.fn(async()=>({hash:h(91)}))as never;expect(await checkWorkflowConclusion(f.client,r)).toEqual({status:"unknown",confirmations:0});f.client.getHeaderByNumberNoCache=jest.fn(async()=>({hash:h(90)}))as never;f.client.getTipHeader=jest.fn(async()=>({number:105n}))as never;f.lives.delete(f.point(live.outPoint));expect(await checkWorkflowConclusion(f.client,r)).toEqual({status:"confirmed",confirmations:6});
+});
+
+function pointsReviewFixture() {
+  const f = fixture(), current = () => true;
+  const data = {signer: f.signer, campaignTypeId: f.campaignId, context: f.snapshot} as unknown as ReviewDataset;
+  Object.assign(f.snapshot.capabilities, {status: "completed", canEditCampaign: true, isApproved: true});
+  const points = workflowTokenScript("points");
+  f.snapshot.protocolData.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash = points.codeHash;
+  // Both slots exist. Only the protocol's Points are funded.
+  f.state.assets = ["0x", ccc.hexFrom(workflowTokenScript("qaudt").toBytes()), ccc.hexFrom(points.toBytes())];
+  f.state.quotas[0].balances = [0n, 0n, 12n];
+  f.sync();
+  const escrow = ccc.Cell.from({
+    outPoint: {txHash: h(123), index: 1},
+    cellOutput: {lock: f.pool.cellOutput.lock, type: points},
+    outputData: ccc.hexFrom(ccc.numToBytes(12n, 16)),
+  });
+  f.lives.set(f.point(escrow.outPoint), escrow);
+  const find = f.client.findCells.bind(f.client);
+  Object.assign(f.client, {
+    url: f.runtime.rpcUrl,
+    findCells: async function* (query: Parameters<typeof find>[0]) {
+      if (query.scriptType === "lock" && ccc.Script.from(query.script).eq(f.pool.cellOutput.lock)) {
+        yield f.pool;
+        yield escrow;
+      } else yield* find(query);
+    },
+  });
+  return {...f, data, current, escrow, read: () => readConclusionScope(data, current)};
+}
+
+test("Review picks the funded Points slot and prepares the exact publication without a wallet request", async () => {
+  const f = pointsReviewFixture(), scope = await f.read();
+  expect(scope).toMatchObject({
+    asset: "points", index: 2, canPublish: true, concluded: false,
+    href: `/revamp/rewards/qa/${f.campaignId}/token-results?asset=points`,
+  });
+  const quests = await readCampaignWinners(f.data, scope, f.current);
+  expect(quests).toMatchObject([{id: 1, funded: 12n, candidates: [{user: f.user}]}]);
+  const choice = newQuestWinners(scope.asset);
+  choice.selected = [f.user];
+  choice.same.points = "7";
+  const summary = summarizeWinners(quests, [choice], scope.asset);
+  const preview = await prepareCampaignResults(f.data, scope, summary, f.current);
+  expect(assertReviewComplete).toHaveBeenCalledWith(f.data, f.current);
+  expect(preview).toMatchObject({mode: "winners", tokenKind: "points", reservedUnits: "7", unusedUnits: "5"});
+  if (!("tokenKind" in preview)) throw Error("Expected Points publication.");
+  const {after, tx} = validateWorkflowQaudtResults(preview);
+  expect(after.awards).toEqual([{
+    quest: 1, user: f.user, lock: ccc.hexFrom(f.recipient.toBytes()), rank: 0,
+    amounts: [0n, 0n, 7n], mainnetCkb: 0n, claimed: false,
+  }]);
+  expect(tx.outputs[1].eq(f.escrow.cellOutput)).toBe(true);
+  expect(tx.outputsData[1]).toBe(f.escrow.outputData);
+  expect(tx.cellDeps[3].outPoint.txHash).toBe(f.runtime.current.testnet.ckboostPointsUdt!.transactionHash);
+  expect(verifyOriginalClaimPins).toHaveBeenCalled();
+  await expect(prepareCampaignResults(f.data, scope, null, f.current)).resolves.toMatchObject({
+    mode: "no-winners", tokenKind: "points", reservedUnits: "0", unusedUnits: "12",
+  });
+  expect(f.prepare).not.toHaveBeenCalled();
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test("publishing Points with an organizer declaration changes only the declaration in the pool record", async () => {
+  const f = pointsReviewFixture(), scope = await f.read();
+  const quests = await readCampaignWinners(f.data, scope, f.current);
+  const choice = newQuestWinners(scope.asset);
+  choice.selected = [f.user];
+  choice.same = {asset: "mainnet", amount: "0.00000001", points: "7"};
+  const summary = summarizeWinners(quests, [choice], scope.asset);
+  const result = await prepareCampaignResults(f.data, scope, summary, f.current);
+  if (!("tokenKind" in result)) throw Error("Expected Points publication.");
+  const {after, tx} = validateWorkflowQaudtResults(result);
+  expect(after.awards[0]).toMatchObject({amounts: [0n, 0n, 7n], mainnetCkb: 1n, claimed: false});
+  expect(result).toMatchObject({tokenKind: "points", reservedUnits: "7", unusedUnits: "5"});
+  expect(tx.outputs).toHaveLength(3);
+  expect(tx.outputs[1].eq(f.escrow.cellOutput)).toBe(true);
+  expect(tx.outputsData[1]).toBe(f.escrow.outputData);
+  expect(tx.outputs[2].capacity).toBe(f.plain.cellOutput.capacity - BigInt(result.addedStorageShannons) - BigInt(result.feeShannons));
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test.each(["native", "mainnet", "token", "bad total", "wrong escrow", "changed address"])(
+  "Points review refuses a changed or mixed selection (%s)", async mode => {
+    const f = pointsReviewFixture(), scope = await f.read();
+    const quests = await readCampaignWinners(f.data, scope, f.current);
+    const choice = newQuestWinners(scope.asset);
+    choice.selected = [f.user];
+    choice.same.points = "7";
+    const summary = summarizeWinners(quests, [choice], scope.asset);
+    if (mode === "native" || mode === "mainnet" || mode === "token") {
+      summary.rows[0].amounts[mode] = 1n;
+      summary.total[mode] = 1n;
+    }
+    if (mode === "bad total") summary.total.points++;
+    if (mode === "wrong escrow") f.escrow.cellOutput.type = workflowTokenScript("qaudt");
+    if (mode === "changed address") summary.rows[0].candidate.address = "different";
+    await expect(prepareCampaignResults(f.data, scope, summary, f.current)).rejects.toThrow();
+    expect(f.prepare).not.toHaveBeenCalled();
+    expect(f.signOnly).not.toHaveBeenCalled();
+    expect(f.rawSend).not.toHaveBeenCalled();
+  });
+
+test.each([0, 1])("Review does not treat Points plus funded slot %i as a single asset", async index => {
+  const f = pointsReviewFixture();
+  f.state.quotas[0].balances[index] = 1n;
+  f.sync();
+  await expect(f.read()).rejects.toThrow(/combination of assets/);
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test("reopening a fully refunded Points campaign keeps its token results route without any winners", async () => {
+  const f = pointsReviewFixture();
+  f.state.concluded = true;
+  f.state.quotas[0].balances[2] = 0n;
+  f.escrow.outputData = ccc.hexFrom(ccc.numToBytes(0n, 16));
+  f.sync();
+  expect(await f.read()).toMatchObject({
+    asset: "points", index: 2, canPublish: false, concluded: true,
+    href: `/revamp/rewards/qa/${f.campaignId}/token-results?asset=points`,
+  });
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
 });

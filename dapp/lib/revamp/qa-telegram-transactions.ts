@@ -1,3 +1,4 @@
+import { reviewedCommunityRevision } from "@/lib/ckb/qa-funding-upgrade-runtime.mjs";
 import {ccc} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID, ProtocolData, TransactionRecipe, UserData} from "ssri-ckboost/types";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
@@ -51,7 +52,7 @@ function qa(client?: ccc.Client) {
   const r = getIsolatedRuntime();
   check(typeof window !== "undefined" && ["http://localhost:9004", "http://127.0.0.1:9004"].includes(window.location.origin)
     && r?.schema === "ckboost-isolated-testnet-runtime/v6" && r.network === "testnet"
-    && r.profileHash === PROFILE && r.revisionHash === REVISION && r.protocol.typeHash === PROTOCOL
+    && r.profileHash === PROFILE && reviewedCommunityRevision(r) === REVISION && r.protocol.typeHash === PROTOCOL
     && ccc.Script.from(r.protocol.typeScript).hash() === PROTOCOL, "Only the isolated local QA v6 deployment is allowed.");
   if (client) {
     const u = new URL(client.url);

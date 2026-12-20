@@ -1,5 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import type {AdminRewardPeriod} from "./admin-rewards-model";
+import {rewardPeriodPools} from "./reward-period-pools";
 
 export const ADMIN_REGISTRY_MAGIC = "CKBADMIN";
 export const ADMIN_REGISTRY_MAX_BYTES = 131_072;
@@ -14,6 +15,21 @@ export interface AdminTipSettings {
   approverLockHashes: ccc.Hex[];
   thresholdsShannons: string[];
 }
+/** A registry decision applies only to the reviewed live version. A fresh
+ * submission with the same campaign ID must return to the review queue. */
+export interface AdminCampaignRejection {
+  campaignId: ccc.Hex;
+  typeHash: ccc.Hex;
+  outPoint: {txHash: ccc.Hex; index: string};
+  dataHash: ccc.Hex;
+  adminLockHash: ccc.Hex;
+  reason: string;
+}
+export const MAX_CAMPAIGN_REJECTION_LENGTH = 280;
+export function campaignRejectionFor(entries: readonly AdminCampaignRejection[] | undefined, record: {id:string; cell:ccc.Cell}) {
+  return entries?.find(item => item.campaignId === record.id && item.typeHash === record.cell.cellOutput.type?.hash() &&
+    record.cell.outPoint.eq(item.outPoint) && item.dataHash === ccc.hashCkb(record.cell.outputData));
+}
 export interface AdminRegistryData {
   schema: "ckboost-admin-registry/v1";
   protocolTypeHash: ccc.Hex;
@@ -21,6 +37,7 @@ export interface AdminRegistryData {
   tipping: AdminTipSettings;
   attestations: AdminManualAttestation[];
   periods: AdminRewardPeriod[];
+  campaignRejections?: AdminCampaignRejection[];
 }
 export function registryHash(value: unknown): ccc.Hex {
   if (typeof value !== "string" || !/^0x[0-9a-f]{64}$/i.test(value) || /^0x0{64}$/i.test(value)) throw new Error("A complete, nonzero chain identity is required.");
@@ -48,12 +65,39 @@ export function validateAdminRegistry(value: AdminRegistryData): AdminRegistryDa
   const thresholds = value.tipping.thresholdsShannons.map(amount => registryUint(amount,128));
   if (thresholds.length > 32 || thresholds.some((amount,index) => amount === 0n || index > 0 && amount <= thresholds[index-1])) throw new Error("Approval thresholds must be positive and strictly increasing.");
   unique(value.attestations.map(entry => registryHash(entry.userTypeHash)),"Manual verifications");
+  if (value.campaignRejections !== undefined) {
+    const entries = value.campaignRejections;
+    if (!Array.isArray(entries) || !entries.length) throw new Error("Invalid campaign rejection list.");
+    unique(entries.map(item => registryHash(item.campaignId)), "Campaign rejections");
+    for (const item of entries) {
+      const hashes = [item.campaignId,item.typeHash,item.adminLockHash,item.dataHash,item.outPoint?.txHash];
+      if (hashes.some(value => registryHash(value) !== value)) throw new Error("Noncanonical campaign rejection identity.");
+      if (Object.keys(item).sort().join(",") !== "adminLockHash,campaignId,dataHash,outPoint,reason,typeHash" ||
+          Object.keys(item.outPoint).sort().join(",") !== "index,txHash" ||
+          typeof item.outPoint.index !== "string" || !/^0x(?:0|[1-9a-f][0-9a-f]*)$/.test(item.outPoint.index) ||
+          BigInt(item.outPoint.index) > 0xffffffffn || typeof item.reason !== "string" || !item.reason || item.reason !== item.reason.trim() ||
+          item.reason.length > MAX_CAMPAIGN_REJECTION_LENGTH || /[\u0000-\u0008\u000b-\u001f\u007f\ud800-\udfff]/u.test(item.reason))
+        throw new Error("Invalid campaign rejection evidence or reason.");
+    }
+  }
   for (const entry of value.attestations) {
     registryHash(entry.userTypeId); registryHash(entry.walletLockHash); registryHash(entry.verifiedByLockHash); registryHash(entry.userDataHash); registryHash(entry.userOutPoint?.txHash);
     if (entry.verified !== true || !Number.isSafeInteger(entry.verifiedAt) || entry.verifiedAt <= 0 || !/^0x(?:0|[1-9a-f][0-9a-f]*)$/.test(entry.userOutPoint.index) || BigInt(entry.userOutPoint.index) > 0xffffffffn) throw new Error("Invalid manual verification evidence.");
   }
-  unique(value.periods.map(period => period.id),"Reward periods");
-  for (const period of value.periods) {
+  const pools=value.periods.flatMap(root=>{
+    const entries=rewardPeriodPools(root);
+    if (entries.length>1) {
+      unique(entries.map(p=>p.asset.id),"Period assets");
+      for (const {asset} of entries) {
+        if (asset.kind==="ckb" ? asset.id!=="ckb" || asset.decimals!==8 || !!asset.typeScript :
+            !asset.typeScript || ccc.Script.from(asset.typeScript).hash()!==asset.id ||
+            (asset.kind==="points" && asset.decimals!==0)) throw new Error("Invalid period asset identity.");
+      }
+    }
+    return entries;
+  });
+  unique(pools.map(period => period.id),"Reward periods");
+  for (const period of pools) {
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(period.id) || typeof period.name !== "string" || !period.name.trim() || period.name.length > 200 || !Number.isSafeInteger(period.startAtMs) || !Number.isSafeInteger(period.endAtMs) || period.startAtMs < 0 || period.endAtMs <= period.startAtMs) throw new Error("Invalid reward period schedule.");
     try {new Intl.DateTimeFormat("en",{timeZone:period.timeZone}).format(0);} catch {throw new Error("Invalid reward period timezone.");}
     const amount = registryUint(period.totalAmount,128); if (!amount) throw new Error("A reward period requires a positive asset amount.");
@@ -71,7 +115,8 @@ function concat(parts: Uint8Array[]): Uint8Array {const bytes = new Uint8Array(p
 const le = (value: bigint | number, size: number) => ccc.numLeToBytes(value,size);
 export function encodeAdminRegistry(value: AdminRegistryData): ccc.Hex {
   validateAdminRegistry(value);
-  const json = ccc.bytesFrom(registryCanonical({attestations:value.attestations,periods:value.periods}),"utf8");
+  const json = ccc.bytesFrom(registryCanonical({attestations:value.attestations,periods:value.periods,
+    ...(value.campaignRejections ? {campaignRejections:value.campaignRejections} : {})}),"utf8");
   const bytes = concat([ccc.bytesFrom(ADMIN_REGISTRY_MAGIC,"utf8"),le(1,4),ccc.bytesFrom(value.protocolTypeHash),le(BigInt(value.revision),8),le(BigInt(value.tipping.expirationSeconds),8),
     le(value.tipping.thresholdsShannons.length,4),...value.tipping.thresholdsShannons.map(amount => le(BigInt(amount),16)),
     le(value.tipping.approverLockHashes.length,4),...value.tipping.approverLockHashes.map(hash => ccc.bytesFrom(hash)),le(json.length,4),json]);
@@ -89,9 +134,9 @@ export function decodeAdminRegistry(input: ccc.BytesLike): AdminRegistryData {
   const thresholdsShannons = Array.from({length:thresholdCount},() => num(16).toString());
   const approverCount = Number(num(4)); if (approverCount > ADMIN_REGISTRY_MAX_ENTRIES) throw new Error("Too many tip approvers.");
   const approverLockHashes = Array.from({length:approverCount},() => ccc.hexFrom(take(32)));
-  const length = Number(num(4)); let metadata: {attestations:AdminManualAttestation[];periods:AdminRewardPeriod[]};
+  const length = Number(num(4)); let metadata: Pick<AdminRegistryData,"attestations"|"periods"|"campaignRejections">;
   try {metadata = JSON.parse(ccc.bytesTo(take(length),"utf8"));} catch {throw new Error("Invalid Admin registry metadata.");}
-  if (offset !== bytes.length || Object.keys(metadata).sort().join(",") !== "attestations,periods") throw new Error("Unexpected Admin registry fields or trailing bytes.");
+  if (offset !== bytes.length || !["attestations,periods","attestations,campaignRejections,periods"].includes(Object.keys(metadata).sort().join(","))) throw new Error("Unexpected Admin registry fields or trailing bytes.");
   const value: AdminRegistryData = {schema:"ckboost-admin-registry/v1",protocolTypeHash,revision,tipping:{expirationSeconds,thresholdsShannons,approverLockHashes},...metadata};
   validateAdminRegistry(value);
   if (encodeAdminRegistry(value) !== ccc.hexFrom(bytes)) throw new Error("Noncanonical Admin registry.");

@@ -1,4 +1,5 @@
 import {COMMUNITY_RELEASE} from "@/lib/ckb/community-release-pins.mjs";
+import {reviewedCommunityRevision} from "@/lib/ckb/qa-funding-upgrade-runtime.mjs";
 import {ccc} from "@ckb-ccc/connector-react";
 import release from "@/config/reviewer-access-release.json";
 import {assertRewardQaRuntime,REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "./reward-qa-scope";
@@ -6,7 +7,7 @@ export const REVIEWER_RELEASE=release;
 const check:(ok:unknown,message:string)=>asserts ok=(ok,message)=>{if(!ok)throw Error(message);};
 function effectiveReviewerPins(){
  const r=assertRewardQaRuntime();if(r.schema!=="ckboost-isolated-testnet-runtime/v6")return release.codes;
- check(COMMUNITY_RELEASE.verified&&r.communityAuthorization?.releaseId===COMMUNITY_RELEASE.releaseId&&r.communityAuthorization.revisionHash===r.revisionHash,"The community upgrade has no exact reviewer compatibility proof.");
+ check(COMMUNITY_RELEASE.verified&&r.communityAuthorization?.releaseId===COMMUNITY_RELEASE.releaseId&&r.communityAuthorization.revisionHash===reviewedCommunityRevision(r),"The community upgrade has no exact reviewer compatibility proof.");
  return {...release.codes,ckboostProtocolLock:COMMUNITY_RELEASE.codes.ckboostProtocolLock};
 }
 export function reviewerPermissionsEnabled(){

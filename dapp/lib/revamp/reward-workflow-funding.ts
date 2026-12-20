@@ -1,11 +1,13 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
 import {readCreationAuthorization} from "./creation-authorization";
-import {assertRewardQaScope,REWARD_QA_PROFILE} from "./reward-qa-scope";
+import {assertRewardQaScope,REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "./reward-qa-scope";
+import {decodeCampaignReviewers} from "./reviewer-access";
 import {decodeRewardWorkflow,encodeRewardWorkflow,fundWorkflowQuest,workflowAccess,workflowTotals} from "./reward-workflow-codec";
 import {workflowCampaignFacts} from "./reward-workflow-initialization";
 import {readWorkflowReviewers} from "./reward-workflow-reviewers";
 import type {WorkflowDeploymentCell,WorkflowDeploymentStorage} from "./reward-workflow-deployment";
-import {WORKFLOW_CODE,readConfirmedRewardWorkflowCode,rewardWorkflowPoolScript,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCurrent as current,workflowOperatorLock,workflowWalletDeps} from "./reward-workflow-code";
+import {assertMixedV2Pool,isMixedV2Campaign,isReviewerV2Campaign,readConfirmedRewardWorkflowCode,readMixedV2Pool,rewardWorkflowPoolScript,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCodeOutPoint,workflowCurrent as current,workflowOperatorLock,workflowWalletDeps} from "./reward-workflow-code";
 import {createWorkflowSignedAction} from "./reward-workflow-signed-action";
 
 const FEE=100_000n,MAX_U64=(1n<<64n)-1n;
@@ -34,12 +36,40 @@ export function workflowRewardContext(pool:ccc.Cell,protocol:ccc.Cell,campaign:c
   check(pool.cellOutput.type?.eq(script)&&pool.cellOutput.lock.eq(script)&&state.owner===facts.ownership.ownerLockHash,"The reward pool controlling scripts or campaign owner changed.");
   const admin=facts.data.protocol_config.admin_lock_hash_vec.some(h=>ccc.hexFrom(h)===hash),organizer=facts.data.endorsers_whitelist.some(e=>ccc.hexFrom(e.endorser_lock_hash)===hash);
   const access=workflowAccess(state,hash,admin,organizer);
-  return {...facts,script,state,access};
+  if(isMixedV2Campaign(campaign.cellOutput.type!)){
+    assertMixedV2Pool(pool,campaign);
+    const authorized=access.owner && (typeof window==="undefined" || window.location.origin==="http://localhost:9014");
+    const ready=authorized && facts.campaignData.quests[0].accepted_submission_user_type_ids.length===2 && !state.concluded;
+    return {...facts,script,state,canPublish:ready&&state.revision===2n,canFund:ready&&state.revision<2n,
+      access:{...access,canEdit:authorized,canManageReviewers:false,canAccept:false,canReclaim:false}};
+  }
+  if(isReviewerV2Campaign(campaign.cellOutput.type!)){
+    // R134 is a zero-budget exercise. The live campaign is the only reviewer
+    // authority. The pool must never carry a second grant or a balance.
+    check(state.assets.length===1&&state.quotas.length===1&&state.quotas[0].quest===1&&
+      state.quotas[0].balances[0]===0n&&!state.reviewers.length&&!state.awards.length&&
+      state.revision===(state.concluded?1n:0n)&&pool.cellOutput.capacity===34900000000n,
+      "The QA reviewer pool differs from its reviewed empty state.");
+    const policy=decodeCampaignReviewers(facts.campaignData.staff_lock_hash_vec.map(h=>ccc.hexFrom(h)),REWARD_QA_PROTOCOL);
+    const editor=policy.version===2&&policy.reviewers.some(r=>r.lock===hash&&r.accepted&&r.permission==="edit");
+    // Exact campaign after both acceptances, including the closed deadline,
+    // zero budget, empty submissions and reviewed Edit and View lock hashes.
+    const canPublish=editor&&!state.concluded&&
+      ccc.hashCkb(campaign.outputData)===reviewerTest.acceptedCampaignDataHash;
+    return {...facts,script,state,canPublish,canFund:false,access:{...access,canEdit:access.owner||editor,
+      canManageReviewers:false,canAccept:false,canReclaim:false}};
+  }
+  const canFund=access.canEdit&&!state.concluded;
+  return {...facts,script,state,access,canPublish:canFund,canFund};
 }
 function nextFunding(pool:ccc.Cell,protocol:ccc.Cell,campaign:ccc.Cell,id:string,actor:ccc.Script,quest:number,amount:bigint){
   const facts=workflowRewardContext(pool,protocol,campaign,id,actor.hash()),before=facts.state;
   check(facts.access.canEdit,"Only a current QA admin, authorized campaign Organizer owner or accepted Edit reviewer may fund rewards. View permission is read only.");
   check(!before.concluded,"This reward pool is concluded and cannot accept new funds.");
+  if(isMixedV2Campaign(campaign.cellOutput.type!)){
+    check(facts.canFund&&before.revision===0n&&quest===1&&amount===200000000n,
+      "The mixed pool requires both approvals and a single 2 tCKB deposit before Points.");
+  }else check(facts.canFund,"The dedicated QA reviewer pool cannot accept funds.");
   check(before.quotas.every(q=>q.balances.slice(1).every(n=>n===0n)),"This native-only QA funding step requires token balances to be zero.");
   const campaignQuest=facts.campaignData.quests.find(q=>Number(q.quest_id)===quest),oldQuota=before.quotas.find(q=>q.quest===quest);
   check(Number.isInteger(quest)&&campaignQuest&&oldQuota,"Choose a current quest included in this reward pool.");
@@ -60,7 +90,13 @@ export function validateWorkflowFunding(value:Review){
   check(funds.cellOutput.lock.eq(actor)&&!funds.cellOutput.type&&funds.outputData==="0x","Funding may spend only the selected pool and this wallet’s plain CKB input.");
   const change=ccc.CellOutput.from({capacity:funds.cellOutput.capacity-amount-FEE,lock:actor},"0x");
   check(change.capacity>=ccc.CellOutput.from({lock:actor},"0x").capacity&&tx.outputs.length===2&&tx.outputsData.length===2&&tx.outputs[0].eq(expected.output)&&tx.outputsData[0]===expected.outputData&&tx.outputs[1].eq(change)&&tx.outputsData[1]==="0x","Funding changed its exact quest allocation, other rewards, permissions, storage or wallet change.");
-  const deps:ccc.CellDepLike[]=[{outPoint:WORKFLOW_CODE.codeOutPoint,depType:"code"},{outPoint:protocol.outPoint,depType:"code"},{outPoint:campaign.outPoint,depType:"code"},...workflowWalletDeps()];
+  if(isMixedV2Campaign(campaign.cellOutput.type!)){
+    check(tx.witnesses.length===2&&tx.witnesses[0]==="0x","Unexpected mixed pool funding witnesses.");
+    const witness=ccc.WitnessArgs.fromBytes(tx.witnesses[1]);
+    check(witness.lock&&ccc.bytesFrom(witness.lock).length===85&&!witness.inputType&&!witness.outputType&&
+      ccc.hexFrom(witness.toBytes())===tx.witnesses[1],"Unexpected mixed pool owner witness.");
+  }
+  const deps:ccc.CellDepLike[]=[{outPoint:workflowCodeOutPoint(campaign.cellOutput.type!),depType:"code"},{outPoint:protocol.outPoint,depType:"code"},{outPoint:campaign.outPoint,depType:"code"},...workflowWalletDeps()];
   check(tx.cellDeps.length===deps.length&&deps.every((d,i)=>tx.cellDeps[i].outPoint.eq(d.outPoint)&&tx.cellDeps[i].depType===d.depType)&&value.feeShannons===FEE.toString()&&pool.cellOutput.capacity+funds.cellOutput.capacity-tx.getOutputsCapacity()===FEE,"The native funding dependencies or exact fee changed.");
   return {tx,protocol,campaign,pool,funds,actor,...expected};
 }
@@ -72,14 +108,18 @@ export async function readWorkflowRewardAuthority(signer:ccc.Signer,id:string,gu
 }
 export async function readWorkflowFunding(signer:ccc.Signer,id:string,guard:Guard=()=>true){
   const loaded=await readWorkflowReviewers(signer,id,guard),facts=workflowRewardContext(loaded.pool,loaded.snapshot.protocolCell,loaded.snapshot.campaignCell!,id,loaded.snapshot.lockHash as ccc.Hex);
-  return {...loaded,canFund:facts.access.canEdit&&!facts.state.concluded,nativeTotal:workflowTotals(facts.state)[0],storage:loaded.pool.cellOutput.capacity-workflowTotals(facts.state)[0],sourceOutPoint:ccc.hexFrom(loaded.pool.outPoint.toBytes())};
+  return {...loaded,canFund:facts.canFund,canPublish:facts.canPublish,nativeTotal:workflowTotals(facts.state)[0],storage:loaded.pool.cellOutput.capacity-workflowTotals(facts.state)[0],sourceOutPoint:ccc.hexFrom(loaded.pool.outPoint.toBytes())};
 }
 async function fresh(signer:ccc.Signer,value:Review,guard:Guard){
   const reviewed=validateWorkflowFunding(value),snapshot=await readWorkflowRewardAuthority(signer,value.campaignTypeId,guard);
   check(snapshot.actor.eq(reviewed.actor)&&snapshot.lockHash===value.actorLockHash,"Only the reviewed funding wallet may sign this transaction.");
   const decoded=await ccc.Address.fromString(value.address,signer.client);current(guard);check(decoded.script.eq(reviewed.actor),"The saved funding address differs from its wallet lock.");
   check(sameWorkflowCell(snapshot.protocolCell,reviewed.protocol)&&sameWorkflowCell(snapshot.campaignCell,reviewed.campaign),"QA permissions or campaign details changed. Refresh the funding review.");
-  await readConfirmedRewardWorkflowCode(signer.client,guard);
+  await readConfirmedRewardWorkflowCode(signer.client,guard,reviewed.campaign.cellOutput.type!);
+  if(isMixedV2Campaign(reviewed.campaign.cellOutput.type!)){
+    const currentPool=await readMixedV2Pool(signer.client,reviewed.campaign,guard);
+    check(sameWorkflowCell(currentPool,reviewed.pool),"The reviewed QA mixed pool changed before funding.");
+  }
   const [lives,known]=await Promise.all([Promise.all([reviewed.protocol,reviewed.campaign,reviewed.pool,reviewed.funds].map(c=>signer.client.getCellLiveNoCache(c.outPoint,true,true))),signer.client.getTransactionNoCache(value.transactionHash)]);current(guard);
   check(!known,"This funding transaction is already known. Check its confirmation.");
   [reviewed.protocol,reviewed.campaign,reviewed.pool,reviewed.funds].forEach((c,i)=>check(sameWorkflowCell(lives[i],c),"The reviewed pool, permissions or funding input changed or was spent. Refresh or check the saved transaction."));return reviewed.tx;
@@ -88,10 +128,10 @@ export async function prepareWorkflowFunding(signer:ccc.Signer,id:string,quest:n
   const amount=parseWorkflowCkbAmount(amountText),snapshot=await readWorkflowRewardAuthority(signer,id,guard),{pool}=await readWorkflowFunding(signer,id,guard),expected=nextFunding(pool,snapshot.protocolCell,snapshot.campaignCell,id,snapshot.actor,quest,amount);
   let funds:ccc.Cell|undefined,count=0;const minimum=amount+FEE+ccc.CellOutput.from({lock:snapshot.actor},"0x").capacity;
   for await(const cell of signer.client.findCells({script:snapshot.actor,scriptType:"lock",scriptSearchMode:"exact",withData:true})){
-    current(guard);if(!cell.cellOutput.type&&cell.outputData==="0x"&&cell.cellOutput.capacity>=minimum){funds=cell;break;}if(++count>=64)break;
+    current(guard);if(cell.cellOutput.lock.eq(snapshot.actor)&&!cell.cellOutput.type&&cell.outputData==="0x"&&cell.cellOutput.capacity>=minimum){funds=cell;break;}if(++count>=64)break;
   }
   check(funds,"The funding wallet needs one plain Testnet CKB cell covering this deposit, the fee and wallet change.");
-  const tx=ccc.Transaction.from({cellDeps:[{outPoint:WORKFLOW_CODE.codeOutPoint,depType:"code"},{outPoint:snapshot.protocolCell.outPoint,depType:"code"},{outPoint:snapshot.campaignCell.outPoint,depType:"code"},...workflowWalletDeps()],inputs:[{previousOutput:pool.outPoint},{previousOutput:funds.outPoint}],outputs:[expected.output,{capacity:funds.cellOutput.capacity-amount-FEE,lock:snapshot.actor}],outputsData:[expected.outputData,"0x"],witnesses:["0x",ccc.hexFrom(ccc.WitnessArgs.from({lock:ccc.hexFrom(new Uint8Array(85))}).toBytes())]});
+  const tx=ccc.Transaction.from({cellDeps:[{outPoint:workflowCodeOutPoint(snapshot.campaignCell.cellOutput.type!),depType:"code"},{outPoint:snapshot.protocolCell.outPoint,depType:"code"},{outPoint:snapshot.campaignCell.outPoint,depType:"code"},...workflowWalletDeps()],inputs:[{previousOutput:pool.outPoint},{previousOutput:funds.outPoint}],outputs:[expected.output,{capacity:funds.cellOutput.capacity-amount-FEE,lock:snapshot.actor}],outputsData:[expected.outputData,"0x"],witnesses:["0x",ccc.hexFrom(ccc.WitnessArgs.from({lock:ccc.hexFrom(new Uint8Array(85))}).toBytes())]});
   const value:WorkflowFundingPrepared={schema:"ckboost-workflow-fund-native-prepared/v1",profileHash:REWARD_QA_PROFILE,campaignTypeId:id,campaignTitle:expected.campaignData.metadata.title,actorLockHash:snapshot.actor.hash(),actorLock:ccc.hexFrom(snapshot.actor.toBytes()),address:snapshot.address,stateTypeHash:expected.script.hash(),sourceOutPoint:ccc.hexFrom(pool.outPoint.toBytes()),quest,questTitle:expected.campaignQuest.metadata.title,amountShannons:amount.toString(),feeShannons:FEE.toString(),poolStorageShannons:expected.storage.toString(),questBalanceBeforeShannons:expected.oldQuota.balances[0].toString(),questBalanceAfterShannons:(expected.oldQuota.balances[0]+amount).toString(),transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes()),protocol:workflowCellJson(snapshot.protocolCell),campaign:workflowCellJson(snapshot.campaignCell),pool:workflowCellJson(pool),funds:workflowCellJson(funds)};
   await fresh(signer,value,guard);return value;
 }

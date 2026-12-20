@@ -1,5 +1,6 @@
 import { getIsolatedRuntime } from "@/lib/ckb/isolated-runtime.mjs";
 import { COMMUNITY_RELEASE } from "@/lib/ckb/community-release-pins.mjs";
+import { reviewedCommunityRevision } from "@/lib/ckb/qa-funding-upgrade-runtime.mjs";
 
 export const MEMBER_LOCK = "0x36495d2ce662042a50ff73e1be89227fa05ea044d84b954041e119d4a11e338b";
 export const QA_TELEGRAM_PAGE = "/revamp/qa/telegram";
@@ -9,8 +10,8 @@ function matchesQaRelease(runtime: ReturnType<typeof getIsolatedRuntime>) {
     runtime.network === "testnet" && runtime.protocol.typeHash === COMMUNITY_RELEASE.protocolHash &&
     runtime.profileHash === COMMUNITY_RELEASE.profileHash && COMMUNITY_RELEASE.verified &&
     runtime.communityAuthorization?.releaseId === COMMUNITY_RELEASE.releaseId &&
-    runtime.revisionHash === "0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7" &&
-    runtime.communityAuthorization.revisionHash === runtime.revisionHash);
+    runtime.communityAuthorization.revisionHash === "0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7" &&
+    runtime.communityAuthorization.revisionHash === reviewedCommunityRevision(runtime));
 }
 
 export function qaTelegramEnabled() {

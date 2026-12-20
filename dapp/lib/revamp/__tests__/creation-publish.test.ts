@@ -82,6 +82,21 @@ describe("organizer publication boundaries",()=>{
     await expect(publishCreation(input)).rejects.toThrow("Relay quorum");
     expect(update).not.toHaveBeenCalled();expect(input.onStage).not.toHaveBeenCalledWith("wallet",expect.anything());
   });
+  it("reports sending at client submission, before the node returns the transaction hash",async()=>{
+    const input=options();
+    const sendTransaction=jest.fn(async()=>{
+      expect(input.onStage).toHaveBeenLastCalledWith("broadcast","Sending transaction to CKB…");
+      expect(registerPendingTransaction).not.toHaveBeenCalled();
+      return txHash;
+    });
+    const wallet={...input.signer,client:{sendTransaction}} as unknown as ccc.Signer;
+    jest.mocked(CampaignAdminService).mockImplementationOnce((guarded)=>({
+      updateCampaign:()=>guarded.client.sendTransaction({}),
+    }) as unknown as CampaignAdminService);
+    await expect(publishCreation({...input,signer:wallet})).resolves.toBe(txHash);
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+    expect(input.onStage.mock.calls.map(call=>call[0])).toEqual(["storage","wallet","broadcast","confirming"]);
+  });
   it("never reports broadcast or confirmation when the wallet rejects",async()=>{
     update.mockRejectedValueOnce(new Error("Signature rejected"));const input=options();
     await expect(publishCreation(input)).rejects.toThrow("Signature rejected");

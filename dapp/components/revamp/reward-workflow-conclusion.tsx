@@ -1,7 +1,9 @@
 "use client";
-import {useEffect,useRef,useState} from "react";
+import {ReviewerPoolPendingError} from "@/lib/revamp/campaign-mutation";
+import {useCallback,useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
+import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
 import {readWorkflowConclusion,prepareWorkflowConclusion,describeWorkflowConclusion,readWorkflowConclusionReceipt,signWorkflowConclusion,broadcastWorkflowConclusion,checkWorkflowConclusion,type WorkflowConclusionPrepared,type WorkflowConclusionReceipt,type WorkflowNativeWinner} from "@/lib/revamp/reward-workflow-conclusion";
 import {parseWorkflowCkbAmount} from "@/lib/revamp/reward-workflow-funding";
 import {RevampSiteShell} from "./site-shell";
@@ -14,11 +16,14 @@ const message=(e:unknown)=>e instanceof Error?e.message:"The reward results coul
 const amount=(value:string|bigint)=>ccc.fixedPointToString(BigInt(value));
 export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string}){
   const signer=ccc.useSigner(),{client,open}=ccc.useCcc();
-  const [attempt,setAttempt]=useState(0),[loaded,setLoaded]=useState<{scope:object;data:Loaded}|null>(null),[drafts,setDrafts]=useState<Draft[]>([]),[mode,setMode]=useState<"winners"|"no-winners">("winners"),[acknowledged,setAcknowledged]=useState(false);
+  const [attempt,setAttempt]=useState(0),[loaded,setLoaded]=useState<{scope:object;data:Loaded}|null>(null),[drafts,setDrafts]=useState<Draft[]>([]),[selectedMode,setMode]=useState<"winners"|"no-winners">("winners"),[acknowledged,setAcknowledged]=useState(false);
+  const reviewerCase=campaignTypeId.toLowerCase()===reviewerTest.campaignTypeId;
+  const mode=reviewerCase?"no-winners":selectedMode;
   const [prepared,setPrepared]=useState<WorkflowConclusionPrepared|null>(null),[receipt,setReceipt]=useState<WorkflowConclusionReceipt|null>(null),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState<string|null>(null),[progress,setProgress]=useState(""),[confirmed,setConfirmed]=useState(false);
   const mounted=useRef(true),running=useRef(false),counter=useRef(0),active=useRef({signer,client,campaignTypeId,attempt});
   if(active.current.signer!==signer||active.current.client!==client||active.current.campaignTypeId!==campaignTypeId||active.current.attempt!==attempt)active.current={signer,client,campaignTypeId,attempt};
-  const scope=active.current,current=()=>mounted.current&&active.current===scope,view=loaded?.scope===scope?loaded.data:null,allowed=Boolean(view?.canPublish&&signer);
+  const scope=active.current,view=loaded?.scope===scope?loaded.data:null,allowed=Boolean(view?.canPublish&&signer);
+  const current=useCallback(()=>mounted.current&&active.current===scope,[scope]);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   function blank(data:Loaded):Draft{
     const q=data.snapshot.campaignData?.quests.find(q=>data.state.quotas.some(value=>value.quest===Number(q.quest_id))),user=data.candidates.find(c=>c.quests.includes(Number(q?.quest_id)));
@@ -33,17 +38,22 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
         const wallet=await signer.getRecommendedAddressObj();if(!guard())return;
         const saved=readWorkflowConclusionReceipt(campaignTypeId,wallet.script.hash());if(guard())setReceipt(saved);
         const data=await readWorkflowConclusion(signer,campaignTypeId,guard);if(guard()){setLoaded({scope,data});setDrafts([blank(data)]);}
-      }catch(e){if(guard())setError(message(e));}finally{if(guard())setLoading(false);}
+      }catch(e){
+        if(guard()){
+          if(e instanceof ReviewerPoolPendingError)setProgress(e.message);
+          else setError(message(e));
+        }
+      }finally{if(guard())setLoading(false);}
     }
     void load();return()=>{stopped=true;};
-  },[scope,signer,campaignTypeId]);
+  },[scope,signer,campaignTypeId,current]);
   function changeDraft(key:number,patch:Partial<Draft>){setPrepared(null);setAcknowledged(false);setDrafts(values=>values.map(value=>value.key===key?{...value,...patch}:value));}
   function selection():WorkflowNativeWinner[]{return mode==="no-winners"?[]:drafts.map(d=>{if(!d.user)throw Error("Choose an eligible accepted contributor for every winner row.");return {quest:Number(d.quest),user:d.user,rank:Number(d.rank),amountShannons:(d.amount==="0"?0n:parseWorkflowCkbAmount(d.amount)).toString()};});}
   async function review(){
     if(!signer||!allowed||running.current)return;running.current=true;setBusy(true);setPrepared(null);setAcknowledged(false);setError(null);setProgress("Preparing the unsigned result publication…");
     try{
       const saved=readWorkflowConclusionReceipt(campaignTypeId,view!.snapshot.lockHash as ccc.Hex);if(saved){setReceipt(saved);throw Error("A result transaction is already saved. Check the restored receipt first.");}
-      const value=await prepareWorkflowConclusion(signer,campaignTypeId,mode,selection(),current);if(current()){setPrepared(value);setProgress("Review the locked recipients, bonuses and storage cost before publishing.");}
+      const value=await prepareWorkflowConclusion(signer,campaignTypeId,mode,selection(),current);if(current()){setPrepared(value);setProgress(reviewerCase?"Review the network fee and confirm that there are no winners.":"Review the locked recipients, bonuses and storage cost before publishing.");}
     }catch(e){if(current()){setError(message(e));setProgress("");}}finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   async function publish(){
@@ -64,7 +74,9 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
     if(!receipt||running.current)return;running.current=true;setBusy(true);setError(null);
     try{
       const result=await checkWorkflowConclusion(client,receipt,current);if(!current())return;
-      setConfirmed(result.status==="confirmed");setProgress(result.status==="confirmed"?(receipt.mode==="no-winners"?"The QA reward pool is concluded without winners. Unused rewards remain in the pool.":"Results confirmed. The QA reward pool is concluded and winner bonuses are reserved."):result.status==="rejected"?"The transaction was rejected. Keep its public receipt for recovery.":result.status==="unknown"?"Confirmation is not yet available. Keep the receipt and check again.":`Pending · ${result.confirmations}/6 confirmations.`);
+      const success=reviewerCase?"Results confirmed. No winners or rewards were recorded.":receipt.mode==="no-winners"?
+        "The QA reward pool is concluded without winners. Unused rewards remain in the pool.":"Results confirmed. The QA reward pool is concluded and winner bonuses are reserved.";
+      setConfirmed(result.status==="confirmed");setProgress(result.status==="confirmed"?success:result.status==="rejected"?"The transaction was rejected. Keep its public receipt for recovery.":result.status==="unknown"?"Confirmation is not yet available. Keep the receipt and check again.":`Pending · ${result.confirmations}/6 confirmations.`);
       if(result.status==="confirmed"&&signer){const data=await readWorkflowConclusion(signer,campaignTypeId,current);if(current())setLoaded({scope,data});}
     }catch(e){if(current())setError(message(e));}finally{running.current=false;if(mounted.current)setBusy(false);}
   }
@@ -75,15 +87,21 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
   const quests=view?.snapshot.campaignData?.quests.filter(q=>view.state.quotas.some(value=>value.quest===Number(q.quest_id))).map(q=>({value:String(q.quest_id),label:q.metadata.title}))??[];
   return <RevampSiteShell><main id="revamp-main" className={styles.main}>
     <Link className={styles.back} href={`/revamp/rewards/qa/${campaignTypeId}`}>← QA campaign workspace</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
-    <div className={styles.heading}><div><h1>Publish reward results</h1><p>{view?.snapshot.campaignData?.metadata.title??"Select accepted contributors and reserve funded quest bonuses."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reward results</RevampButton></div>
+    <div className={styles.heading}><div><h1>{reviewerCase?"Reward results":"Publish reward results"}</h1><p>{view?.snapshot.campaignData?.metadata.title??(reviewerCase?"Check the campaign’s final results.":"Select accepted contributors and reserve funded quest bonuses.")}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reward results</RevampButton></div>
     {!signer&&<section className={styles.panel}><h2>Connect your Testnet wallet</h2><p>Connect an authorized wallet to publish results. View reviewers can inspect current results.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
     {loading&&<p role="status">Loading the confirmed pool, accepted submissions and winner profiles…</p>}
     {(error||previewError)&&<p role="alert" className={styles.error}>{error??previewError}</p>}
     {view&&<><div className={styles.grid}><div className={styles.stat}><span>Reward pool</span><strong>{view.state.concluded?"Concluded":"Open"}</strong></div><div className={styles.stat}><span>Native reward balance</span><strong>{amount(view.nativeTotal)} tCKB</strong></div><div className={styles.stat}><span>Protected storage</span><strong>{amount(view.storage)} tCKB</strong></div></div>
-      {view.state.concluded&&<section className={styles.panel}><h2>Published winners</h2><RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/claims`}>Claim your rewards →</Link></RevampButton><RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/refunds`}>Return unused rewards →</Link></RevampButton>{view.state.awards.length?<ul className={styles.list}>{view.state.awards.map(w=><li key={`${w.quest}:${w.user}`}><strong>Quest {w.quest} · {w.rank?`Place ${w.rank}`:"Bonus"}</strong><p><code>{w.user}</code></p><p>{amount(w.amounts[0])} tCKB · {w.claimed?"Claimed":"Unclaimed"}</p></li>)}</ul>:<p>This QA reward pool was concluded without winners.</p>}</section>}
-      {!view.canPublish&&!view.state.concluded&&<p>Your current permission is read only. An authorized organizer, administrator or accepted Edit reviewer can publish results.</p>}
+      {view.state.concluded&&reviewerCase&&<section className={styles.panel}><h2>Published results</h2><p>This QA reward pool was concluded without winners.</p></section>}
+      {view.state.concluded&&!reviewerCase&&<section className={styles.panel}><h2>Published winners</h2><RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/claims`}>Claim your rewards →</Link></RevampButton><RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/refunds`}>Return unused rewards →</Link></RevampButton>{view.state.awards.length?<ul className={styles.list}>{view.state.awards.map(w=><li key={`${w.quest}:${w.user}`}><strong>Quest {w.quest} · {w.rank?`Place ${w.rank}`:"Bonus"}</strong><p><code>{w.user}</code></p><p>{w.amounts[0]>0n&&<>{amount(w.amounts[0])} tCKB · {w.claimed?"Claimed":"Unclaimed"}</>}{w.mainnetCkb>0n&&<> {amount(w.mainnetCkb)} CKB (Mainnet) · Paid separately by the organizer</>}</p></li>)}</ul>:<p>This QA reward pool was concluded without winners.</p>}</section>}
+      {!view.canPublish&&!view.state.concluded&&<p>Your current permission is read only. {reviewerCase?"Only the accepted Edit reviewer can close this campaign without winners.":"An authorized organizer, administrator or accepted Edit reviewer can publish results."}</p>}
     </>}
-    {allowed&&!receipt&&<section className={styles.panel}><h2>Choose the final results</h2><p>Publishing closes this QA reward pool, stops new funding and locks its winner records. Selected bonuses are reserved from the existing quest balances.</p>
+    {allowed&&!receipt&&reviewerCase&&<section className={styles.panel}>
+      <h2>Conclude without winners</h2>
+      <p>There are no approved submissions or reward balances. Publishing closes this pool and records the final result.</p>
+      <RevampButton disabled={busy} onClick={review}>Review conclusion without winners</RevampButton>
+    </section>}
+    {allowed&&!receipt&&!reviewerCase&&<section className={styles.panel}><h2>Choose the final results</h2><p>Publishing closes this QA reward pool, stops new funding and locks its winner records. Selected bonuses are reserved from the existing quest balances.</p>
       <RevampSelect label="Conclusion mode" value={mode} onValueChange={value=>{setMode(value as typeof mode);setPrepared(null);setAcknowledged(false);}} disabled={busy} options={[{value:"winners",label:"Select winners"},{value:"no-winners",label:"Conclude without winners"}]}/>
       {mode==="winners"?<><div className={styles.list}>{drafts.map((d,i)=><div key={d.key}><h3>Winner {i+1}</h3><RevampSelect label={`Winner ${i+1} quest`} value={d.quest} options={quests} disabled={busy} onValueChange={value=>{const candidate=view!.candidates.find(c=>c.quests.includes(Number(value)));changeDraft(d.key,{quest:value,user:candidate?.user??""});}}/>
         <RevampSelect label={`Winner ${i+1} contributor`} value={d.user} placeholder="Choose an accepted contributor" options={view!.candidates.filter(c=>c.quests.includes(Number(d.quest))).map(c=>({value:c.user,label:c.name}))} disabled={busy} onValueChange={value=>changeDraft(d.key,{user:value as ccc.Hex})}/>
@@ -93,7 +111,7 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
       <div className={styles.actions}><RevampButton disabled={busy||(mode==="winners"&&(!drafts.length||drafts.some(d=>!d.user||!d.quest)))} onClick={review}>Review final results</RevampButton></div>
     </section>}
     {preview&&!previewError&&<section className={styles.panel}><h2>{receipt?"Saved result publication":"Review final reward results"}</h2>
-      {summaries.length?<ul className={styles.list}>{summaries.map(w=><li key={`${w.quest}:${w.user}`}><strong>{w.questTitle} · {w.name} · {w.rank?`Place ${w.rank}`:"Bonus"}</strong><p>{amount(w.amountShannons)} tCKB</p><code>{w.address}</code></li>)}</ul>:<p>Conclude this QA reward pool without winners.</p>}
+      {summaries.length?<ul className={styles.list}>{summaries.map(w=><li key={`${w.quest}:${w.user}`}><strong>{w.questTitle} · {w.name} · {w.rank?`Place ${w.rank}`:"Bonus"}</strong><p>{amount(w.amountShannons)} tCKB{BigInt(w.mainnetCkbShannons??"0")>0n&&<> · {amount(w.mainnetCkbShannons)} CKB (Mainnet) paid separately by the organizer</>}</p><code>{w.address}</code></li>)}</ul>:<p>Conclude this QA reward pool without winners.</p>}
       <dl className={styles.details}><dt>Bonuses reserved</dt><dd>{amount(preview.reservedShannons)} tCKB</dd><dt>Unused pool rewards</dt><dd>{amount(preview.unusedShannons)} tCKB</dd><dt>Added result storage</dt><dd>{amount(preview.addedStorageShannons)} tCKB</dd><dt>Network fee</dt><dd>{amount(preview.feeShannons)} tCKB</dd><dt>New wallet cost</dt><dd>{amount(BigInt(preview.addedStorageShannons)+BigInt(preview.feeShannons))} tCKB</dd></dl>
       {!receipt&&allowed&&<><label className={styles.label}><span><input type="checkbox" checked={acknowledged} disabled={busy} onChange={e=>setAcknowledged(e.target.checked)}/> I confirm closing this QA reward pool and locking these final results.</span></label><RevampButton disabled={busy||!acknowledged} onClick={publish}>Sign &amp; publish results</RevampButton></>}
       {receipt&&<><p>Transaction <code>{receipt.transactionHash}</code></p><div className={styles.actions}>{receipt.phase==="signed"&&allowed&&<RevampButton disabled={busy} onClick={publish}>Submit saved results</RevampButton>}<RevampButton variant="secondary" disabled={busy} onClick={checkConfirmation}>Check results confirmation</RevampButton><a href={`https://testnet.explorer.nervos.org/transaction/${receipt.transactionHash}`} target="_blank" rel="noreferrer">View result transaction</a><RevampButton variant="secondary" disabled={busy} onClick={exportReceipt}>Export public result receipt</RevampButton></div></>}

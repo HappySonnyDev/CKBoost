@@ -709,10 +709,10 @@ export class CampaignAdminService {
    * Fetch all submissions for a campaign
    * Returns submissions grouped by quest ID and user details
    */
-  async fetchCampaignSubmissions(campaignTypeId: ccc.Hex): Promise<{
+  async fetchCampaignSubmissions(campaignTypeId: ccc.Hex, includeWalletAddresses = false, strict = false): Promise<{
     submissions: Map<
       number,
-      Array<UserSubmissionRecordLike & { userTypeId: string }>
+      Array<UserSubmissionRecordLike & { userTypeId: string; walletAddress?: string }>
     >;
     userDetails: Map<string, UserDataLike>;
     campaignData: CampaignDataLike;
@@ -755,20 +755,31 @@ export class CampaignAdminService {
     // Process submissions
     const submissions = new Map<
       number,
-      Array<UserSubmissionRecordLike & { userTypeId: string }>
+      Array<UserSubmissionRecordLike & { userTypeId: string; walletAddress?: string }>
     >();
     const userDetails = new Map<string, UserDataLike>();
     let totalSubmissions = 0;
     let pendingReview = 0;
+    // Publishing results requires a complete queue for this protocol. Ordinary
+    // browsing can still render the readable rows when a profile is unavailable.
+    const protocol = strict ? this.protocolCell?.cellOutput.type?.hash() : undefined;
+    if (strict && !protocol) throw Error("The campaign protocol cannot be verified.");
 
     for (const userCell of userCells) {
       try {
         // Extract user type ID
         const userTypeId = extractTypeIdFromUserCell(userCell);
+        if (strict) {
+          if (!userTypeId || !userCell.cellOutput.type) throw Error("Missing user identity.");
+          const args = ConnectedTypeID.decode(userCell.cellOutput.type.args);
+          if (ccc.hexFrom(args.connected_key) !== protocol) continue;
+          if (userDetails.has(userTypeId)) throw Error("Duplicate user identity.");
+        }
         if (!userTypeId) continue;
 
         // Parse user data
         const userData = parseUserData(userCell);
+        if (strict && !userData) throw Error("Unreadable user profile.");
         if (!userData) continue;
 
         // Store user details
@@ -789,9 +800,20 @@ export class CampaignAdminService {
             recordCampaignId = "0x";
           }
 
-          return recordCampaignId === campaignTypeId;
+          if (strict && !/^0x[0-9a-f]{64}$/i.test(recordCampaignId)) throw Error("Invalid submission identity.");
+          return strict ? recordCampaignId.toLowerCase() === campaignTypeId.toLowerCase() : recordCampaignId === campaignTypeId;
         });
 
+        // Derive the display address from the same live cell as the submission.
+        // A missing label must never remove a participant from the queue.
+        let walletAddress: string | undefined;
+        if (includeWalletAddresses && userSubmissions.length) {
+          try {
+            walletAddress = ccc.Address.fromScript(userCell.cellOutput.lock, this.signer.client).toString();
+          } catch {
+            walletAddress = undefined;
+          }
+        }
         // Group submissions by quest ID
         for (const submission of userSubmissions) {
           const questId = Number(submission.quest_id);
@@ -803,6 +825,7 @@ export class CampaignAdminService {
           submissions.get(questId)!.push({
             ...submission,
             userTypeId,
+            ...(walletAddress && { walletAddress }),
           });
 
           totalSubmissions++;
@@ -819,6 +842,7 @@ export class CampaignAdminService {
           }
         }
       } catch (err) {
+        if (strict) throw Error("A contributor record could not be verified. Refresh submissions before concluding.");
         log.error("Failed to process user cell", err);
         continue;
       }

@@ -118,6 +118,9 @@
 .standingNumbers small { font-weight: 500; }
 .standingNumbers em { font-weight: 400; line-height: 16px; }
 .aside .note { font-weight: 400; }
+.claimDetails { margin-top: 8px; }
+.claimDetails summary { cursor: pointer; color: var(--ckb-text-link); }
+.claimDetails code { display: block; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; }
 .aside .divider { border: 0; background: var(--ckb-border-subtle); }
 .checklist, .checklist ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .checklist h3, .prizes h3 { margin: 0; font-size: 16px; font-weight: 700; line-height: 24px; }
@@ -185,4 +188,31 @@ button.avatar { padding: 0; }
   color: var(--ckb-text-secondary);
   font-size: 14px;
   line-height: 20px;
+}
+
+.prizeGroup { display:grid; min-width:0; gap:12px; grid-template-columns:minmax(0,1fr); container-type:inline-size; }
+.poolAction { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
+.poolHeading { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; }
+.poolList .poolAction { min-height:64px; padding-block:8px; border-top:1px solid var(--ckb-border-subtle); }
+.poolList .textLink { padding:8px; font-size:16px; line-height:24px; }
+.poolList .textLink:hover { text-decoration:underline; }
+.poolBadge { display:flex; align-items:center; gap:4px; min-width:0; max-width:100%; padding:4px 8px; border-radius:4px; background:var(--ckb-accent-subtle); color:var(--ckb-accent-text); font-size:14px; font-weight:400; line-height:20px; overflow-wrap:anywhere; }
+.poolBadge svg { color:var(--ckb-status-warning-text); }
+.prizeGroup .prizeTotal { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:8px; }
+@media (min-width:801px) {
+  /* The 360px asset summary extends 2px past the 358px tier grid. */
+  .standing[data-view="final"] + .prizes .prizeGroup { margin-inline-end:-2px; }
+  .standing[data-view="final"] + .prizes .prizeGroup > :not(.prizeTotal) { margin-inline-end:2px; }
+}
+.prizeGroup .prizeIcon { flex-basis:14px; height:14px; }
+.prizeGroup .prizeTotal strong svg { flex:none; }
+.prizeGroup .tierHead, .prizeGroup .tier { display:grid; gap:8px; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+.prizeGroup[data-count="2"] { --prize-columns: minmax(0,122fr) minmax(0,110fr) minmax(0,110fr); }
+.prizeGroup[data-count="3"] { --prize-columns: minmax(0,122fr) minmax(0,100fr) minmax(0,56fr) minmax(0,56fr); }
+.prizeGroup:not([data-count="1"]) .tierHead, .prizeGroup:not([data-count="1"]) .tier { grid-template-columns:var(--prize-columns); }
+.prizeGroup .tier strong, .prizeGroup .tierHead span:not(:first-child) { max-width:none; text-align:right; }
+.prizeGroup > div > *, .prizeGroup strong > span:not(.prizeIcon) { min-width:0; overflow-wrap:anywhere; }
+@container (max-width:320px) {
+  .prizeGroup[data-count="3"] .tierHead, .prizeGroup[data-count="3"] .tier { grid-template-columns:minmax(0,1.3fr) repeat(3,minmax(0,1fr)); gap:4px; }
+  .prizeGroup[data-count="3"] .prizeTotal strong { gap:3px; font-size:16px; }
 }

@@ -23,13 +23,36 @@ describe("Campaign launch progress", () => {
     expect(props.onCancel).toHaveBeenCalledTimes(1);
     view.rerender(<LaunchDock {...props} launch={{...storage, minimized:true}}/>);
     expect(button("Cancel")).toBeEnabled();
-    for (const patch of [{error:"Failed"}, {txHash}, {stage:"wallet" as const}]) {
+    for (const patch of [{error:"Failed"}, {txHash}, {stage:"wallet" as const, txHash}]) {
       view.rerender(<LaunchDock {...props} launch={{...storage, ...patch}}/>);
       expect(screen.queryByRole("button", {name:"Cancel"})).toBeNull();
     }
     view.rerender(<LaunchDock {...props} launch={storage} onCancel={undefined}/>);
     expect(screen.queryByRole("button", {name:"Cancel"})).toBeNull();
     expect(props.onContinue).not.toHaveBeenCalled();
+  });
+
+  it("explains how to reject an outstanding wallet request without clearing the publishing lock", () => {
+    render(<LaunchDock {...props} launch={{...storage,stage:"wallet",minimized:true}}/>);
+    fireEvent.click(button("Cancel"));
+    expect(screen.getByRole("status")).toHaveTextContent("Reject the signature request in your wallet");
+    expect(props.onCancel).not.toHaveBeenCalled();
+    expect(props.onContinue).not.toHaveBeenCalled();
+    fireEvent.click(button("Back"));
+    expect(button("Cancel")).toBeEnabled();
+  });
+
+  it.each([false,true])("closes confirmed progress without losing the receipt (minimized %s)", minimized=>{
+    const launch: Launch={...storage,stage:"confirmed",txHash,campaignId,minimized};
+    const view=render(<LaunchDock {...props} launch={launch}/>);
+    fireEvent.click(button("Close publishing progress"));
+    expect(screen.queryByRole("region")).toBeNull();
+    expect(props.onContinue).not.toHaveBeenCalled();
+    fireEvent.click(button("Show receipt"));
+    if(minimized) expect(props.onMinimize).toHaveBeenCalledTimes(1);
+    view.rerender(<LaunchDock {...props} launch={{...launch,minimized:false}}/>);
+    expect(button("Show full CKB transaction ID")).toHaveTextContent(shortHash);
+    expect(screen.getByRole("link",{name:"View campaign"})).toBeVisible();
   });
 
   it("follows each supplied stage and keeps references and campaign links hidden until confirmation", () => {

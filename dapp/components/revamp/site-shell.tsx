@@ -11,6 +11,7 @@ import { usePendingTransactions } from "@/lib/providers/pending-transaction-prov
 import { useDiscovery } from "@/lib/revamp/discovery-provider";
 import { useHeaderAccount, type HeaderAccountScope } from "@/lib/revamp/use-header-account";
 import { RevampButton, RevampIcon } from "./ui";
+import { WalletMenu } from "./wallet-menu";
 import { useRevampTheme } from "./theme";
 import { FigmaIcon } from "./figma-icon";
 import styles from "./site-shell.module.css";
@@ -27,10 +28,67 @@ function DiscoveryHeader() {
   return <RevampHeaderAccount protocolCell={discovery.protocolCell} protocolLoading={discovery.protocolLoading} protocolError={discovery.protocolError?.message} />;
 }
 
-export function RevampHeaderAccount(scope: HeaderAccountScope) {
-  const { theme, toggleTheme, portalContainer } = useRevampTheme();
-  const pathname = usePathname();
+function WalletControls({account, scope, isPlatformAdmin, activeCount}: {
+  account: ReturnType<typeof useHeaderAccount>;
+  scope: HeaderAccountScope;
+  isPlatformAdmin: boolean;
+  activeCount: number;
+}) {
   const { open } = ccc.useCcc();
+  const { portalContainer } = useRevampTheme();
+  const [notice, setNotice] = useState<{message: string; failed: boolean}>();
+  const operation = useRef(0);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(undefined), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  async function copyAddress() {
+    const address = account.address;
+    if (!address) return;
+    const id = ++operation.current;
+    try {
+      await navigator.clipboard.writeText(address);
+      if (operation.current === id) setNotice({message: "Wallet address copied.", failed: false});
+    } catch {
+      if (operation.current === id) setNotice({message: "Copy failed. Select the address in My profile.", failed: true});
+    }
+  }
+  const points = account.points?.toLocaleString("en-US") ?? "—";
+
+  return <div className={styles.walletGroup}>
+    <DropdownMenu.Root open={account.isConnected ? undefined : false}>
+    <DropdownMenu.Trigger asChild>
+    <RevampButton onClick={() => { if (!account.isConnected) open(); }} variant={account.isConnected ? "secondary" : "primary"} className={`${styles.wallet} ${account.isConnected ? styles.connectedWallet : ""}`}
+      aria-label={`${account.isConnected ? `Open wallet${account.address ? ` ${account.address}` : ""}` : 'Connect wallet'}${activeCount ? `, ${activeCount} pending transactions` : ''}`}>
+      {account.isConnected && <span className={styles.walletPoints} title={account.error ?? (account.isLoading ? "Loading Points balance" : account.points === null ? "Points balance unavailable" : `${points} spendable Points`)} aria-label={account.points === null ? "Points balance unavailable" : `${points} spendable Points`}>
+        <FigmaIcon name="trophy" size={18} /><span>{points}</span>
+      </span>}
+      <span className={styles.walletAddress}><FigmaIcon name="wallet" size={18} /><span className={styles.walletLabel}>{account.isConnected ? account.displayAddress ?? "Wallet" : "Connect wallet"}</span></span>
+      {!account.isConnected && <span className={styles.walletSpacer} aria-hidden="true" />}
+    </RevampButton>
+    </DropdownMenu.Trigger>
+    {account.isConnected && <DropdownMenu.Portal container={portalContainer ?? undefined}>
+      <DropdownMenu.Content align="end" sideOffset={8} collisionPadding={12} className={styles.walletMenu} aria-label="Wallet">
+        <WalletMenu account={account} scope={scope} admin={isPlatformAdmin} points={points} copyAddress={copyAddress} />
+      </DropdownMenu.Content>
+    </DropdownMenu.Portal>}
+    </DropdownMenu.Root>
+    {account.isConnected && account.address && (
+      <button type="button" className={styles.copyAddress} onClick={copyAddress} aria-label="Copy connected wallet address" title="Copy wallet address">
+        <span className={styles.copyIcon} aria-hidden />
+      </button>
+    )}
+    {account.isConnected && activeCount > 0 && <span aria-hidden className={styles.pending}>{activeCount}</span>}
+    {notice && (
+      <span className={styles.copyNotice} role={notice.failed ? "alert" : "status"}>{notice.message}</span>
+    )}
+  </div>;
+}
+
+export function RevampHeaderAccount(scope: HeaderAccountScope) {
+  const { theme, toggleTheme } = useRevampTheme();
+  const pathname = usePathname();
   const account = useHeaderAccount(scope);
   const isPlatformAdmin = useMemo(() => {
     if (!account.isConnected || !account.lockHash || !scope.protocolCell || scope.protocolLoading || scope.protocolError) return false;
@@ -38,15 +96,14 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
       return ProtocolData.decode(scope.protocolCell.outputData).protocol_config.admin_lock_hash_vec.some(value => ccc.hexFrom(value).toLowerCase() === account.lockHash!.toLowerCase());
     } catch { return false; }
   }, [account.isConnected, account.lockHash, scope.protocolCell, scope.protocolLoading, scope.protocolError]);
-  const [walletMenuOpen, setWalletMenuOpen] = useState(false);
-  useEffect(() => { setWalletMenuOpen(false); }, [account.address, account.isConnected]);
   const { activeCount } = usePendingTransactions();
+  // Finishing a transaction must not clear the resolved wallet or unmount its menu.
+  const { refreshPoints } = account;
   const previousPending = useRef(activeCount);
   useEffect(() => {
-    if (previousPending.current > 0 && activeCount === 0) account.refresh();
+    if (previousPending.current > 0 && activeCount === 0) refreshPoints();
     previousPending.current = activeCount;
-  }, [activeCount, account.refresh]);
-  const points = account.points?.toLocaleString("en-US") ?? "—";
+  }, [activeCount, refreshPoints]);
 
   return <header className={styles.header}>
     <Link href="/revamp" prefetch={false} className={styles.brand} aria-label="CKBoost home">
@@ -63,28 +120,8 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
       {isPlatformAdmin && <Link href="/revamp/admin" prefetch={false} aria-current={pathname === "/revamp/admin" || pathname.startsWith("/revamp/admin/") ? "page" : undefined}><span className={styles.navAdmin} aria-hidden="true" />Admin console</Link>}
     </nav>
     <div className={styles.actions}>
-      <DropdownMenu.Root open={account.isConnected && walletMenuOpen} onOpenChange={next => { if (account.isConnected) setWalletMenuOpen(next); }}>
-      <DropdownMenu.Trigger asChild>
-      <RevampButton onClick={() => { if (!account.isConnected) open(); }} variant={account.isConnected ? "secondary" : "primary"} className={`${styles.wallet} ${account.isConnected ? styles.connectedWallet : ""}`}
-        aria-label={`${account.isConnected ? `Open wallet${account.address ? ` ${account.address}` : ""}` : 'Connect wallet'}${activeCount ? `, ${activeCount} pending transactions` : ''}`}>
-        {account.isConnected && <span className={styles.walletPoints} title={account.error ?? (account.isLoading ? "Loading Points balance" : account.points === null ? "Points balance unavailable" : `${points} spendable Points`)} aria-label={account.points === null ? "Points balance unavailable" : `${points} spendable Points`}>
-          <FigmaIcon name="trophy" size={18} /><span>{points}</span>
-        </span>}
-        <span className={styles.walletAddress}><FigmaIcon name="wallet" size={18} /><span className={styles.walletLabel}>{account.isConnected ? account.displayAddress ?? "Wallet" : "Connect wallet"}</span></span>
-        {!account.isConnected && <span className={styles.walletSpacer} aria-hidden="true" />}
-        {account.isConnected && activeCount > 0 && <span className={styles.pending}>{activeCount}</span>}
-      </RevampButton>
-      </DropdownMenu.Trigger>
-      {account.isConnected && <DropdownMenu.Portal container={portalContainer ?? undefined}>
-        <DropdownMenu.Content align="end" sideOffset={8} className={styles.walletMenu}>
-          <DropdownMenu.Item asChild><Link href="/revamp/profile" prefetch={false} className={styles.walletMenuItem}>My profile</Link></DropdownMenu.Item>
-          {isPlatformAdmin && <DropdownMenu.Item asChild><Link href="/revamp/admin" prefetch={false} className={styles.walletMenuItem}>Admin console</Link></DropdownMenu.Item>}
-          {isPlatformAdmin && <DropdownMenu.Item asChild><Link href="/platform-admin?tab=protocol" prefetch={false} className={styles.walletMenuItem}>Protocol settings</Link></DropdownMenu.Item>}
-          <DropdownMenu.Item className={styles.walletMenuItem} onSelect={() => open()}>Manage wallet</DropdownMenu.Item>
-          <DropdownMenu.Item className={styles.walletMenuItem} onSelect={account.refresh}>Refresh points</DropdownMenu.Item>
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>}
-      </DropdownMenu.Root>
+      <WalletControls key={account.isConnected ? account.address ?? "connecting" : "disconnected"}
+        account={account} scope={scope} isPlatformAdmin={isPlatformAdmin} activeCount={activeCount} />
       <RevampButton variant="secondary" size="icon" disabled className={styles.notifications}
         aria-label="Notifications (coming soon)" title="Notifications are coming soon">
         <FigmaIcon name="bell" />

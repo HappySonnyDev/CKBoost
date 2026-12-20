@@ -1,5 +1,6 @@
 "use client";
 import type {useAdminCampaignsApproval} from "@/lib/revamp/use-admin-campaigns-approval";
+import {isFailedQaAttempt} from "@/lib/revamp/qa-approval-compat";
 import {CreationModal} from "./creation-modal";
 import {RevampButton} from "./ui";
 import styles from "./admin-campaigns.module.css";
@@ -19,7 +20,9 @@ export function AdminCampaignApprovalStatus({approval, network, approvedCampaign
     <div className={styles.pendingReceipt} key={receipt.transactionHash}>
       <span title={receipt.campaignId}>Campaign {receipt.campaignId.slice(0,10)}…{receipt.campaignId.slice(-6)}</span>
       <a href={`${endpoint}/transaction/${receipt.transactionHash}`} target="_blank" rel="noreferrer">View transaction</a>
-      <RevampButton size="small" variant="secondary" disabled={busy} onClick={() => void approval.check(receipt)}>Check confirmation</RevampButton>
+      <RevampButton size="small" variant="secondary" disabled={busy} onClick={() => void approval.check(receipt)}>
+        {isFailedQaAttempt(receipt) ? "Verify and archive failed approval" : "Check confirmation"}
+      </RevampButton>
     </div>
   );
   return <>

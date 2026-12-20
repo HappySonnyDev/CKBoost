@@ -1,3 +1,4 @@
+import { reviewedCommunityRevision } from "@/lib/ckb/qa-funding-upgrade-runtime.mjs";
 import { ccc, ssri } from "@ckb-ccc/connector-react";
 import { CampaignData, ConnectedTypeID, TransactionRecipe, UserData, type QuestDataLike } from "ssri-ckboost/types";
 import { removeQuestSubmissionRecords } from "@/lib/user-submission-records";
@@ -26,7 +27,7 @@ function qa(client: ccc.Client) {
     "Submission deletion is only enabled on local QA.");
   const runtime = assertRewardQaRuntime();
   const code = runtime.current.testnet.ckboostUserType;
-  check(runtime.schema === "ckboost-isolated-testnet-runtime/v6" && runtime.revisionHash === REVISION &&
+  check(runtime.schema === "ckboost-isolated-testnet-runtime/v6" && reviewedCommunityRevision(runtime) === REVISION &&
     runtime.executorUrl === "http://127.0.0.1:9091/" && code?.isTypeId && client.addressPrefix === "ckt" &&
     /^(https:\/\/testnet\.ckb(app)?\.dev\/?|wss:\/\/testnet\.ckb(app)?\.dev\/ws)$/.test(client.url),
     "The reviewed QA environment or Testnet wallet changed.");

@@ -3,6 +3,22 @@ import {CampaignReviewersWorkspace}from'../campaign-reviewers-workspace';
 import {readCreationAuthorization}from'@/lib/revamp/creation-authorization';
 import {prepareCampaignReviewers,campaignReviewerAction}from'@/lib/revamp/campaign-reviewer-actions';
 import {encodeCampaignReviewers}from'@/lib/revamp/reviewer-access';
+let mockMutationBlock="";
+jest.mock("@/lib/revamp/use-campaign-mutation",()=>({useCampaignMutationBlock:()=>mockMutationBlock}));
+
+test("the published campaign keeps reviewer receipts accessible without offering a new signature",async()=>{
+  mockMutationBlock="Campaign concluded.";
+  try{
+    reviewer("view",true);
+    mockSnapshot.capabilities.canManageStaff=true;
+    mockSaved={actorLockHash:actor,phase:"signed",transactionHash:id};
+    mount();
+    expect(await screen.findByRole("button",{name:"Check confirmation"})).toBeEnabled();
+    expect(screen.getByRole("button",{name:"Save transaction receipt"})).toBeEnabled();
+    expect(screen.getByRole("button",{name:"Submit saved signature"})).toBeDisabled();
+    expect(screen.queryByText("Review permission changes")).not.toBeInTheDocument();
+  }finally{mockMutationBlock="";}
+});
 const id='0x'+'aa'.repeat(32),actor='0x'+'bb'.repeat(32);let mockSigner:unknown,mockSaved:unknown,mockSnapshot:ReturnType<typeof makeSnapshot>;
 function makeSnapshot(signer:unknown){return {signer,campaignTypeId:id,client:{},lockHash:actor,campaignCell:{outPoint:{txHash:id,index:0n}},campaignData:{metadata:{title:'Reviewer campaign'},staff_lock_hash_vec:[] as string[]},capabilities:{canManageStaff:true,canViewSubmissions:true,canEditCampaign:true}};}
 jest.mock('@ckb-ccc/connector-react',()=>({ccc:{...jest.requireActual('@ckb-ccc/core'),useSigner:()=>mockSigner,useCcc:()=>({open:jest.fn()})}}));

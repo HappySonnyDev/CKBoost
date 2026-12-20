@@ -19,6 +19,7 @@ import {assertCampaignReviewerInvitations} from "./reviewer-invitation";
 import {assertRewardQaScope} from "./reward-qa-scope";
 import {buildRewardQaDeadlineData} from "./reward-qa-deadline";
 import {assertCampaignCanReopen} from "./campaign-reopen-check";
+import {assertCampaignMutable,hasFixedCampaignSettings,needsConclusionCheck,REVIEWER_CLOSE_READ_ONLY} from "./campaign-mutation";
 
 export type CreationPublishStage = "storage" | "wallet" | "broadcast" | "confirming" | "confirmed";
 export interface CreationStorageInput {
@@ -75,6 +76,7 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
     return {hash,cell,data};
   };
   const initial=await loadAuthority();
+  if(campaignTypeId && hasFixedCampaignSettings(campaignTypeId,initial.cell.cellOutput.type?.hash()))throw Error(REVIEWER_CLOSE_READ_ONLY);
   const funding=hasFunding?await prepareCreationRewardFunding(signer,initial.cell,model.quests,options.isCurrentAccount,options.onSubmissionAttempt):null;
   if(Object.keys(validateCreation(model,funding?.assets)).length)throw Error("Complete the required campaign and reward fields before publishing.");
   const campaignHash=ccc.hexFrom(initial.data.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash);
@@ -88,21 +90,23 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
     const before=data.staff_lock_hash_vec.map(v=>ccc.hexFrom(v)),after=model.staff;
     const granular=decodeCampaignReviewers(before,REVIEWER_QA_PROTOCOL).version===2||decodeCampaignReviewers(after,REVIEWER_QA_PROTOCOL).version===2;
     const extending=endingTime>ccc.numFrom(data.ending_time);
-    if(!granular&&!extending)return data.quests;
-    guardEdit=true;
     const caps=getCreationCapabilities(authority.hash,authority.cell,authority.data,{id:campaignTypeId,cell,data});
+    const snapshot={signer,client:signer.client,lockHash:authority.hash,protocolCell:authority.cell,protocolData:authority.data,
+      campaignTypeId,campaignCell:cell,campaignData:data,capabilities:caps};
+    if(!granular&&!extending&&!needsConclusionCheck(snapshot))return data.quests;
+    guardEdit=true;
     if(!caps.canEditCampaign)throw Error("Your current campaign permission does not allow editing.");
     let quests=data.quests;
     // Editing other fields alongside the deadline uses the full publisher.
     // The reward pool can be concluded without changing the campaign cell.
     if(extending){
-      const snapshot={signer,client:signer.client,lockHash:authority.hash,protocolCell:authority.cell,protocolData:authority.data,
-        campaignTypeId,campaignCell:cell,campaignData:data,capabilities:caps};
       assertRewardQaScope(snapshot);
       quests=buildRewardQaDeadlineData(data,endingTime.toString()).quests;
       if(ccc.numFrom(data.ending_time)<=BigInt(Math.floor(Date.now()/1000))){
         await assertCampaignCanReopen(snapshot,options.isCurrentAccount);
       }
+    }else{
+      await assertCampaignMutable(snapshot,options.isCurrentAccount);
     }
     if(!granular)return quests;
     if(caps.canManageStaff){
@@ -217,13 +221,43 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
     await checkQaEdit(fresh,cell,CampaignData.decode(cell.outputData));
     await assertAccount();
   };
-  const guardedClient=guardEdit?new Proxy(signer.client,{get(target,key,receiver){const fn=Reflect.get(target,key,target);if(key==="sendTransaction"||key==="sendTransactionNoCache")return async(...args:unknown[])=>{await verifyEdit();return fn.apply(key==="sendTransaction"?receiver:target,args);};return typeof fn==="function"?fn.bind(target):fn;}}):signer.client;
-  const guardedSigner=guardEdit?new Proxy(signer,{get(target,key,receiver){if(key==="client")return guardedClient;const fn=Reflect.get(target,key,target);if(["prepareTransaction","signTransaction","signOnlyTransaction","sendTransaction"].includes(String(key)))return async(...args:unknown[])=>{await verifyEdit();return fn.apply(receiver,args);};return typeof fn==="function"?fn.bind(target):fn;}}):signer;
+  // A funded launch already records the signed hash at its own send boundary.
+  let sending = false;
+  const guardedClient = new Proxy(signer.client, {
+    get(target, key, receiver) {
+      const fn = Reflect.get(target, key, target);
+      if (key === "sendTransaction" || key === "sendTransactionNoCache") {
+        return async (...args: unknown[]) => {
+          if (guardEdit) await verifyEdit();
+          if (!options.isCurrentAccount()) throw new Error("Campaign preparation stopped.");
+          if (!sending) {
+            sending = true;
+            onStage("broadcast", "Sending transaction to CKB…");
+          }
+          return fn.apply(key === "sendTransaction" ? receiver : target, args);
+        };
+      }
+      return typeof fn === "function" ? fn.bind(target) : fn;
+    },
+  });
+  const guardedSigner = funding && !guardEdit ? signer : new Proxy(signer, {
+    get(target, key, receiver) {
+      if (key === "client") return guardedClient;
+      const fn = Reflect.get(target, key, target);
+      if (["prepareTransaction", "signTransaction", "signOnlyTransaction", "sendTransaction"].includes(String(key))) {
+        return async (...args: unknown[]) => {
+          if (guardEdit) await verifyEdit();
+          return fn.apply(receiver, args);
+        };
+      }
+      return typeof fn === "function" ? fn.bind(target) : fn;
+    },
+  });
   const service=createCreationCampaignService(guardedSigner,authority.cell,authority.data,instance);
   onStage("wallet","Waiting for wallet signature");
   await assertAccount();
   const txHash=funding?await service.updateCampaign(data,undefined,undefined,undefined,undefined,funding.funding):await service.updateCampaign(data,undefined,undefined);
-  onStage("broadcast","Transaction sent to the network.");
+  if (!sending) onStage("broadcast","Transaction sent to the network.");
   registerPendingTransaction(txHash,{label:campaignTypeId?"Update campaign":"Launch campaign",description:model.title,context:"revamp-creation"});
   onStage("confirming","Waiting for CKB confirmation");
   return txHash;

@@ -92,6 +92,27 @@ async function reviewProposal(){
   return f;
 }
 
+test("direct tips keep an explicit fee review between the amount form and signing",async()=>{
+  const f=fixture();
+  localStorage.removeItem(f.key);
+  jest.mocked(preparePersonalTip).mockResolvedValueOnce({
+    transaction:f.transaction,memo:f.receipt.memo,actor:f.receipt.memo.sender,
+    fee:1234n,asset:personalTipAssets(f.scope)[0],recipientCapacity:10000000000n,
+  });
+  render(f.modal());
+  const amount=screen.getByLabelText("Tip amount");
+  fireEvent.change(amount,{target:{value:"100"}});
+  const first=screen.getByRole("button",{name:"Continue to wallet"});
+  await waitFor(()=>expect(first).toBeEnabled());
+  fireEvent.click(first);
+  await screen.findByText(/Network fee: 0.00001234 tCKB/);
+  expect(screen.getByText("Confirm in wallet")).toBeEnabled();
+  expect(signPersonalTip).not.toHaveBeenCalled();
+  fireEvent.change(amount,{target:{value:"101"}});
+  expect(screen.queryByText("Confirm in wallet")).not.toBeInTheDocument();
+  expect(screen.getByText("Continue to wallet")).toBeEnabled();
+});
+
 test.each(["ckb","udt"])("MAX cannot fill zero or start a review without spendable %s",async kind=>{
   const f=fixture();
   localStorage.removeItem(f.key);
@@ -105,7 +126,7 @@ test.each(["ckb","udt"])("MAX cannot fill zero or start a review without spendab
   fireEvent.click(max);
   expect(screen.getByLabelText("Tip amount")).toHaveValue("");
   fireEvent.change(screen.getByLabelText("Tip amount"),{target:{value:"1"}});
-  expect(screen.getByRole("button",{name:"Review transaction"})).toBeDisabled();
+  expect(screen.getByRole("button",{name:"Continue to wallet"})).toBeDisabled();
   expect(preparePersonalTip).not.toHaveBeenCalled();
 });
 
@@ -359,7 +380,7 @@ test("switching wallets does not expose another sender's receipt",async()=>{
   const viewer=render(f.modal());
   mockAccount={address:f.other.address,lockHash:f.other.lockHash,isConnected:true};
   viewer.rerender(f.modal());
-  await waitFor(()=>expect(screen.getByText("Review transaction")).toBeInTheDocument());
+  await waitFor(()=>expect(screen.getByText("Continue to wallet")).toBeInTheDocument());
   expect(screen.queryByText("Submit saved signature")).not.toBeInTheDocument();
   expect(localStorage.getItem(f.key)).not.toBeNull();
 });

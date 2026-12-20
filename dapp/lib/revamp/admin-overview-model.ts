@@ -13,7 +13,17 @@ export interface AdminActionItem {id: string;type: "campaign" | "tipping";title:
 export interface AdminActivityItem {id: string;kind: "campaign" | "tipping" | "user" | "achievement" | "reward";title: string;description: string;at: number | null;href?: string}
 export interface AdminFundingAsset {id: string;symbol: string;decimals: number | null;campaignAmount: bigint | null;tippingAmount: bigint | null}
 export interface AdminHistoryPoint {at: number;value: bigint}
-export interface AdminOverviewFunding {campaignCkbShannons: bigint | null;tippingCkbShannons: bigint | null;assets: AdminFundingAsset[];campaignHistory: AdminHistoryPoint[] | null;tippingHistory: AdminHistoryPoint[] | null;historyUnavailableReason: string}
+type Pool = "campaign" | "tipping";
+export interface AdminOverviewFunding {
+  campaignCkbShannons: bigint | null;
+  tippingCkbShannons: bigint | null;
+  assets: AdminFundingAsset[];
+  campaignHistory: AdminHistoryPoint[] | null;
+  tippingHistory: AdminHistoryPoint[] | null;
+  historyUnavailableReason: string;
+  historyStatus?: Record<Pool, "pending" | "error" | "success">;
+  nativeOutpoints?: Record<Pool, string[]>;
+}
 export interface AdminCampaignRecord {id: ccc.Hex;cell: ccc.Cell;data: ReturnType<typeof CampaignData.decode>}
 export interface AdminTippingRecord {id: ccc.Hex;cell: ccc.Cell;data: ReturnType<typeof TippingData.decode>}
 export interface AdminCurrentSnapshot {protocolTypeHash: ccc.Hex;campaigns: AdminCampaignRecord[];tippings: AdminTippingRecord[]}
@@ -99,6 +109,7 @@ export async function readAdminFunding(scope: ProfileReadScope, snapshot: AdminC
   const cells = await readProfilePages(scope, {script: {codeHash: fundingCode, hashType: "type", args: "0x"}, scriptType: "lock", scriptSearchMode: "prefix", withData: true}, `admin-funding:${scope.protocolHash}:${fundingCode}`, signal);
   let campaignCkbShannons = 0n, tippingCkbShannons = 0n;
   const assets = new Map<string, AdminFundingAsset>();
+  const nativeOutpoints: Record<Pool, string[]> = {campaign: [], tipping: []};
   const {udtRegistry} = await import("@/lib/services/udt-registry");
   for (const cell of cells) {
     const lock = cell.cellOutput.lock;
@@ -106,7 +117,12 @@ export async function readAdminFunding(scope: ProfileReadScope, snapshot: AdminC
     const campaign = campaignHashes.has(lock.args.toLowerCase()), tipping = lock.args.toLowerCase() === scope.protocolHash;
     if (!campaign && !tipping) continue;
     const type = cell.cellOutput.type;
-    if (!type) {if (campaign) campaignCkbShannons += cell.cellOutput.capacity; else tippingCkbShannons += cell.cellOutput.capacity; continue;}
+    if (!type) {
+      if (campaign) campaignCkbShannons += cell.cellOutput.capacity;
+      else tippingCkbShannons += cell.cellOutput.capacity;
+      nativeOutpoints[campaign ? "campaign" : "tipping"].push(`${cell.outPoint.txHash}:${cell.outPoint.index}`);
+      continue;
+    }
     const id = type.hash().toLowerCase(), isPoints = type.eq(pointsType), token = udtRegistry.getTokenByScriptHash(id);
     const trustedToken = token?.network === scope.network ? token : undefined;
     const knownAmount = accepted.has(id), bytes = ccc.bytesFrom(cell.outputData);
@@ -118,8 +134,95 @@ export async function readAdminFunding(scope: ProfileReadScope, snapshot: AdminC
     }
     assets.set(id, previous);
   }
-  return {campaignCkbShannons, tippingCkbShannons, assets: [...assets.values()], campaignHistory: null, tippingHistory: null,
+  return {campaignCkbShannons, tippingCkbShannons, assets: [...assets.values()], nativeOutpoints, campaignHistory: null, tippingHistory: null,
     historyUnavailableReason: "Current untyped CKB capacity and configured UDT balances only. Historical balance series are unavailable; typed-cell storage capacity is not spendable CKB funding."};
+}
+/** Replay the exact locks represented by the overview's live balance. A transfer
+ * between campaigns appears in both indexes but only changes the total once.
+ * Typed cells are tracked for continuity, never counted as native funding. */
+export async function readAdminFundingSeries(
+  scope: ProfileReadScope, snapshot: AdminCurrentSnapshot, funding: AdminOverviewFunding, pool: Pool, signal?: AbortSignal,
+): Promise<AdminHistoryPoint[]> {
+  assertSnapshot(scope, snapshot);
+  const expected = funding.nativeOutpoints?.[pool], total = funding[`${pool}CkbShannons`];
+  if (!expected || total == null) throw new Error("Missing current funding evidence.");
+  const {client} = scope;
+  const active = () => {if (signal?.aborted) throw discoveryAbortError();};
+  active();
+  const height = (await request(scope, "funding-tip", () => client.getTipHeader(), signal)).number - 5n;
+  if (height < 0n) throw new Error("Waiting for six confirmations.");
+  const anchor = await request(scope, `funding-anchor:${height}`, () => client.getHeaderByNumberNoCache(height), signal);
+  if (!anchor?.hash || anchor.number !== height) throw new Error("Missing funding history anchor.");
+  const codeHash = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_funding_lock_code_hash);
+  const argsSet = new Set(pool === "campaign" ? snapshot.campaigns.map(r => r.cell.cellOutput.type!.hash()) : [scope.protocolHash]);
+  const indexed = new Map<ccc.Hex, {height: bigint; index: bigint; cells: Set<string>}>();
+  for (const args of argsSet) {
+    const lock = ccc.Script.from({codeHash, hashType:"type", args});
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    for (;;) {
+      active();
+      const page = await request(scope, `funding:${anchor.hash}:${lock.hash()}:${cursor}`, () => client.findTransactionsPaged({
+        script:lock, scriptType:"lock", scriptSearchMode:"exact", groupByTransaction:true, filter:{blockRange:[0, height + 1n]},
+      }, "asc", 100, cursor), signal);
+      for (const tx of page.transactions) {
+        const row = indexed.get(tx.txHash) ?? {height:tx.blockNumber, index:tx.txIndex, cells:new Set<string>()};
+        if (row.height !== tx.blockNumber || row.index !== tx.txIndex || row.height > height || !tx.cells.length)
+          throw new Error("Inconsistent funding index.");
+        for (const cell of tx.cells) row.cells.add(`${args}:${cell.isInput}:${cell.cellIndex}`);
+        indexed.set(tx.txHash, row);
+      }
+      if (indexed.size > 3000) throw new Error("Funding history exceeds the complete-read limit.");
+      if (page.transactions.length < 100) break;
+      if (!page.lastCursor || cursors.has(page.lastCursor) || cursors.size >= 30) throw new Error("Incomplete funding index.");
+      cursor = page.lastCursor;
+      cursors.add(cursor);
+    }
+  }
+  const rows = [...indexed].sort(([, a], [, b]) => Number(a.height - b.height || a.index - b.index));
+  const live = new Map<string, {args: ccc.Hex; native: bigint | null}>();
+  const series: AdminHistoryPoint[] = [];
+  let balance = 0n;
+  for (let start = 0; start < rows.length; start += 4) {
+    active();
+    const batch = await Promise.all(rows.slice(start, start + 4).map(async ([id, row]) => {
+      const [tx, block] = await Promise.all([
+        request(scope, `funding-tx:${id}`, () => client.getTransactionNoCache(id), signal),
+        request(scope, `funding-block:${row.height}`, () => client.getHeaderByNumberNoCache(row.height), signal),
+      ]);
+      if (tx?.status !== "committed" || tx.transaction.hash() !== id || tx.blockNumber !== row.height ||
+          !block?.hash || block.number !== row.height || block.hash !== tx.blockHash || !Number.isSafeInteger(Number(block.timestamp)))
+        throw new Error("Funding transaction is not canonical.");
+      return {id, row, tx:tx.transaction, at:Number(block.timestamp)};
+    }));
+    for (const {id, row, tx, at} of batch) {
+      const before = balance;
+      tx.inputs.forEach(({previousOutput}, i) => {
+        const key = `${previousOutput.txHash}:${previousOutput.index}`, cell = live.get(key);
+        if (!cell) return;
+        if (!row.cells.delete(`${cell.args}:true:${i}`)) throw new Error("Funding input missing from index.");
+        if (cell.native != null) balance -= cell.native;
+        live.delete(key);
+      });
+      tx.outputs.forEach(({lock, type, capacity}, i) => {
+        if (lock.codeHash !== codeHash || lock.hashType !== "type" || !argsSet.has(lock.args)) return;
+        if (!row.cells.delete(`${lock.args}:false:${i}`)) throw new Error("Funding output missing from index.");
+        live.set(`${id}:${i}`, {args:lock.args, native:type ? null : capacity});
+        if (!type) balance += capacity;
+      });
+      if (row.cells.size) throw new Error("Funding history is missing earlier transactions.");
+      if (before !== balance) series.push({at, value:balance});
+    }
+  }
+  const native = [...live].filter(([, value]) => value.native != null).map(([key]) => key);
+  const expectedKeys = new Set(expected);
+  if (balance !== total || native.length !== expected.length || native.some(key => !expectedKeys.has(key)))
+    throw new Error("Funding has changed. Refresh after six confirmations.");
+  const verified = await request(scope, `verify-funding:${height}`, () => client.getHeaderByNumberNoCache(height), signal);
+  active();
+  if (verified?.number !== height || verified.hash !== anchor.hash) throw new Error("Funding history changed during the read.");
+  if (series.length && series.at(-1)!.at < Number(anchor.timestamp)) series.push({at:Number(anchor.timestamp), value:balance});
+  return series;
 }
 function metric(timestamps: readonly number[], now: number, days: number): AdminMetric {
   const width = days * 86400000, start = now - width, previousStart = start - width;

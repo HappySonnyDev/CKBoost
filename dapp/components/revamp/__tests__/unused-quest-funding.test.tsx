@@ -1,15 +1,15 @@
 import "@testing-library/jest-dom";
 import {act, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import {ccc} from "@ckb-ccc/connector-react";
-import {readCompletionFunding} from "@/lib/revamp/completion-funding";
+import {readOriginalQuestFunding} from "@/lib/revamp/completion-funding";
 import {UnusedQuestFunding} from "../unused-quest-funding";
 import {CampaignPointsSummary} from "../campaign-points-summary";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core").ccc}));
-jest.mock("@/lib/revamp/completion-funding", () => ({readCompletionFunding: jest.fn()}));
+jest.mock("@/lib/revamp/completion-funding", () => ({readOriginalQuestFunding: jest.fn()}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs", () => ({getIsolatedRuntime: jest.fn()}));
 
-const read = jest.mocked(readCompletionFunding);
+const read = jest.mocked(readOriginalQuestFunding);
 const id = ("0x" + "12".repeat(32)) as ccc.Hex;
 const cell = ccc.Cell.from({outPoint: {txHash: id, index: 0},
   cellOutput: {lock: {codeHash: id, hashType: "type", args: "0x"}}, outputData: "0x"});
@@ -17,16 +17,16 @@ const signer = {client: {addressPrefix: "ckt"}} as ccc.Signer;
 const props = {signer, id, actor: "owner", cell};
 const access = {isApproved: true, roles: {owner: true}, canEditCampaign: true, status: "completed"};
 const snapshot = {campaignTypeId: id, lockHash: props.actor, campaignCell: cell, capabilities: access};
-type Loaded = Awaited<ReturnType<typeof readCompletionFunding>>;
+type Loaded = Awaited<ReturnType<typeof readOriginalQuestFunding>>;
 function balance(overrides: object = {}) {
   return {snapshot, actor: {hash: () => props.actor}, native: false, udt: true,
-    tokenBalance: 200n, nativeBalance: 0n, ...overrides} as unknown as Loaded;
+    tokenBalance: 200n, nativeBalance: 0n, tokenCapacity: 0n, ...overrides} as unknown as Loaded;
 }
 
 beforeEach(() => read.mockReset());
 
-it("separates configured rewards from the original lock, without a withdrawal action", async () => {
-  read.mockResolvedValue(balance());
+it("separates configured rewards, original tokens and their storage without promising a refund", async () => {
+  read.mockResolvedValue(balance({tokenCapacity: 30800000000n}));
   render(<>
     <CampaignPointsSummary amount="1" assets={[{kind:"udt", key:"token", amount:"100", label:"QAUDT"}]}/>
     <UnusedQuestFunding {...props}/>
@@ -35,9 +35,12 @@ it("separates configured rewards from the original lock, without a withdrawal ac
   expect(screen.getByText("Reward per participant")).toBeVisible();
   const panel = within(screen.getByRole("region", {name: "Unused quest funding"}));
   expect(await panel.findByText("200 QAUDT")).toBeVisible();
+  expect(panel.getByText("QAUDT cell storage · 308 tCKB")).toBeVisible();
+  expect(panel.queryByText("308 tCKB")).toBeNull();
   expect(panel.getByText(/doesn’t support withdrawals/)).toBeVisible();
+  expect(panel.getByText(/Pending submissions may still need funding/)).toBeVisible();
+  expect(panel.getByText(/Earned rewards and winner bonuses are held separately/)).toBeVisible();
   expect(panel.queryByRole("button")).toBeNull();
-  expect(panel.queryByText(/tCKB/)).toBeNull();
   expect(read).toHaveBeenCalledWith(signer, id, expect.any(Function));
 });
 
@@ -81,12 +84,14 @@ it.each([
 
 it("clears a stale balance immediately and discards late results after a wallet switch", async () => {
   let finish!: (value: Loaded) => void;
-  read.mockResolvedValueOnce(balance()).mockReturnValueOnce(new Promise(resolve => {finish = resolve;}))
+  read.mockResolvedValueOnce(balance({tokenCapacity: 30800000000n})).mockReturnValueOnce(new Promise(resolve => {finish = resolve;}))
     .mockResolvedValueOnce(balance({actor: {hash: () => "other"}}));
   const {rerender} = render(<UnusedQuestFunding {...props}/>);
   expect(await screen.findByText("200 QAUDT")).toBeVisible();
+  expect(screen.getByText(/308 tCKB/)).toBeVisible();
   rerender(<UnusedQuestFunding {...props} signer={{...signer} as ccc.Signer}/>);
   expect(screen.queryByText("200 QAUDT")).toBeNull();
+  expect(screen.queryByText(/308 tCKB/)).toBeNull();
   await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   rerender(<UnusedQuestFunding {...props} actor="other"/>);
   expect(await screen.findByRole("alert")).toBeVisible();

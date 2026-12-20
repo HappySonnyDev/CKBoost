@@ -2,7 +2,8 @@
   display: flex;
   align-items: center;
   gap: var(--ckb-space-8);
-  padding: var(--ckb-space-8) var(--ckb-space-16);
+  /* Match the design's outward pixel rounding for fractional text widths. */
+  padding: var(--ckb-space-8) calc(var(--ckb-space-16) + .25px);
   border: 1px solid var(--snackbar-border);
   border-radius: var(--ckb-radius-8);
   background: var(--snackbar-surface);

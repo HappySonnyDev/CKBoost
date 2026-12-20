@@ -3,7 +3,7 @@ import {REWARD_QA_PROFILE} from "./reward-qa-scope";
 import {claimWorkflowAwards,encodeRewardWorkflow,workflowTotals} from "./reward-workflow-codec";
 import {readWorkflowFunding,readWorkflowRewardAuthority,workflowRewardActor,workflowRewardContext} from "./reward-workflow-funding";
 import type {WorkflowDeploymentCell,WorkflowDeploymentStorage} from "./reward-workflow-deployment";
-import {WORKFLOW_CODE,readConfirmedRewardWorkflowCode,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCurrent as current,workflowWalletDeps} from "./reward-workflow-code";
+import {WORKFLOW_CODE,isMixedV2Campaign,readConfirmedRewardWorkflowCode,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCurrent as current,workflowWalletDeps} from "./reward-workflow-code";
 import {createWorkflowSignedAction} from "./reward-workflow-signed-action";
 
 const FEE=100_000n,MAX_U64=(1n<<64n)-1n;
@@ -19,6 +19,7 @@ export interface WorkflowClaimReceipt extends Omit<WorkflowClaimPrepared,"schema
 type Review=WorkflowClaimPrepared|WorkflowClaimReceipt;
 function nextClaim(pool:ccc.Cell,protocol:ccc.Cell,campaign:ccc.Cell,id:string,actor:ccc.Script){
   const facts=workflowRewardContext(pool,protocol,campaign,id,actor.hash()),before=facts.state;
+  check(!isMixedV2Campaign(campaign.cellOutput.type!),"The mixed reward pool must preserve the Points escrow even when empty.");
   check(before.concluded,"Publish and confirm the QA reward results before claiming.");
   check(before.quotas.every(q=>q.balances.slice(1).every(n=>n===0n)),"This native-only claim requires token balances to be zero.");
   // The frozen winner lock controls claims. Current profile edits or reviewer
@@ -55,7 +56,7 @@ export async function readWorkflowClaims(signer:ccc.Signer,id:string,guard:Guard
   const loaded=await readWorkflowFunding(signer,id,guard),address=await signer.getRecommendedAddressObj();current(guard);
   check(address.script.hash()===loaded.snapshot.lockHash,"The current winner wallet changed. Refresh reward claims.");
   const own=loaded.state.awards.filter(a=>ccc.Script.fromBytes(a.lock).eq(address.script));
-  const nativeOnly=loaded.state.quotas.every(q=>q.balances.slice(1).every(n=>n===0n));
+  const nativeOnly=!isMixedV2Campaign(loaded.snapshot.campaignCell!.cellOutput.type!)&&loaded.state.quotas.every(q=>q.balances.slice(1).every(n=>n===0n));
   const available=own.filter(a=>!a.claimed&&a.amounts[0]>0n&&a.amounts.slice(1).every(n=>n===0n));
   return {...loaded,address:address.toString(),own,available,amount:available.slice(0,16).reduce((total,a)=>total+a.amounts[0],0n),canClaim:loaded.state.concluded&&nativeOnly&&available.length>0};
 }

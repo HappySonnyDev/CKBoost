@@ -1,6 +1,6 @@
 "use client";
 
-import {useRef, useState, type ReactNode} from "react";
+import {useEffect, useRef, useState, type ReactNode} from "react";
 import Link from "next/link";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
@@ -39,16 +39,72 @@ function ScopedCopy({value, label}: {value: string; label: string}) {
   const [feedback, setFeedback] = useState(""); const operation = useRef(0);
   return <><button type="button" className={styles.copyButton} aria-label={`Copy ${label}`} onClick={async () => {const current = ++operation.current; try {await navigator.clipboard.writeText(value); if (operation.current === current) setFeedback(`${label} copied`);} catch {if (operation.current === current) setFeedback("Copy failed. Select and copy the full value.");}}}><Icon name="copy" /></button><span className={styles.srOnly} role="status">{feedback}</span></>;
 }
-function Modal({open, title, description, onClose, children, busy = false}: {open: boolean; title: string; description: string; onClose: () => void; children: ReactNode; busy?: boolean}) {
+function Modal({open, title, description, onClose, restoreFocus, children, busy = false}: {open: boolean; title: string; description: string; onClose: () => void; restoreFocus?: () => void; children: ReactNode; busy?: boolean}) {
   const {portalContainer} = useRevampTheme();
-  return <Dialog.Root open={open} onOpenChange={value => {if (!value && !busy) onClose();}}><Dialog.Portal container={portalContainer ?? undefined}><Dialog.Overlay className={styles.backdrop} /><Dialog.Content className={styles.dialog} onEscapeKeyDown={event => {if (busy) event.preventDefault();}} onPointerDownOutside={event => {if (busy) event.preventDefault();}}><div className={styles.dialogHeading}><div className={styles.titleRow}><Dialog.Title>{title}</Dialog.Title><Dialog.Close aria-label="Close modal" disabled={busy} className={styles.closeButton}><Icon name="close" /></Dialog.Close></div><Dialog.Description>{description}</Dialog.Description></div>{children}</Dialog.Content></Dialog.Portal></Dialog.Root>;
+  return <Dialog.Root open={open} onOpenChange={value => {if (!value && !busy) onClose();}}><Dialog.Portal container={portalContainer ?? undefined}><Dialog.Overlay className={styles.backdrop} /><Dialog.Content className={styles.dialog} onCloseAutoFocus={event => {if (restoreFocus) {event.preventDefault(); restoreFocus();}}} onEscapeKeyDown={event => {if (busy) event.preventDefault();}} onPointerDownOutside={event => {if (busy) event.preventDefault();}}><div className={styles.dialogHeading}><div className={styles.titleRow}><Dialog.Title>{title}</Dialog.Title><Dialog.Close aria-label="Close modal" disabled={busy} className={styles.closeButton}><Icon name="close" /></Dialog.Close></div><Dialog.Description>{description}</Dialog.Description></div>{children}</Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
-function AccessModal({workspace, wallet, onClose}: {workspace: AdminUsersState; wallet: string; onClose: () => void}) {
-  const [address, setAddress] = useState(wallet), [role, setRole] = useState<AdminUserRole | "">(""), [plan, setPlan] = useState<AdminAccessPlan | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+const roleDetails: Record<AdminUserRole, string> = {
+  member: "Join campaigns and submit responses.",
+  organizer: "Create campaigns and review quest submissions.",
+  "platform-admin": "Approve campaigns and manage platform access.",
+};
+type RolePreview = {restoreFocus: () => void; role: AdminUserRole; result: Promise<{plan: AdminAccessPlan} | {error: string}>};
+
+function RoleAccessMenu({workspace, record, label}: {workspace: AdminUsersState; record: AdminUserRecord; label?: string}) {
+  const {portalContainer} = useRevampTheme();
+  const [preview, setPreview] = useState<RolePreview | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const openingDialog = useRef(false);
+  function select(role: AdminUserRole) {
+    if (role === record.role || openingDialog.current) return;
+    openingDialog.current = true;
+    // The menu can only request a fresh preview. Confirm & sign remains a separate gesture.
+    const result = workspace.previewAccess(record.address, role).then(plan => ({plan}), error => ({error: message(error)}));
+    setPreview({role, result, restoreFocus: () => trigger.current?.focus()});
+  }
+  return <>
+    <Menu.Root>
+      <Menu.Trigger ref={trigger} className={styles.roleButton}
+        aria-label={label ?? `Change access for ${record.displayName || short(record.address)}`}>
+        {labels[record.role]}<Icon name="caret" />
+      </Menu.Trigger>
+      <Menu.Portal container={portalContainer ?? undefined}>
+        <Menu.Content className={styles.roleMenu} sideOffset={4} align="start" collisionPadding={8}
+          aria-label="Role access" onCloseAutoFocus={event => {if (openingDialog.current) event.preventDefault();}}>
+          <Menu.RadioGroup value={record.role}>
+            {(Object.keys(labels) as AdminUserRole[]).map(role => <Menu.RadioItem key={role} value={role}
+              aria-label={labels[role]} textValue={labels[role]} onSelect={() => select(role)}>
+              <span><strong>{labels[role]}</strong><small>{roleDetails[role]}</small></span>
+              <Menu.ItemIndicator className={styles.roleSelected} />
+            </Menu.RadioItem>)}
+          </Menu.RadioGroup>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
+    {preview && <AccessModal workspace={workspace} wallet={record.address} preview={preview} onClose={() => {
+      openingDialog.current = false;
+      setPreview(null);
+    }} />}
+  </>;
+}
+
+function AccessModal({workspace, wallet, preview, onClose}: {workspace: AdminUsersState; wallet: string; preview?: RolePreview; onClose: () => void}) {
+  const [address, setAddress] = useState(wallet), [role, setRole] = useState<AdminUserRole | "">(preview?.role ?? ""), [plan, setPlan] = useState<AdminAccessPlan | null>(null), [busy, setBusy] = useState(!!preview), [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!preview) return;
+    let active = true;
+    void preview.result.then(result => {
+      if (!active) return;
+      if ("plan" in result) setPlan(result.plan);
+      else setError(result.error);
+      setBusy(false);
+    });
+    return () => {active = false;};
+  }, [preview]);
   const inFlight = useRef(false);
   async function submit() {if (inFlight.current || !role) return; inFlight.current = true; setBusy(true); setError(null); try {if (!plan) setPlan(await workspace.previewAccess(address, role)); else {await workspace.changeAccess(plan); onClose();}} catch (error) {setError(message(error));} finally {setBusy(false); inFlight.current = false;}}
-  return <Modal open title={plan ? "Confirm access changes" : "Change access"} description={plan ? "Review every permission change for this wallet. Saving requests your wallet signature." : "Enter the user’s wallet address and choose their new role."} onClose={onClose} busy={busy}>
-    {!plan ? <><div className={styles.addressFields}><div><label>Input method</label><div className={styles.method}>CKB address<Icon name="caret" /></div></div><div><label htmlFor="admin-access-wallet">Wallet address <span>*</span></label><RevampInput id="admin-access-wallet" value={address} onChange={event => setAddress(event.target.value)} placeholder="ckt1…" autoComplete="off" spellCheck={false} /></div></div><fieldset className={styles.roles}><legend>Role <span>*</span></legend>{(["member", "organizer", "platform-admin"] as const).map(value => <label key={value}><input type="radio" name="admin-access-role" value={value} checked={role === value} onChange={() => setRole(value)} /><span className={styles.radio} data-checked={role === value} /><span><strong>{labels[value]}</strong><small>{value === "member" ? "Participate in campaigns and submit quests." : value === "organizer" ? "Create campaigns and review their quest submissions." : "Approve campaigns and manage platform access."}</small></span></label>)}</fieldset></> : <div className={styles.plan}><p className={styles.mono}>{plan.walletAddress}</p><p>Selected role: <strong>{labels[plan.role]}</strong></p><ul>{plan.changes.map(change => <li key={change}>{change}</li>)}</ul><p className={styles.note}>Campaign-specific Reviewer assignments are separate and are unchanged by this role selection.</p></div>}
+  return <Modal open restoreFocus={preview?.restoreFocus} title={plan ? "Confirm access changes" : "Change access"} description={plan ? "Review every permission change for this wallet. Saving requests your wallet signature." : "Enter the user’s wallet address and choose their new role."} onClose={onClose} busy={busy}>
+    {busy && !plan ? null : !plan ? <><div className={styles.addressFields}><div><label>Input method</label><div className={styles.method}>CKB address<Icon name="caret" /></div></div><div><label htmlFor="admin-access-wallet">Wallet address <span>*</span></label><RevampInput id="admin-access-wallet" value={address} onChange={event => setAddress(event.target.value)} placeholder="ckt1…" autoComplete="off" spellCheck={false} /></div></div><fieldset className={styles.roles}><legend>Role <span>*</span></legend>{(["member", "organizer", "platform-admin"] as const).map(value => <label key={value}><input type="radio" name="admin-access-role" value={value} checked={role === value} onChange={() => setRole(value)} /><span className={styles.radio} data-checked={role === value} /><span><strong>{labels[value]}</strong><small>{value === "member" ? "Participate in campaigns and submit quests." : value === "organizer" ? "Create campaigns and review their quest submissions." : "Approve campaigns and manage platform access."}</small></span></label>)}</fieldset></> : <div className={styles.plan}><p className={styles.mono}>{plan.walletAddress}</p><p>Selected role: <strong>{labels[plan.role]}</strong></p><ul>{plan.changes.map(change => <li key={change}>{change}</li>)}</ul><p className={styles.note}>Campaign-specific Reviewer assignments are separate and are unchanged by this role selection.</p></div>}
     <ErrorNotice error={error} />{busy && <p role="status" className={styles.note}>{workspace.operation?.phase === "confirming" ? "Waiting for transaction confirmation and fresh permission readback…" : plan ? "Complete the access change in your wallet…" : "Checking the current protocol and wallet…"}</p>}
     <div className={styles.dialogActions}>{plan && !busy && <RevampButton variant="secondary" onClick={() => {setPlan(null); setError(null);}}>Back</RevampButton>}<RevampButton disabled={!address.trim() || !role} loading={busy} onClick={() => void submit()}>{plan ? "Confirm & sign" : "Change access"}</RevampButton></div>
   </Modal>;
@@ -96,7 +152,7 @@ function ScopedDirectory({workspace, identity}: {workspace: AdminUsersState; ide
       <SortHeader workspace={workspace} field="lastActive">Last active</SortHeader>
       <SortHeader workspace={workspace} field="joined">Time joined</SortHeader>
       <th><span className={styles.srOnly}>Actions</span></th>
-    </tr></thead><tbody>{workspace.visible.map(record => <tr key={record.id}><td><div className={styles.user}><span className={styles.avatar}>{initials(record.displayName)}</span><div><div className={styles.userTitle}><Link prefetch={false} href={`/revamp/admin/users/${record.id}`}>{record.displayName || "Unnamed member"}</Link>{workspace.viewerLockHash === record.lockHash && <span className={styles.you}>You</span>}</div><span className={styles.wallet} title={record.address}>{short(record.address)}</span></div></div></td><td><button type="button" className={styles.roleButton} aria-label={`Change access for ${record.displayName || short(record.address)}`} onClick={() => setAccessWallet(record.address)}>{labels[record.role]}<Icon name="caret" /></button></td><td><Verification record={record} /></td><td>{number(record.recordedPoints)}</td><td><time dateTime={record.lastActiveAt ? new Date(record.lastActiveAt).toISOString() : undefined}>{date(record.lastActiveAt)}</time></td><td title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading && !workspace.joined.data?.[record.id] ? "Loading…" : date(workspace.joined.data?.[record.id]?.at ?? null)}</td><td><UserActions record={record} onVerify={() => setVerify(record)} /></td></tr>)}</tbody></table></div>}
+    </tr></thead><tbody>{workspace.visible.map(record => <tr key={record.id}><td><div className={styles.user}><span className={styles.avatar}>{initials(record.displayName)}</span><div><div className={styles.userTitle}><Link prefetch={false} href={`/revamp/admin/users/${record.id}`}>{record.displayName || "Unnamed member"}</Link>{workspace.viewerLockHash === record.lockHash && <span className={styles.you}>You</span>}</div><span className={styles.wallet} title={record.address}>{short(record.address)}</span></div></div></td><td data-label="Role"><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} /></td><td data-label="Verification"><Verification record={record} /></td><td data-label="Points">{number(record.recordedPoints)}</td><td data-label="Last active"><time dateTime={record.lastActiveAt ? new Date(record.lastActiveAt).toISOString() : undefined}>{date(record.lastActiveAt)}</time></td><td data-label="Time joined" title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading && !workspace.joined.data?.[record.id] ? "Loading…" : date(workspace.joined.data?.[record.id]?.at ?? null)}</td><td><UserActions record={record} onVerify={() => setVerify(record)} /></td></tr>)}</tbody></table></div>}
     {workspace.users.data && !waitingForDates && !workspace.visible.length && <p className={styles.empty}>{workspace.users.data.length ? "No users match these filters." : "No registered users in this protocol yet."}</p>}
     {!waitingForDates && workspace.filteredCount !== null && workspace.filteredCount > workspace.pageSize && <nav aria-label="User pages" className={styles.pagination}><RevampButton size="small" variant="secondary" disabled={workspace.page === 0} onClick={() => workspace.onPage(workspace.page - 1)}>Previous</RevampButton><span>Page {workspace.page + 1} of {Math.ceil(workspace.filteredCount / workspace.pageSize)}</span><RevampButton size="small" variant="secondary" disabled={(workspace.page + 1) * workspace.pageSize >= workspace.filteredCount} onClick={() => workspace.onPage(workspace.page + 1)}>Next</RevampButton></nav>}
     <p className={styles.note}>Current protocol User cells. Points are the recorded earned total, not spendable wallet balance. Joined dates use independently verified creation transactions; unavailable dates stay unknown. Manual and Telegram verification can coexist.</p>
@@ -140,7 +196,7 @@ function ClaimedBadges({claimed}: {claimed: readonly ProfileBadge[]}) {
   })}</div>;
 }
 
-type ActivityEvent = {id: string; kind: "quest" | "badge" | "user"; title: string; detail: string; at: number | null;
+type ActivityEvent = {id: string; kind: "campaign" | "quest" | "badge" | "user"; title: string; detail: string; at: number | null;
   campaignId?: string; status?: "approved" | "pending"};
 
 function AdminActivities({workspace, record}: {workspace: AdminUsersState; record: AdminUserRecord}) {
@@ -154,12 +210,16 @@ function AdminActivities({workspace, record}: {workspace: AdminUsersState; recor
     detail: `${row.campaignTitle} · ${row.questTitle || `Quest ${row.questId}`}`,
     at: row.submittedAt, campaignId: row.campaignId, status: row.status,
   }));
+  for (const row of campaigns?.created ?? []) {
+    events.push({kind:"campaign", id:`campaign:${row.id}`, title:"Campaign created",
+      detail:row.title, campaignId:row.id, at:row.createdAt ?? null});
+  }
   if (badges?.definitionsStatus === "ready") {
     for (const badge of badges.badges) if (badge.claimed) {
       events.push({kind: "badge", id: `badge:${badge.id}`, title: "Badge claimed", detail: badge.title, at: badge.claimedAt});
     }
   }
-  if (record.telegram) events.push({kind: "user", id: "telegram", title: "Telegram verified", detail: "Telegram connected to this account", at: null});
+  if (record.telegram) events.push({kind: "user", id: "telegram", title: "Telegram verified", detail: "Telegram connected to this account", at: workspace.telegramVerifiedAt});
   if (joined?.at && !joined.error) events.push({kind: "user", id: "joined", title: "Joined CKBoost", detail: "Account created", at: joined.at});
   for (const event of events) if (!event.at || event.at < 0 || !Number.isFinite(new Date(event.at).getTime())) event.at = null;
   events.sort((a, b) => (b.at ?? 0) - (a.at ?? 0) || a.id.localeCompare(b.id));
@@ -175,7 +235,7 @@ function AdminActivities({workspace, record}: {workspace: AdminUsersState; recor
       <div>
         <strong>{event.title}</strong>
         <div className={styles.activityDetail}>
-          {event.campaignId ? <Link prefetch={false} href={`/revamp/campaign/${event.campaignId}?tab=quests`}>{event.detail}</Link> : event.detail}
+          {event.campaignId ? <Link prefetch={false} href={`/revamp/campaign/${event.campaignId}${event.kind==="quest" ? "?tab=quests" : ""}`}>{event.detail}</Link> : event.detail}
           {event.status && <> · <span>{event.status === "approved" ? "Approved" : "Under review"}</span></>}
         </div>
       </div>
@@ -193,11 +253,11 @@ export function AdminUserProfile({workspace}: {workspace: AdminUsersState}) {
 
 function ScopedUserProfile({workspace, scope}: {workspace: AdminUsersState; scope: string}) {
   const [tab, setTab] = useState<"campaigns" | "activities" | "rewards">("campaigns"), [campaignTab, setCampaignTab] = useState<"participated" | "created">("participated");
-  const [accessWallet, setAccessWallet] = useState<string | null>(null), [verifying, setVerifying] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const record = workspace.target;
   const campaignRows = workspace.campaigns.data?.[campaignTab], activities = workspace.campaigns.data?.activities;
   return <Access workspace={workspace}><nav className={styles.breadcrumb} aria-label="Breadcrumb"><Link prefetch={false} href="/revamp/admin">Platform admin</Link><span aria-hidden="true">›</span><Link prefetch={false} href="/revamp/admin/users">Users</Link><span aria-hidden="true">›</span><span>{record?.displayName || "User profile"}</span></nav><ResourceNotice resource={workspace.users} label="profile" retry={workspace.onRetry} />{workspace.users.data && !record && <p className={styles.empty}>This exact User type is not live in the current protocol.</p>}
-    {record && <div className={styles.profile}><aside className={styles.sidebar}><div className={styles.cover} data-role={record.role}><img alt="" src={`/assets/revamp/admin-users-cover-${record.role === "platform-admin" ? "admin" : record.role}.svg`} /></div><span className={styles.largeAvatar}>{initials(record.displayName)}</span><div className={styles.identity}><h2>{record.displayName || "Unnamed member"}</h2><p>Last active · {claimedDate(record.lastActiveAt) ?? "Unavailable"}</p><Verification record={record} /><div className={styles.profileRole}><span>Role</span><button type="button" className={styles.roleButton} onClick={() => setAccessWallet(record.address)} aria-label="Change this user's access">{labels[record.role]}<Icon name="caret" /></button></div></div>
+    {record && <div className={styles.profile}><aside className={styles.sidebar}><div className={styles.cover} data-role={record.role}><img alt="" src={`/assets/revamp/admin-users-cover-${record.role === "platform-admin" ? "admin" : record.role}.svg`} /></div><span className={styles.largeAvatar}>{initials(record.displayName)}</span><div className={styles.identity}><h2>{record.displayName || "Unnamed member"}</h2><p>Last active · {claimedDate(record.lastActiveAt) ?? "Unavailable"}</p><Verification record={record} /><div className={styles.profileRole}><span>Role</span><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} label="Change this user's access" /></div></div>
       <div className={styles.profileTotals}><span>Spendable Points</span><strong>{number(workspace.points.data)}</strong><ResourceNotice resource={workspace.points} label="Points" retry={workspace.onRetryPoints} /><dl><div><dt>Participated</dt><dd>{number(workspace.campaigns.data?.participated.length)}</dd></div><div><dt>Created</dt><dd>{number(workspace.campaigns.data?.created.length)}</dd></div><div><dt>Quests</dt><dd>{number(activities?.length)}</dd></div></dl></div>
       <div className={styles.identifiers}><div><label>Wallet address <Copy value={record.address} label="wallet address" /></label><p>{record.address}</p></div><div><label>User type ID <Copy value={record.id} label="user type ID" /></label><p>{record.id}</p></div></div>
       <AdminBadges workspace={workspace} />
@@ -225,5 +285,5 @@ function ScopedUserProfile({workspace, scope}: {workspace: AdminUsersState; scop
       {tab === "campaigns" && <div role="tabpanel" id="admin-user-campaigns" aria-labelledby="admin-user-tab-campaigns"><div className={styles.segments}>{(["participated", "created"] as const).map(value => <button key={value} aria-pressed={campaignTab === value} onClick={() => setCampaignTab(value)}>{value === "participated" ? "Participated" : "Created"} ({number(workspace.campaigns.data?.[value].length)})</button>)}</div><div className={styles.detailPanel}><ResourceNotice resource={workspace.campaigns} label="campaigns" retry={workspace.onRetryCampaigns} />{campaignRows && (campaignRows.length ? <div className={styles.tableScroll}><table className={styles.campaignTable}><thead><tr><th>Campaign</th><th>Quests submitted</th><th>Points earned</th></tr></thead><tbody>{campaignRows.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${row.id}`}>{row.title}</Link></td><td>{number(row.questsSubmitted)}</td><td className={styles.accent}>{number(row.pointsEarned)}</td></tr>)}</tbody></table></div> : <p className={styles.empty}>No {campaignTab} campaigns.</p>)}<p className={styles.note}>Current accepted quest awards, including unclaimed Points. These are separate from spendable wallet balance.</p></div></div>}
       {tab === "activities" && <AdminActivities workspace={workspace} record={record} />}
       {tab === "rewards" && <div role="tabpanel" id="admin-user-rewards" aria-labelledby="admin-user-tab-rewards" className={styles.detailPanel}><h3>Points transactions</h3><p className={styles.note}>Positive Points changes within up to 20 matching wallet transactions; not complete earnings history. Campaign provenance is unknown.</p><ResourceNotice resource={workspace.rewards} label="rewards" retry={workspace.onRetryRewards} />{workspace.rewards.data && (workspace.rewards.data.length ? <ul className={styles.rewards}>{workspace.rewards.data.map(row => <li key={row.id}><div><strong>Positive wallet Points change</strong><span className={styles.accent}>+{number(row.amount)} Points</span></div><p>{date(row.occurredAt, true)} · {row.transactionHash && <a href={row.explorerUrl ?? undefined} target="_blank" rel="noreferrer">{short(row.transactionHash)}</a>}</p></li>)}</ul> : <p className={styles.empty}>No positive Points changes in the returned transactions.</p>)}</div>}
-    </section></div>}{accessWallet !== null && <AccessModal key={scope} workspace={workspace} wallet={accessWallet} onClose={() => setAccessWallet(null)} />}{verifying && record && <VerifyModal key={scope} workspace={workspace} record={record} onClose={() => setVerifying(false)} />}</Access>;
+    </section></div>}{verifying && record && <VerifyModal key={scope} workspace={workspace} record={record} onClose={() => setVerifying(false)} />}</Access>;
 }

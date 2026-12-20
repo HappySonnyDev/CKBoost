@@ -2,14 +2,15 @@ import "@testing-library/jest-dom";
 import {act,fireEvent,render,renderHook,screen,waitFor} from "@testing-library/react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {useRewardPeriodSettlement} from "../use-reward-period-settlement";
+import {rewardPeriodPools} from "../reward-period-pools";
 import {getLeaderboardClaimPin,readPublicLeaderboardSettlement,type PublicLeaderboardSettlement} from "../leaderboard-claims";
 import {rewardsFixture} from "@/test/fixtures/admin-rewards";
 import {readDiscoveryProtocol} from "../discovery-cells";
 import {readAdminRegistry} from "../admin-registry-service";
 import {getRewardSettlementBinding,readRewardSettlementBinding} from "../reward-settlement-binding";
-import {prepareRewardSettlementTransaction,sendPreparedRewardSettlement,readRewardSettlementLedger,readRewardSettlementReceipt,confirmRewardSettlement} from "../reward-settlement-transactions";
+import {prepareRewardSettlementTransaction,sendPreparedRewardSettlement,submitSignedRewardSettlement,readRewardSettlementLedger,readRewardSettlementReceipt,confirmRewardSettlement} from "../reward-settlement-transactions";
 import {readRewardSettlementSnapshot} from "../reward-settlement-history";
-import {rewardSettlementConfigDigest,rewardSettlementPeriodKey,type RewardSettlementSnapshot} from "../reward-settlement-model";
+import {buildRewardSettlementPreview,rewardSettlementConfigDigest,rewardSettlementPeriodKey,type RewardSettlementSnapshot} from "../reward-settlement-model";
 import {encodeAdminRegistry} from "../admin-registry-model";
 import type {AdminRewardPeriod} from "../admin-rewards-model";
 import {RewardPeriodSettlementContainer} from "@/components/revamp/reward-period-settlement-container";
@@ -25,7 +26,7 @@ jest.mock("../admin-registry-service",()=>({readAdminRegistry:jest.fn()}));
 jest.mock("../reward-settlement-binding",()=>({getRewardSettlementBinding:jest.fn(),readRewardSettlementBinding:jest.fn()}));
 jest.mock("../reward-settlement-history",()=>({readRewardSettlementSnapshot:jest.fn()}));
 jest.mock("../leaderboard-claims",()=>({getLeaderboardClaimPin:jest.fn(),readPublicLeaderboardSettlement:jest.fn()}));
-jest.mock("../reward-settlement-transactions",()=>({prepareRewardSettlementTransaction:jest.fn(),sendPreparedRewardSettlement:jest.fn(),readRewardSettlementLedger:jest.fn(),readRewardSettlementReceipt:jest.fn(),confirmRewardSettlement:jest.fn()}));
+jest.mock("../reward-settlement-transactions",()=>({prepareRewardSettlementTransaction:jest.fn(),sendPreparedRewardSettlement:jest.fn(),submitSignedRewardSettlement:jest.fn(),readRewardSettlementLedger:jest.fn(),readRewardSettlementReceipt:jest.fn(),confirmRewardSettlement:jest.fn()}));
 const h=(n:number)=>`0x${n.toString(16).padStart(64,"0")}` as ccc.Hex;
 let f:ReturnType<typeof rewardsFixture>,period:AdminRewardPeriod,snapshot:RewardSettlementSnapshot,binding:NonNullable<ReturnType<typeof getRewardSettlementBinding>>,ledger:Awaited<ReturnType<typeof readRewardSettlementLedger>>,prepared:Awaited<ReturnType<typeof prepareRewardSettlementTransaction>>,receipt:NonNullable<ReturnType<typeof readRewardSettlementReceipt>>;
 const mockSign=jest.fn(),mockSend=jest.fn();
@@ -189,6 +190,49 @@ test("a bounded setup read cannot resume further reads or overwrite its timeout 
     await act(async()=>{resolve(mockProtocolCell);});expect(readAdminRegistry).not.toHaveBeenCalled();expect(result.current.phase).toBe("error");expect(mockSign).not.toHaveBeenCalled();
   }finally{jest.useRealTimers();}
 });
+describe("saved settlements in other assets",()=>{
+  function withPools() {
+    const preview=buildRewardSettlementPreview(snapshot);
+    period.additionalPools=[
+      {asset:{id:"ckb",symbol:"CKB",kind:"ckb",decimals:8},tiers:period.tiers,totalAmount:"100000000"},
+      {asset:{id:h(71),symbol:"QAUDT",kind:"udt",decimals:0},tiers:period.tiers,totalAmount:"20"},
+    ];
+    const [,second,third]=rewardPeriodPools(period);
+    const saved={...receipt,periodId:third.id,preview:{...preview,period:third,configDigest:rewardSettlementConfigDigest(third)}};
+    return {second,third,saved};
+  }
+  it.each(["signed","broadcast-attempted"] as const)("shows only a verified sibling ID for a %s receipt and clears on wallet change",async phase=>{
+    const {second,third,saved}=withPools();
+    const read=jest.mocked(readRewardSettlementReceipt).mockImplementation((scope,pin,id)=>{
+      if(id===second.id)throw new Error("Unrelated damaged receipt");
+      return id===third.id ? {...saved,phase} : null;
+    });
+    const {result,rerender}=renderHook(({sessionKey})=>useController({sessionKey}),{initialProps:{sessionKey:"wallet1"}});
+    expect(result.current.pendingPoolIds).toBeUndefined();
+    await waitFor(()=>expect(result.current.pendingPoolIds).toEqual([third.id]));
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({lockHash:f.scope.lockHash}),binding,third.id);
+    expect(read.mock.calls.map(call=>call[2])).toEqual([period.id,second.id,third.id]);
+    expect(result.current.error).toBeNull();
+    expect(result.current.transactionHash).toBeNull();
+    read.mockReturnValue(null);
+    rerender({sessionKey:"wallet2"});
+    expect(result.current.pendingPoolIds).toBeUndefined();
+    await waitFor(()=>expect(result.current.pendingPoolIds).toEqual([]));
+    for(const action of [prepareRewardSettlementTransaction,confirmRewardSettlement,submitSignedRewardSettlement,sendPreparedRewardSettlement])
+      expect(action).not.toHaveBeenCalled();
+  });
+  it.each(["outside QA","unverified binding","wrong config"])("omits untrusted sibling notices for %s",async cause=>{
+    const {third,saved}=withPools();
+    if(cause==="outside QA")mockRuntime=null;
+    if(cause==="unverified binding")jest.mocked(readRewardSettlementBinding).mockReturnValue({available:false,binding:null,unavailableReason:"Unavailable"});
+    saved.preview.configDigest=h(89);
+    const read=jest.mocked(readRewardSettlementReceipt).mockImplementation((_scope,_pin,id)=>id===third.id?saved:null);
+    const {result}=renderHook(()=>useController());
+    await waitFor(()=>expect(result.current.phase).toBe("idle"));
+    expect(result.current.pendingPoolIds??[]).toEqual([]);
+    if(cause!=="wrong config")expect(read.mock.calls.map(call=>call[2])).toEqual([period.id]);
+  });
+});
 test("the actual container exposes signing only after review and switches a saved pending result to check-only UI",async()=>{
   render(<RewardPeriodSettlementContainer period={period} enabled sessionKey="container-offline"/>);
   await waitFor(()=>expect(screen.getByRole("button",{name:"Prepare read-only review"})).toBeEnabled());expect(mockSign).not.toHaveBeenCalled();
@@ -273,6 +317,117 @@ test("an expired review explains which step to retry and rejects the late result
     expect(mockSign).not.toHaveBeenCalled();
     expect(mockSend).not.toHaveBeenCalled();
   } finally { jest.useRealTimers(); }
+});
+
+test("a slow QA receipt proof can finish beyond both former confirmation timeouts", async () => {
+  const {record}=settledFixture(true);
+  jest.mocked(readRewardSettlementReceipt).mockReturnValue(receipt);
+  jest.mocked(confirmRewardSettlement).mockImplementationOnce(async ({isCurrent})=>{
+    await new Promise(resolve=>setTimeout(resolve,55_000));
+    expect(await isCurrent()).toBe(true);
+    return {status:"confirmed",transactionHash:receipt.transactionHash,record,ledger:ledger.cell,message:"Confirmed"};
+  });
+  const {result}=renderHook(()=>useController());
+  await waitFor(()=>expect(result.current.phase).toBe("awaiting"));
+  jest.useFakeTimers();
+  try {
+    await act(async()=>{
+      const request=result.current.onCheckConfirmation();
+      await jest.advanceTimersByTimeAsync(55_100);
+      await request;
+    });
+    expect(result.current.phase).toBe("confirmed");
+    expect(result.current.settledRecord?.txHash).toBe(receipt.transactionHash);
+    expect(sendPreparedRewardSettlement).not.toHaveBeenCalled();
+  } finally {jest.useRealTimers();}
+});
+
+test("expired QA confirmation leaves a check-only receipt and rejects late proof work", async () => {
+  jest.mocked(readRewardSettlementReceipt).mockReturnValue(receipt);
+  let expired!:Parameters<typeof confirmRewardSettlement>[0];
+  jest.mocked(confirmRewardSettlement).mockImplementationOnce(options=>{
+    expired=options;
+    return new Promise(()=>{});
+  });
+  const {result}=renderHook(()=>useController());
+  await waitFor(()=>expect(result.current.phase).toBe("awaiting"));
+  jest.useFakeTimers();
+  try {
+    await act(async()=>{
+      const request=result.current.onCheckConfirmation();
+      await jest.advanceTimersByTimeAsync(120_001);
+      await request;
+    });
+    expect(expired.signal?.aborted).toBe(true);
+    await expect(expired.isCurrent()).rejects.toThrow(/cancelled or expired/);
+    expect(result.current.phase).toBe("awaiting");
+    expect(result.current.transactionHash).toBe(receipt.transactionHash);
+    expect(result.current.confirmationNotice).toMatch(/timed out.*No new signature/);
+    expect(result.current.error).toBeNull();
+    await act(async()=>result.current.onConfirm());
+    expect(sendPreparedRewardSettlement).not.toHaveBeenCalled();
+  } finally {jest.useRealTimers();}
+});
+
+test.each(["signed","broadcast-attempted"] as const)("restores a %s receipt without assuming network inclusion or resending",async phase=>{
+  jest.mocked(readRewardSettlementReceipt).mockReturnValue({...receipt,phase});
+  jest.mocked(confirmRewardSettlement).mockResolvedValueOnce({status:"unknown",transactionHash:receipt.transactionHash,message:"The node cannot find this transaction yet."});
+  const {result}=renderHook(()=>useController());
+  await waitFor(()=>expect(result.current.phase).toBe("awaiting"));
+  expect(result.current.confirmationNotice).toContain(phase==="signed"?"No submission attempt":"Submission was attempted");
+  await act(async()=>result.current.onCheckConfirmation());
+  expect(result.current.confirmationNotice).toContain("cannot find");
+  expect(result.current.confirmationNotice?.includes("No submission attempt")).toBe(phase==="signed");
+  expect(result.current.transactionHash).toBe(receipt.transactionHash);
+  expect(mockSign).not.toHaveBeenCalled();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+test.each(["unchanged","changed inputs","attempted","pending"])("signed-only recovery after a reload: %s",async scenario=>{
+  const preview=buildRewardSettlementPreview(snapshot);
+  const saved={...receipt,phase:"signed" as const,preview};
+  jest.mocked(readRewardSettlementReceipt).mockReturnValue(saved);
+  jest.mocked(confirmRewardSettlement).mockResolvedValueOnce({
+    status:scenario==="pending"?"pending":"unknown",transactionHash:receipt.transactionHash,message:"Check status."
+  });
+  const {result}=renderHook(()=>useController());
+  await waitFor(()=>expect(result.current.phase).toBe("awaiting"));
+  expect(result.current.onReviewSigned).toBeUndefined();
+  await act(async()=>result.current.onCheckConfirmation());
+  expect(result.current.onSubmitSigned).toBeUndefined();
+  if(scenario==="pending"){
+    expect(result.current.onReviewSigned).toBeUndefined();
+    return;
+  }
+  expect(result.current.onReviewSigned).toBeDefined();
+  if(scenario==="attempted")jest.mocked(readRewardSettlementReceipt).mockReturnValue(receipt);
+  prepared.transaction={hash:()=>scenario==="changed inputs"?h(99):saved.transactionHash} as ccc.Transaction;
+  await act(async()=>result.current.onReviewSigned!());
+  expect(mockSign).not.toHaveBeenCalled();
+  expect(submitSignedRewardSettlement).not.toHaveBeenCalled();
+  if(scenario!=="unchanged"){
+    expect(result.current.phase).toBe("error");
+    expect(result.current.onSubmitSigned).toBeUndefined();
+    expect(result.current.transactionHash).toBe(saved.transactionHash);
+    return;
+  }
+  expect(readRewardSettlementSnapshot).toHaveBeenCalledWith(expect.objectContaining({anchor:saved.preview.anchor}));
+  expect(result.current.phase).toBe("review");
+  expect(result.current.onSubmitSigned).toBeDefined();
+  jest.mocked(submitSignedRewardSettlement).mockImplementation(async options=>{
+    await options.revalidate();
+    expect(options.receipt).toEqual(saved);
+    return receipt;
+  });
+  await act(async()=>result.current.onConfirm());
+  expect(submitSignedRewardSettlement).not.toHaveBeenCalled();
+  await act(async()=>result.current.onSubmitSigned!());
+  expect(submitSignedRewardSettlement).toHaveBeenCalledTimes(1);
+  expect(sendPreparedRewardSettlement).not.toHaveBeenCalled();
+  expect(mockSign).not.toHaveBeenCalled();
+  expect(result.current.phase).toBe("awaiting");
+  expect(result.current.onSubmitSigned).toBeUndefined();
+  expect(result.current.onReviewSigned).toBeUndefined();
 });
 
 test("a local receipt needs exact confirmation even when the period already appears on the Ledger", async () => {

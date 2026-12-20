@@ -1,3 +1,4 @@
+import { reviewedCommunityRevision } from "@/lib/ckb/qa-funding-upgrade-runtime.mjs";
 import {ccc} from "@ckb-ccc/connector-react";
 import {finalizeEvent, generateSecretKey, verifyEvent, type Event} from "nostr-tools/pure";
 import {decode, neventEncode} from "nostr-tools/nip19";
@@ -32,7 +33,7 @@ export function qaProposalStorageEnabled(): boolean {
     return Boolean(release.verified && r?.schema === "ckboost-isolated-testnet-runtime/v6" &&
       r.network === "testnet" && r.profileHash === release.profileHash &&
       r.protocol.typeHash === release.protocolHash && ccc.Script.from(r.protocol.typeScript).hash() === release.protocolHash &&
-      r.revisionHash === revision && r.communityAuthorization?.revisionHash === revision &&
+      reviewedCommunityRevision(r) === revision && r.communityAuthorization?.revisionHash === revision &&
       r.communityAuthorization.releaseId === release.releaseId);
   } catch {
     return false;

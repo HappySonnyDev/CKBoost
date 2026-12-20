@@ -1,11 +1,15 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import { ConnectedTypeID, ProtocolData } from "ssri-ckboost/types";
+import points from "@/config/reward-workflow-points-test.json";
 import { CKB, h, rewardQaFixture } from "./reward-qa.fixture";
 import { getCreationCapabilities, readCreationAuthorization } from "../creation-authorization";
 import { QA_UDT_TYPE_SCRIPT } from "../qa-udt-setup";
 import { REWARD_WORKFLOW_OWNER } from "../reward-workflow-deployment";
 import { readConfirmedRewardWorkflowCode, rewardWorkflowPoolScript, workflowOperatorLock, WORKFLOW_CODE } from "../reward-workflow-code";
-import { prepareWorkflowInitialization, signWorkflowInitialization, workflowInitializationReceiptKey } from "../reward-workflow-initialization";
+import {
+  pointsInitialization, unrankedInitialization, validateWorkflowInitialization,
+  prepareWorkflowInitialization, signWorkflowInitialization, workflowInitializationReceiptKey,
+} from "../reward-workflow-initialization";
 import {
   WORKFLOW_UNRANKED_TEST as config, validateWorkflowUnrankedTest, readWorkflowUnrankedTest, prepareWorkflowUnrankedTest,
   readWorkflowUnrankedTestReceipt, signWorkflowUnrankedTest, broadcastWorkflowUnrankedTest, checkWorkflowUnrankedTest,
@@ -20,22 +24,29 @@ jest.mock("../creation-authorization", () => ({ ...jest.requireActual("../creati
 jest.mock("../reward-workflow-code", () => ({ ...jest.requireActual("../reward-workflow-code"), readConfirmedRewardWorkflowCode: jest.fn() }));
 jest.mock("@/lib/pending-transactions", () => ({ registerPendingTransaction: jest.fn() }));
 
-function fixture() {
+function fixture(binding: typeof config | typeof points = config) {
   const f = rewardQaFixture(ccc.Script.fromBytes(config.ownerScript));
   mockRuntime = f.runtime;
   const { snapshot, protocolCell, campaignCell, plain, client, signer } = f;
   const protocol = snapshot.protocolData;
-  campaignCell.cellOutput.type = ccc.Script.fromBytes(config.campaignType);
-  snapshot.campaignTypeId = config.campaignTypeId;
-  protocol.campaigns_approved = [config.campaignTypeId];
+  if ("campaignType" in binding) {
+    campaignCell.cellOutput.type = ccc.Script.fromBytes(binding.campaignType);
+  } else {
+    campaignCell.cellOutput.type!.args = ccc.hexFrom(ConnectedTypeID.encode({
+      type_id: binding.campaignTypeId, connected_key: binding.protocolTypeHash,
+    }));
+  }
+  snapshot.campaignTypeId = binding.campaignTypeId;
+  protocol.campaigns_approved = [binding.campaignTypeId];
   protocol.protocol_config.admin_lock_hash_vec = [REWARD_WORKFLOW_OWNER];
   protocol.protocol_config.script_code_hashes.accepted_udt_type_scripts = [ccc.Script.from(QA_UDT_TYPE_SCRIPT)];
   protocol.endorsers_whitelist = [{ endorser_lock_hash: f.actorHash, endorser_name: "QA", endorser_description: "", verified: 1, social_links: [], website: "" }];
   const sync = () => { protocolCell.outputData = ccc.hexFrom(ProtocolData.encode(protocol)); };
   sync();
-  snapshot.capabilities = getCreationCapabilities(f.actorHash, protocolCell, protocol, { id: config.campaignTypeId, cell: campaignCell, data: f.data });
-  plain.outPoint = ccc.OutPoint.from(config.initializationSeed);
-  plain.cellOutput.capacity = BigInt(config.seedCapacityShannons);
+  snapshot.capabilities = getCreationCapabilities(f.actorHash, protocolCell, protocol, { id: binding.campaignTypeId, cell: campaignCell, data: f.data });
+  f.lives.delete(f.point(plain.outPoint));
+  plain.outPoint = ccc.OutPoint.from(binding.initializationSeed);
+  plain.cellOutput.capacity = BigInt(binding.seedCapacityShannons);
   f.lives.set(f.point(plain.outPoint), plain);
   jest.mocked(readCreationAuthorization).mockResolvedValue(snapshot);
   jest.mocked(readConfirmedRewardWorkflowCode).mockResolvedValue({ cell: plain, confirmations: 6 });
@@ -47,17 +58,126 @@ function fixture() {
     getTipHeader: jest.fn(async () => ({ number: 105n })), getHeaderByNumberNoCache: jest.fn(async () => ({ hash: h(98) })),
   });
   const addPool = (script: ccc.Script) => {
-    const cell = ccc.Cell.from({ outPoint: { txHash: h(22), index: 0 }, cellOutput: { capacity: 555n * CKB, type: script, lock: script }, outputData: "0x" });
+    const cell = ccc.Cell.from({ outPoint: { txHash: h(22 + indexed.length), index: 0 }, cellOutput: { capacity: 555n * CKB, type: script, lock: script }, outputData: "0x" });
     indexed.push(cell);
     f.lives.set(f.point(cell.outPoint), cell);
     return cell;
   };
   return {
-    ...f, sync, protocol, addPool, findCells, getTransactionNoCache, pool: rewardWorkflowPoolScript(campaignCell.cellOutput.type),
+    ...f, sync, protocol, addPool, findCells, getTransactionNoCache, pool: rewardWorkflowPoolScript(campaignCell.cellOutput.type!),
     preview: () => prepareWorkflowUnrankedTest(signer), read: () => readWorkflowUnrankedTest(signer),
   };
 }
 beforeEach(() => jest.clearAllMocks());
+
+describe("dedicated Points pool for the same organizer", () => {
+  const active = () => true;
+
+  test("binds D04 and its own seed to a single empty pool and returns the exact change to its owner", async () => {
+    const f = fixture(points);
+    expect(f.actorHash).toBe(points.ownerLockHash);
+    expect(f.campaignCell.cellOutput.type!.hash()).toBe(points.campaignTypeHash);
+    expect(f.snapshot.capabilities.roles).toMatchObject({ organizer: true, owner: true, admin: false });
+    const value = await pointsInitialization.prepare(f.signer, active);
+    const { tx, state, script } = pointsInitialization.validate(value);
+    expect(value.campaignTypeId).toBe(points.campaignTypeId);
+    expect(script.hash()).toBe("0xf2b478d292b1bb310545fd6a5c1368c1c65c986025ef4e6bf62110c2295adef8");
+    expect(value.stateTypeHash).toBe(points.stateTypeHash);
+    expect(tx.inputs).toHaveLength(1);
+    expect(tx.inputs[0].previousOutput.eq(points.initializationSeed)).toBe(true);
+    expect(tx.inputs[0].previousOutput.eq(config.initializationSeed)).toBe(false);
+    expect(tx.outputs).toHaveLength(2);
+    expect(tx.outputs[0].type!.eq(f.pool) && tx.outputs[0].lock.eq(f.pool)).toBe(true);
+    expect(tx.outputs[0].capacity).toBe(555n * CKB);
+    expect(tx.outputs[1].lock.eq(f.actor)).toBe(true);
+    expect(tx.outputs[1].capacity).toBe(BigInt(points.seedCapacityShannons) - 555n * CKB - 100_000n);
+    expect(state).toMatchObject({
+      owner: points.ownerLockHash, revision: 0n, concluded: false, reviewers: [], awards: [],
+      quotas: [{ quest: 1, balances: [0n, 0n, 0n] }],
+    });
+    const pointsScript = ccc.Script.fromBytes(state.assets[1]);
+    expect(pointsScript.args).toBe(points.protocolTypeHash);
+    expect(pointsScript.codeHash).toBe(ccc.hexFrom(f.protocol.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash));
+    await expect(pointsInitialization.fresh(f.signer, value, active)).resolves.toMatchObject({ version: 0n });
+    expect(f.signOnly).not.toHaveBeenCalled();
+    expect(f.rawSend).not.toHaveBeenCalled();
+  });
+
+  test("Points and unranked previews cannot be exchanged or passed through the default initializer", async () => {
+    const p = fixture(points);
+    const forPoints = await pointsInitialization.prepare(p.signer, active);
+    expect(() => unrankedInitialization.validate(forPoints)).toThrow(/dedicated QA Points/);
+    expect(() => validateWorkflowInitialization(forPoints)).toThrow(/dedicated QA Points/);
+    await expect(prepareWorkflowInitialization(p.signer, points.campaignTypeId)).rejects.toThrow(/dedicated QA Points/);
+    await expect(unrankedInitialization.prepare(p.signer, active)).rejects.toThrow(/authorized QA organizer/);
+    const u = fixture();
+    const forUnranked = await unrankedInitialization.prepare(u.signer, active);
+    expect(() => pointsInitialization.validate(forUnranked)).toThrow(/dedicated QA Points/);
+    await expect(pointsInitialization.prepare(u.signer, active)).rejects.toThrow(/authorized QA organizer/);
+    expect(p.signOnly).not.toHaveBeenCalled();
+    expect(u.signOnly).not.toHaveBeenCalled();
+  });
+
+  test("a valid but unrelated campaign owned by this organizer cannot consume the Points seed", async () => {
+    const f = fixture(points);
+    const id = h(999);
+    f.snapshot.campaignTypeId = id;
+    f.campaignCell.cellOutput.type!.args = ccc.hexFrom(ConnectedTypeID.encode({
+      type_id: id, connected_key: points.protocolTypeHash,
+    }));
+    f.protocol.campaigns_approved = [id];
+    f.sync();
+    f.snapshot.capabilities = getCreationCapabilities(f.actorHash, f.protocolCell, f.protocol, {
+      id, cell: f.campaignCell, data: f.data,
+    });
+    expect(f.snapshot.capabilities.roles.owner).toBe(true);
+    await expect(pointsInitialization.prepare(f.signer, active)).rejects.toThrow(/authorized QA organizer/);
+    expect(f.findCells).not.toHaveBeenCalled();
+  });
+
+  test.each(["wrong owner", "wrong seed", "wrong capacity", "spent", "revoked organizer", "wrong network"])(
+    "%s blocks Points initialization before any wallet request", async kind => {
+      const f = fixture(points);
+      if (kind === "wrong owner") f.plain.cellOutput.lock = workflowOperatorLock();
+      if (kind === "wrong seed") f.plain.outPoint = ccc.OutPoint.from(config.initializationSeed);
+      if (kind === "wrong capacity") f.plain.cellOutput.capacity += 1n;
+      if (kind === "spent") f.lives.delete(f.point(f.plain.outPoint));
+      if (kind === "revoked organizer") f.protocol.endorsers_whitelist = [];
+      if (kind === "wrong network") Object.assign(f.client, { addressPrefix: "ckb" });
+      f.sync();
+      await expect(pointsInitialization.prepare(f.signer, active)).rejects.toThrow();
+      expect(f.signOnly).not.toHaveBeenCalled();
+      expect(f.rawSend).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a prefix scan allows the same organizer's other pool but blocks a second seed for D04", async () => {
+    const f = fixture(points);
+    f.addPool(rewardWorkflowPoolScript(ccc.Script.fromBytes(config.campaignType)));
+    const reviewed = await pointsInitialization.prepare(f.signer, active);
+    expect(f.findCells).toHaveBeenCalledWith(expect.objectContaining({
+      script: { codeHash: WORKFLOW_CODE.codeDataHash, hashType: "data2", args: "0x" },
+      scriptType: "type", scriptSearchMode: "prefix",
+    }));
+    f.addPool(ccc.Script.from({
+      ...f.pool, args: ccc.hexFrom(ccc.bytesConcat(h(2), points.protocolTypeHash, points.campaignTypeHash)),
+    }));
+    await expect(pointsInitialization.fresh(f.signer, reviewed, active)).rejects.toThrow(/another seed/);
+    await expect(pointsInitialization.prepare(f.signer, active)).rejects.toThrow(/another seed/);
+    expect(f.signOnly).not.toHaveBeenCalled();
+  });
+
+  test("a pool discovered after review and a duplicate pool both stop initialization", async () => {
+    const f = fixture(points);
+    const reviewed = await pointsInitialization.prepare(f.signer, active);
+    const { outputData } = pointsInitialization.validate(reviewed);
+    f.addPool(f.pool).outputData = outputData;
+    await expect(pointsInitialization.fresh(f.signer, reviewed, active)).rejects.toThrow(/already exists/);
+    f.addPool(f.pool).outputData = outputData;
+    await expect(pointsInitialization.prepare(f.signer, active)).rejects.toThrow(/Multiple cells/);
+    expect(f.rawSend).not.toHaveBeenCalled();
+  });
+});
 
 test("owner-only read and preview bind a zero-balance pool and send all plain change back to the organizer", async () => {
   const f = fixture();

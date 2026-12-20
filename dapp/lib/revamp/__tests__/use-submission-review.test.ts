@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { ccc } from "@ckb-ccc/connector-react";
 import type { CampaignDataLike } from "ssri-ckboost/types";
-import { useSubmissionReview } from "../use-submission-review";
+import { assertReviewComplete, useSubmissionReview } from "../use-submission-review";
 import {markReviewedDeposit,returnAfterConfirmedDeposit,startReviewFunding} from "../submission-review-feedback";
 import {encodeCampaignReviewers,REVIEWER_QA_PROTOCOL} from "../reviewer-access";
 import { buildReviewQueue } from "../submission-review";
@@ -481,6 +481,21 @@ describe("live review authority and transaction lifecycle", () => {
     mockProtocol.mockImplementation(async()=>({outPoint:{txHash:`0x${"88".repeat(32)}`,index:0n},outputData:protocol,cellOutput:{type:{hash:()=>REVIEWER_QA_PROTOCOL},lock:{hashType:"type"}}}));
     mockCampaign.mockImplementation(async()=>({outPoint:{txHash:`0x${"55".repeat(32)}`,index:0n},outputData:campaign,cellOutput:{type:{codeHash:campaignCode,hashType:"type",args:connected(id,REVIEWER_QA_PROTOCOL),hash:()=>campaignHash},lock:{codeHash:lockCode,hashType:"type",args:connected(otherOwner,REVIEWER_QA_PROTOCOL)}}}));
   }
+  it("rechecks the whole campaign queue, deadline, and Edit permission before publishing",async()=>{
+    mockFundingEnabled=true;setQaReviewer(true,"edit");
+    const {result}=await load(),data=result.current.dataset!;
+    const verify=()=>assertReviewComplete(data,()=>true);
+    await expect(verify()).rejects.toThrow("Review all pending");
+    expect(mockFetch).toHaveBeenLastCalledWith(id,false,true);
+    mockFetch.mockResolvedValue({submissions:new Map()});
+    await expect(verify()).resolves.toBeUndefined();
+    campaign.ending_time=Math.ceil(Date.now()/1000)+3600;
+    await expect(verify()).rejects.toThrow("Campaign status");
+    campaign.ending_time=2;
+    setQaReviewer(true,"view");
+    await expect(verify()).rejects.toThrow("Campaign status");
+    expect(signer.sendTransaction).not.toHaveBeenCalled();
+  });
   it.each([true,false])("pending access never scans submissions, QA enabled = %s", async enabled => {
     mockFundingEnabled=enabled;
     setQaReviewer(false);

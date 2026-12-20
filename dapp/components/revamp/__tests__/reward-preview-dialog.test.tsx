@@ -6,6 +6,7 @@ import {findRewardScreen} from "@/lib/revamp/reward-preview-screens";
 import {RewardPreviewModal} from "../reward-preview-ui";
 import {RewardDiscoveryPreview} from "../reward-discovery-preview";
 import {RewardCreationPreview} from "../reward-creation-preview";
+import {RewardConclusionPreview} from "../reward-conclusion-preview";
 import {RevampThemeProvider} from "../theme";
 
 function DialogExample() {
@@ -20,6 +21,19 @@ function DialogExample() {
 }
 
 describe("Reward dialog focus", () => {
+  it("uses the current wizard step and decorative checks in the Points review preview", () => {
+    render(<RevampThemeProvider>
+      <RewardConclusionPreview screen={findRewardScreen("review-points")} onClose={jest.fn()} onConclude={jest.fn()} />
+    </RevampThemeProvider>);
+    const progress = screen.getByRole("list", {name: "Campaign conclusion progress"});
+    expect(progress.querySelectorAll('[data-complete="true"]')).toHaveLength(2);
+    expect(progress).not.toHaveTextContent("✓");
+    expect(screen.getByRole("button", {name: "Review"})).toHaveAttribute("aria-current", "step");
+    fireEvent.click(screen.getByRole("button", {name: "Rewards"}));
+    expect(progress.querySelectorAll('[data-complete="true"]')).toHaveLength(1);
+    expect(screen.getByRole("button", {name: "Rewards"})).toHaveAttribute("aria-current", "step");
+  });
+
   it("omits the description slot and does not steal focus from the next dialog", async () => {
     function Handoff() {
       const [step, setStep] = useState(0);

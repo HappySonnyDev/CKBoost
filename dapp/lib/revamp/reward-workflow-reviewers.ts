@@ -1,10 +1,12 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {readCreationAuthorization} from "./creation-authorization";
-import {assertRewardQaScope,REWARD_QA_PROFILE} from "./reward-qa-scope";
+import {ReviewerPoolPendingError} from "./campaign-mutation";
+import {assertRewardQaScope,REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "./reward-qa-scope";
+import {decodeCampaignReviewers} from "./reviewer-access";
 import {decodeRewardWorkflow,encodeRewardWorkflow,inviteWorkflowReviewers} from "./reward-workflow-codec";
 import {readWorkflowPool,workflowCampaignFacts} from "./reward-workflow-initialization";
 import {REWARD_WORKFLOW_OWNER,type WorkflowDeploymentCell,type WorkflowDeploymentStorage} from "./reward-workflow-deployment";
-import {WORKFLOW_CODE,readConfirmedRewardWorkflowCode,rewardWorkflowPoolScript,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCurrent as current,workflowOperatorLock,workflowWalletDeps} from "./reward-workflow-code";
+import {WORKFLOW_CODE,assertMixedV2Pool,isMixedV2Campaign,isReviewerV2Campaign,readConfirmedRewardWorkflowCode,rewardWorkflowPoolScript,sameWorkflowCell,workflowCellJson,workflowCheck as check,workflowCurrent as current,workflowOperatorLock,workflowWalletDeps} from "./reward-workflow-code";
 import {registerPendingTransaction} from "@/lib/pending-transactions";
 
 const FEE=100_000n;
@@ -20,6 +22,8 @@ export interface WorkflowReviewerReceipt extends Omit<WorkflowReviewerPrepared,"
 type Review=WorkflowReviewerPrepared|WorkflowReviewerReceipt;
 
 function nextReviewer(pool:ccc.Cell,protocol:ccc.Cell,campaign:ccc.Cell,id:string,lock:ccc.Hex,edit:boolean){
+  check(campaign.cellOutput.type&&!isReviewerV2Campaign(campaign.cellOutput.type),"Manage reviewers on the campaign for this QA pool.");
+  check(!isMixedV2Campaign(campaign.cellOutput.type),"The dedicated QA mixed pool cannot grant reviewer permissions.");
   const facts=workflowCampaignFacts(protocol,campaign,id),script=rewardWorkflowPoolScript(campaign.cellOutput.type!),before=decodeRewardWorkflow(pool.outputData);
   check(pool.cellOutput.type?.eq(script)&&pool.cellOutput.lock.eq(script)&&before.owner===facts.ownership.ownerLockHash,"The pool controlling scripts or campaign owner changed.");
   // This rollout configures reviewers before reward funding. Token escrow must
@@ -55,22 +59,39 @@ async function authority(signer:ccc.Signer,id:string,guard:Guard){
   return {...snapshot,campaignCell:snapshot.campaignCell,campaignData:snapshot.campaignData};
 }
 export async function readWorkflowReviewers(signer:ccc.Signer,id:string,guard:Guard=()=>true){
-  const snapshot=await readCreationAuthorization(signer,id,guard);assertRewardQaScope(snapshot);check(snapshot.campaignCell,"Choose a current QA campaign.");
-  await readConfirmedRewardWorkflowCode(signer.client,guard);
-  const pool=await readWorkflowPool(signer.client,snapshot.campaignCell,guard);check(pool,"Initialize this campaign’s QA reward pool first.");
-  const facts=workflowCampaignFacts(snapshot.protocolCell,snapshot.campaignCell,id),state=decodeRewardWorkflow(pool.outputData);
-  check(state.owner===facts.ownership.ownerLockHash,"The reward pool owner differs from the current campaign owner.");
-  const result=await signer.client.getTransactionNoCache(pool.outPoint.txHash);current(guard);
-  check(result?.status==="committed"&&result.blockNumber!=null&&result.blockHash&&result.transaction.hash()===pool.outPoint.txHash&&result.transaction.outputs[Number(pool.outPoint.index)]?.eq(pool.cellOutput)&&result.transaction.outputsData[Number(pool.outPoint.index)]===pool.outputData,"The current QA pool transaction cannot be verified.");
-  const [header,tip]=await Promise.all([signer.client.getHeaderByNumberNoCache(result.blockNumber),signer.client.getTipHeader()]);current(guard);
-  check(header?.hash===result.blockHash&&tip.number>=result.blockNumber+5n,"The current reward pool needs six canonical confirmations.");
+  const snapshot=await readCreationAuthorization(signer,id,guard);assertRewardQaScope(snapshot);check(snapshot.campaignCell?.cellOutput.type,"Choose a current QA campaign.");
+  await readConfirmedRewardWorkflowCode(signer.client,guard,snapshot.campaignCell.cellOutput.type);
+  const pool=await readWorkflowPool(signer.client,snapshot.campaignCell,guard);
+  if(!pool && isReviewerV2Campaign(snapshot.campaignCell.cellOutput.type!)) throw new ReviewerPoolPendingError();
+  check(pool,"Initialize this campaign’s QA reward pool first.");
+  const state=await confirmedWorkflowState(signer.client,snapshot.protocolCell,snapshot.campaignCell,id,pool,guard);
   return {snapshot,pool,state};
+}
+
+// Public results have no signer. Apply exactly the same owner, inclusion and
+// canonical depth checks as the reviewer workspace before showing awards.
+export async function confirmedWorkflowState(client:ccc.Client,protocol:ccc.Cell,campaign:ccc.Cell,id:string,pool:ccc.Cell,guard:Guard){
+  const facts=workflowCampaignFacts(protocol,campaign,id),state=decodeRewardWorkflow(pool.outputData);
+  check(state.owner===facts.ownership.ownerLockHash,"The reward pool owner differs from the current campaign owner.");
+  if(isMixedV2Campaign(campaign.cellOutput.type!))assertMixedV2Pool(pool,campaign);
+  if(isReviewerV2Campaign(campaign.cellOutput.type!)){
+    const script=rewardWorkflowPoolScript(campaign.cellOutput.type!);
+    check(pool.cellOutput.type?.eq(script)&&pool.cellOutput.lock.eq(script)&&!state.reviewers.length,
+      "The QA reviewer pool must use the dedicated code and keep all reviewer permissions on the campaign.");
+    const policy=decodeCampaignReviewers(facts.campaignData.staff_lock_hash_vec.map(h=>ccc.hexFrom(h)),REWARD_QA_PROTOCOL);
+    check(policy.version===2,"The current campaign reviewer permissions are unavailable.");
+  }
+  const result=await client.getTransactionNoCache(pool.outPoint.txHash);current(guard);
+  check(result?.status==="committed"&&result.blockNumber!=null&&result.blockHash&&result.transaction.hash()===pool.outPoint.txHash&&result.transaction.outputs[Number(pool.outPoint.index)]?.eq(pool.cellOutput)&&result.transaction.outputsData[Number(pool.outPoint.index)]===pool.outputData,"The current QA pool transaction cannot be verified.");
+  const [header,tip]=await Promise.all([client.getHeaderByNumberNoCache(result.blockNumber),client.getTipHeader()]);current(guard);
+  check(header?.hash===result.blockHash&&tip.number>=result.blockNumber+5n,"The current reward pool needs six canonical confirmations.");
+  return state;
 }
 async function fresh(signer:ccc.Signer,value:Review,guard:Guard){
   const reviewed=validateWorkflowReviewer(value),snapshot=await authority(signer,value.campaignTypeId,guard);
   const decoded=await ccc.Address.fromString(value.address,signer.client);current(guard);check(ccc.hexFrom(decoded.script.toBytes())===value.recipientLock,"The reviewer address differs from the reviewed wallet lock.");
   check(sameWorkflowCell(snapshot.protocolCell,reviewed.protocol)&&sameWorkflowCell(snapshot.campaignCell,reviewed.campaign),"QA permissions or campaign details changed. Refresh the invitation review.");
-  await readConfirmedRewardWorkflowCode(signer.client,guard);
+  await readConfirmedRewardWorkflowCode(signer.client,guard,reviewed.campaign.cellOutput.type!);
   const [lives,known]=await Promise.all([Promise.all([reviewed.protocol,reviewed.campaign,reviewed.pool,reviewed.funds].map(c=>signer.client.getCellLiveNoCache(c.outPoint,true,true))),signer.client.getTransactionNoCache(value.transactionHash)]);current(guard);
   check(!known,"This invitation transaction is already known. Check its confirmation.");
   [reviewed.protocol,reviewed.campaign,reviewed.pool,reviewed.funds].forEach((c,i)=>check(sameWorkflowCell(lives[i],c),"The reviewed pool, permission or storage input changed or was spent. Refresh or check the saved transaction."));

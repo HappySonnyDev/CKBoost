@@ -16,6 +16,8 @@ use std::{
     process::{Command, Stdio},
 };
 const CKB: u64 = 100_000_000;
+#[path = "fixtures/campaign.rs"]
+mod campaign;
 fn hex(s: &str) -> Vec<u8> {
     let s = s.strip_prefix("0x").unwrap_or(s);
     (0..s.len())
@@ -464,12 +466,15 @@ fn omni(s: &mut Setup) -> Script {
     sc(hash(typ.as_slice()), args)
 }
 fn signed(s: &Setup, t: TransactionView) -> TransactionView {
+    signed_at(s, t, 0)
+}
+fn signed_at(s: &Setup, t: TransactionView, actor_index: usize) -> TransactionView {
     let placeholder = vec![0; 85];
     let w = WitnessArgs::new_builder()
         .lock(Some(Bytes::from(placeholder)).pack())
         .build();
     let mut witnesses = vec![Bytes::new().pack(); t.inputs().len()];
-    witnesses[0] = w.as_bytes().pack();
+    witnesses[actor_index] = w.as_bytes().pack();
     let t = t.as_advanced_builder().set_witnesses(witnesses).build();
     let mut cells = Vec::new();
     for input in t.inputs() {
@@ -522,7 +527,17 @@ fn points(s: &mut Setup) -> Script {
         hx(&hash(&elf)),
         "0xb61c56ff5d0b9d036f0db63d67ec9cf9d8cb62a20d9de1830659b92261bb150b"
     );
-    let code_type = sc(s.always.code_hash().unpack(), vec![0x42]);
+    // Match the Points Type ID pinned by the independent Testnet client.
+    let code_type = sc(
+        hex("00000000000000000000000000000000000000000000000000545950455f4944")
+            .try_into()
+            .unwrap(),
+        hex("c9abd34829d90d4eb1dc28b70e7378df447d26b41d17656362b8fabef226caff"),
+    );
+    assert_eq!(
+        hx(&hash(code_type.as_slice())),
+        "0xfcb4b762e3222b603771811b8abe6b054a480a0f5d8011fd9fff266d72189a5e"
+    );
     let point = s.context.create_cell(
         output(&s.always, 200_000 * CKB, Some(&code_type)),
         elf.into(),

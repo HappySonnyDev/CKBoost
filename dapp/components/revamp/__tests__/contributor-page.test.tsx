@@ -1,7 +1,13 @@
 import "@testing-library/jest-dom";
+import pin from "@/config/reward-workflow-reviewer-test.json";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useContributorCampaign } from "@/lib/revamp/contributor-hooks";
 import { ContributorCampaignPage } from "../contributor-page";
+import { useCampaignResults } from "@/lib/revamp/use-campaign-results";
+import { REWARD_QA_PROTOCOL } from "@/lib/revamp/reward-qa-scope";
+import { reviewerPermissionsEnabled } from "@/lib/revamp/reviewer-access-code";
+import { encodeCampaignReviewers } from "@/lib/revamp/reviewer-access";
+jest.mock("@/lib/revamp/use-campaign-results",()=>({useCampaignResults:jest.fn(()=>({}))}));
 
 const campaignId = "0x" + "c".repeat(64);
 const viewerId = "0x" + "b".repeat(64);
@@ -15,7 +21,8 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => mockSearch,
 }));
 jest.mock("@/lib/revamp/contributor-hooks", () => ({useContributorCampaign: jest.fn(), useContributorSubmit: jest.fn()}));
-jest.mock("@/lib/revamp/reviewer-access-code", () => ({reviewerPermissionsEnabled: () => false}));
+jest.mock("@/lib/revamp/reviewer-access-code", () => ({reviewerPermissionsEnabled: jest.fn(() => false)}));
+jest.mock("../unused-quest-funding", () => ({UnusedQuestFunding: () => <section aria-label="Unused quest funding"/>}));
 jest.mock("@/lib/revamp/campaign-rewards", () => ({buildCampaignRewards: () => []}));
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {hexFrom: (value: string) => value, numFrom: (value: number) => BigInt(value)}}));
 jest.mock("ssri-ckboost/types", () => ({}));
@@ -69,15 +76,31 @@ beforeEach(() => {
 });
 
 const page = <ContributorCampaignPage campaignTypeId={campaignId}/>;
+it("opens only confirmed results, preserves query filters and keeps owner actions away from participants",()=>{
+  snapshot("completed",[0],[0]);
+  const confirmed={results:{groups:[],rankings:[{name:"Player",id:viewerId,points:3n}]},failed:false,loading:false};
+  jest.mocked(useCampaignResults).mockReturnValueOnce(confirmed).mockReturnValueOnce(confirmed);
+  const view=render(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Results"}));
+  expect(mockPush).toHaveBeenCalledWith(mockPath+"?source=home&tab=results",{scroll:false});
+  mockSearch.set("tab","results");
+  jest.mocked(useCampaignResults).mockReturnValueOnce(confirmed);
+  view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+  expect(screen.getByRole("table",{name:"Campaign rankings"})).toHaveTextContent("PlayerYou");
+  expect(screen.queryByText(/Reclaim|Reopen|View submission$/)).toBeNull();
+  jest.mocked(useCampaignResults).mockReturnValueOnce({results:null,failed:false,loading:false});
+  view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+  expect(screen.queryByText("Winner list")).toBeNull();
+});
 const action = () => within(screen.getByRole("complementary", {name: "Campaign details"})).getByRole("button");
 
-it("uses the verified organizer for Created by and ignores legacy endorsement placeholders", () => {
+function organizerCampaign(phase: Phase, protocolHash: string, owner: string) {
   const hash = (letter: string) => "0x" + letter.repeat(64);
-  const connected = (id: string) => "0x4c0000000c0000002c000000" + id.slice(2) + hash("9").slice(2);
-  const owner = hash("f");
-  const base = snapshot("active", []);
+  const connected = (id: string) => "0x4c0000000c0000002c000000" + id.slice(2) + protocolHash.slice(2);
+  const base = snapshot(phase, []);
   const state = {
     ...base,
+    signer: {client:{addressPrefix:"ckt"}},
     campaign: {
       ...base.campaign, endorserName: "Unnamed Endorser",
       cell: {cellOutput: {
@@ -85,7 +108,7 @@ it("uses the verified organizer for Created by and ignores legacy endorsement pl
         type: {hashType: "type", codeHash: hash("4"), args: connected(campaignId)},
       }},
     },
-    protocolCell: {cellOutput: {type: {hash: () => hash("9")}, lock: {hashType: "type"}}},
+    protocolCell: {cellOutput: {type: {hash: () => protocolHash}, lock: {hashType: "type"}}},
     protocol: {
       ...base.protocol,
       protocol_config: {admin_lock_hash_vec: [], script_code_hashes: {
@@ -98,6 +121,138 @@ it("uses the verified organizer for Created by and ignores legacy endorsement pl
     },
   } as unknown as CampaignState;
   jest.mocked(useContributorCampaign).mockReturnValue(state);
+  return state;
+}
+
+it.each([false, true])("hides all owner mutation links but keeps submissions for the reviewer campaign, concluded=%s", concluded => {
+  const previous = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+  try {
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "1";
+    organizerCampaign("completed", REWARD_QA_PROTOCOL, "0x" + "a".repeat(64));
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+    jest.mocked(useCampaignResults).mockReturnValueOnce({
+      results: concluded ? {groups:[],rankings:[]} : null, failed:false, loading:false,
+    });
+    render(<ContributorCampaignPage campaignTypeId={pin.campaignTypeId}/>);
+    expect(screen.queryByText(/Edit campaign|Manage campaign|Reopen campaign/)).toBeNull();
+    expect(screen.queryByRole("region", {name:"Unused quest funding"})).toBeNull();
+    expect(screen.getByRole("link", {name:"Submissions"})).toHaveAttribute("href", `/revamp/campaign/${pin.campaignTypeId}/review`);
+  } finally {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = previous;
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+  }
+});
+
+it.each([
+  ["overview", "a", "1", true],
+  ["results", "a", "1", true],
+  ["results", "f", "1", false],
+  ["results", "a", "0", false],
+  ["quests", "a", "1", false],
+  ["overview", "f", "1", false],
+  ["overview", "a", "0", false],
+] as const)("shows concluded campaign funding on %s for owner %s in QA %s only when eligible", (tab, owner, qa, visible) => {
+  const previous = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+  try {
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = qa;
+    mockSearch.set("tab", tab);
+    organizerCampaign("completed", REWARD_QA_PROTOCOL, "0x" + owner.repeat(64));
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+    jest.mocked(useCampaignResults).mockReturnValue({
+      results:{groups:[],rankings:[]}, failed:false, loading:false,
+    });
+    render(page);
+    expect(screen.queryAllByRole("region", {name:"Unused quest funding"})).toHaveLength(visible ? 1 : 0);
+    const workspace=screen.getByRole("navigation", {name:"Campaign sections"}).closest("[data-funding]");
+    if (tab==="results") {
+      expect(workspace).toHaveAttribute("data-funding", String(visible));
+      expect(screen.queryAllByRole("complementary", {name:"Campaign details"})).toHaveLength(visible ? 1 : 0);
+    } else {
+      expect(workspace).toBeNull();
+    }
+    expect(screen.queryByText(/Reopen campaign/)).toBeNull();
+  } finally {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = previous;
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+    jest.mocked(useCampaignResults).mockReturnValue({results:null, failed:false, loading:false});
+  }
+});
+
+it.each(["view", "edit"] as const)("shows read-only published results to an accepted %s reviewer and drops review links upon removal", permission => {
+  const previous = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+  const base = organizerCampaign("completed", REWARD_QA_PROTOCOL, "0x" + "f".repeat(64));
+  const viewer = {id:viewerId, name:"Reviewer"};
+  const winner = {...viewer, claimed:true, rank:0, awards:["1 Point"]};
+  const results = {
+    groups:[{id:1,title:"Quest 1",winners:[winner]}],
+    rankings:[{...viewer,points:0n}],
+  };
+  try {
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "1";
+    mockSearch.set("tab","results");
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+    jest.mocked(useCampaignResults).mockReturnValue({results,failed:false,loading:false});
+    const members=encodeCampaignReviewers([{lock:base.identity!.lockHash,permission,accepted:true}]);
+    jest.mocked(useContributorCampaign).mockReturnValue({
+      ...base,campaign:{...base.campaign!,staff_lock_hash_vec:members},
+    });
+    const view=render(page);
+    expect(screen.getByRole("link",{name:"Submissions"})).toHaveAttribute("href",mockPath+"/review");
+    expect(screen.getByRole("link",{name:"View submission"})).toHaveAttribute("href",mockPath+"/review?quest=1&winner="+viewerId);
+    expect(screen.getByRole("table",{name:"Campaign rankings"})).toHaveTextContent("ReviewerYou0");
+    expect(screen.getByRole("region",{name:"Winner list"})).toHaveTextContent("1 PointClaimed");
+    expect(screen.queryByRole("region",{name:/Your award/})).toBeNull();
+    expect(screen.queryByRole("complementary",{name:"Campaign details"})).toBeNull();
+    expect(screen.queryByText(/Edit campaign|Reclaim|Reopen|Claim Points/)).toBeNull();
+    jest.mocked(useContributorCampaign).mockReturnValue(base);
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(screen.queryByRole("link",{name:/^Submissions$|View submission/})).toBeNull();
+    expect(screen.getByRole("region",{name:"Your award for Quest 1"})).toHaveTextContent("1 Point");
+    expect(screen.queryByRole("complementary",{name:"Campaign details"})).toBeNull();
+  } finally {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = previous;
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+    jest.mocked(useCampaignResults).mockReturnValue({results:null, failed:false, loading:false});
+  }
+});
+
+it("keeps the editor hidden while checking a closed campaign, including failed reads and published results", () => {
+  mockSearch.set("tab", "results");
+  const closed = organizerCampaign("completed", REWARD_QA_PROTOCOL, "0x" + "a".repeat(64));
+  jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+  const query = jest.mocked(useCampaignResults);
+  const edit = () => screen.queryByRole("link", {name: "Edit campaign"});
+  try {
+    query.mockReturnValue({results:undefined, loading:true, failed:undefined});
+    const view = render(page);
+    expect(screen.getAllByText("Checking campaign results…")).toHaveLength(1);
+    expect(edit()).toBeNull();
+    expect(screen.queryByText("Manage campaign")).toBeNull();
+    query.mockReturnValue({results:null, loading:false, failed:true});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(screen.getByText("Retry")).toBeVisible();
+    expect(edit()).toBeNull();
+    query.mockReturnValue({results:{groups:[], rankings:[]}, loading:false, failed:false});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(screen.getByText("Campaign results")).toBeVisible();
+    expect(screen.getByText(/^Submissions closed on .* at \d{2}:\d{2} \(UTC[+-]\d{2}:\d{2}\)\.$/)).toBeVisible();
+    expect(edit()).toBeNull();
+    jest.mocked(useContributorCampaign).mockReturnValue({...closed,contentLoading:true});
+    query.mockReturnValue({results:null, loading:false, failed:false});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(edit()).toHaveAttribute("href", mockPath+"/edit");
+  } finally {
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+    query.mockReturnValue({results:null, loading:false, failed:false});
+  }
+});
+
+it("uses the verified organizer for Created by and ignores legacy endorsement placeholders", () => {
+  const owner = "0x" + "f".repeat(64);
+  organizerCampaign("active", "0x" + "9".repeat(64), owner);
   render(page);
   expect(screen.getByText("Unnamed organizer")).toHaveAttribute("title", "Organizer lock hash: " + owner);
   expect(screen.queryByText("Unnamed Endorser")).not.toBeInTheDocument();

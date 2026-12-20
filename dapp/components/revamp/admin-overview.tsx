@@ -13,7 +13,7 @@ export type AdminMetrics = {newUsers: AdminMetric; campaignsCreated: AdminMetric
 export type AdminActionItem = {id: string; type: "campaign" | "tipping"; title: string; description: string; at: number | null; actionLabel: "Approve" | "Review" | "Endorse"; href?: string};
 export type AdminHistoryPoint = {at: number; value: bigint};
 export type AdminFundingAsset = {id: string; symbol: string; decimals: number | null; campaignAmount: bigint | null; tippingAmount: bigint | null};
-export type AdminFunding = {campaignCkbShannons: bigint | null; tippingCkbShannons: bigint | null; assets: AdminFundingAsset[]; campaignHistory: AdminHistoryPoint[] | null; tippingHistory: AdminHistoryPoint[] | null; historyUnavailableReason?: string};
+export type AdminFunding = {campaignCkbShannons: bigint | null; tippingCkbShannons: bigint | null; assets: AdminFundingAsset[]; campaignHistory: AdminHistoryPoint[] | null; tippingHistory: AdminHistoryPoint[] | null; historyUnavailableReason?: string; historyStatus?: Record<"campaign" | "tipping", "pending" | "error" | "success">};
 export type AdminActivityItem = {id: string; kind: "campaign" | "tipping" | "user" | "achievement" | "reward"; title: string; description: string; at: number | null; href?: string};
 export type AdminNavigationItem = {id: "overview" | "campaigns" | "users" | "tipping" | "rewards"; href: string};
 export type AdminOverviewProps = {
@@ -119,7 +119,14 @@ export function AdminOverview(props: AdminOverviewProps) {
           </section>
           <section className={styles.panel} aria-labelledby="admin-funding-heading" aria-busy={props.funding.loading}>
             <h2 id="admin-funding-heading" className={styles.fundingHeading}>Funding Overview</h2><Notice resource={props.funding} label="funding" retry={props.onRetryFunding} />
-            <div className={styles.fundingCards}>{([["Campaign funding", funding?.campaignCkbShannons, funding?.campaignHistory, "green"], ["Tipping pool", funding?.tippingCkbShannons, funding?.tippingHistory, "violet"]] as const).map(([label, amount, history, tone]) => <div key={label} className={styles.fundingCard}><h3>{label}</h3><div className={styles.fundingValue}><strong>{units(amount, 8)}</strong><span>CKB locked</span></div><FundingHistory points={history} name={label} tone={tone} reason={funding?.historyUnavailableReason} /></div>)}</div>
+            <div className={styles.fundingCards}>{([["campaign", "Campaign funding", "green"], ["tipping", "Tipping pool", "violet"]] as const).map(([pool, label, tone]) => {
+              const status = funding?.historyStatus?.[pool];
+              return <div key={pool} className={styles.fundingCard}>
+                <h3>{label}</h3><div className={styles.fundingValue}><strong>{units(funding?.[`${pool}CkbShannons`], 8)}</strong><span>CKB locked</span></div>
+                {status === "error" ? <Empty retry={props.funding.loading ? undefined : props.onRetryFunding}>Unable to verify {label.toLowerCase()} history.</Empty> :
+                  <FundingHistory points={funding?.[`${pool}History`]} name={label} tone={tone} reason={status === "pending" ? "Checking balance history…" : funding?.historyUnavailableReason} />}
+              </div>;
+            })}</div>
             <div className={styles.assets}><h3>UDT assets</h3>{funding && funding.assets.length > 0 ? <div className={styles.tableScroll}><table className={styles.assetsTable} aria-label="Funding by UDT asset"><colgroup><col /><col /><col /></colgroup><thead><tr><th scope="col">Asset</th><th scope="col">Campaign funding</th><th scope="col">Tipping pool</th></tr></thead><tbody>{funding.assets.map(asset => <tr key={asset.id}><td>{asset.symbol}</td><td>{units(asset.campaignAmount, asset.decimals)}{asset.campaignAmount != null && ` ${asset.symbol}`}</td><td>{units(asset.tippingAmount, asset.decimals)}{asset.tippingAmount != null && ` ${asset.symbol}`}</td></tr>)}</tbody></table></div> : funding && !props.funding.loading && !props.funding.error ? <p className={styles.dataNote}>No UDT assets locked.</p> : !props.funding.loading && !props.funding.error && <p className={styles.dataNote}>UDT balances unavailable.</p>}</div>
             {props.currentDataDescription && <p className={styles.dataNote}>{props.currentDataDescription}</p>}
           </section>
