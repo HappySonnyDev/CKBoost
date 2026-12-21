@@ -403,12 +403,12 @@ export default function HomePage() {
 
                 <CardContent className="space-y-4">
                   <div className="relative">
-                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-500 dark:text-gray-400 w-4 h-4" />
+                    <Search className="pointer-events-none absolute z-10 left-3 top-1/2 transform -translate-y-1/2 text-gray-500 dark:text-gray-400 w-4 h-4" />
                     <Input
                       placeholder="Search Campaigns..."
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
-                      className="pl-10 bg-white dark:bg-black border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white placeholder:text-gray-500 dark:placeholder:text-gray-400"
+                      className="pl-10 text-sm bg-white dark:bg-black border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white placeholder:text-gray-500 dark:placeholder:text-gray-400"
                     />
                   </div>
 
@@ -758,8 +758,8 @@ export default function HomePage() {
                     setSelectedCategories([]);
                     setSelectedStatuses([]);
                   }}
-                  variant="outline"
-                  className="border-gray-400 dark:border-gray-700 text-gray-900 dark:text-white hover:bg-gray-100 dark:hover:bg-gray-800"
+                  variant="link"
+                  className="px-0"
                 >
                   Clear Filters
                 </Button>

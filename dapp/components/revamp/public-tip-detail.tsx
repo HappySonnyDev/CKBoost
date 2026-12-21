@@ -1,4 +1,6 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
+import {Breadcrumb} from "./breadcrumb";
 import {useEffect, useMemo, useRef, useState} from "react";
 import {useQuery} from "@tanstack/react-query";
 import Link from "next/link";
@@ -273,13 +275,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
     <RevampSiteShell>
       <main id="revamp-main" className={common.main}>
         <div className={common.body + " " + detail.body}>
-          <nav className={styles.breadcrumb + " " + detail.breadcrumb} aria-label="Breadcrumb">
-            <Link prefetch={false} href="/revamp/tipping">
-              Tipping
-            </Link>
-            <span>›</span>
-            <span>{row?.title ?? "Proposal"}</span>
-          </nav>
+          <Breadcrumb parents={[{label:"Tipping", href:"/revamp/tipping"}]} current={row?.title??"Proposal"} className={styles.breadcrumb + " " + detail.breadcrumb} />
           <header className={styles.detailHeading}>
             <h1>{row?.title ?? "Tip proposal"}</h1>
             <p>{detailSubtitle()}</p>
@@ -377,7 +373,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                       <h2>Contribution</h2>
                       <div className={styles.contribution}>
                         {state.descriptionLoading ? (
-                          <p role="status">Loading contribution…</p>
+                          <p><LoadingSkeleton label="Loading contribution…" lines={3}/></p>
                         ) : state.descriptionError ? (
                           <p className={common.error} role="alert">
                             {state.localDescription ? "This description is unavailable in this browser. The on-chain summary is shown above." : "The contribution could not be loaded."}{" "}

@@ -19,8 +19,8 @@
   cursor: pointer;
 }
 .trigger:enabled:hover { border-color: var(--ckb-border-strong); }
-.control .trigger[data-state="open"] {
-  border: 2px solid var(--ckb-focus-ring);
+.control .trigger:is([data-state="open"], :focus-visible) {
+  border-color: var(--ckb-focus-ring);
   outline: none;
 }
 .trigger:disabled { background: var(--ckb-action-disabled); cursor: not-allowed; }
@@ -67,7 +67,7 @@
   flex: none;
   padding: 0;
   border: 0;
-  color: var(--ckb-text-primary);
+  color: inherit;
   background: none;
   cursor: pointer;
   pointer-events: auto;
@@ -118,11 +118,6 @@
 .search input::placeholder { color: var(--ckb-text-muted); }
 .panel .search input[role="combobox"] {
   padding-inline: 38px 34px;
-  border-color: var(--ckb-border-subtle);
-  outline: none;
-  box-shadow: none;
-  font-size: 16px;
-  line-height: 24px;
 }
 .clear { position: absolute; right: 7px; width: 24px; height: 24px; }
 .clear::after {

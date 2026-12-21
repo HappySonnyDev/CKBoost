@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {ProfileAvatar} from "./profile-avatar";
 import {useMemo} from "react";
 import Link from "next/link";
@@ -28,7 +29,7 @@ export function ContributorPopover({person,name,letters,metrics,onTip,own}:{
    <div className={styles.person}>
     <span className={styles.avatar}><ProfileAvatar value={person.avatar} fallback={letters}/></span>
     <div className={styles.personCopy}>
-     <strong className={styles.personName}>{name}</strong>
+     <strong className={styles.personName} title={person.name || "Anonymous"}>{name}</strong>
      <span className={styles.address}>{shortWallet(person.address)}<CopyWallet value={person.address}/></span>
     </div>
    </div>
@@ -43,7 +44,7 @@ export function ContributorPopover({person,name,letters,metrics,onTip,own}:{
   {facts.data?.badges.length?<div className={styles.popoverBadges} aria-label="Claimed badges">
    {facts.data.badges.map(b=>b.classification==="other"?<span key={b.id}>{b.title}</span>:
     <img key={b.id} src={badgeArtwork[b.classification].profile} width="32" height="32" alt={b.title} title={b.title}/>)}
-  </div>:facts.isPending&&scope?<small className={styles.note}>Loading claimed badges…</small>:
+  </div>:facts.isPending&&scope?<small className={styles.note}><LoadingSkeleton label="Loading claimed badges…"/></small>:
    facts.error?<small className={styles.note}>Claimed badges unavailable.</small>:null}
   <div className={styles.popoverActions}>
    <Link prefetch={false} href={`/revamp/contributors/${person.lockHash}`}>View details</Link>

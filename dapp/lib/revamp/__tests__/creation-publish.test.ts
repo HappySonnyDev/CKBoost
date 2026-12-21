@@ -1,4 +1,4 @@
-import type { ccc } from "@ckb-ccc/connector-react";
+import { ccc } from "@ckb-ccc/connector-react";
 import { ProtocolData, CampaignData, type CampaignDataLike, type QuestDataLike } from "ssri-ckboost/types";
 import { fetchProtocolCell } from "@/lib/ckb/protocol-cells";
 import { fetchCampaignByTypeId } from "@/lib/ckb/campaign-cells";
@@ -10,7 +10,7 @@ import * as fundingModule from "../creation-reward-funding";
 import {CREATION_CKB,summarizeCreationRewards} from "../creation-rewards";
 import {changeCampaignReviewers, REVIEWER_QA_PROTOCOL} from "../reviewer-access";
 
-jest.mock("@ckb-ccc/connector-react",()=>({ccc:{hexFrom:(value:string)=>value,Script:{from:(script:unknown)=>script}},ssri:{ExecutorJsonRpc:jest.fn()}}));
+jest.mock("@ckb-ccc/connector-react",()=>({ccc:{...jest.requireActual("@ckb-ccc/core").ccc,hexFrom:(value:string)=>value,Script:{from:(script:unknown)=>script}},ssri:{ExecutorJsonRpc:jest.fn()}}));
 jest.mock("ssri-ckboost",()=>({Campaign:jest.fn()}),{virtual:true});
 // next/jest resolves this workspace package through tsconfig's dist alias.
 jest.mock("../../../../packages/ssri-ckboost/dist",()=>({Campaign:jest.fn()}));
@@ -97,6 +97,35 @@ describe("organizer publication boundaries",()=>{
     expect(sendTransaction).toHaveBeenCalledTimes(1);
     expect(input.onStage.mock.calls.map(call=>call[0])).toEqual(["storage","wallet","broadcast","confirming"]);
   });
+  it.each(["timeout","rejected","storage"] as const)("records the final hash at the RPC boundary (%s)",async mode=>{
+    const input=options();
+    const signed=ccc.Transaction.default();
+    const attempt=jest.fn(()=>{if(mode==="storage") throw Error("Storage full");});
+    const rejected=jest.fn();
+    const sendTransactionNoCache=jest.fn(async()=>{
+      expect(attempt).toHaveBeenCalledWith(signed.hash());
+      if(mode==="rejected")throw new ccc.ErrorClientResolveUnknown(
+        {message:"Inputs rejected",data:""}, {txHash:txHash as ccc.Hex,index:0});
+      throw Error("RPC timeout");
+    });
+    const client={
+      sendTransactionNoCache,
+      async sendTransaction(this:ccc.Client, transaction:ccc.TransactionLike){
+        expect(attempt).not.toHaveBeenCalled();
+        return this.sendTransactionNoCache(transaction);
+      }
+    };
+    const wallet={...input.signer,client} as unknown as ccc.Signer;
+    jest.mocked(CampaignAdminService).mockImplementationOnce(guarded=>({
+      updateCampaign:()=>guarded.client.sendTransaction(signed),
+    }) as unknown as CampaignAdminService);
+    await expect(publishCreation({...input,signer:wallet,onSubmissionAttempt:attempt,onSubmissionRejected:rejected}))
+      .rejects.toThrow(mode==="storage"?"Storage full":mode==="rejected"?"Inputs rejected":"RPC timeout");
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(sendTransactionNoCache).toHaveBeenCalledTimes(mode==="storage"?0:1);
+    if(mode==="rejected")expect(rejected).toHaveBeenCalledWith(signed.hash());
+    else expect(rejected).not.toHaveBeenCalled();
+  });
   it("never reports broadcast or confirmation when the wallet rejects",async()=>{
     update.mockRejectedValueOnce(new Error("Signature rejected"));const input=options();
     await expect(publishCreation(input)).rejects.toThrow("Signature rejected");
@@ -118,6 +147,17 @@ describe("organizer publication boundaries",()=>{
     expect(input.storeContent).toHaveBeenCalled();
     expect(input.onStage).not.toHaveBeenCalledWith("wallet",expect.anything());
     expect(update).not.toHaveBeenCalled();
+  });
+  it("applies explicit quest description edits and clears while preserving untouched chain updates",()=>{
+    const value=model(),current=oldQuest();
+    const quest=value.quests[0];
+    quest.original={...current,metadata:{...current.metadata,long_description:"Before"}};
+    quest.longDescription="Before";
+    expect(buildCreationQuest(value,0,current).metadata.long_description).toBe(current.metadata.long_description);
+    for (const details of ["**New** details",""]) {
+      quest.longDescription=details;
+      expect(buildCreationQuest(value,0,current).metadata.long_description).toBe(details);
+    }
   });
   it("preserves fresh chain counters, acceptance, token assets, owner and rich quest details on edit",async()=>{
     const value=model(),current=oldCampaign();value.original=current;value.sourceOutPoint=`${campaignCell.outPoint.txHash}:0`;

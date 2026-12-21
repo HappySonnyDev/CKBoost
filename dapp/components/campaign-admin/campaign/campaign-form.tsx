@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import React, { useMemo } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -355,7 +356,7 @@ export function CampaignForm({
                 </div>
                 {coverImage?.isLoading && (
                   <p className="text-muted-foreground">
-                    Loading cover image from Nostr...
+                    <LoadingSkeleton label="Loading cover image from Nostr..." lines={3} />
                   </p>
                 )}
                 {coverImage?.neventId && (

@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -96,7 +97,7 @@ export function RewardWorkflowInitialization(){
     {!signer?<RevampButton onClick={()=>open()}>Connect Account 1 to continue</RevampButton>:!authorization.loading&&!allowed?<p>Switch to Account 1, the QA platform admin, to continue.</p>:null}
     {allowed&&!receipt&&options.length>0&&<RevampSelect label="QA campaign" value={selected} onValueChange={value=>{setPrepared(null);setSelected(value);}} disabled={busy||loading||existing} options={options}/>}
     {preview&&<dl className={styles.details}><dt>Campaign</dt><dd>{preview.campaignTitle}</dd><dt>Network</dt><dd>CKB Testnet</dd><dt>New pool storage</dt><dd>{amount(preview.storageShannons)} tCKB</dd><dt>Network fee</dt><dd>{amount(preview.feeShannons)} tCKB</dd><dt>Rewards funded now</dt><dd>0</dd><dt>Paid by</dt><dd>Account 1</dd></dl>}
-    {(authorization.loading||loading)&&<p role="status">Checking current QA permissions and preparing the unsigned pool preview…</p>}
+    {(authorization.loading||loading)&&<LoadingSkeleton label="Checking current QA permissions and preparing the unsigned pool preview…" lines={3} />}
     {(error||authorization.error)&&<p role="alert" className={styles.error}>{error??authorization.error}</p>}
     {allowed&&!receipt&&!existing&&<div className={styles.actions}><RevampButton onClick={initialize} disabled={!prepared||busy||loading}>Sign &amp; initialize reward pool</RevampButton><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh pool preview</RevampButton></div>}
     {receipt&&<><p>Transaction <code>{receipt.transactionHash}</code></p><div className={styles.actions}>

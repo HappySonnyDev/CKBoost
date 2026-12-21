@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { buildQuestResponseEntries, type ResolvedSubmissionEvent } from "@/lib/utils/submission-export";
 import { contributorFieldKind } from "@/lib/revamp/contributor-model";
@@ -125,7 +126,7 @@ export function SubmissionNostrEvidence({events, loading = false, error, onRetry
     <div className={styles.row}><h3>Nostr evidence</h3><RevampTag tone={error || failed ? "amber" : verified ? "green" : "neutral"} pill>
       {loading ? "Loading" : error || failed ? "Unavailable" : verified ? "Storage verified" : events.length ? "Loaded" : "Direct response"}
     </RevampTag></div>
-    {loading && <p className={styles.muted} role="status">Loading submitted evidence…</p>}
+    {loading && <p className={styles.muted}><LoadingSkeleton label="Loading submitted evidence…" lines={3}/></p>}
     {error && <p className={styles.error} role="alert">{error}</p>}
     {!loading && !events.length && !error && <p className={styles.muted}>This response has no Nostr event reference.</p>}
     {events.map(event => <div className={styles.event} key={event.neventId}>

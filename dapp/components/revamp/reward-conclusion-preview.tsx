@@ -1,4 +1,5 @@
 "use client";
+import { FigmaIcon } from "./figma-icon";
 import { useRef, useState, type RefObject } from "react";
 import type { RewardScreen } from "@/lib/revamp/reward-preview-screens";
 import {
@@ -215,7 +216,7 @@ export function RewardConclusionPreview({
                 else patchAward(index, name, { extra: award.extra?.filter((_, i) => i !== extraIndex) });
               }}
             >
-              <span className={styles.trash} />
+              <FigmaIcon name="trash" size={18}/>
             </RevampButton>
           </div>
         );

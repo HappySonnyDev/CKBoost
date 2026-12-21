@@ -75,7 +75,7 @@
 .events, .transaction { padding: 12px; border-radius: 8px; }
 .events { gap: 8px; background: var(--ckb-background-raised); }
 .transaction { background: var(--ckb-accent-subtle); color: var(--ckb-accent-text); }
-.pendingReceipt, .footer {
+.footer {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -86,8 +86,6 @@
   gap: 16px;
   overflow-wrap: anywhere;
 }
-.pendingReceipt .reference { flex: 1 1 420px; }
-.pendingReceipt .value a { color: var(--ckb-text-link); }
 .reference { gap: 2px; font-size: 12px; line-height: 16px; }
 .events .reference { color: var(--ckb-text-secondary); }
 .transaction .reference { gap: 8px; }

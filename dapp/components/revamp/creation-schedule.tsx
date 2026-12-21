@@ -4,7 +4,7 @@ import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { creationDateInput, creationUnixTime } from "@/lib/revamp/creation-content";
 import { formatCampaignDeadline, formatCampaignSchedule } from "@/lib/revamp/campaign-discovery";
-import { RevampButton } from "./ui";
+import { RevampButton, RevampIcon } from "./ui";
 import { useRevampTheme } from "./theme";
 import styles from "./creation-schedule.module.css";
 
@@ -86,7 +86,7 @@ export function CreationTimeZoneSelect({compact, value, disabled, onChange, date
     <Popover.Portal container={portalContainer ?? undefined}>
       <Popover.Content className={styles.zones} aria-label="Choose time zone" align="start" sideOffset={4} collisionPadding={12}>
         <div className={styles.search}>
-          <i className={styles.glass} aria-hidden/>
+          <RevampIcon name="search"/>
           <input ref={field} autoComplete="off" aria-label="Search named time zones" placeholder="Search city or UTC offset"
             aria-controls={listId} aria-activedescendant={matches[active] ? listId + "-" + active : undefined}
             value={search} onKeyDown={searchKey} onChange={e => {setSearch(e.target.value); setActive(-1);}}/>
@@ -120,11 +120,12 @@ function adjacentMonth(date: number, step: number) {
   return first.getTime();
 }
 
-function TimePart({name, value, set}: {name: "hour" | "minute"; value: string; set: (value: string) => void}) {
+function TimePart({name, value, set, min}: {min: number; name: "hour" | "minute"; value: string; set: (value: string) => void}) {
   const limit = name === "hour" ? 24 : 60;
-  const move = (delta: number) => set(two((Number(value) + delta + limit) % limit));
+  const next = (delta: number) => (Number(value) + delta + limit) % limit;
+  const move = (delta: number) => { if (next(delta) >= min) set(two(next(delta))); };
   return <div className={styles.part}>
-    <button type="button" aria-label={"Increase " + name} onClick={() => move(1)}><i className={styles.up} aria-hidden/></button>
+    <button type="button" disabled={next(1) < min} aria-label={"Increase " + name} onClick={() => move(1)}><i className={styles.up} aria-hidden/></button>
     <input aria-label={name === "hour" ? "Hour" : "Minute"} autoComplete="off" inputMode="numeric"
       value={value} onFocus={e => e.currentTarget.select()} maxLength={2}
       onChange={e => {if (/^\d{0,2}$/.test(e.target.value)) set(e.target.value);}}
@@ -132,29 +133,41 @@ function TimePart({name, value, set}: {name: "hour" | "minute"; value: string; s
       onKeyDown={e => {
         if (e.key === "ArrowUp" || e.key === "ArrowDown") {e.preventDefault(); move(e.key === "ArrowUp" ? 1 : -1);}
       }}/>
-    <button type="button" aria-label={"Decrease " + name} onClick={() => move(-1)}><i className={styles.down} aria-hidden/></button>
+    <button type="button" disabled={next(-1) < min} aria-label={"Decrease " + name} onClick={() => move(-1)}><i className={styles.down} aria-hidden/></button>
   </div>;
 }
 
-type DateProps = {compact?: boolean; twoDigitHour?: boolean; deadline?: boolean; label: string; value: string; timeZone: string; instant?: number; disabled: boolean; onChange: (value: string) => void; inputId?: string; errorId?: string};
-type CalendarProps = Pick<DateProps, "value" | "timeZone" | "onChange" | "instant"> & {close: () => void};
+type DateProps = {minimum?: number; compact?: boolean; twoDigitHour?: boolean; deadline?: boolean; label: string; value: string; timeZone: string; instant?: number; disabled: boolean; onChange: (value: string) => void; inputId?: string; errorId?: string};
+type CalendarProps = Pick<DateProps, "minimum" | "value" | "timeZone" | "onChange" | "instant"> & {close: () => void};
 
-function Calendar({value, timeZone, instant, onChange, close}: CalendarProps) {
+function Calendar({minimum, value, timeZone, instant, onChange, close}: CalendarProps) {
   const [today] = useState(() => creationDateInput(Date.now() / 1000, timeZone).slice(0,10));
+  const floor = minimum === undefined ? "" : creationDateInput(minimum, timeZone);
+  const firstDay = floor ? Date.parse(floor.slice(0,10)+"T00:00Z") : -Infinity;
+  const initialValue = value && value >= floor ? value : floor;
   // UTC arithmetic here refers to calendar squares only. Resolve the wall time in the selected zone on Apply.
   const [day, setDay] = useState(() => {
-    const initial = Date.parse(value.slice(0,10) + "T00:00Z");
+    const initial = Date.parse(initialValue.slice(0,10) + "T00:00Z");
     return Number.isFinite(initial) ? initial : Date.parse(today + "T00:00Z");
   });
-  const [hour, setHour] = useState(value.slice(11,13) || "09");
-  const [minute, setMinute] = useState(value.slice(14,16) || "00");
+  const [hour, setHour] = useState(initialValue.slice(11,13) || "09");
+  const [minute, setMinute] = useState(initialValue.slice(14,16) || "00");
   const [error, setError] = useState("");
   const grid = useRef<HTMLDivElement>(null);
+  const earliest = floor.startsWith(dayKey(day)) ? floor.slice(11) : "00:00";
+  const minHour = Number(earliest.slice(0,2));
+  const minMinute = Number(hour) === minHour ? Number(earliest.slice(3)) : 0;
+  const next = dayKey(day) + "T" + two(Number(hour)) + ":" + two(Number(minute));
+  const tooEarly = next < floor;
   const first = startMonth(day);
   const firstMonday = first - ((new Date(first).getUTCDay()+6)%7)*dayMs;
   const select = (date: number, moveFocus = false) => {
     const year = new Date(date).getUTCFullYear();
-    if (year < 1 || year > 9999) return;
+    if (date < firstDay || year < 1 || year > 9999) return;
+    if (date === firstDay && two(Number(hour))+":"+two(Number(minute)) < floor.slice(11)) {
+      setHour(floor.slice(11,13));
+      setMinute(floor.slice(14));
+    }
     setDay(date);
     setError("");
     if (moveFocus) requestAnimationFrame(() => grid.current?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus());
@@ -172,7 +185,7 @@ function Calendar({value, timeZone, instant, onChange, close}: CalendarProps) {
       setError("Enter a time between 00:00 and 23:59.");
       return;
     }
-    const next = dayKey(day) + "T" + two(Number(hour)) + ":" + two(Number(minute));
+    if (tooEarly) return;
     if (next !== value || instant === undefined) {
       try { creationUnixTime(next, timeZone); }
       catch (e) {setError(e instanceof Error ? e.message : "Choose another time."); return;}
@@ -184,7 +197,7 @@ function Calendar({value, timeZone, instant, onChange, close}: CalendarProps) {
     <div className={styles.columns}>
       <div className={styles.calendar}>
         <div className={styles.month}>
-          <button type="button" aria-label="Previous month" onClick={() => select(adjacentMonth(day,-1))}><i className={styles.previous} aria-hidden/></button>
+          <button type="button" aria-label="Previous month" disabled={first <= firstDay} onClick={() => select(Math.max(firstDay, adjacentMonth(day,-1)))}><i className={styles.previous} aria-hidden/></button>
           <strong aria-live="polite">{monthName.format(first)}</strong>
           <button type="button" aria-label="Next month" onClick={() => select(adjacentMonth(day,1))}><i className={styles.next} aria-hidden/></button>
         </div>
@@ -193,7 +206,7 @@ function Calendar({value, timeZone, instant, onChange, close}: CalendarProps) {
           {Array.from({length:42},(_,i) => {
             const date = firstMonday + i*dayMs;
             const iso = dayKey(date);
-            return <button key={iso} type="button" aria-label={iso} aria-pressed={day === date}
+            return <button key={iso} type="button" aria-label={iso} disabled={date < firstDay} aria-pressed={day === date}
               aria-current={iso === today ? "date" : undefined} data-other={startMonth(date) !== first}
               tabIndex={date === day ? 0 : -1} onClick={() => select(date)} onKeyDown={key}>{Number(iso.slice(-2))}</button>;
           })}
@@ -201,14 +214,15 @@ function Calendar({value, timeZone, instant, onChange, close}: CalendarProps) {
       </div>
       <div className={styles.time}>
         <strong>Time</strong>
-        <div><TimePart name="hour" value={hour} set={v=>{setHour(v);setError("");}}/>:<TimePart name="minute" value={minute} set={v=>{setMinute(v);setError("");}}/></div>
+        <div><TimePart name="hour" min={minHour} value={hour} set={v=>{setHour(v);setError("");}}/>:<TimePart name="minute" min={minMinute} value={minute} set={v=>{setMinute(v);setError("");}}/></div>
         <small>24-hour</small>
       </div>
     </div>
-    {error && <p role="alert" className={styles.error}>{error}</p>}
+    {tooEarly && <p role="alert" className={styles.error}>Choose {floor.slice(11)} or later on {floor.slice(0,10)}.</p>}
+    {error && !tooEarly && <p role="alert" className={styles.error}>{error}</p>}
     <div className={styles.actions}>
       <RevampButton variant="secondary" size="small" onClick={close}>Cancel</RevampButton>
-      <RevampButton size="small" onClick={apply}>Apply</RevampButton>
+      <RevampButton size="small" disabled={tooEarly} onClick={apply}>Apply</RevampButton>
     </div>
   </>;
 }
@@ -221,26 +235,30 @@ export function CreationScheduledTime({value,timeZone,instant}:Pick<DateProps,"v
   return <small className={styles.hint}>{schedule} · {timeZone}</small>;
 }
 
-export function CreationDateTimeField({compact,twoDigitHour,deadline,label,value,timeZone,instant,disabled,onChange,inputId,errorId}: DateProps) {
+export function CreationDateTimeField({minimum,compact,twoDigitHour,deadline,label,value,timeZone,instant,disabled,onChange,inputId,errorId}: DateProps) {
   const {portalContainer} = useRevampTheme();
   const [open,setOpen]=useState(false);
   const trigger=useRef<HTMLInputElement>(null);
   const panel=useRef<HTMLDivElement>(null);
+  const min = minimum === undefined ? undefined : creationDateInput(minimum,timeZone);
   let display="Select date and time";
   const format=deadline ? formatCampaignDeadline : formatCampaignSchedule;
   try{if(value) display=format((instant??creationUnixTime(value,timeZone))*1000,timeZone);}catch{display=value;}
   // Reward periods use HH:mm with the offset. The compact editor has a separate time zone field.
   if(compact || twoDigitHour) display=display.replace(/, (\d):/,", 0$1:");
   return <Popover.Root open={open && !disabled} onOpenChange={setOpen}>
-    <div className={styles.field} data-deadline={deadline} data-open={open} data-disabled={disabled} data-empty={!value}>
+    <div className={styles.field} data-schedule-field="" data-deadline={deadline} data-open={open} data-disabled={disabled} data-empty={!value}>
       <i className={styles.calendarIcon} aria-hidden/>
       <span className={styles.display} aria-hidden>{compact ? display.replace(/ \(UTC[+-]\d{2}:\d{2}\)$/, "") : display}</span>
       <span className={styles.sr}>{value ? `${display} · ${timeZone}` : ""}</span>
       {/* Keyboard users can still type a date directly. Enter or Alt+Down opens the same picker as a click. */}
       <Popover.Trigger asChild>
-        <input ref={trigger} id={inputId} aria-label={label} type="datetime-local" value={value} disabled={disabled}
+        <input ref={trigger} id={inputId} aria-label={label} type="datetime-local" min={min} value={value} disabled={disabled}
           aria-invalid={errorId ? true : undefined} aria-describedby={errorId}
-          title={display} onChange={e=>onChange(e.target.value)}
+          title={display} onChange={e=>{
+            const next=e.target.value;
+            if (!next || !min || next>=min) onChange(next);
+          }}
           onPointerDown={e=>{if(e.button===0)e.preventDefault();}}
           onKeyDown={e=>{
             if (e.key==="Enter" || e.key===" " || (e.altKey && e.key==="ArrowDown")) {
@@ -256,7 +274,7 @@ export function CreationDateTimeField({compact,twoDigitHour,deadline,label,value
           if(selected){e.preventDefault();selected.focus({preventScroll:true});}
         }}
         aria-label={label+" calendar"} onCloseAutoFocus={e=>{e.preventDefault();trigger.current?.focus({preventScroll:true});}}>
-        <Calendar key={timeZone + value} value={value} timeZone={timeZone} instant={instant}
+        <Calendar minimum={minimum} key={timeZone + value} value={value} timeZone={timeZone} instant={instant}
           onChange={onChange} close={()=>setOpen(false)}/>
       </Popover.Content>
     </Popover.Portal>

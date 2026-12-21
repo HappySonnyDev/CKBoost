@@ -1,6 +1,7 @@
 /* eslint-disable react/no-unescaped-entities */
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import React, {
   useState,
   useEffect,
@@ -1699,7 +1700,7 @@ export function ProtocolManagement() {
               </Button>
               <Button onClick={refreshProtocolData} disabled={isLoading}>
                 <Activity className="h-4 w-4 mr-2" />
-                {isLoading ? "Loading..." : "Refresh Data"}
+                {isLoading ? <LoadingSkeleton label="Loading..." /> : "Refresh Data"}
               </Button>
             </>
           )}

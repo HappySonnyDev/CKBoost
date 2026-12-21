@@ -67,5 +67,5 @@
 .transaction p { font-size: 12px; line-height: 18px; color: var(--ckb-text-secondary); }
 .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .pagination { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; font-size: 12px; }
-.panel :is(summary, [tabindex="0"]):focus-visible { outline: 2px solid var(--ckb-brand-text); outline-offset: 3px; }
+.panel :is(summary, [tabindex="0"]):focus-visible { outline: 2px solid var(--ckb-brand-text); outline-offset: -2px; }
 @media(max-width:600px) { .snapshot > div { grid-template-columns: minmax(0,1fr); gap: 4px; } .totals { padding: 12px; gap: 12px; } .totals dd { font-size: 14px; line-height: 20px; } .actions { justify-content: flex-start; } .heading { gap: 8px; } }

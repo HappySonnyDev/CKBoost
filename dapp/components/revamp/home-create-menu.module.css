@@ -12,7 +12,7 @@
 }
 .menu {
   z-index: 999;
-  width: min(256px, calc(100vw - 16px));
+  width: min(256px, calc(100vw - 32px));
   border: 1px solid var(--ckb-border-subtle);
   padding: 8px;
   gap: 4px;
@@ -25,7 +25,7 @@
   inset: 50% auto auto 50%;
   transform: translate(-50%, -50%);
   z-index: 1001;
-  width: min(680px, calc(100vw - 32px));
+  width: min(640px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
   overflow: auto;
   overflow-wrap: anywhere;
@@ -66,4 +66,8 @@
 .modal > :last-child { align-self: flex-end; }
 @media (max-width: 559px) {
   .modal { padding: 20px; gap: 20px; }
+}
+@media (max-width: 767px) {
+  .create, .menuTrigger { width: 100%; margin-inline-start: 0; }
+  .modal { padding-inline: 16px; }
 }

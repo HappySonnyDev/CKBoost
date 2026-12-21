@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -64,7 +65,7 @@ export function RewardWorkflowClaims({campaignTypeId}:{campaignTypeId:string}){
     <Link className={styles.back} href={`/revamp/rewards/qa/${campaignTypeId}/results`}>← Published reward results</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
     <div className={styles.heading}><div><h1>Claim your rewards</h1><p>{data?.snapshot.campaignData?.metadata.title??"Receive funded bonuses in your fixed winner wallet."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reward claims</RevampButton></div>
     {!signer&&<section className={styles.panel}><h2>Connect your winner wallet</h2><p>Connect the Testnet wallet that received the winner award.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
-    {loading&&<p role="status">Loading confirmed winner results and current reward balances…</p>}
+    {loading&&<p><LoadingSkeleton label="Loading confirmed winner results and current reward balances…" lines={3}/></p>}
     {(view?.error||previewError)&&<p role="alert" className={styles.error}>{view?.error??previewError}</p>}
     {data&&<><div className={styles.grid}><div className={styles.stat}><span>Available in this claim</span><strong>{amount(data.amount)} tCKB</strong></div><div className={styles.stat}><span>Native pool balance</span><strong>{amount(data.nativeTotal)} tCKB</strong></div><div className={styles.stat}><span>Protected pool storage</span><strong>{amount(data.storage)} tCKB</strong></div></div>
       <section className={styles.panel}><h2>Your published rewards</h2><p>Receiving wallet <code>{data.address}</code></p>

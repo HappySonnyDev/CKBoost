@@ -11,7 +11,7 @@ jest.mock("@/lib/revamp/public-wallet", () => ({}));
 jest.mock("@/lib/revamp/admin-rewards-model", () => ({formatRewardAmount: String}));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: ReactNode}) => children}));
 jest.mock("../ui", () => ({
-  RevampButton: () => null, RevampSelect: () => null, RevampInput: () => null,
+  RevampIcon: () => null, RevampButton: () => null, RevampSelect: () => null, RevampInput: () => null,
   RevampTag: ({children}: {children: ReactNode}) => <span>{children}</span>,
 }));
 jest.mock("../figma-icon", () => ({FigmaIcon: () => null}));

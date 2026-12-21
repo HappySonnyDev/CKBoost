@@ -6,11 +6,21 @@ import { ProtocolData } from "ssri-ckboost/types";
 import { readHeaderPointsBalance, useHeaderAccount, type HeaderAccountScope } from "../use-header-account";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {
-  useSigner: jest.fn(), useCcc: jest.fn(), hexFrom: (value: string) => value,
+  Address: {fromScript: (script:unknown) => ({script})}, useSigner: jest.fn(), useCcc: jest.fn(), hexFrom: (value: string) => value,
   bytesFrom: (value: string) => Uint8Array.from(Buffer.from(value.slice(2), "hex")),
   numLeFromBytes: (bytes: Uint8Array) => Array.from(bytes).reduceRight((sum, byte) => sum * 256n + BigInt(byte), 0n),
 }}));
 jest.mock("ssri-ckboost/types", () => ({ProtocolData: {decode: (raw: string) => JSON.parse(raw)}}));
+
+const mockClaims = jest.fn();
+jest.mock("@/lib/ckb/claimable-pool", () => ({queryClaimablePools: (...args: unknown[]) => mockClaims(...args)}));
+const mockIdentity=jest.fn(async (_scope:unknown,_signal:AbortSignal)=>({verifiedTelegram:true,displayName:"Contributor"}));
+jest.mock("../qa-telegram",()=>({tippingVerificationHref:()=>null}));
+jest.mock("../profile-model", () => ({
+  withProfileDeadline:(read:(signal:AbortSignal)=>unknown,signal:AbortSignal)=>read(signal),
+  makeProfileReadScope:(_client:unknown,_cell:unknown,owner:ccc.Address)=>({lockHash:owner.script.hash()}),
+  readProfileIdentity:(scope:unknown,signal:AbortSignal)=>mockIdentity(scope,signal),
+}));
 
 const hash = (letter: string) => `0x${letter.repeat(64)}` as ccc.Hex;
 const protocolHash = hash("a"), pointsCodeHash = hash("b"), ownerA = hash("c"), ownerB = hash("d");
@@ -27,15 +37,15 @@ function wallet(lockHash = ownerA, name = "walletaaaa") {
   const signer = {getRecommendedAddressObj: jest.fn(async () => address)} as unknown as Signer;
   return {signer, address};
 }
-function protocol(hashValue = protocolHash): ccc.Cell {
-  return {cellOutput: {type: {hash: () => hashValue}}, outputData: JSON.stringify({protocol_config: {script_code_hashes: {ckb_boost_points_udt_type_code_hash: pointsCodeHash}}})} as unknown as ccc.Cell;
+function protocol(hashValue = protocolHash, pointsHash: ccc.Hex | null = pointsCodeHash): ccc.Cell {
+  return {cellOutput: {type: {hash: () => hashValue}}, outputData: JSON.stringify({protocol_config: {script_code_hashes: {ckb_boost_points_udt_type_code_hash: pointsHash}}})} as unknown as ccc.Cell;
 }
 function points(value: bigint, lockHash = ownerA, protocolValue = protocolHash): ccc.Cell {
   const bytes = value.toString(16).padStart(32, "0").match(/../g)!.reverse().join("");
   return {cellOutput: {lock: {hash: () => lockHash}, type: {codeHash: pointsCodeHash, hashType: "type", args: protocolValue}}, outputData: `0x${bytes}`} as unknown as ccc.Cell;
 }
 function client(cells: readonly ccc.Cell[] = []) {
-  return {findCells: jest.fn(async function* () {for (const cell of cells) yield cell;})} as unknown as ccc.Client;
+  return {addressPrefix:"ckt",findCells: jest.fn(async function* () {for (const cell of cells) yield cell;})} as unknown as ccc.Client;
 }
 function connected(signer: Signer | undefined, rpc: ccc.Client) {
   jest.mocked(ccc.useSigner).mockReturnValue(signer);
@@ -204,4 +214,66 @@ describe("targeted Points live-cell read", () => {
     const broken = points(1n); broken.outputData = "0x01";
     await expect(readHeaderPointsBalance(client([broken]), wallet().address.script as ccc.Script, protocolHash, pointsCodeHash)).rejects.toThrow("could not be read");
   });
+});
+
+it("reads claimable pools only for an open menu and isolates the result by wallet", async () => {
+  const first = wallet(), second = wallet(ownerB, "walletbbbb"), rpc = client();
+  connected(first.signer, rpc);
+  const queries = new QueryClient();
+  clients.push(queries);
+  mockClaims.mockResolvedValueOnce({cells: [{}, {}]}).mockResolvedValueOnce({cells: []});
+  const scope = {protocolCell: protocol()};
+  const {result, rerender} = renderHook(open => useHeaderAccount(scope, open), {
+    initialProps: false,
+    wrapper: ({children}: {children: ReactNode}) => <QueryClientProvider client={queries}>{children}</QueryClientProvider>,
+  });
+  await waitFor(() => expect(result.current.pointsStatus).toBe("ready"));
+  expect(mockClaims).not.toHaveBeenCalled();
+  expect(mockIdentity).not.toHaveBeenCalled();
+  rerender(true);
+  await waitFor(() => expect(result.current.claimCount).toBe(2));
+  await waitFor(()=>expect(result.current.verified).toBe(true));
+  expect(result.current.profileName).toBe("Contributor");
+  expect(mockIdentity).toHaveBeenCalledTimes(1);
+  expect(mockClaims).toHaveBeenCalledWith({client: rpc, claimantLock: first.address.script});
+  connected(second.signer, rpc);
+  rerender(true);
+  expect(result.current.claimCount).toBeUndefined();
+  await waitFor(() => expect(result.current.claimCount).toBe(0));
+});
+
+it("cancels obsolete identity reads and never links a replacement wallet to the prior profile", async()=>{
+  const rpc=client(), scope={protocolCell:protocol()};
+  const pending=deferred<{verifiedTelegram:boolean;displayName:string}>();
+  mockIdentity.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({verifiedTelegram:false,displayName:"Second"});
+  mockClaims.mockResolvedValue({cells:[]});
+  connected(wallet().signer,rpc);
+  const queries=new QueryClient();
+  clients.push(queries);
+  const {result,rerender}=renderHook(()=>useHeaderAccount(scope,true),{
+    wrapper:({children}:{children:ReactNode})=><QueryClientProvider client={queries}>{children}</QueryClientProvider>,
+  });
+  await waitFor(()=>expect(mockIdentity).toHaveBeenCalledTimes(1));
+  const signal=mockIdentity.mock.calls[0][1];
+  connected(wallet(ownerB,"second").signer,rpc);
+  rerender();
+  await waitFor(()=>expect(result.current.profileName).toBe("Second"));
+  expect(signal.aborted).toBe(true);
+  await act(async()=>pending.resolve({verifiedTelegram:true,displayName:"First"}));
+  expect(result.current.verified).toBe(false);
+  expect(result.current.verificationHref).toBeNull();
+  expect(result.current.profileName).toBe("Second");
+});
+
+it("still verifies the wallet if the protocol lacks a Points token", async()=>{
+  const cell=protocol(protocolHash,null);
+  connected(wallet().signer,client());
+  const queries=new QueryClient();
+  clients.push(queries);
+  const {result}=renderHook(()=>useHeaderAccount({protocolCell:cell},true),{
+    wrapper:({children}:{children:ReactNode})=><QueryClientProvider client={queries}>{children}</QueryClientProvider>,
+  });
+  await waitFor(()=>expect(result.current.verified).toBe(true));
+  expect(result.current.pointsStatus).toBe("error");
+  expect(mockIdentity).toHaveBeenCalledTimes(1);
 });

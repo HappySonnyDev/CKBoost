@@ -13,9 +13,9 @@ export const badgeArtwork = {
     description: "Recognizes the first quest response submitted on CKBoost.",
   },
   "first-quest-win": {
-    profile: "/assets/revamp/reward-profile-first-win.png",
+    profile: "/assets/revamp/reward-profile-first-win.svg",
     card: "/assets/revamp/reward-first-win.svg",
-    admin: "/assets/revamp/reward-profile-first-win.png",
+    admin: "/assets/revamp/reward-profile-first-win.svg",
     description: "Awarded when you win your first quest.",
   },
 } as const;

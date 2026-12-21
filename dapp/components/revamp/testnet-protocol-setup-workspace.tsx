@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useRef, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import { RevampButton } from "./ui";
@@ -186,7 +187,7 @@ export function TestnetProtocolSetupWorkspace() {
   return <section className={styles.panel} aria-label="Isolated Testnet protocol setup">
     <h2>5. Create a new isolated Testnet protocol state</h2>
     <p>This creates one separate protocol state using the two confirmed reviewed code cells. It never spends or updates the existing shared protocol and does not activate this new state in the app.</p>
-    <dl className={styles.facts}><dt>Required funding wallet</dt><dd className={styles.code}>{TESTNET_FUNDING_RECIPIENT_ADDRESS}</dd><dt>Connected owner</dt><dd className={styles.code}>{wallet?.address ?? (signer ? "Checking wallet…" : "No wallet connected")}</dd><dt>Wallet match</dt><dd>{wallet ? matchesWallet ? "Matches the specified deployment wallet" : "Different from the specified deployment wallet" : "Not verified"}</dd></dl>
+    <dl className={styles.facts}><dt>Required funding wallet</dt><dd className={styles.code}>{TESTNET_FUNDING_RECIPIENT_ADDRESS}</dd><dt>Connected owner</dt><dd className={styles.code}>{wallet?.address ?? (signer ? <LoadingSkeleton label="Checking wallet…" /> : "No wallet connected")}</dd><dt>Wallet match</dt><dd>{wallet ? matchesWallet ? "Matches the specified deployment wallet" : "Different from the specified deployment wallet" : "Not verified"}</dd></dl>
     {walletError && <RevampButton variant="secondary" disabled={disabled} onClick={() => setWalletAttempt(value => value + 1)}>Retry protocol wallet check</RevampButton>}
     <RevampButton variant="secondary" disabled={phase !== "idle" || Boolean(checking)} onClick={() => void loadProfile()}>Load verified isolated profile · no signing</RevampButton>
     {profile && <div className={styles.receipt}><h3>Fixed isolated profile loaded</h3><p>The seven reusable dependencies and both reviewed code releases match their pins. Preparation verifies their live on-chain identities again.</p><p className={styles.code}>Local compatibility executor: {profile.normalized.executorUrl}</p>{newCodes?.map(item => <article key={item.name}><h3>{item.name === "ckboostProtocolLock" ? "New Protocol lock code" : "New Campaign type code"}</h3><p className={styles.code}>Type hash: {item.codeHash}</p><p className={styles.code}>Outpoint: {item.outPoint.txHash}:{item.outPoint.index}</p><p className={styles.code}>Reviewed data hash: {item.dataHash}</p></article>)}</div>}

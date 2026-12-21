@@ -252,7 +252,7 @@ function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
   }
 
   return (
-    <CommunityModal title={closed ? (receipt ? "Saved rejection" : "Proposal closed") : "Reject proposal?"} busy={busy} onClose={close}>
+    <CommunityModal interactive={!closed} title={closed ? (receipt ? "Saved rejection" : "Proposal closed") : "Reject proposal?"} busy={busy} onClose={close}>
       {expired && <p className={common.note}>This proposal has expired. No rejection can be submitted.</p>}
       {recoveryError ? (
         <p role="alert" className={common.error}>{recoveryError}</p>

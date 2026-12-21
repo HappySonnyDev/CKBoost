@@ -86,7 +86,7 @@ describe("Campaign launch progress", () => {
     view.rerender(<LaunchDock {...props} launch={launch}/>);
     expect(screen.getByText(txHash)).toBeVisible();
     expect(screen.getByRole("link", {name:"View on Explorer"})).toHaveAttribute("href",explorer+txHash);
-    fireEvent.click(button("Check confirmation"));
+    fireEvent.click(button("Retry confirmation"));
     expect(props.onCheck).toHaveBeenCalledTimes(1);
     expect(props.onContinue).not.toHaveBeenCalled();
     expect(props.onCancel).not.toHaveBeenCalled();
@@ -233,4 +233,23 @@ it("keeps local acceptance event IDs off public Nostr explorers", () => {
   expect(screen.getByText(eventId)).toBeVisible();
   expect(screen.queryByText("View on Nostr")).toBeNull();
   expect(screen.getByRole("link",{name:"View on Explorer"})).toHaveAttribute("href",explorer+txHash);
+});
+
+it("retries preparation only before submission and checks recorded transactions instead",()=>{
+  const onRetry=jest.fn(), onCheck=jest.fn();
+  const failed={...storage,error:"Network unavailable"};
+  const dock=(hash?:string)=><LaunchDock {...props} onRetry={onRetry} onCheck={onCheck} launch={{...failed,txHash:hash}}/>;
+  const view=render(dock());
+  fireEvent.click(button("Retry"));
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  view.rerender(dock(txHash));
+  expect(screen.queryByRole("button",{name:"Retry"})).toBeNull();
+  fireEvent.click(button("Retry confirmation"));
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  expect(onCheck).toHaveBeenCalledTimes(1);
+});
+
+it.each(["broadcast","confirming"] as const)("does not retry a %s timeout without a hash",stage=>{
+  render(<LaunchDock {...props} onRetry={jest.fn()} launch={{...storage,stage,error:"RPC timeout"}}/>);
+  expect(screen.queryByRole("button",{name:"Retry"})).toBeNull();
 });

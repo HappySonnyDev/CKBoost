@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -72,7 +73,7 @@ export function RewardWorkflowFunding({campaignTypeId}:{campaignTypeId:string}){
     <div className={styles.heading}><div><h1>Fund quest rewards</h1><p>{view?.snapshot.campaignData?.metadata.title??"Deposit Testnet CKB into this campaign’s quest reward pool."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reward balances</RevampButton></div>
     {view&&<Link href={`/revamp/rewards/qa/${campaignTypeId}/results`}>Review &amp; publish reward results →</Link>}
     {!signer&&<section className={styles.panel}><h2>Connect your Testnet wallet</h2><p>Connect an authorized wallet to fund this QA pool. An accepted View reviewer can inspect balances.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
-    {loading&&<p role="status">Loading the current pool, balances and funding permissions…</p>}
+    {loading&&<p><LoadingSkeleton label="Loading the current pool, balances and funding permissions…" lines={3}/></p>}
     {error&&<p role="alert" className={styles.error}>{error}</p>}
     {view&&<><div className={styles.grid}><div className={styles.stat}><span>CKB reward balance</span><strong>{amount(view.nativeTotal)} tCKB</strong></div><div className={styles.stat}><span>Protected pool storage</span><strong>{amount(view.storage)} tCKB</strong></div><div className={styles.stat}><span>Funding access</span><strong>{allowed?"Can fund":"Read only"}</strong></div></div>
       <section className={styles.panel}><h2>Quest CKB balances</h2><ul className={styles.list}>{view.state.quotas.map(q=><li key={q.quest}><strong>{view.snapshot.campaignData?.quests.find(value=>Number(value.quest_id)===q.quest)?.metadata.title??`Quest ${q.quest}`}</strong><p>{amount(q.balances[0])} tCKB</p></li>)}</ul></section>

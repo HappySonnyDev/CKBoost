@@ -3,6 +3,7 @@
 import { useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import type { CreationDraftRecord } from "@/lib/revamp/creation-store";
+import { ThemeIcon } from "./theme-icon";
 import { CreationModal } from "./creation-modal";
 import { useRevampTheme } from "./theme";
 import { RevampAlert, RevampButton, RevampIcon, RevampInput } from "./ui";
@@ -18,27 +19,33 @@ type TemplatesMenuProps = {
   disabled: boolean;
   canApply: boolean;
   compact?: boolean;
+  onDrafts?: () => void;
+  onSaveDraft?: () => void;
+  onCancel?: () => void;
   onUse: () => void;
   onSave: () => void;
 };
 
-export function CreationTemplatesMenu({disabled, canApply, compact = false, onUse, onSave}: TemplatesMenuProps) {
+export function CreationTemplatesMenu({disabled, canApply, compact = false, onUse, onSave, onDrafts, onSaveDraft, onCancel}: TemplatesMenuProps) {
   const {portalContainer} = useRevampTheme();
   return <DropdownMenu.Root>
     <DropdownMenu.Trigger asChild>
-      <RevampButton variant="secondary" className={compact ? styles.more : workspace.templatesTrigger} disabled={disabled}
+      <RevampButton variant="secondary" className={compact ? styles.more : workspace.templatesTrigger} disabled={disabled && !onCancel}
         aria-label={compact ? "More actions" : undefined} size={compact ? "icon" : "default"}>
         {compact ? <span className={styles.moreIcon} aria-hidden/> : <>Templates <RevampIcon name="caret-down"/></>}
       </RevampButton>
     </DropdownMenu.Trigger>
     <DropdownMenu.Portal container={portalContainer ?? undefined}>
-      <DropdownMenu.Content className={styles.menu} align="end" sideOffset={8} collisionPadding={8}>
+      <DropdownMenu.Content className={styles.menu} align="end" sideOffset={8} collisionPadding={16}>
+        {onSaveDraft && <DropdownMenu.Item disabled={disabled} onSelect={onSaveDraft}><ThemeIcon name="creation-save" size={16}/>Save as draft</DropdownMenu.Item>}
+        {onDrafts && <DropdownMenu.Item disabled={disabled} onSelect={onDrafts}>Draft history</DropdownMenu.Item>}
         <DropdownMenu.Item disabled={disabled || !canApply} onSelect={onUse}>
           {compact ? "Use template" : "Use existing template"}
         </DropdownMenu.Item>
         <DropdownMenu.Item disabled={disabled} onSelect={onSave}>
           {compact ? "Save as template" : "Save current as template"}
         </DropdownMenu.Item>
+        {onCancel && <DropdownMenu.Item onSelect={onCancel}>Cancel</DropdownMenu.Item>}
       </DropdownMenu.Content>
     </DropdownMenu.Portal>
   </DropdownMenu.Root>;
@@ -61,8 +68,7 @@ function lastSaved({updatedAt, saved}: CreationDraftRecord) {
 export function CreationDraftDialog({drafts, disabled, onClose, onResume}: DraftDialogProps) {
   const [selection, setSelection] = useState(drafts[0]?.id);
   const selected = drafts.find(draft => draft.id === selection);
-  return <CreationModal open kind="compact" title="Campaign drafts" onClose={onClose}
-    description="Choose a saved draft to continue editing.">
+  return <CreationModal open title="Campaign drafts" onClose={onClose}>
     {drafts.length ? <div role="radiogroup" aria-label="Saved drafts" className={workspace.choiceList}>
       {drafts.map(record => <label key={record.id}>
         <input type="radio" name="draft" checked={selection === record.id} onChange={() => setSelection(record.id)}/>
@@ -86,7 +92,7 @@ export function SaveTemplateDialog({initialName, disabled, onClose, onSave}: Sav
   const [error, setError] = useState("");
   const canSave = !disabled && Boolean(name.trim());
   return <CreationModal open kind="save-template" title="Save current draft as a template" onClose={onClose}
-    description="Saves the campaign details, rules and eligibility, and quests for reuse. Set dates and reviewers when you use the template.">
+    description="Dates and reviewers aren’t saved.">
     <form className={styles.form} onSubmit={event => {
       event.preventDefault();
       if (!canSave) return;
@@ -97,8 +103,8 @@ export function SaveTemplateDialog({initialName, disabled, onClose, onSave}: Sav
       }
     }}>
       <label className={styles.name}>
-        Template name
-        <RevampInput disabled={disabled} placeholder="e.g. Monthly build campaign" value={name}
+        <span>Template name <span aria-hidden className={workspace.required}>*</span></span>
+        <RevampInput aria-label="Template name" required disabled={disabled} placeholder="e.g. Monthly build campaign" value={name}
           onChange={event => { setName(event.target.value); setError(""); }}/>
       </label>
       {error && <RevampAlert tone="error">{error}</RevampAlert>}
@@ -118,11 +124,11 @@ type LeaveDialogProps = DialogProps & {
 
 export function LeaveCampaignDialog({editing, disabled, error, onClose, onDiscard, onSave}: LeaveDialogProps) {
   return <CreationModal open kind="compact" title={editing ? "Leave campaign editing?" : "Leave campaign creation?"} onClose={onClose}
-    description={editing ? "Save a draft to resume editing later. The published campaign will stay unchanged." : "Save your changes as a draft to finish this campaign later."}>
+    description={editing ? "The published campaign will stay unchanged." : undefined}>
     {error && <RevampAlert tone="error">{error}</RevampAlert>}
     <div className={styles.actions}>
-      <RevampButton disabled={disabled} variant="secondary" onClick={onDiscard}>Do not save</RevampButton>
-      <RevampButton disabled={disabled} onClick={onSave}>Save draft and exit</RevampButton>
+      <RevampButton disabled={disabled} variant="secondary" onClick={onDiscard}>Discard changes</RevampButton>
+      <RevampButton disabled={disabled} onClick={onSave}>Save as draft</RevampButton>
     </div>
   </CreationModal>;
 }

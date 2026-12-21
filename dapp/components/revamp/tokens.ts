@@ -99,6 +99,18 @@ const dark: Record<keyof typeof light, string> = {
 
 export const themeTokens = { light, dark };
 export type RevampTheme = keyof typeof themeTokens;
+export function themeColors(theme: RevampTheme) {
+  return Object.fromEntries(
+    Object.entries(themeTokens[theme]).map(([name, value]) => [`--ckb-${name}`, value]),
+  );
+}
+
+export const darkSurfaceStyle = {
+  ...themeColors("dark"),
+  colorScheme: "dark",
+  color: "var(--ckb-text-primary)",
+} as const;
+
 export const spacing = [0, 2, 4, 8, 16, 24, 32, 40, 48, 72] as const;
 export const radii = [0, 4, 8, 16, 24] as const;
 export const typography = {

@@ -1,10 +1,13 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect, useId, useRef, useState, type ReactNode} from "react";
 import Link from "next/link";
 import {RevampButton} from "./ui";
 import {FigmaIcon} from "./figma-icon";
 import styles from "./admin-overview.module.css";
+import {AdminFrame, localHref, type AdminNavigationItem} from "./admin-tabs";
+export type {AdminNavigationItem} from "./admin-tabs";
 
 export type AdminPeriod = "weekly" | "quarterly" | "yearly";
 export type AdminResource<T> = {data: T | null; loading: boolean; error: string | null};
@@ -15,7 +18,6 @@ export type AdminHistoryPoint = {at: number; value: bigint};
 export type AdminFundingAsset = {id: string; symbol: string; decimals: number | null; campaignAmount: bigint | null; tippingAmount: bigint | null};
 export type AdminFunding = {campaignCkbShannons: bigint | null; tippingCkbShannons: bigint | null; assets: AdminFundingAsset[]; campaignHistory: AdminHistoryPoint[] | null; tippingHistory: AdminHistoryPoint[] | null; historyUnavailableReason?: string; historyStatus?: Record<"campaign" | "tipping", "pending" | "error" | "success">};
 export type AdminActivityItem = {id: string; kind: "campaign" | "tipping" | "user" | "achievement" | "reward"; title: string; description: string; at: number | null; href?: string};
-export type AdminNavigationItem = {id: "overview" | "campaigns" | "users" | "tipping" | "rewards"; href: string};
 export type AdminOverviewProps = {
   access: "checking" | "disconnected" | "denied" | "allowed" | "error";
   error?: string | null;
@@ -37,10 +39,8 @@ export type AdminOverviewProps = {
   onAction?: (item: AdminActionItem) => void | Promise<void>;
 };
 
-const tabLabels = {overview: "Overview", campaigns: "Campaigns", users: "Users", tipping: "Tipping", rewards: "Rewards & Recognition"};
 function count(value: number | bigint | null | undefined) {return value == null ? "—" : value.toLocaleString("en-US");}
 function errorText(value: unknown) {return value instanceof Error ? value.message : "Unable to complete this action. Try again.";}
-function localHref(value: string | undefined) {return value?.startsWith("/") && !value.startsWith("//") && !/[\\\u0000-\u0020]/.test(value) ? value : null;}
 function units(value: bigint | null | undefined, decimals: number | null) {
   if (value == null) return "—";
   if (decimals == null || !Number.isInteger(decimals) || decimals < 0 || decimals > 36) return `${value.toLocaleString("en-US")} base units`;
@@ -51,12 +51,12 @@ function units(value: bigint | null | undefined, decimals: number | null) {
 }
 function dateLabel(ms: number | null, mounted: boolean, full = false) {
   if (ms == null || !Number.isFinite(ms) || !Number.isFinite(new Date(ms).getTime())) return "Time unavailable";
-  if (!mounted) return "Loading local time…";
+  if (!mounted) return <LoadingSkeleton label="Loading local time…" />;
   return new Intl.DateTimeFormat("en-US", {month: "short", day: "numeric", ...(full ? {year: "numeric" as const} : {}), hour: "2-digit", minute: "2-digit", hour12: false}).format(ms);
 }
 function utcOffset(ms: number) {const minutes = -new Date(ms).getTimezoneOffset(); return `UTC${minutes < 0 ? "-" : "+"}${String(Math.floor(Math.abs(minutes) / 60)).padStart(2, "0")}:${String(Math.abs(minutes) % 60).padStart(2, "0")}`;}
 function Notice({resource, label, retry}: {resource: {loading: boolean; error: string | null}; label: string; retry?: () => void}) {
-  return resource.error ? <div className={styles.error} role="alert"><span>{resource.error}</span>{retry && <button type="button" onClick={retry}>Retry {label}</button>}</div> : resource.loading ? <p className={styles.notice} role="status">Loading {label}…</p> : null;
+  return resource.error ? <div className={styles.error} role="alert"><span>{resource.error}</span>{retry && <button type="button" onClick={retry}>Retry {label}</button>}</div> : resource.loading ? <LoadingSkeleton label={`Loading ${label}…`} lines={3} /> : null;
 }
 function Empty({children, retry}: {children: ReactNode; retry?: () => void}) {return <div className={styles.empty}><p>{children}</p>{retry && <RevampButton variant="secondary" size="small" onClick={retry}>Retry</RevampButton>}</div>;}
 
@@ -91,16 +91,10 @@ export function AdminOverview(props: AdminOverviewProps) {
     try {await props.onAction(item);} catch (error) {if (version === operation.current) setActionError(errorText(error));}
     finally {if (version === operation.current) {busy.current = false; setBusyId(null);}}
   }
-  return <main id="revamp-main" className={styles.main}>
-    <header className={styles.hero}>
-      <img src="/assets/revamp/admin-space.svg" width="1440" height="140" alt="" className={styles.space} />
-      <div className={styles.heroContent}><div className={styles.heroTitles}><span className={styles.adminLabel}>Platform Admin</span><h1>Overview</h1><p>Review pending campaigns and monitor platform activity.</p></div><img src="/assets/revamp/admin-rabbit.svg" width="151" height="83" alt="" className={styles.rabbit} /></div>
-    </header>
-    <div className={styles.container}>
-      <nav className={styles.tabs} aria-label="Admin navigation">{(Object.keys(tabLabels) as AdminNavigationItem["id"][]).map(id => {const href = localHref(props.navigation?.find(item => item.id === id)?.href);return href ? <Link key={id} href={href} prefetch={false} aria-current={id === "overview" ? "page" : undefined}>{tabLabels[id]}</Link> : <span key={id} aria-current={id === "overview" ? "page" : undefined} aria-disabled={id !== "overview" || undefined}>{tabLabels[id]}</span>;})}</nav>
+  return <AdminFrame active="overview" navigation={props.navigation ?? []}>
       {props.access !== "allowed" ? <section className={styles.accessState} aria-busy={props.access === "checking"}>
-        <h2>{props.access === "checking" ? "Checking administrator access…" : props.access === "disconnected" ? "Connect your administrator wallet" : props.access === "error" ? "Administrator access unavailable" : "Platform administrator access required"}</h2>
-        <p>{props.error ?? (props.access === "disconnected" ? "Connect a wallet to verify its current platform role." : props.access === "checking" ? "Reading the current protocol permissions." : "Only current platform administrators can access this overview.")}</p>
+        <h2>{props.access === "checking" ? <LoadingSkeleton label="Checking administrator access…" /> : props.access === "disconnected" ? "Connect your administrator wallet" : props.access === "error" ? "Administrator access unavailable" : "Platform administrator access required"}</h2>
+        {props.error && <p>{props.error}</p>}
         {props.access === "disconnected" && props.onConnect && <RevampButton onClick={props.onConnect}>Connect wallet</RevampButton>}
         {(props.access === "error" || props.access === "denied") && props.onRetry && <RevampButton variant="secondary" onClick={props.onRetry}>Retry access</RevampButton>}
       </section> : <div className={styles.columns}>
@@ -136,6 +130,5 @@ export function AdminOverview(props: AdminOverviewProps) {
           {props.activity.data && props.activity.data.length > 0 ? <ul className={styles.activityList}>{props.activity.data.map(item => {const body = <><ActivityIcon kind={item.kind} /><span className={styles.eventDetails}><strong>{item.title}</strong><span>{item.description}</span></span><time title={item.at != null && mounted ? `${dateLabel(item.at, mounted, true)} (${utcOffset(item.at)})` : undefined}>{dateLabel(item.at, mounted)}</time></>; const href = localHref(item.href);return <li key={item.id}>{href ? <Link href={href} prefetch={false} className={styles.activityRow}>{body}</Link> : <div className={styles.activityRow}>{body}</div>}</li>;})}</ul> : props.activity.data && !props.activity.loading && !props.activity.error ? <Empty>No recorded activity available.</Empty> : !props.activity.loading && !props.activity.error && <Empty retry={props.onRetryActivity}>Activity history unavailable.</Empty>}
         </section>
       </div>}
-    </div>
-  </main>;
+  </AdminFrame>;
 }

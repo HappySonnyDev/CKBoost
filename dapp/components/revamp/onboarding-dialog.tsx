@@ -14,7 +14,8 @@ export interface OnboardingDraft {name: string; avatar: string; photo?: Uint8Arr
 // Keep the original in this dialog only. The review receives just the cropped JPEG.
 type DraftPhoto = {id: string; preview?: string; bytes?: Uint8Array; source?: File; position?: CropPosition};
 
-export function OnboardingDialog({initial, onClose, onReview, busy, error, review}: {
+export function OnboardingDialog({initial, onClose, onReview, busy, error, review, avatarOnly, localOnly}: {
+  avatarOnly?: boolean; localOnly?: boolean;
   initial: Omit<OnboardingDraft, "photo">;
   onClose: () => void;
   onReview: (draft: OnboardingDraft) => void;
@@ -44,7 +45,7 @@ export function OnboardingDialog({initial, onClose, onReview, busy, error, revie
   const invalid = useCallback((message: string) => {setRender(null); setIssue(message);}, []);
   const trimmed = name.trim();
   const unchanged = trimmed === initial.name && avatar === initial.avatar;
-  const valid = validOnboardingName(trimmed);
+  const valid = localOnly || validOnboardingName(trimmed);
   const showNameError = Boolean(trimmed && !valid);
   const showReview = Boolean(review);
   const usingCustom = avatar === custom?.id;
@@ -117,12 +118,12 @@ export function OnboardingDialog({initial, onClose, onReview, busy, error, revie
         }}>
         <div className={styles.heading}>
           <div className={styles.row}>
-            <Dialog.Title ref={heading} tabIndex={-1}>{photo ? "Adjust your avatar" : review ? "Review profile" : "Welcome back to CKBoost"}</Dialog.Title>
+            <Dialog.Title ref={heading} tabIndex={-1}>{photo ? "Adjust your avatar" : review ? "Review profile" : avatarOnly ? "Edit avatar" : "Welcome back to CKBoost"}</Dialog.Title>
             <Dialog.Close className={styles.close} disabled={busy || applying} aria-label="Close modal" />
           </div>
           <Dialog.Description>{photo ? "Drag the photo to reposition it. Only the area inside the circle will show."
             : review ? "Independent Testnet QA · Public profile"
-            : "Choose a public nickname and avatar so others can recognize you."}</Dialog.Description>
+            : avatarOnly ? "Choose an avatar or upload a photo." : "Choose a public nickname and avatar so others can recognize you."}</Dialog.Description>
         </div>
         <input ref={upload} hidden type="file" aria-label="Choose a photo" accept="image/jpeg,image/png,image/webp"
           onChange={event => {
@@ -156,16 +157,16 @@ export function OnboardingDialog({initial, onClose, onReview, busy, error, revie
                 <button ref={photoTrigger} className={styles.upload} type="button" aria-label="Upload image" onClick={() => upload.current?.click()} />}
             </div>
           </fieldset>
-          <label className={styles.label}>Display name
+          {!avatarOnly && <label className={styles.label}>Display name
             <RevampInput ref={input} value={name} onChange={e => setName(e.target.value)}
               aria-invalid={showNameError || undefined} aria-describedby={showNameError ? nameHint : undefined}
               placeholder="Enter a name or nickname" maxLength={80} disabled={busy} autoComplete="nickname" />
-          </label>
+          </label>}
           {showNameError && <p id={nameHint} role="alert">Remove hidden control or formatting characters from your display name.</p>}
           {error && <p role="alert">{error}</p>}
           <div className={styles.footer}>
-            <span>Saving your name requires an on-chain transaction.</span>
-            <RevampButton type="submit" disabled={!valid || unchanged} loading={busy}>Continue to wallet</RevampButton>
+            <span>{localOnly ? "Saved in this browser only." : avatarOnly ? "Saving your avatar requires an on-chain transaction." : "Saving your name requires an on-chain transaction."}</span>
+            <RevampButton type="submit" disabled={!valid || unchanged} loading={busy}>{localOnly ? "Save avatar" : "Continue to wallet"}</RevampButton>
           </div>
         </form>)}
       </Dialog.Content>

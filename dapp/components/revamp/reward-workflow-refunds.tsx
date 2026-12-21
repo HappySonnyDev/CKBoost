@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -64,7 +65,7 @@ export function RewardWorkflowRefunds({campaignTypeId}:{campaignTypeId:string}){
     <Link className={styles.back} href={`/revamp/rewards/qa/${campaignTypeId}/results`}>← Published reward results</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
     <div className={styles.heading}><div><h1>Return unused rewards</h1><p>{data?.snapshot.campaignData?.metadata.title??"Return unused native rewards to the original campaign Organizer."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh unused rewards</RevampButton></div>
     {!signer&&<section className={styles.panel}><h2>Connect your Organizer wallet</h2><p>Connect the original campaign owner wallet to return unused rewards.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
-    {loading&&<p role="status">Loading confirmed reward balances and reserved winner bonuses…</p>}
+    {loading&&<LoadingSkeleton label="Loading confirmed reward balances and reserved winner bonuses…" lines={3} />}
     {(view?.error||previewError)&&<p role="alert" className={styles.error}>{view?.error??previewError}</p>}
     {data&&<><div className={styles.grid}><div className={styles.stat}><span>Unused rewards</span><strong>{amount(data.unused)} tCKB</strong></div><div className={styles.stat}><span>Reserved for winners</span><strong>{amount(data.liability)} tCKB</strong></div><div className={styles.stat}><span>Protected pool storage</span><strong>{amount(data.storage)} tCKB</strong></div></div>
       <section className={styles.panel}><h2>Return unused rewards</h2><p>Unused rewards return to the original campaign Organizer. Unclaimed winner bonuses and pool storage remain protected.</p>

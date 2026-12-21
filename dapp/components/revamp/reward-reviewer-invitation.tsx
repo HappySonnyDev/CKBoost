@@ -1,5 +1,6 @@
 "use client";
 
+import { FigmaIcon } from "./figma-icon";
 import {useId, useState} from "react";
 import {PermissionSelect} from "./reviewer-permission-select";
 import type {RewardPreviewReviewer} from "@/lib/revamp/reward-creation";
@@ -26,7 +27,7 @@ export function RewardReviewerInvitation({reviewers,onChange,openOptions=false}:
     setIdentifier("");setPermission("view");setError("");setRemoved(null);setNotice("Reviewer added to this local draft.");
   };
   return <section className={styles.panel} aria-label="Campaign permissions">
-    <div className={styles.heading}><h2>Campaign permissions</h2><p>Invite reviewers and choose what they can do in this campaign.</p></div>
+    <div className={styles.heading}><h2>Campaign permissions</h2></div>
     <form className={styles.invitation} onSubmit={event => {event.preventDefault();invite();}} noValidate>
       <div className={styles.field}><span>Input method</span><RevampSelect label="Reviewer input method" value={method} options={[{value:"address",label:"CKB address"},{value:"hash",label:"Lock hash"}]} onValueChange={value => {setMethod(value as RewardPreviewReviewer["method"]);setIdentifier("");setError("");}}/></div>
       <div className={styles.field}><label htmlFor={`${id}-identifier`}>Reviewer {method === "address" ? "CKB address" : "lock hash"}</label><RevampInput id={`${id}-identifier`} placeholder={method === "address" ? "ckt1q…m8x2" : "0x…"} autoComplete="off" spellCheck={false} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined} value={identifier} onChange={event => {setIdentifier(event.target.value);setError("");}}/></div>
@@ -34,12 +35,12 @@ export function RewardReviewerInvitation({reviewers,onChange,openOptions=false}:
       <RevampButton type="submit" className={styles.invite}>Invite reviewer</RevampButton>
     </form>
     {error && <p id={`${id}-error`} className={styles.error} role="alert">{error}</p>}
-    <h3>Current reviewers</h3>
-    <div className={styles.list}>{reviewers.length ? reviewers.map((reviewer,index) => <div className={styles.reviewer} key={reviewer.id} role="group" aria-label={`Reviewer ${reviewer.name}`}>
-      <div className={styles.identity}><span className={styles.avatar} aria-hidden="true">{reviewer.name.split(" ").map(part => part[0]).join("").slice(0,2)}</span><div><strong>{reviewer.name}</strong><p title={reviewer.identifier}>{reviewer.identifier.length > 24 ? `${reviewer.identifier.slice(0,reviewer.identifier.startsWith("ckt1") ? 4 : 7)}…${reviewer.identifier.slice(-4)}` : reviewer.identifier}</p></div></div>
+    {reviewers.length > 0 && <><h3>Current reviewers</h3>
+    <div className={styles.list}>{reviewers.map((reviewer,index) => <div className={styles.reviewer} key={reviewer.id} role="group" aria-label={`Reviewer ${reviewer.name}`}>
+      <div className={styles.identity}><span className={styles.avatar} aria-hidden="true">{reviewer.name.split(" ").map(part => part[0]).join("").slice(0,2)}</span><div><strong data-person-name title={reviewer.name}>{reviewer.name}</strong><p title={reviewer.identifier}>{reviewer.identifier.length > 24 ? `${reviewer.identifier.slice(0,reviewer.identifier.startsWith("ckt1") ? 4 : 7)}…${reviewer.identifier.slice(-4)}` : reviewer.identifier}</p></div></div>
       <div className={styles.reviewerPermission}><PermissionSelect label={`Permission for ${reviewer.name}`} value={reviewer.permission} onChange={value => {onChange(reviewers.map(current => current.id === reviewer.id ? {...current,permission:value} : current));setNotice(`${reviewer.name} now has ${value === "view" ? "View" : "Edit"} access in this local draft.`);setRemoved(null);}}/></div>
-      <RevampButton variant="secondary" className={styles.remove} aria-label={`Remove ${reviewer.name}`} onClick={() => {onChange(reviewers.filter(current => current.id !== reviewer.id));setRemoved({reviewer,index});setNotice(`${reviewer.name} removed from this local draft.`);}}><span className={styles.trash} aria-hidden="true"/>Remove</RevampButton>
-    </div>) : <div className={styles.empty}><strong>No reviewers yet</strong><p>Invite a reviewer above to help manage this campaign.</p></div>}</div>
+      <RevampButton variant="secondary" className={styles.remove} aria-label={`Remove ${reviewer.name}`} onClick={() => {onChange(reviewers.filter(current => current.id !== reviewer.id));setRemoved({reviewer,index});setNotice(`${reviewer.name} removed from this local draft.`);}}><FigmaIcon name="trash" size={14}/>Remove</RevampButton>
+    </div>)}</div></>}
     {notice && <p className={styles.notice} role="status">{notice}{removed && <button type="button" onClick={() => {if(reviewers.some(reviewer => reviewer.id === removed.reviewer.id || reviewer.identifier.toLowerCase() === removed.reviewer.identifier.toLowerCase()))return;const next=[...reviewers];next.splice(removed.index,0,removed.reviewer);onChange(next);setNotice(`${removed.reviewer.name} restored.`);setRemoved(null);}}>Undo</button>}</p>}
   </section>;
 }

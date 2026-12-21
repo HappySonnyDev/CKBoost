@@ -168,7 +168,7 @@ export function PreviewRankings({ viewer }: { viewer?: string }) {
                   <span className={styles.person}>
                     <RewardPreviewAvatar name={name} />
                     <span>
-                      <strong>{name}</strong>
+                      <strong data-person-name title={name}>{name}</strong>
                       <small>{address}</small>
                     </span>
                     {name === viewer && <RevampTag pill>You</RevampTag>}

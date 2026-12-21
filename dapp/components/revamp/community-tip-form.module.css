@@ -47,7 +47,7 @@
   gap: 8px;
   font-size: 14px;
   line-height: 20px;
-  font-weight: 700;
+  font-weight: 400;
 }
 .select > span:first-child {
   min-width: 0;
@@ -103,14 +103,13 @@
   height: 40px;
   color: var(--ckb-status-error-text);
 }
-.add::before, .trash span {
+.add::before {
   content: "";
   width: 16px;
   height: 16px;
   background: currentColor;
   mask: url("/assets/revamp/admin-tip-plus.svg") center / contain no-repeat;
 }
-.trash span { mask-image: url("/assets/revamp/admin-tip-trash.svg"); }
 .add:hover:enabled { text-decoration: underline; }
 .trash:hover:enabled { border-radius: 6px; background: var(--ckb-status-error-surface); }
 .add:disabled, .trash:disabled {

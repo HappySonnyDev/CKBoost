@@ -23,7 +23,7 @@ export interface CreationModel {
 export type CreationErrors = Record<string, string>;
 
 export function newCreationQuest(id: number): CreationQuest {
-  return {id, title:"", description:"", difficulty:1, minutes:"30", points:"0", quota:"10", ckb:"0", subtasks:[], nextSubtaskId:1};
+  return {id, title:"", description:"", difficulty:1, minutes:"", points:"100", quota:"10", ckb:"0", subtasks:[], nextSubtaskId:1};
 }
 
 export function newCreationModel(timeZone = "UTC"): CreationModel {
@@ -83,8 +83,11 @@ export function validateCreation(model: CreationModel,rewardAssets:CreationRewar
     ids.add(quest.id);
     if (!quest.title.trim()) errors[`${key}.title`]="Enter a quest title.";
     if (![1,2,3].includes(quest.difficulty)) errors[`${key}.difficulty`]="Choose a supported quest difficulty.";
-    if (!/^\d+$/.test(quest.points)||BigInt(quest.points)>=(1n<<128n)) errors[`${key}.points`]="Enter a whole number of points within the supported range.";
-    if (!/^\d+$/.test(quest.minutes)||BigInt(quest.minutes)>0xffffffffn) errors[`${key}.minutes`]="Enter a valid estimated time in minutes.";
+    // A legacy zero-point quest must remain editable without changing its payout.
+    const unchangedZero = quest.points==="0" && String(quest.original?.points)==="0";
+    if (!unchangedZero && (!/^\d+$/.test(quest.points)||/^0+$/.test(quest.points))) errors[`${key}.points`]="Enter a whole number greater than 0.";
+    else if(BigInt(quest.points)>=(1n<<128n)) errors[`${key}.points`]="This number is too large. Enter fewer points.";
+    if (quest.minutes !== "" && (!/^\d+$/.test(quest.minutes)||BigInt(quest.minutes)>0xffffffffn)) errors[`${key}.minutes`]="Enter a valid estimated time in minutes.";
     if (!/^\d+$/.test(quest.quota)||BigInt(quest.quota)>0xffffffffn) errors[`${key}.quota`]="Enter a valid reward quota.";
     if (!/^\d+(\.\d{1,8})?$/.test(quest.ckb)) errors[`${key}.ckb`]="Enter a CKB amount with up to eight decimals.";
     if(!quest.original&&hasCreationTokenRewards(quest.rewardAssets??[]))errors[`${key}.rewards`]="This editor cannot launch unfunded token or NFT reward definitions. Configure those rewards with the existing funding workflow.";
@@ -94,7 +97,6 @@ export function validateCreation(model: CreationModel,rewardAssets:CreationRewar
       if (!Number.isInteger(subtask.id)||subtask.id<1||subtask.id>255||subtasks.has(subtask.id)) errors[`${subkey}.id`]="Subtask IDs must be unique, from 1 to 255.";
       subtasks.add(subtask.id);
       if (!subtask.title.trim()) errors[`${subkey}.title`]="Enter a subtask title.";
-      if (!subtask.description.trim()) errors[`${subkey}.description`]="Enter subtask instructions.";
       if (!subtask.type.trim()) errors[`${subkey}.type`]="Select a response type.";
       // Required response is independent of required organizer setup fields.
     }

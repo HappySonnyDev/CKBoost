@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
@@ -173,7 +174,7 @@ export function CompletionFundingWorkspace({campaignTypeId,initialNative="",init
   {snackbar}
   <Link className={styles.back} href={`/revamp/campaign/${campaignTypeId}/review`}>← Review submissions</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
   <div className={styles.heading}><div><h1>Top up campaign rewards</h1><p>{view?.campaignData.metadata.title??"Add rewards to the current QA campaign."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh balances</RevampButton></div>
-  {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{loading&&<p role="status">Checking current permissions and reward balances…</p>}{error&&<p role="alert" className={styles.error}>{error}</p>}{notice&&<p role="status">{notice}</p>}
+  {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{loading&&<p><LoadingSkeleton label="Checking current permissions and reward balances…" lines={3}/></p>}{error&&<p role="alert" className={styles.error}>{error}</p>}{notice&&<p role="status">{notice}</p>}
   {confirmed&&<RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/review`}>Return to review submissions</Link></RevampButton>}
   {view&&<section className={styles.panel}><h2>Available campaign funding</h2><p>These balances are shared across this campaign’s quests. Existing earned rewards are held separately for their recipients.</p>{view.native&&<p>{ckb(view.nativeBalance)} tCKB</p>}{view.udt&&<p>{view.tokenBalance.toString()} QAUDT</p>}{!view.native&&!view.udt&&<p>This campaign uses Points only. Points are created when submissions are approved.</p>}</section>}
   {mutationBlock&&<p role="status">{mutationBlock}</p>}

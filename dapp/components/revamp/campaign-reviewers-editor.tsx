@@ -1,5 +1,6 @@
 "use client";
 
+import { FigmaIcon } from "./figma-icon";
 import {useEffect, useId, useRef, useState} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import type {CreationAuthorizationSnapshot} from "@/lib/revamp/creation-authorization";
@@ -147,7 +148,6 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
   return <section className={styles.panel} aria-label="Campaign permissions">
     <div className={styles.heading}>
       <h2>Campaign permissions</h2>
-      <p>{disabled ? "View the reviewers and their access to this campaign." : "Invite reviewers and choose what they can do in this campaign."}</p>
     </div>
     {!disabled && <form className={styles.invitation} onSubmit={e => {e.preventDefault(); void invite();}}>
       <div className={styles.field}>
@@ -169,8 +169,8 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
       </div>
       <RevampButton type="submit" className={styles.invite} disabled={!identifier.trim()} loading={resolving}>Invite reviewer</RevampButton>
     </form>}
-    <h3>Current reviewers</h3>
-    <div ref={reviewerList} className={styles.list}>{rows.length ? rows.map((r, index) => {
+    {rows.length > 0 && <><h3>Current reviewers</h3>
+    <div ref={reviewerList} className={styles.list}>{rows.map((r, index) => {
       const subject = labels?.get(r.lock);
       const unchanged = previous.version === 2 && previous.reviewers.some(old =>
         old.lock === r.lock && old.permission === r.permission && old.accepted === r.accepted);
@@ -183,7 +183,7 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
           <span className={styles.avatar} aria-hidden="true">{initials}</span>
           <div>
             <div className={styles.reviewerName}>
-              <strong>{name}</strong>
+              <strong data-person-name title={name}>{name}</strong>
               <RevampTag pill tone={r.accepted ? "green" : "amber"}>{status}</RevampTag>
             </div>
             <p title={identity}>{identity.slice(0,subject ? 4 : 12)}…{identity.slice(subject ? -4 : -8)}</p>
@@ -194,9 +194,9 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
             onChange={permission => update(rows.map(p => p.lock === r.lock ? {...p, permission} : p))}/>
         </div>
         {!disabled && <RevampButton variant="secondary" className={styles.remove} onClick={() => update(rows.filter(p => p.lock !== r.lock), index)}
-          aria-label={"Remove reviewer "+(index+1)}><span className={styles.trash} aria-hidden="true"/>Remove</RevampButton>}
+          aria-label={"Remove reviewer "+(index+1)}><FigmaIcon name="trash" size={14}/>Remove</RevampButton>}
       </div>;
-    }) : <div className={styles.empty}><strong>No reviewers yet.</strong>{!disabled && <p>Invite a reviewer above to help manage this campaign.</p>}</div>}</div>
+    })}</div></>}
     {rowError && <p role="alert" className={styles.error}>{rowError}</p>}
     {notice && !disabled && <p role="status" className={styles.notice}>{notice}</p>}
     {legacy && rows.length > 0 && <p className={styles.notice}>Saving changes converts the legacy list to View/Edit invitations. All reviewers will need to accept their new permission.</p>}

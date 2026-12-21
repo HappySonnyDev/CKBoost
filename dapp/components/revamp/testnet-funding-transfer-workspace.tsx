@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useRef, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import { RevampButton } from "./ui";
@@ -195,7 +196,7 @@ export function TestnetFundingTransferWorkspace() {
       <dt>Fixed recipient</dt><dd className={styles.code}>{TESTNET_FUNDING_RECIPIENT_ADDRESS}</dd>
       <dt>Fixed transfer amount</dt><dd className={styles.amount}>{amount(TESTNET_FUNDING_AMOUNT)}</dd>
       <dt>Authorized source lock hash</dt><dd className={styles.code}>{TESTNET_FUNDING_SOURCE_LOCK_HASH}</dd>
-      <dt>Connected wallet</dt><dd className={styles.code}>{wallet?.address ?? (signer ? "Checking connected wallet…" : "No wallet connected")}</dd>
+      <dt>Connected wallet</dt><dd className={styles.code}>{wallet?.address ?? (signer ? <LoadingSkeleton label="Checking connected wallet…" /> : "No wallet connected")}</dd>
       <dt>Source match</dt><dd>{wallet ? matchesSource ? "Matches the authorized JoyID source" : "Does not match the authorized source" : "Not verified"}</dd>
     </dl>
     {walletError && <p className={styles.error} role="alert">{walletError} <RevampButton variant="secondary" disabled={disabled} onClick={() => setWalletAttempt(value => value + 1)}>Retry transfer source check</RevampButton></p>}

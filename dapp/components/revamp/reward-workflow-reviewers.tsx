@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -70,7 +71,7 @@ export function RewardWorkflowReviewers({campaignTypeId}:{campaignTypeId:string}
     <div className={styles.heading}><div><h1>Reward reviewers</h1><p>{view?.snapshot.campaignData?.metadata.title??"Manage reward reviewer invitations for this QA campaign."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reviewers</RevampButton></div>
     {view&&<Link href={`/revamp/rewards/qa/${campaignTypeId}/funding`}>Quest reward balances &amp; funding →</Link>}
     {!signer&&<section className={styles.panel}><h2>Connect your Testnet wallet</h2><p>Connect Account 1 to invite a reviewer, or connect the invited wallet to accept its invitation.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
-    {loading&&<p role="status">Loading current reward pool and reviewer permissions…</p>}
+    {loading&&<LoadingSkeleton label="Loading current reward pool and reviewer permissions…" lines={3} />}
     {error&&<p role="alert" className={styles.error}>{error}</p>}
     {view&&<section className={styles.panel}><h2>Current reward reviewers</h2>{view.state.reviewers.length?<ul className={styles.list}>{view.state.reviewers.map(r=><li key={r.lock}><code>{r.lock}</code><p>{r.edit?"Edit":"View"} · {r.accepted?"Accepted":"Pending acceptance"}</p></li>)}</ul>:<p>No reward reviewers yet.</p>}<p>View lets reviewers view the reward pool and results. Edit also lets accepted reviewers fund rewards and publish results. Existing campaign settings and submission review keep their current permissions.</p></section>}
     {myReviewer&&!myReviewer.accepted&&!view?.snapshot.capabilities.roles.admin&&<RewardWorkflowAcceptance campaignTypeId={campaignTypeId} actorLockHash={myReviewer.lock} edit={myReviewer.edit} onAccepted={()=>setAttempt(n=>n+1)}/>}

@@ -1,5 +1,8 @@
 "use client";
 
+import { ThemeIcon } from "./theme-icon";
+import { subtaskTypeLabel } from "@/lib/revamp/subtask-types";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
@@ -9,7 +12,7 @@ import { buildCampaignRewards } from "@/lib/revamp/campaign-rewards";
 import { contributorCapabilities, contributorQuestState } from "@/lib/revamp/contributor-data";
 import type { useContributorCampaign, useContributorSubmit } from "@/lib/revamp/contributor-hooks";
 import { contributorDraftKey, contributorFieldKind, contributorTasks, MAX_CONTRIBUTOR_FILE_BYTES, parseContributorResponses, readContributorDraft, validateContributorResponses, type ContributorResponses } from "@/lib/revamp/contributor-model";
-import { unwrapStorageReference } from "@/lib/utils/campaign-nostr-content";
+import { isNeventReference, unwrapStorageReference } from "@/lib/utils/campaign-nostr-content";
 import { RequiredFieldsSubmit, RevampButton, RevampInput, RevampTag } from "./ui";
 import { CreationModal } from "./creation-modal";
 import { FigmaIcon } from "./figma-icon";
@@ -80,12 +83,12 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
   const form=useRef<HTMLFormElement>(null);
   const focusRequest=useRef<"response"|"edit"|null>(null);
   const editButton=useRef<HTMLButtonElement>(null);
-  const closedNotice=useRef<HTMLParagraphElement>(null);
+  const questHeader=useRef<HTMLButtonElement>(null);
   useEffect(()=>{
     if (submissionsOpen || (!editing && !deleteReview)) return;
     setEditing(false);setErrors({});setMessage(null);
     // At the deadline the active editor or deletion dialog disappears. Leave unrelated focus intact.
-    if (document.activeElement===document.body) closedNotice.current?.focus();
+    if (document.activeElement===document.body) questHeader.current?.focus();
   },[submissionsOpen,editing,deleteReview]);
   useEffect(()=>{
     if (editable && focusRequest.current==="response")
@@ -149,9 +152,10 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
     if(key){try{localStorage.setItem(key,JSON.stringify({version:1,source:"submission",responses,updatedAt:Date.now()}));}catch{/* The submission remains usable if storage is full. */}}
     await submission.submit({campaign,identity:data.identity,quest,responses,editing:Boolean(state.submission),name});
   }
+  const {short_description:summary,long_description:details}=quest.metadata;
   return <article className={styles.quest} data-editing={editable || undefined} data-submitted={Boolean(state.submission) || undefined}>
-    <button className={styles.questHeader} aria-expanded={expanded} aria-controls={`quest-${questId}-body`} onClick={onToggle}>
-      <img className={`${styles.caret} ${expanded?styles.caretOpen:""}`} src="/assets/revamp/contributor-caret.svg" alt="" width="24" height="24" />
+    <button ref={questHeader} className={styles.questHeader} aria-expanded={expanded} aria-controls={`quest-${questId}-body`} onClick={onToggle}>
+      <ThemeIcon className={`${styles.caret} ${expanded?styles.caretOpen:""}`} name="contributor-caret" size={24}/>
       <span className={styles.questHeading}>
         <span className={styles.questLabel}>Quest #{index+1}</span><strong>{quest.metadata.title || `Quest ${index+1}`}</strong>
         {assets.length>0&&<span className={styles.questRewards}>
@@ -165,7 +169,10 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
       </span>
     </button>
     {expanded && <div id={`quest-${questId}-body`}>
-      <div className={styles.questDescription}><ContributorRichText content={quest.metadata.short_description || quest.metadata.long_description || ""}/></div>
+      <div className={styles.questDescription}>
+        {summary && <ContributorRichText content={summary}/>}
+        {details && details!==summary && !isNeventReference(details) && <ContributorRichText content={details}/>}
+      </div>
       {contentError && <div className={styles.prerequisite} role="alert">{contentError}<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry quest content</RevampButton></div>}
       {state.submission && (data.evidenceLoading || evidenceError) && <div className={styles.prerequisite} role={evidenceError?"alert":"status"}>{evidenceError || "Loading your submitted responses…"}{evidenceError && <RevampButton variant="secondary" size="small" onClick={data.reload}>Retry evidence</RevampButton>}</div>}
       <form ref={form} onSubmit={handleSubmit} noValidate data-pending-evidence={showEvidence && !state.accepted && !showingConfirmation || undefined}>
@@ -174,7 +181,7 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
           {(editable || state.submission) && <h3 className={styles.responsesHeading}>Subtask responses</h3>}
           {tasks.map((task,field)=>{
           const kind=contributorFieldKind(task), id=`quest-${questId}-response-${field}`;
-          const typeLabel={text:"Text",link:"Link",social:"Social",file:"File"}[kind];
+          const typeLabel=subtaskTypeLabel(task.type) ?? {text:"Text",link:"Link",social:"Social",file:"File"}[kind];
           return <section className={styles.field} key={field}><div className={styles.fieldHeader}><span className={styles.number}>{String(field+1).padStart(2,"0")}</span><div className={styles.fieldBody}>
             <div className={styles.fieldTitle}><label htmlFor={editable?id:undefined}>{task.title || `Task ${field+1}`}{editable && task.required_response===true && <span className={styles.required} aria-label="required">*</span>}</label><RevampTag className={styles.responseType}>{typeLabel}</RevampTag></div>
             {task.description && <div className={styles.fieldDescription}><ContributorRichText content={task.description}/></div>}{task.proof_required && <p className={styles.proof}>{task.proof_required}</p>}
@@ -195,19 +202,17 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
             <p className={styles.closedResponse} aria-hidden="true">Answer</p>}
           </section>;
         })}</div>
-        {!data.signer && submissionsOpen && <div className={styles.prerequisite}>Connect your wallet to start this quest.</div>}
-        {data.accountLoading && <p className={styles.prerequisite} role="status">Checking your current wallet profile and eligibility…</p>}
+        {data.accountLoading && <p className={styles.prerequisite}><LoadingSkeleton label="Checking your current wallet profile and eligibility…" lines={3}/></p>}
         {data.accountError && <div className={styles.prerequisite} role="alert">{data.accountError}<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry profile</RevampButton></div>}
         {!resultGuard && data.identity && !data.eligible && <p className={styles.prerequisite}>Complete {data.missing.length?data.missing.join(", "):"the campaign verification requirements"} on your <Link href="/profile">profile</Link> before contributing.</p>}
         {editable && !data.identity?.userTypeId && <div className={styles.prerequisite}><strong>Create your profile with this submission</strong><label htmlFor={`quest-${questId}-name`}>Display name *</label><RevampInput id={`quest-${questId}-name`} value={name} maxLength={80} aria-required="true" aria-invalid={nameError}
           aria-describedby={nameError ? `quest-${questId}-name-error` : undefined} disabled={busy}
           onChange={event=>{setName(event.target.value);if(nameError && event.target.value.trim())setMessage(null);}}/>
           {nameError && <p className={styles.error} id={`quest-${questId}-name-error`} role="alert">{message}</p>}</div>}
-        {!submissionsOpen && <p ref={closedNotice} tabIndex={-1} className={styles.prerequisite}>
+        {resultGuard && <p role="status" className={styles.prerequisite}>
           {resultGuard==="published" ? "Results are published. This quest is read-only."
             : resultGuard==="checking" ? "Checking campaign results. Responses are read-only for now."
-            : resultGuard==="failed" ? "Responses are read-only until campaign results can be verified."
-            : "This campaign is read-only. Responses can be submitted or edited only while the approved campaign is active."}
+            : "Responses are read-only until campaign results can be verified."}
         </p>}
         {message && !nameError && message!=="Complete all required fields." && <p className={styles.message} role="status">{message}</p>}
         <div className={`${styles.questFooter} ${responseStyles.footer}`} data-submitted={Boolean(state.submission) || undefined}>
@@ -215,7 +220,7 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
         <div className={styles.questActions}>
           {canDelete && <RevampButton className={styles.deleteButton} variant="secondary" intent="danger"
             onClick={()=>setDeleteReview({campaign,identity:data.identity,record:state.submission})}>
-            <span className={styles.deleteIcon} aria-hidden="true"/>Delete submission
+            <FigmaIcon name="trash" size={16}/>Delete submission
           </RevampButton>}
           {editable ? <>
             {!sending && (state.submission

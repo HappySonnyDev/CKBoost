@@ -37,3 +37,4 @@
   .fieldTitle { flex-wrap: wrap; }
   .response { padding-left: 0; }
 }
+.copyIcon { display: block; width: 14px; height: 14px; background: currentColor; mask: url('/assets/revamp/creation-copy.svg') center / 16px 16px no-repeat; }

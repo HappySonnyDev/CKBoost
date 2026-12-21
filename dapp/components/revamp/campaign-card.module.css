@@ -11,12 +11,7 @@
  * The original SVG has a decorative half-pixel outline and lower-right shadow.
  */
 .frame {
-  position: absolute;
   z-index: -1;
-  inset: -.5px -2.5px -2.5px -.5px;
-  border: 16px solid transparent;
-  border-image: url('/assets/revamp/card-frame.svg') 16 fill / 16px / 0 stretch;
-  pointer-events: none;
 }
 
 .card:where(:has(.defaultCover)) .frame {
@@ -29,7 +24,6 @@
   flex-direction: column;
   min-width: 0;
   background: var(--ckb-background-surface);
-  clip-path: polygon(14px 0, calc(100% - 14px) 0, calc(100% - 14px) 16px, 100% 16px, 100% calc(100% - 16px), calc(100% - 14px) calc(100% - 16px), calc(100% - 14px) 100%, 14px 100%, 14px calc(100% - 16px), 0 calc(100% - 16px), 0 16px, 14px 16px);
 }
 
 :global([data-theme='light']) .frame {
@@ -45,10 +39,11 @@
   height: 160px;
   overflow: hidden;
   background: var(--ckb-brand-subtle);
+  width: 100%;
 }
 
-.artwork { position: absolute; inset: 0; overflow: hidden; }
-.defaultCover, .customCover { display: block; width: 100%; height: 160px; object-fit: cover; }
+.artwork { position: absolute; inset: 0; overflow: hidden; width: 100%; height: 100%; }
+.defaultCover, .customCover { display: block; width: 100%; height: 100%; object-fit: cover; }
 .coverLoading { position: absolute; inset: 0; background: var(--ckb-background-subtle); opacity: .65; }
 .cover .status { position: absolute; left: 16px; top: 16px; }
 .card:is([data-campaign-status="ending-soon"], [data-campaign-status="completed"]) .status { height: 26px; }
@@ -65,7 +60,7 @@
 }
 
 .summary { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.title { color: var(--ckb-text-primary); font-size: 20px; line-height: 28px; font-weight: 700; overflow-wrap: anywhere; }
+.title { color: var(--ckb-text-primary); font-size: 20px; line-height: 28px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .description { display: -webkit-box; height: 40px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; font-weight: 400; overflow-wrap: anywhere; }
 .tags { display: flex; flex-wrap: wrap; align-items: flex-start; min-height: 24px; gap: 8px; }
 .tags .topicTag { max-width: 100%; height: auto; min-height: 24px; border: 0; white-space: normal; overflow-wrap: anywhere; }
@@ -73,16 +68,57 @@
 .progressLabels { display: flex; justify-content: space-between; gap: 8px; color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; }
 .progressTrack { height: 8px; overflow: hidden; border-radius: 4px; background: var(--ckb-background-subtle); }
 .progressFill { display: block; height: 8px; border-radius: 4px; background: var(--ckb-brand-text); }
-.details { display: flex; flex-direction: column; gap: 12px; }
-.detail { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.details { display: flex; flex-direction: column; gap: 16px; }
+.detail { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .label { color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; }
 .schedule { display: block; min-height: 20px; color: var(--ckb-text-primary); font-size: 14px; line-height: 20px; font-weight: 700; overflow-wrap: anywhere; }
 .rewards { display: flex; flex-wrap: wrap; align-items: flex-start; min-height: 24px; gap: 8px 16px; }
-.reward { display: inline-flex; align-items: flex-start; gap: 4px; max-width: 100%; min-width: 0; color: var(--ckb-accent-text); font-size: 16px; line-height: 24px; font-weight: 700; overflow-wrap: anywhere; }
-.rewardIcon { display: inline-block; flex-shrink: 0; width: 16px; height: 16px; margin-top: 4px; color: var(--ckb-tag-amber-text); }
+.reward { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; color: var(--ckb-accent-text); font-size: 16px; line-height: 24px; font-weight: 700; overflow-wrap: anywhere; }
+.rewardIcon { display: inline-flex; flex-shrink: 0; width: 16px; height: 16px; color: var(--ckb-status-warning-text); align-items: center; justify-content: center; }
 .noRewards { color: var(--ckb-text-muted); font-size: 14px; line-height: 24px; }
-.action { width: 100%; margin-top: auto; }
+.action { width: 100%; margin-top: auto; align-self: stretch; }
 
 @media (max-width: 479px) {
   .content { padding: 20px 16px; }
 }
+
+.card[data-clickable='true'] {
+  cursor: pointer;
+}
+
+.card[data-clickable='true']:hover .action[data-variant='primary'] {
+  background: var(--ckb-action-primary-hover);
+}
+
+.card[data-clickable='true']:hover .action[data-variant='secondary'] {
+  background: var(--ckb-action-secondary-hover);
+}
+
+.card::before, .frame, .surface {
+  clip-path: polygon(14px 0, calc(100% - 14px) 0, calc(100% - 14px) 16px, 100% 16px, 100% calc(100% - 16px), calc(100% - 14px) calc(100% - 16px), calc(100% - 14px) 100%, 14px 100%, 14px calc(100% - 16px), 0 calc(100% - 16px), 0 16px, 14px 16px);
+}
+
+.card::before, .frame {
+  position: absolute;
+  inset: -1px;
+  background: var(--ckb-border-subtle);
+  pointer-events: none;
+}
+
+.card::before {
+  content: "";
+  z-index: -2;
+  transform: translate(2px, 2px);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .card[data-clickable='true'] > :is(.frame, .surface) {
+    transition: transform 150ms ease-out;
+  }
+
+  .card[data-clickable='true']:hover > :is(.frame, .surface) {
+    transform: translate(-3px, -3px);
+  }
+}
+
+.card[data-clickable='true'] .action::after { content: ""; position: absolute; inset: 0; z-index: 2; cursor: pointer; }

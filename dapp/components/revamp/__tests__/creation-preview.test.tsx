@@ -52,7 +52,7 @@ it("keeps new campaign ranges per approval separate from upfront counts",()=>{
 it.each([true,false])("shows the original per-quest assets as text when readOnly is %s",readOnly=>{
   const change=jest.fn();
   render(<RevampThemeProvider>{[1,2].map(id=><CreationQuestEditor key={id}
-    quest={originalQuest(id)} index={id-1} total={2} errors={{}} disabled={false} dirty={false}
+    quest={originalQuest(id)} index={id-1} total={2} errors={{}} disabled={false}
     readOnly={readOnly} display={display} rewardAssets={[CREATION_CKB]}
     onChange={change} onDelete={jest.fn()} onMove={jest.fn()}/>)}</RevampThemeProvider>);
   const first=within(screen.getByRole("region",{name:"Quest 1 editor"}));

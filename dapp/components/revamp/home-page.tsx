@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { HomeCreateMenu } from "./home-create-menu";
 import { HomeSearch } from "./home-search";
@@ -7,7 +8,8 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useHomeCampaigns } from "@/lib/revamp/use-home-campaigns";
 import { useHomeScopes } from "@/lib/revamp/use-organizer-access";
 import { filterCampaignsForDiscovery, sortCampaignsForDiscovery, getCampaignStableId, getNextDiscoveryUpdateAt, type CampaignDiscoveryStatus } from "@/lib/revamp/campaign-discovery";
-import { RevampButton, RevampSelect } from "./ui";
+import { darkSurfaceStyle } from "./tokens";
+import { ClearFiltersButton, RevampButton, RevampSelect } from "./ui";
 import { RevampCampaignCard } from "./campaign-card";
 import { RevampSiteHeader, RevampSiteFooter } from "./site-shell";
 import styles from "./home.module.css";
@@ -30,7 +32,7 @@ function HomeFrame({ children }: { children: ReactNode }) {
   return <div className={styles.page}>
     <a href="#campaign-discovery" className={styles.skipLink}>Skip to campaigns</a>
     <RevampSiteHeader />
-    <section className={styles.banner} aria-labelledby="home-introduction">
+    <section style={darkSurfaceStyle} className={styles.banner} aria-labelledby="home-introduction">
       <div aria-hidden="true" className={styles.starlight}><img src="/assets/revamp/starlight.svg" alt="" /></div>
       <div className={styles.bannerInner}>
         <div className={styles.bannerLogo} aria-hidden="true"><img src="/assets/revamp/banner-logo.svg" alt="" /></div>
@@ -85,7 +87,7 @@ function CampaignToolbar({ search, status, difficulty, onFilter, children }: {
 export function RevampHomeLoading() {
   const inputRef = useRef<HTMLInputElement>(null);
   return <HomeFrame><main className={styles.main} id="campaign-discovery" aria-busy="true">
-    <div className={styles.heading}><h2>Explore Campaigns</h2><span role="status">Loading campaigns…</span></div>
+    <div className={styles.heading}><h2>Explore Campaigns</h2><span><LoadingSkeleton label="Loading campaigns…"/></span></div>
     {/* The Suspense fallback is replaced on hydration. Only the live toolbar can accept edits. */}
     <div inert>
       <CampaignToolbar status="all" difficulty="all" onFilter={() => {}}
@@ -160,12 +162,12 @@ export function RevampHomePage() {
     <main className={styles.main} id="campaign-discovery" aria-busy={isLoading}>
       <div className={styles.heading}>
         <h2>Explore Campaigns</h2>
-        <span role="status" aria-live="polite">{isLoading ? "Loading campaigns…" : search && !visible.length && !pendingCount && !hasError ? "0 results" : `${visible.length} ${visible.length === 1 ? "campaign" : "campaigns"}${pendingCount ? ` · Loading ${pendingCount} more…` : ""}`}</span>
+        <span role={isLoading ? undefined : "status"}>{isLoading ? <LoadingSkeleton label="Loading campaigns…"/> : search && !visible.length && !pendingCount && !hasError ? "0 results" : `${visible.length} ${visible.length === 1 ? "campaign" : "campaigns"}${pendingCount ? ` · Loading ${pendingCount} more…` : ""}`}</span>
       </div>
       <CampaignToolbar status={status} difficulty={difficulty} onFilter={changeFilter}
         search={{ inputRef:searchRef, scope:searchScope, search, matches:isLoading || hasError ? [] : visible,
           onChange:text => changeFilter("q", text), onClear:clearSearch }}>
-        {hasFilters && <RevampButton variant="secondary" size="small" onClick={clearFilters}>Clear filters</RevampButton>}
+        {hasFilters && <ClearFiltersButton onClick={clearFilters} />}
         {creationScope && <HomeCreateMenu key={creationScope} scope={creationScope} />}
       </CampaignToolbar>
 
@@ -184,7 +186,7 @@ export function RevampHomePage() {
               <p>No campaigns match “{search}”. Try a different search.</p>
               <RevampButton variant="secondary" onClick={clearSearch}>Clear search</RevampButton>
             </div>
-            : <div className={styles.state}><h3>{hasFilters ? "No matching campaigns" : "No campaigns yet"}</h3><p>{hasFilters ? "Try another search or clear the filters to explore all campaigns." : "Approved campaigns will appear here."}</p>{hasFilters && <RevampButton variant="secondary" onClick={clearFilters}>Clear filters</RevampButton>}</div>}
+            : <div className={styles.state}><h3>{hasFilters ? "No matching campaigns" : "No campaigns yet"}</h3><p>{hasFilters ? "Try another search or clear the filters to explore all campaigns." : "Approved campaigns will appear here."}</p>{hasFilters && <ClearFiltersButton onClick={clearFilters} />}</div>}
         </>}
     </main>
   </HomeFrame>;

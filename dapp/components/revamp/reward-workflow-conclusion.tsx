@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {ReviewerPoolPendingError} from "@/lib/revamp/campaign-mutation";
 import {useCallback,useEffect,useRef,useState} from "react";
 import Link from "next/link";
@@ -98,7 +99,7 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
       <RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reward results</RevampButton>
     </div>
     {!signer&&<section className={styles.panel}><h2>Connect your Testnet wallet</h2><p>Connect an authorized wallet to publish results. View reviewers can inspect current results.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
-    {loading&&<p role="status">Loading the confirmed pool, accepted submissions and winner profiles…</p>}
+    {loading&&<p><LoadingSkeleton label="Loading the confirmed pool, accepted submissions and winner profiles…" lines={3}/></p>}
     {(error||previewError)&&<p role="alert" className={styles.error}>{error??previewError}</p>}
     {view&&<><div className={styles.grid}><div className={styles.stat}><span>Reward pool</span><strong>{view.state.concluded?"Concluded":"Open"}</strong></div><div className={styles.stat}><span>Native reward balance</span><strong>{amount(view.nativeTotal)} tCKB</strong></div><div className={styles.stat}><span>Protected storage</span><strong>{amount(view.storage)} tCKB</strong></div></div>
       {view.state.concluded&&reviewerCase&&<section className={styles.panel}><h2>Published results</h2><p>This QA reward pool was concluded without winners.</p></section>}

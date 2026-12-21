@@ -1,5 +1,6 @@
 "use client";
 
+import { FigmaIcon } from "./figma-icon";
 import type {CreationErrors, CreationModel, CreationQuest} from "@/lib/revamp/creation-model";
 import {formatCreationReward, summarizeCreationRewards, type CreationRewardAsset, type CreationRewardRow} from "@/lib/revamp/creation-rewards";
 import {RevampButton, RevampInput, RevampSelect} from "./ui";
@@ -35,7 +36,7 @@ export function CreationQuestRewards({quest, index, assets, errors, disabled, on
       const label = `Quest ${index + 1} reward ${rowIndex + 1}`;
       const field = (name: string) => ({errorKey: `${key}.${name}`, error: errors[`${key}.${name}`]});
       return <div className={rewards.row} key={row.id}>
-        <CreationField label="Reward asset" {...field("asset")}>
+        <CreationField label="Reward asset *" {...field("asset")}>
           <RevampSelect label={`${label} asset`} value={row.asset} disabled={disabled}
             options={assets.map(asset => ({
               value: asset.id, label: asset.symbol,
@@ -43,17 +44,17 @@ export function CreationQuestRewards({quest, index, assets, errors, disabled, on
             }))}
             onValueChange={asset => set(row.id, {asset})}/>
         </CreationField>
-        <CreationField label="Reward per approved submission" {...field("amount")}>
+        <CreationField label="Reward per approved submission *" {...field("amount")}>
           <RevampInput aria-label={`${label} amount`} value={row.amount} inputMode="decimal" disabled={disabled}
             aria-invalid={Boolean(errors[`${key}.amount`])} onChange={event => set(row.id, {amount: event.target.value})}/>
         </CreationField>
-        <CreationField label="Submissions to fund upfront" {...field("count")}>
+        <CreationField label="Submissions to fund upfront *" {...field("count")}>
           <RevampInput aria-label={`${label} upfront submissions`} value={row.count} inputMode="numeric" disabled={disabled}
             aria-invalid={Boolean(errors[`${key}.count`])} onChange={event => set(row.id, {count: event.target.value})}/>
         </CreationField>
-        <RevampButton variant="secondary" size="icon" className={rewards.remove} aria-label={`Remove ${label.toLowerCase()}`}
+        <RevampButton variant="secondary" intent="danger" size="icon" className={rewards.remove} aria-label={`Remove ${label.toLowerCase()}`}
           disabled={disabled} onClick={() => onChange(rows.filter(item => item.id !== row.id))}>
-          <CreationAsset name="trash"/>
+          <FigmaIcon name="trash" size={16}/>
         </RevampButton>
       </div>;
     })}
@@ -73,7 +74,7 @@ function displayAmount(units: bigint, asset: CreationRewardAsset) {
   return `${formatCreationReward(units, asset.decimals)} ${asset.symbol}`;
 }
 
-export function CreationFundingSummary({model, assets, review = false}: {
+export function CreationFundingSummary({model, assets}: {
   model: CreationModel;
   assets: CreationRewardAsset[];
   review?: boolean;
@@ -98,7 +99,6 @@ export function CreationFundingSummary({model, assets, review = false}: {
           </div>)}
         </div>;
       })}
-      {review && <p className={styles.caption}>Token-cell storage and the network fee are additional CKB costs shown by your wallet. Upfront submissions set the initial funding, not a participation limit.</p>}
     </> : <p className={styles.fieldError}>Complete the reward amounts to see upfront funding.</p>}
   </section>;
 }

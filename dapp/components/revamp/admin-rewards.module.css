@@ -6,7 +6,7 @@
 .toolbarActions { display: flex; gap: 16px; align-items: center; }
 .settings { width: 40px; height: 40px; padding: 8px; border: 1px solid var(--ckb-border-strong); border-radius: 8px; background: var(--ckb-background-surface); color: var(--ckb-text-primary); display: inline-flex; justify-content: center; align-items: center; cursor: pointer; flex: 0 0 40px; }
 .settings:disabled { opacity: .5; cursor: default; }
-.icon { display: inline-block; flex: 0 0 auto; width: 16px; height: 16px; background: currentColor; mask: var(--rewards-icon) center / contain no-repeat; }
+.icon { display: inline-block; flex: 0 0 auto; width: 14px; height: 14px; background: currentColor; mask: var(--rewards-icon) center / contain no-repeat; }
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); min-height: 560px; background: var(--ckb-background-surface); border-radius: 8px; overflow: clip; min-width: 0; }
 .emptyRegistry { min-height: 560px; display: flex; justify-content: center; align-items: center; text-align: center; background: var(--ckb-background-surface); border-radius: 8px; padding: 32px; }
 .emptyRegistry h2 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 700; }
@@ -45,7 +45,7 @@
 .description p:last-child { margin-bottom: 0; }
 .tableScroll { width: 100%; overflow-x: auto; }
 .claimTable { container: recorded-claims / inline-size; }
-.claims { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 8px; }
+.claims { composes: mobileCards from "./admin-panel.module.css"; width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 8px; }
 .claimLabel { display: none; }
 .claims th { text-align: left; font-size: 12px; line-height: 16px; color: var(--ckb-text-muted); font-weight: 400; padding: 8px 16px 8px 0; }
 .claims th:first-child { width: 35.3%; }
@@ -54,7 +54,7 @@
 .user { display: flex; gap: 8px; align-items: center; }
 .avatar { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; background: var(--ckb-brand-subtle); color: var(--ckb-brand-text); border-radius: 50%; font-size: 12px; line-height: 16px; flex: 0 0 32px; }
 .userText { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.userText > span { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.userText > span { display: flex; align-items: center; gap: 8px; }
 .userText strong { font-size: 14px; line-height: 20px; font-weight: 700; overflow-wrap: anywhere; }
 .userText small { color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
 .you { padding: 2px 8px; border-radius: 24px; background: var(--ckb-brand-subtle); color: var(--ckb-brand-text); font-size: 12px; line-height: 16px; }
@@ -64,31 +64,9 @@
 .iconButton[data-copied="true"] { color: var(--ckb-status-success-text); }
 .srOnly { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .copyError { display: block; color: var(--ckb-status-error-text); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
-.iconButton:focus-visible, .sort:focus-visible, .settings:focus-visible { outline: 2px solid var(--ckb-brand-text); outline-offset: 3px; }
+.iconButton:focus-visible, .sort:focus-visible, .settings:focus-visible { outline: 2px solid var(--ckb-brand-text); outline-offset: -2px; }
 /* The detail panel also narrows when the registry moves beside it. Keep
    both sort controls and move each transaction under its recipient. */
-@container recorded-claims (max-width: 650px) {
-  .claims, .claims thead, .claims tbody { display: block; }
-  .claims tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  .claims thead tr { position: relative; }
-  .claims th:first-child, .claims th:nth-child(2) { width: auto; padding: 0; }
-  .claims th:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0; }
-  .claims .sort { min-height: 40px; }
-  .claims tbody tr { border-top: 1px solid var(--ckb-border-subtle); padding-block: 16px; }
-  .claims td { min-width: 0; padding: 0; border-top: 0; overflow-wrap: anywhere; }
-  .claims td:last-child { grid-column: 1 / -1; display: flex; gap: 4px 12px; flex-wrap: wrap; align-items: center; }
-  .claims td:last-child .claimLabel { display: block; }
-  .claimLabel { color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; }
-  .transaction { min-width: 0; gap: 4px; }
-  .transaction .iconButton { padding: 8px; }
-}
-@container recorded-claims (max-width: 460px) {
-  .claims thead tr { grid-template-columns: 1fr auto; }
-  .claims tbody tr { grid-template-columns: minmax(0, 1fr); }
-  .claims td:last-child { flex-direction: column; align-items: flex-start; }
-  .claims td:nth-child(2) .claimLabel { display: block; margin-bottom: 4px; }
-  .transaction { max-width: 100%; }
-}
 @media (max-width: 359px) {
   .toolbar { gap: 8px; }
   .toolbar .segmented a { padding-inline: 6px; font-size: 13px; }
@@ -119,7 +97,7 @@
   .tiers th:last-child, .tiers td:last-child { padding-inline-end: 0; }
 }
 .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.68); z-index: 100; }
-.dialog { position: fixed; z-index: 101; top: 50%; left: 50%; transform: translate(-50%,-50%); width: min(560px,calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; border: 1px solid var(--ckb-border-strong); border-radius: 8px; background: var(--ckb-background-raised); color: var(--ckb-text-primary); padding: 24px; display: flex; flex-direction: column; gap: 24px; font-family: 'Cabinet Grotesk',sans-serif; }
+.dialog { position: fixed; z-index: 101; top: 50%; left: 50%; transform: translate(-50%,-50%); width: min(640px,calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; border: 1px solid var(--ckb-border-strong); border-radius: 8px; background: var(--ckb-background-raised); color: var(--ckb-text-primary); padding: 24px; display: flex; flex-direction: column; gap: 24px; font-family: 'Cabinet Grotesk',sans-serif; }
 .dialogTitleRow { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
 .dialog h2 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 700; }
 .dialog .dialogDescription { margin: 8px 0 0; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; }
@@ -133,11 +111,7 @@
 .fieldError { margin: 0; font-size: 12px; line-height: 16px; color: var(--ckb-status-error-text); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .formPage { width: min(1296px,calc(100% - 48px)); margin: 0 auto; padding: 24px 0 32px; color: var(--ckb-text-primary); }
-.breadcrumbs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 24px; color: var(--ckb-text-primary); font-size: 14px; line-height: 24px; }
-.breadcrumbs a { color: var(--ckb-text-link); text-decoration: none; }
-.breadcrumbs > span[aria-hidden] { width: 12px; height: 12px; background: var(--ckb-text-muted); mask: url('/assets/revamp/profile-breadcrumb.svg') center / contain no-repeat; }
 .formPage > h1 { margin: 0 0 8px; font-size: 40px; line-height: 48px; font-weight: 700; }
-.formPage .formDescription { margin: 0 0 24px; font-size: 16px; line-height: 24px; color: var(--ckb-text-secondary); }
 .periodForm { width: min(848px,100%); padding: 24px; background: var(--ckb-background-surface); border: 1px solid var(--ckb-border-subtle); border-radius: 8px; display: flex; flex-direction: column; gap: 24px; }
 .formRow { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 16px; }
 .periodForm h2 { margin: 0; padding-block-start: 2px; font-size: 20px; line-height: 26px; font-weight: 700; }
@@ -149,7 +123,7 @@
 .formTiers td:last-child { padding-right: 0; color: var(--ckb-accent-text); }
 .formTiers input { width: 100%; min-width: 80px; }
 .formTiers tbody tr:last-child td { border-bottom: 1px solid var(--ckb-border-subtle); }
-.periodForm .field [role="combobox"] { padding-inline: 16px 8px; font-size: 14px; line-height: 20px; font-weight: 700; }
+.periodForm .field [role="combobox"] { padding-inline: 16px 8px; font-size: 14px; line-height: 20px; font-weight: 400; }
 .shareField { position: relative; }
 .shareField input { padding-right: 32px; }
 .shareSuffix { position: absolute; inset: 0 10px 0 17px; display: flex; align-items: center; pointer-events: none; }
@@ -171,7 +145,6 @@
   .periodForm .actions > * { width: 100%; }
 }
 .scopeNote { margin: 0; color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; }
-.visuallyHidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media(min-width:1440px) { .formPage { width: calc(100% - 144px); max-width: 1296px; } }
 @media(max-width:900px) { .workspace { grid-template-columns: minmax(0,1fr); } .registry { border-bottom: 1px solid var(--ckb-border-subtle); } .registryTable th:last-child { width: 100px; } }
 @media(max-width:600px) { .toolbar { align-items: flex-start; flex-wrap: wrap; } .toolbarActions { margin-left: auto; gap: 8px; } .segmented a { padding-inline: 12px; } .detail, .registry { padding: 16px; } .badgeHeading { gap: 16px; } .badgeHeading h2 { font-size: 20px; line-height: 28px; } .formPage { width: calc(100% - 32px); } .formPage > h1 { font-size: 32px; line-height: 40px; } .periodForm { padding: 16px; } .formRow { grid-template-columns: minmax(0,1fr); } .formTiers th:first-child { width: 38%; } .formTiers td { padding-right: 8px; } .dialog { padding: 24px 16px; } }
@@ -198,3 +171,17 @@
 .poolSelection { display: flex; flex-direction: column; gap: 8px; margin-block: 16px; }
 .poolSelection label { font-size: 14px; font-weight: 700; }
 .poolSelection p { font-size: 14px; line-height: 20px; color: var(--ckb-text-secondary); }
+@media (max-width: 767px) {
+  .formPage { width: calc(100% - 32px); }
+  .dialog { padding-inline: 16px; }
+}
+@media (max-width: 767px) {
+  .claims thead th:nth-child(-n+2) { width: auto; }
+  .claimLabel { display: block; font-size: 12px; line-height: 16px; color: var(--ckb-text-muted); }
+  .claims .transaction { flex-wrap: wrap; gap: 4px; }
+  .claims .transaction code { margin-right: auto; }
+  .claims .iconButton { width: 40px; height: 40px; align-items: center; justify-content: center; }
+}
+@media (max-width: 767px) {
+  .segmented a { min-height: 40px; }
+}

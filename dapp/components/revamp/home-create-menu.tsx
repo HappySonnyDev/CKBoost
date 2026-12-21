@@ -52,7 +52,7 @@ function TemplateMenu({templates}: {templates: CreationTemplateRecord[]}) {
         </RevampButton>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal container={portalContainer ?? undefined}>
-        <DropdownMenu.Content className={styles.menu} align="end" sideOffset={8} collisionPadding={8}
+        <DropdownMenu.Content className={styles.menu} align="end" sideOffset={8} collisionPadding={{left:16,right:16,top:8,bottom:8}}
           onCloseAutoFocus={event => { if (selection !== null) event.preventDefault(); }}>
           <DropdownMenu.Item asChild>
             <Link href={createPath + "#blank"} prefetch={false}>Blank campaign</Link>

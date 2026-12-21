@@ -1,4 +1,7 @@
 "use client";
+import { FigmaIcon } from "./figma-icon";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
+import {Breadcrumb} from "./breadcrumb";
 import {useEffect, useMemo, useRef, useState} from "react";
 import {tipExpirationOptions} from "@/lib/revamp/tip-expiration-options";
 import Link from "next/link";
@@ -549,19 +552,13 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
       </RevampButton>
     </div>
   ) : !available ? (
-    <p className={common.note}>Checking QA contract…</p>
+    <p className={common.note}><LoadingSkeleton label="Checking QA contract…" lines={3}/></p>
   ) : null;
 
   return (
     <RevampSiteShell>
       <main id="revamp-main" className={`${common.main} ${styles.formPage} ${form.page}`}>
-        <nav className={styles.breadcrumb} aria-label="Breadcrumb">
-          <Link prefetch={false} href="/revamp/tipping">
-            Tipping
-          </Link>
-          <span>›</span>
-          <span>{title}</span>
-        </nav>
+        <Breadcrumb parents={[{label:"Tipping", href:"/revamp/tipping"}]} current={title} className={styles.breadcrumb} />
         <header className={styles.detailHeading}>
           <h1>{title}</h1>
           <p>
@@ -762,7 +759,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                       update("rewards", draft.rewards.filter((_, n) => n !== i));
                     }}
                   >
-                    <span aria-hidden="true" />
+<FigmaIcon name="trash" size={16}/>
                   </button>
                   {errors[`reward-${i}`] && (
                     <small role="alert" id={`proposal-reward-${i}-error`}>

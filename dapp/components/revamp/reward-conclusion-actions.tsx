@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import * as Menu from "@radix-ui/react-dropdown-menu";
@@ -279,7 +280,7 @@ export function ConclusionWizard({
         <>
           <RewardConclusionSteps step={step} locked={busy || attempted} onStep={changeStep} />
           {loading ? (
-            <p role="status">Loading approved contributors…</p>
+            <p><LoadingSkeleton label="Loading approved contributors…"/></p>
           ) : (
             !!quests.length && (
               <fieldset className={styles.content} disabled={busy || attempted}>

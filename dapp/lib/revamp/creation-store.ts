@@ -43,7 +43,7 @@ export function saveCreationTemplate(key:string,name:string,model:CreationModel,
   const store=readCreationStore(key,storage);
   const copy=cloneCreation(model);
   copy.original=undefined;copy.originalDescription=undefined;copy.sourceOutPoint=undefined;copy.scheduleInstants=undefined;copy.start="";copy.end="";copy.staff=[];
-  copy.quests=copy.quests.map(quest=>({...quest,longDescription:quest.original?.metadata.long_description??quest.longDescription,requirements:quest.original?.metadata.requirements??quest.requirements,rewardAssets:cloneCreation(quest.original?.rewards_on_completion??quest.rewardAssets??[]),original:undefined,requiredLocked:false,deletionBlockedReason:undefined}));
+  copy.quests=copy.quests.map(quest=>({...quest,longDescription:quest.longDescription??quest.original?.metadata.long_description,requirements:quest.original?.metadata.requirements??quest.requirements,rewardAssets:cloneCreation(quest.original?.rewards_on_completion??quest.rewardAssets??[]),original:undefined,requiredLocked:false,deletionBlockedReason:undefined}));
   const record={id:crypto.randomUUID(),name:name.trim(),updatedAt:Date.now(),model:copy};
   store.templates=[record,...store.templates].slice(0,30);write(key,store,storage);return record;
 }

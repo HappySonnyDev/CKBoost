@@ -11,7 +11,8 @@ import { usePendingTransactions } from "@/lib/providers/pending-transaction-prov
 import { useDiscovery } from "@/lib/revamp/discovery-provider";
 import { useHeaderAccount, type HeaderAccountScope } from "@/lib/revamp/use-header-account";
 import { RevampButton, RevampIcon } from "./ui";
-import { WalletMenu } from "./wallet-menu";
+import { darkSurfaceStyle } from "./tokens";
+import { ProfileMenuLabel, WalletFooter, WalletMenu } from "./wallet-menu";
 import { useRevampTheme } from "./theme";
 import { FigmaIcon } from "./figma-icon";
 import styles from "./site-shell.module.css";
@@ -32,9 +33,18 @@ function DiscoveryHeader() {
   return <RevampHeaderAccount protocolCell={discovery.protocolCell} protocolLoading={discovery.protocolLoading} protocolError={discovery.protocolError?.message} />;
 }
 
-function WalletControls({account, scope, isPlatformAdmin, activeCount}: {
+function NavigationLinks({pathname, admin, onNavigate}: {pathname:string; admin:boolean; onNavigate?:()=>void}) {
+  return <>
+      <Link onClick={onNavigate} href="/revamp" prefetch={false} aria-current={pathname === "/revamp" || pathname.startsWith("/revamp/campaign") ? "page" : undefined}><span className={styles.navFlag} aria-hidden="true" />Campaigns</Link>
+      <Link onClick={onNavigate} href="/revamp/leaderboard" prefetch={false} aria-current={pathname.startsWith("/revamp/leaderboard")?"page":undefined}><FigmaIcon name="trophy" size={18} />Leaderboard</Link>
+      <Link onClick={onNavigate} href="/revamp/tipping" prefetch={false} aria-current={pathname.startsWith("/revamp/tipping")?"page":undefined}><FigmaIcon name="udt" size={18} />Tipping</Link>
+      {admin && <Link onClick={onNavigate} href="/revamp/admin" prefetch={false} aria-current={pathname === "/revamp/admin" || pathname.startsWith("/revamp/admin/") ? "page" : undefined}><span className={styles.navAdmin} aria-hidden="true" />Admin console</Link>}
+  </>;
+}
+
+function WalletControls({account, isPlatformAdmin, activeCount, onOpenChange}: {
+  onOpenChange: (open:boolean)=>void;
   account: ReturnType<typeof useHeaderAccount>;
-  scope: HeaderAccountScope;
   isPlatformAdmin: boolean;
   activeCount: number;
 }) {
@@ -72,20 +82,15 @@ function WalletControls({account, scope, isPlatformAdmin, activeCount}: {
   // A menu trigger consumes Enter and Space. Guests need native button activation.
   return <div className={styles.walletGroup}>
     {account.isConnected ? (
-      <DropdownMenu.Root>
+      <DropdownMenu.Root onOpenChange={onOpenChange}>
         <DropdownMenu.Trigger asChild>{walletButton}</DropdownMenu.Trigger>
         <DropdownMenu.Portal container={portalContainer ?? undefined}>
           <DropdownMenu.Content align="end" sideOffset={8} collisionPadding={12} className={styles.walletMenu} aria-label="Wallet">
-            <WalletMenu account={account} scope={scope} admin={isPlatformAdmin} points={points} copyAddress={copyAddress} />
+            <WalletMenu account={account} admin={isPlatformAdmin} points={points} copyAddress={copyAddress} />
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
     ) : walletButton}
-    {account.isConnected && account.address && (
-      <button type="button" className={styles.copyAddress} onClick={copyAddress} aria-label="Copy connected wallet address" title="Copy wallet address">
-        <span className={styles.copyIcon} aria-hidden />
-      </button>
-    )}
     {account.isConnected && activeCount > 0 && <span aria-hidden className={styles.pending}>{activeCount}</span>}
     {notice && (
       <span className={styles.copyNotice} role={notice.failed ? "alert" : "status"}>{notice.message}</span>
@@ -96,13 +101,32 @@ function WalletControls({account, scope, isPlatformAdmin, activeCount}: {
 export function RevampHeaderAccount(scope: HeaderAccountScope) {
   const { theme, toggleTheme } = useRevampTheme();
   const pathname = usePathname();
-  const account = useHeaderAccount(scope);
+  const {open, disconnect} = ccc.useCcc();
+  const [mobileMenuOpen,setMobileMenuOpen] = useState(false);
+  const [walletMenuOpen,setWalletMenuOpen] = useState(false);
+  const account = useHeaderAccount(scope, mobileMenuOpen || walletMenuOpen);
   const isPlatformAdmin = useMemo(() => {
     if (!account.isConnected || !account.lockHash || !scope.protocolCell || scope.protocolLoading || scope.protocolError) return false;
     try {
       return ProtocolData.decode(scope.protocolCell.outputData).protocol_config.admin_lock_hash_vec.some(value => ccc.hexFrom(value).toLowerCase() === account.lockHash!.toLowerCase());
     } catch { return false; }
   }, [account.isConnected, account.lockHash, scope.protocolCell, scope.protocolLoading, scope.protocolError]);
+  useEffect(() => { setWalletMenuOpen(false); }, [account.address, account.isConnected]);
+  useEffect(() => { setMobileMenuOpen(false); }, [pathname]);
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileMenuOpen(false); };
+    const onResize = () => { if (window.innerWidth > 899) setMobileMenuOpen(false); };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [mobileMenuOpen]);
   const { activeCount } = usePendingTransactions();
   // Finishing a transaction must not clear the resolved wallet or unmount its menu.
   const { refreshPoints } = account;
@@ -112,7 +136,7 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
     previousPending.current = activeCount;
   }, [activeCount, refreshPoints]);
 
-  return <header className={styles.header}>
+  return <><header style={darkSurfaceStyle} className={styles.header} data-menu-open={mobileMenuOpen || undefined}>
     <Link href="/revamp" prefetch={false} className={styles.brand} aria-label="CKBoost home">
       <span className={styles.wordmark} aria-hidden="true">
         <img src="/assets/revamp/logo-blue.svg" alt="" className={styles.blue} />
@@ -121,18 +145,12 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
       </span>
     </Link>
     <nav className={styles.navigation} aria-label="Main navigation">
-      <Link href="/revamp" prefetch={false} aria-current={pathname === "/revamp" || pathname.startsWith("/revamp/campaign") ? "page" : undefined}><span className={styles.navFlag} aria-hidden="true" />Campaigns</Link>
-      <Link href="/revamp/leaderboard" prefetch={false} aria-current={pathname.startsWith("/revamp/leaderboard")?"page":undefined}><FigmaIcon name="trophy" size={18} />Leaderboard</Link>
-      <Link href="/revamp/tipping" prefetch={false} aria-current={pathname.startsWith("/revamp/tipping")?"page":undefined}><FigmaIcon name="udt" size={18} />Tipping</Link>
-      {isPlatformAdmin && <Link href="/revamp/admin" prefetch={false} aria-current={pathname === "/revamp/admin" || pathname.startsWith("/revamp/admin/") ? "page" : undefined}><span className={styles.navAdmin} aria-hidden="true" />Admin console</Link>}
+      <NavigationLinks pathname={pathname} admin={isPlatformAdmin}/>
     </nav>
     <div className={styles.actions}>
       <WalletControls key={account.isConnected ? account.address ?? "connecting" : "disconnected"}
-        account={account} scope={scope} isPlatformAdmin={isPlatformAdmin} activeCount={activeCount} />
-      <RevampButton variant="secondary" size="icon" disabled className={styles.notifications}
-        aria-label="Notifications (coming soon)" title="Notifications are coming soon">
-        <FigmaIcon name="bell" />
-      </RevampButton>
+        account={account} isPlatformAdmin={isPlatformAdmin} activeCount={activeCount} onOpenChange={setWalletMenuOpen} />
+      {/* TODO: Add the notification bell when notifications are available. */}
       <RevampButton variant="secondary" size="icon" className={styles.theme}
         onClick={toggleTheme} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}>
         <RevampIcon name={theme === "dark" ? "sun" : "moon"} />
@@ -141,7 +159,47 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
     {process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1"
       && pathname === "/revamp" && account.lockHash && scope.protocolCell && !scope.protocolLoading && !scope.protocolError &&
       <HomeOnboarding key={account.lockHash} actor={account.lockHash} protocol={scope.protocolCell} />}
-  </header>;
+    <RevampButton variant="secondary" size="icon" className={styles.menuToggle}
+      onClick={() => setMobileMenuOpen(prev => !prev)}
+      aria-expanded={mobileMenuOpen}
+      aria-controls="revamp-mobile-menu"
+      aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}>
+      <span aria-hidden="true" className={mobileMenuOpen ? styles.iconClose : styles.iconHamburger} />
+    </RevampButton>
+  </header>
+  {mobileMenuOpen && <div id="revamp-mobile-menu" className={styles.mobileMenu} role="dialog" aria-modal="true" aria-label="Navigation menu">
+    <nav className={styles.mobileNav} aria-label="Mobile navigation">
+      <NavigationLinks pathname={pathname} admin={isPlatformAdmin} onNavigate={()=>setMobileMenuOpen(false)}/>
+      {account.isConnected && <Link href="/revamp/profile" prefetch={false} aria-current={pathname.startsWith("/revamp/profile") ? "page" : undefined} onClick={() => setMobileMenuOpen(false)}>
+        <ProfileMenuLabel claimCount={account.claimCount} />
+      </Link>}
+    </nav>
+    <hr className={styles.mobileDivider} />
+    <div className={styles.mobilePreference} role="group" aria-labelledby="mobile-preference">
+      <span id="mobile-preference">Preference</span>
+      <div className={styles.themeOptions}>
+        {(["light", "dark"] as const).map(mode => (
+          <button key={mode} type="button" aria-pressed={theme === mode}
+            onClick={() => { if (theme !== mode) toggleTheme(); }}>
+            <RevampIcon name={mode === "light" ? "sun" : "moon"} />
+            {mode === "light" ? "Light mode" : "Dark mode"}
+          </button>
+        ))}
+      </div>
+    </div>
+    <hr className={styles.mobileDivider} />
+    <div className={styles.mobileSection}>
+      {account.isConnected ? <div className={styles.walletMenu}>
+        <WalletMenu key={account.lockHash} account={account} admin={isPlatformAdmin}
+          points={account.points?.toLocaleString("en-US") ?? "—"} mobile />
+      </div> : <RevampButton size="large" className={styles.mobileFullButton} onClick={() => { setMobileMenuOpen(false); open(); }}><FigmaIcon name="wallet" size={18} />Connect wallet</RevampButton>}
+    </div>
+    {account.isConnected && <RevampButton variant="secondary" danger size="large" className={styles.mobileDisconnect}
+      onClick={() => { setMobileMenuOpen(false); disconnect(); }}>
+      <span className={styles.exitGlyph} aria-hidden="true" />Disconnect wallet
+    </RevampButton>}
+    {account.isConnected && <WalletFooter admin={isPlatformAdmin} mobile />}
+  </div>}</>;
 }
 
 export function RevampSiteFooter() {

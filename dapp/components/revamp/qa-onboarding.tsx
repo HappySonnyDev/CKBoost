@@ -64,7 +64,8 @@ export function HomeOnboarding({actor, protocol}: {actor: string; protocol: ccc.
   return identity && identity.lockHash === actor ? <QaOnboarding identity={identity} home /> : null;
 }
 
-export function QaOnboarding({identity, home, editing, dismiss}: {
+export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
+  avatarOnly?: boolean;
   identity: ProfileIdentity; home?: boolean; editing?: boolean; dismiss?: () => void;
 }) {
   const signer = ccc.useSigner();
@@ -252,6 +253,6 @@ export function QaOnboarding({identity, home, editing, dismiss}: {
       {!waiting && <RevampButton loading={busy} onClick={advance}>{action}</RevampButton>}
     </div>
   </> : undefined;
-  return <OnboardingDialog initial={{name, avatar:identity.avatar ?? ""}} busy={busy} error={error}
+  return <OnboardingDialog avatarOnly={avatarOnly} initial={{name, avatar:identity.avatar ?? ""}} busy={busy} error={error}
     onReview={review} review={content} onClose={close} />;
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import React, { useState, useMemo } from "react";
 import {
   Card,
@@ -331,7 +332,7 @@ export function ProtocolDeployment({
                 onClick={handleManualCellLoad}
                 disabled={manualCellLoading}
               >
-                {manualCellLoading ? "Loading..." : "Load Cell"}
+                {manualCellLoading ? <LoadingSkeleton label="Loading..." /> : "Load Cell"}
               </Button>
             </DialogFooter>
           </DialogContent>

@@ -53,7 +53,7 @@ export function AdminCampaignsPage() {
       startDate:row.startAt, endDate:row.endAt, earlyPublication:states.get(row.id),
     }, now)};
   }) ?? null};
-  return <AdminSectionShell title="Campaigns" description="Review and manage campaigns across the platform." activeTab="campaigns">
+  return <AdminSectionShell activeTab="campaigns">
     {data.access === "allowed" && <AdminCampaignApprovalStatus approval={approval} network={data.scope?.network}/>}
     <AdminCampaignsWorkspace access={data.access} error={data.error} campaigns={campaigns} query={query}
       onQueryChange={changeQuery} onConnect={data.onConnect} onRetry={data.reload}

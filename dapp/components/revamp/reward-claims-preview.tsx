@@ -1,4 +1,5 @@
 "use client";
+import { ThemeIcon } from "./theme-icon";
 import { useId, useState } from "react";
 import { FigmaIcon } from "./figma-icon";
 import { RewardPreviewModal } from "./reward-preview-ui";
@@ -87,7 +88,7 @@ export function PreviewProfileIdentity({
         <div className={profile.nameRow}>
           <h2>{name}</h2>
           <button className={styles.profileEdit} aria-label="Edit preview display name" onClick={() => setDraft(name)}>
-            <img src="/assets/revamp/profile-edit.png" width={20} height={20} alt="" />
+            <span aria-hidden="true" className={`${profile.icon} ${profile.edit}`} />
           </button>
         </div>
         <p className={profile.lastActive}>Last active · Nov 18, 2026, 09:18 (UTC+08:00)</p>
@@ -120,7 +121,7 @@ export function PreviewProfileIdentity({
             <div className={profile.identifierLabel}>
               {label}
               <button aria-label={"Copy " + label.toLowerCase()} onClick={() => void copy(label, value)}>
-                <img src="/assets/revamp/profile-copy.png" width={16} height={16} alt="" />
+                <span aria-hidden="true" className={`${profile.icon} ${profile.copy}`} />
               </button>
             </div>
             <code>{value}</code>
@@ -182,7 +183,7 @@ function RewardInfo({ mainnet }: { mainnet: boolean }) {
         onClick={() => setOpen(!open)}
         onBlur={() => setOpen(false)}
       >
-        <img src="/assets/revamp/leaderboard-info.svg" width={16} height={16} alt="" />
+        <ThemeIcon name="leaderboard-info" size={16}/>
       </button>
       {open && (
         <span id={id} role="tooltip">

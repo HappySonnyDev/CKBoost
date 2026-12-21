@@ -58,6 +58,7 @@
 .place,.person { display:flex; align-items:center; gap:8px; }
 .place img,.person img { width:24px; height:24px; flex:none; }
 .person > div { min-width:0; }
+.nameRow { display:flex; align-items:center; min-width:0; }
 .award .person { padding-right:8px; }
 .person strong { font-size:16px; line-height:24px; font-weight:700; }
 .person small { line-height:20px; }

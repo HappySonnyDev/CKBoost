@@ -62,7 +62,7 @@ it.each(["MetaMask", "NotJoyID", "JoyID extension", undefined])("keeps the gener
   render(dialog(first, "first", 3n));
   await screen.findByText("537 tCKB, 37 QAUDT");
   expect(joyId()).toBeNull();
-  expect(document.querySelector('svg image[href="/assets/revamp/wallet.png"]')).toBeInTheDocument();
+  expect(document.querySelector('svg[data-glyph="wallet"] path')).toBeInTheDocument();
   expect(screen.getByRole("link")).toHaveAttribute("href", "/revamp/campaign/campaign/funding?native=200&token=6");
 });
 

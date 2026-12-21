@@ -1,7 +1,8 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import {CopyGroup, useCopyField} from "./admin-copy";
+import {CopyGroup, useCopyField} from "./copy-feedback";
 import Link from "next/link";
 import {badgeArtwork} from "@/lib/revamp/badge-presentation";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -55,7 +56,7 @@ function ClaimTransaction({hash, name, network}: {hash:string; name:string; netw
 function href(tab:"achievements"|"leaderboard",id?:string){const params=new URLSearchParams({tab});if(id)params.set(tab==="achievements"?"achievement":"period",id);return`/revamp/admin/rewards?${params}`;}
 function date(value:number|null,mounted:boolean){
   if (value == null) return "—";
-  return mounted ? formatCampaignSchedule(value).replace(/, (\d):/,", 0$1:") : "Loading local time…";
+  return mounted ? formatCampaignSchedule(value).replace(/, (\d):/,", 0$1:") : "";
 }
 
 function sharedOffset(times: string[]) {
@@ -64,6 +65,7 @@ function sharedOffset(times: string[]) {
   return offset && times.every(time => time.endsWith(offset)) ? offset : "";
 }
 function PeriodSchedule({period,mounted}:{period:AdminRewardPeriod;mounted:boolean}) {
+  if (!mounted) return <LoadingSkeleton label="Loading local time…"/>;
   const start = date(period.startAtMs,mounted), end = date(period.endAtMs,mounted);
   const shared = sharedOffset([start, end]);
   return <div className={styles.section}>
@@ -71,7 +73,7 @@ function PeriodSchedule({period,mounted}:{period:AdminRewardPeriod;mounted:boole
     <p className={styles.caption}>{shared ? start.slice(0,-shared.length) : start} - {shared ? end.slice(0,-shared.length) : end}</p>
   </div>;
 }
-function Notice({resource,retry}:{resource:{loading:boolean;error:string|null};retry?:()=>void}){return resource.error?<div className={styles.error} role="alert"><p>{resource.error}</p>{retry&&<button className={styles.retry} onClick={retry}>Retry</button>}</div>:resource.loading?<p className={styles.notice} role="status">Loading…</p>:null;}
+function Notice({resource,retry}:{resource:{loading:boolean;error:string|null};retry?:()=>void}){return resource.error?<div className={styles.error} role="alert"><p>{resource.error}</p>{retry&&<button className={styles.retry} onClick={retry}>Retry</button>}</div>:resource.loading?<p className={styles.notice}><LoadingSkeleton label="Loading…" lines={3}/></p>:null;}
 function Sort({label,active,direction,onClick}:{label:string;active:boolean;direction:"ascending"|"descending";onClick:()=>void}){return <button type="button" className={styles.sort} aria-pressed={active} data-direction={direction} onClick={onClick}>{label}<span className={styles.sortIcon} aria-hidden="true"/></button>;}
 
 type ActivityBonusDialogProps = {trigger?:RefObject<HTMLButtonElement|null>;open:boolean;onOpenChange:(open:boolean)=>void;days:string;points:string;operation:RewardsOperation;onSave:(days:string,points:string)=>Promise<void>;scopeKey:string};
@@ -120,7 +122,7 @@ export function AdminRewards(props:AdminRewardsProps){
   const dates = claims.map(claim => date(claim.grantedAt, mounted));
   const offset = sharedOffset(dates);
   const dateLabel = `Claimed${offset || " (local)"}`;
-  if(!ready)return <section className={styles.emptyRegistry}><div><h2>{props.access==="disconnected"?"Connect your administrator wallet":props.access==="checking"?"Checking administrator access…":props.access==="denied"?"Platform administrator access required":"Administrator access unavailable"}</h2><p>{props.accessError}</p>{props.access==="disconnected"?<RevampButton onClick={props.onConnect}>Connect wallet</RevampButton>:props.access!=="checking"&&<RevampButton variant="secondary" onClick={props.onRetryAccess}>Retry access</RevampButton>}</div></section>;
+  if(!ready)return <section className={styles.emptyRegistry}><div><h2>{props.access==="disconnected"?"Connect your administrator wallet":props.access==="checking"?<LoadingSkeleton label="Checking administrator access…"/>:props.access==="denied"?"Platform administrator access required":"Administrator access unavailable"}</h2><p>{props.accessError}</p>{props.access==="disconnected"?<RevampButton onClick={props.onConnect}>Connect wallet</RevampButton>:props.access!=="checking"&&<RevampButton variant="secondary" onClick={props.onRetryAccess}>Retry access</RevampButton>}</div></section>;
   return <div className={styles.content}>
     <div className={styles.toolbar}><nav className={styles.segmented} aria-label="Recognition categories"><Link prefetch={false} href={href("achievements")} aria-current={props.tab==="achievements"?"page":undefined}>Achievements ({props.achievements.data?badges.length:"—"})</Link><Link prefetch={false} href={href("leaderboard")} aria-current={props.tab==="leaderboard"?"page":undefined}>Leaderboard ({props.registryAvailable&&props.periods.data?periods.length:"—"})</Link></nav><div className={styles.toolbarActions}>{props.tab==="leaderboard"&&<RevampButton asChild><Link prefetch={false} href="/revamp/admin/rewards/new">New reward period</Link></RevampButton>}<button ref={settingsTrigger} className={styles.settings} type="button" aria-label="Activity bonus settings" onClick={()=>setSettingsOpen(true)}><Icon file="admin-rewards-settings"/></button></div></div>
     {props.tab==="achievements"?<>
@@ -142,10 +144,10 @@ export function AdminRewards(props:AdminRewardsProps){
               <CopyGroup key={`${props.scopeKey}:${props.currentLockHash}:${props.network}:${achievement.id}`}>
               <div className={styles.claimTable}><table className={styles.claims}><thead><tr><th scope="col" aria-sort={claimSort.key==="user"?claimSort.direction:undefined}><Sort label="User" active={claimSort.key==="user"} direction={claimSort.direction} onClick={()=>setClaimSort(previous=>({key:"user",direction:previous.key==="user"&&previous.direction==="ascending"?"descending":"ascending"}))}/></th><th scope="col" aria-sort={claimSort.key==="date"?claimSort.direction:undefined}><Sort label={dateLabel} active={claimSort.key==="date"} direction={claimSort.direction} onClick={()=>setClaimSort(previous=>({key:"date",direction:previous.key==="date"&&previous.direction==="ascending"?"descending":"ascending"}))}/></th><th scope="col">Claim transaction ID</th></tr></thead>
                 <tbody>{claims.map((claim,index)=>{const proof=props.provenance.data?.proofs.get(claim.id),name=claim.name??(claim.address?short(claim.address):short(claim.receiverTypeHash));return <tr key={claim.id}>
-                  <td><div className={styles.user}><span className={styles.avatar} aria-hidden="true">{claim.name?claim.name.split(/\s+/).slice(0,2).map(part=>part[0]).join("").toUpperCase():"?"}</span><span className={styles.userText}><span><strong>{name}</strong>{claim.lockHash&&claim.lockHash.toLowerCase()===props.currentLockHash?.toLowerCase()&&<span className={styles.you}>You</span>}</span><small title={claim.address??claim.receiverTypeHash}>{short(claim.address??claim.receiverTypeHash)}</small></span></div></td>
+                  <td><div className={styles.user}><span className={styles.avatar} aria-hidden="true">{claim.name?claim.name.split(/\s+/).slice(0,2).map(part=>part[0]).join("").toUpperCase():"?"}</span><span className={styles.userText}><span><strong data-person-name title={name}>{name}</strong>{claim.lockHash&&claim.lockHash.toLowerCase()===props.currentLockHash?.toLowerCase()&&<span className={styles.you}>You</span>}</span><small title={claim.address??claim.receiverTypeHash}>{short(claim.address??claim.receiverTypeHash)}</small></span></div></td>
                   <td title={dates[index]}>
                     <span className={styles.claimLabel} aria-hidden="true">{dateLabel}</span>
-                    {offset ? dates[index].slice(0, -offset.length) : dates[index]}
+                    {!mounted ? <LoadingSkeleton label="Loading local time…"/> : offset ? dates[index].slice(0, -offset.length) : dates[index]}
                   </td>
                   <td>
                     <span className={styles.claimLabel} aria-hidden="true">Claim transaction ID</span>

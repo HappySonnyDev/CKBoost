@@ -80,7 +80,7 @@ it("keeps all three verified asset amounts distinct and pairs each with its glyp
   for (const [amount,icon] of [["1 tCKB","ckb"],["15 Points","trophy"],["10 QAUDT","udt"]]) {
     const text=list.getByText(amount);
     expect(text).toBeVisible();
-    expect(text.parentElement?.querySelector("image")).toHaveAttribute("href","/assets/revamp/"+icon+".png");
+    expect(text.parentElement?.querySelector(`svg[data-glyph="${icon}"] path`)).toBeInTheDocument();
   }
   expect(screen.queryByRole("link")).toBeNull();
 });

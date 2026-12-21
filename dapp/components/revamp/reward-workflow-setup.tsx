@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -24,7 +25,7 @@ export function RewardWorkflowSetup(){
     <section className={styles.panel}><h2>1. QA contract deployed {confirmed?"✓":""}</h2>
       <p>The code deployment has already been submitted. No further deployment signature is needed.</p>
       <p>Transaction <code>{WORKFLOW_CODE.transactionHash}</code></p>
-      {loading&&<p role="status">Verifying deployed QA code and canonical confirmations…</p>}
+      {loading&&<LoadingSkeleton label="Verifying deployed QA code and canonical confirmations…" lines={3} />}
       {error&&<p role="alert" className={styles.error}>{error}</p>}
       {confirmed&&<p className={styles.success}>Completed · {proof.confirmations} confirmations. Continue with step 2 below.</p>}
       <div className={styles.actions}><a href={`https://testnet.explorer.nervos.org/transaction/${WORKFLOW_CODE.transactionHash}`} target="_blank" rel="noreferrer">View code deployment</a><RevampButton variant="secondary" disabled={loading} onClick={()=>setAttempt(n=>n+1)}>Recheck deployed code</RevampButton></div>

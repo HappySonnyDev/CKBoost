@@ -1,6 +1,10 @@
 "use client";
 
-import {useEffect, useRef, useState, type ReactNode} from "react";
+import {useCopyValue} from "./copy-feedback";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
+import {ccc} from "@ckb-ccc/core";
+import {Breadcrumb} from "./breadcrumb";
+import {useEffect, useEffectEvent, useRef, useState, type ReactNode} from "react";
 import Link from "next/link";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
@@ -37,27 +41,34 @@ function Icon({name}: {name: "caret" | "close" | "search" | "check" | "copy"}) {
 }
 function Verification({record}: {record: AdminUserRecord}) {return <span className={styles.verification}>{record.telegram && <RevampTag pill tone="blue">Telegram</RevampTag>}{record.manual === true && <RevampTag pill tone="green">Manual</RevampTag>}{!record.telegram && record.manual === false && <RevampTag pill>Unverified</RevampTag>}{record.manual === null && <span className={styles.unknown} title="Manual verification registry is unavailable for this protocol.">{record.telegram ? "Manual: unknown" : "Unknown"}</span>}</span>;}
 function ErrorNotice({error, retry}: {error: string | null; retry?: () => void}) {return error ? <p role="alert" className={styles.error}>{error}{retry && <button type="button" onClick={retry}>Retry</button>}</p> : null;}
-function ResourceNotice({resource, label, retry}: {resource: {loading: boolean; error: string | null}; label: string; retry?: () => void}) {return <><ErrorNotice error={resource.error} retry={retry} />{resource.loading && <p role="status" className={styles.note}>Loading {label}…</p>}</>;}
+function ResourceNotice({resource, label, retry}: {resource: {loading: boolean; error: string | null}; label: string; retry?: () => void}) {return <><ErrorNotice error={resource.error} retry={retry} />{resource.loading && <LoadingSkeleton label={`Loading ${label}…`} lines={3}/>}</>;}
 function Access({workspace, children}: {workspace: AdminUsersState; children: ReactNode}) {
   if (workspace.access === "allowed") return <>{children}</>;
-  return <section className={styles.access}><h2>{workspace.access === "disconnected" ? "Connect an Admin wallet" : workspace.access === "denied" ? "Admin access required" : workspace.access === "error" ? "Unable to check access" : "Checking Admin access…"}</h2><p>{workspace.error || (workspace.access === "denied" ? "The connected wallet is not a platform Admin in the current protocol." : "Users are scoped to the current CKBoost protocol.")}</p>{workspace.access === "disconnected" ? <RevampButton onClick={workspace.onConnect}>Connect wallet</RevampButton> : workspace.access !== "checking" && <RevampButton variant="secondary" onClick={workspace.onRetry}>Retry access check</RevampButton>}</section>;
+  return <section className={styles.access}><h2>{workspace.access === "disconnected" ? "Connect an Admin wallet" : workspace.access === "denied" ? "Admin access required" : workspace.access === "error" ? "Unable to check access" : <LoadingSkeleton label="Checking Admin access…"/>}</h2><p>{workspace.error || (workspace.access === "denied" ? "The connected wallet is not a platform Admin in the current protocol." : "Users are scoped to the current CKBoost protocol.")}</p>{workspace.access === "disconnected" ? <RevampButton onClick={workspace.onConnect}>Connect wallet</RevampButton> : workspace.access !== "checking" && <RevampButton variant="secondary" onClick={workspace.onRetry}>Retry access check</RevampButton>}</section>;
 }
 function Copy({value, label}: {value: string; label: string}) {
   return <ScopedCopy key={value} value={value} label={label} />;
 }
 function ScopedCopy({value, label}: {value: string; label: string}) {
-  const [feedback, setFeedback] = useState(""); const operation = useRef(0);
-  return <><button type="button" className={styles.copyButton} aria-label={`Copy ${label}`} onClick={async () => {const current = ++operation.current; try {await navigator.clipboard.writeText(value); if (operation.current === current) setFeedback(`${label} copied`);} catch {if (operation.current === current) setFeedback("Copy failed. Select and copy the full value.");}}}><Icon name="copy" /></button><span className={styles.srOnly} role="status">{feedback}</span></>;
+  const {copied,copy}=useCopyValue(value);
+  return <>
+    <button type="button" className={styles.copyButton} aria-label={`Copy ${label}`} onClick={copy}><Icon name="copy" /></button>
+    <span className={styles.srOnly} role="status">{copied === null ? "" : copied ? `${label} copied` : "Copy failed. Select and copy the full value."}</span>
+  </>;
 }
 function Modal({open, title, description, onClose, restoreFocus, children, busy = false}: {open: boolean; title: string; description: string; onClose: () => void; restoreFocus?: () => void; children: ReactNode; busy?: boolean}) {
   const {portalContainer} = useRevampTheme();
   return <Dialog.Root open={open} onOpenChange={value => {if (!value && !busy) onClose();}}><Dialog.Portal container={portalContainer ?? undefined}><Dialog.Overlay className={styles.backdrop} /><Dialog.Content className={styles.dialog} onCloseAutoFocus={event => {if (restoreFocus) {event.preventDefault(); restoreFocus();}}} onEscapeKeyDown={event => {if (busy) event.preventDefault();}} onPointerDownOutside={event => {if (busy) event.preventDefault();}}><div className={styles.dialogHeading}><div className={styles.titleRow}><Dialog.Title>{title}</Dialog.Title><Dialog.Close aria-label="Close modal" disabled={busy} className={styles.closeButton}><Icon name="close" /></Dialog.Close></div><Dialog.Description>{description}</Dialog.Description></div>{children}</Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
+const roles = Object.keys(labels) as AdminUserRole[];
 const roleDetails: Record<AdminUserRole, string> = {
-  member: "Join campaigns and submit responses.",
+  member: "Participate in campaigns and submit quests.",
   organizer: "Create campaigns and review quest submissions.",
   "platform-admin": "Approve campaigns and manage platform access.",
 };
+function RoleLabel({role}: {role: AdminUserRole}) {
+  return <span><strong>{labels[role]}</strong><small>{roleDetails[role]}</small></span>;
+}
 type RolePreview = {restoreFocus: () => void; role: AdminUserRole; result: Promise<{plan: AdminAccessPlan} | {error: string}>};
 
 function RoleAccessMenu({workspace, record, label}: {workspace: AdminUsersState; record: AdminUserRecord; label?: string}) {
@@ -82,9 +93,9 @@ function RoleAccessMenu({workspace, record, label}: {workspace: AdminUsersState;
         <Menu.Content className={styles.roleMenu} sideOffset={4} align="start" collisionPadding={8}
           aria-label="Role access" onCloseAutoFocus={event => {if (openingDialog.current) event.preventDefault();}}>
           <Menu.RadioGroup value={record.role}>
-            {(Object.keys(labels) as AdminUserRole[]).map(role => <Menu.RadioItem key={role} value={role}
+            {roles.map(role => <Menu.RadioItem key={role} value={role}
               aria-label={labels[role]} textValue={labels[role]} onSelect={() => select(role)}>
-              <span><strong>{labels[role]}</strong><small>{roleDetails[role]}</small></span>
+              <RoleLabel role={role}/>
               <Menu.ItemIndicator className={styles.roleSelected} />
             </Menu.RadioItem>)}
           </Menu.RadioGroup>
@@ -99,7 +110,7 @@ function RoleAccessMenu({workspace, record, label}: {workspace: AdminUsersState;
 }
 
 function AccessModal({workspace, wallet, preview, onClose}: {workspace: AdminUsersState; wallet: string; preview?: RolePreview; onClose: () => void}) {
-  const [address, setAddress] = useState(wallet), [role, setRole] = useState<AdminUserRole | "">(preview?.role ?? ""), [plan, setPlan] = useState<AdminAccessPlan | null>(null), [busy, setBusy] = useState(!!preview), [error, setError] = useState<string | null>(null);
+  const [address, setAddress] = useState(wallet), [role, setRole] = useState<AdminUserRole>(preview?.role ?? "member"), [plan, setPlan] = useState<AdminAccessPlan | null>(null), [busy, setBusy] = useState(!!preview), [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!preview) return;
     let active = true;
@@ -112,22 +123,83 @@ function AccessModal({workspace, wallet, preview, onClose}: {workspace: AdminUse
     return () => {active = false;};
   }, [preview]);
   const inFlight = useRef(false);
-  async function submit() {if (inFlight.current || !role) return; inFlight.current = true; setBusy(true); setError(null); try {if (!plan) setPlan(await workspace.previewAccess(address, role)); else {await workspace.changeAccess(plan); onClose();}} catch (error) {setError(message(error));} finally {setBusy(false); inFlight.current = false;}}
-  // A read-only preview can be dismissed. Keep the dialog locked once signing starts.
-  return <Modal open restoreFocus={preview?.restoreFocus} title={plan ? "Confirm access changes" : "Change access"} description={plan ? "Review every permission change for this wallet. Saving requests your wallet signature." : "Enter the user’s wallet address and choose their new role."} onClose={onClose} busy={busy && !!plan}>
-    {busy && !plan ? null : !plan ? <div className={styles.accessForm}><div className={styles.addressFields}><div><label>Input method</label><div className={styles.method}>CKB address<Icon name="caret" /></div></div><div><label htmlFor="admin-access-wallet">Wallet address <span>*</span></label><RevampTextarea rows={1} id="admin-access-wallet" value={address} onChange={event => setAddress(event.target.value.replace(/[\r\n]/g, ""))} placeholder="ckt1…" autoComplete="off" spellCheck={false} /></div></div><fieldset className={styles.roles}><legend>Role <span>*</span></legend>{(["member", "organizer", "platform-admin"] as const).map(value => <label key={value}><input type="radio" name="admin-access-role" value={value} checked={role === value} onChange={() => setRole(value)} /><span className={styles.radio} data-checked={role === value} /><span><strong>{labels[value]}</strong><small>{value === "member" ? "Participate in campaigns and submit quests." : value === "organizer" ? "Create campaigns and review their quest submissions." : "Approve campaigns and manage platform access."}</small></span></label>)}</fieldset></div> : <div className={styles.plan}><p className={styles.mono}>{plan.walletAddress}</p><p>Selected role: <strong>{labels[plan.role]}</strong></p><ul>{plan.changes.map(change => <li key={change}>{change}</li>)}</ul><p className={styles.note}>Campaign-specific Reviewer assignments are separate and are unchanged by this role selection.</p></div>}
-    <ErrorNotice error={error} />{busy && <p role="status" className={styles.note}>{workspace.operation?.phase === "confirming" ? "Waiting for transaction confirmation and fresh permission readback…" : plan ? "Complete the access change in your wallet…" : "Checking the current protocol and wallet…"}</p>}
-    <div className={styles.dialogActions}>{plan && !busy && <RevampButton variant="secondary" onClick={() => {setPlan(null); setError(null);}}>Back</RevampButton>}<RevampButton disabled={!address.trim() || !role} loading={busy} onClick={() => void submit()}>{plan ? "Confirm & sign" : "Change access"}</RevampButton></div>
+  const value = address.trim();
+  const [editingWallet,setEditingWallet] = useState(!preview);
+  const [revision, setRevision] = useState(0);
+  const [checked, setChecked] = useState<{
+    key: string; invalid?: boolean; plan?: AdminAccessPlan; error?: string;
+  }>();
+  const key = JSON.stringify([workspace.viewerLockHash, workspace.protocolTypeHash, value, role, revision]);
+  const previewAccess = useEffectEvent(() => workspace.previewAccess(value, role));
+  useEffect(() => {
+    if (!value || !editingWallet) return;
+    let active = true;
+    async function check() {
+      try {
+        if (!value.startsWith("ckt1")) throw Error();
+        await ccc.Address.fromString(value, new ccc.ClientPublicTestnet());
+      } catch {
+        if (active) setChecked({key, invalid:true});
+        return;
+      }
+      if (!active) return;
+      try {
+        const result = await previewAccess();
+        if (active) setChecked({key, plan:result});
+      } catch (error) {
+        if (active) setChecked({key, error:message(error)});
+      }
+    }
+    void check();
+    return () => {active = false;};
+  }, [key, value, editingWallet]);
+  const current = checked?.key === key ? checked : undefined;
+  const invalid = current?.invalid;
+  const reviewed = plan ?? current?.plan;
+  async function submit() {
+    if (busy || inFlight.current || !reviewed) return;
+    inFlight.current=true;
+    setBusy(true);
+    setError(null);
+    try {
+      // changeAccess revalidates this exact plan against fresh protocol data.
+      await workspace.changeAccess(reviewed);
+      onClose();
+    } catch (error) {setError(message(error));}
+    finally {setBusy(false);inFlight.current=false;}
+  }
+  return <Modal open restoreFocus={preview?.restoreFocus} title={plan ? "Confirm access changes" : "Change access"} description={plan ? "Review changes before signing." : "Enter the user’s wallet address and choose their new role."} onClose={onClose} busy={busy && inFlight.current}>
+    {busy && !plan && !inFlight.current ? <LoadingSkeleton label="Checking the current protocol and wallet…" lines={3}/> : !plan ? <div className={styles.accessForm}><div className={styles.addressFields}><div><label>Input method</label><div className={styles.method}>CKB address<Icon name="caret" /></div></div><div><label htmlFor="admin-access-wallet">Wallet address <span>*</span></label><RevampTextarea rows={1} id="admin-access-wallet" value={address} disabled={busy}
+        aria-invalid={invalid} aria-describedby={invalid?"wallet-error":undefined}
+        onChange={event=>{setEditingWallet(true);setChecked(undefined);setAddress(event.target.value.replace(/[\r\n]/g,""));setError(null);}} placeholder="ckt1…" autoComplete="off" spellCheck={false} />
+        {invalid && <span id="wallet-error" role="alert">Enter a valid CKB Testnet address starting with ckt1.</span>}
+        </div></div><fieldset disabled={busy} className={styles.roles}><legend>Role <span>*</span></legend>
+          {roles.map(value => <label key={value}>
+            <input type="radio" name="admin-access-role" value={value} checked={role === value}
+              onChange={() => {setRole(value);setChecked(undefined);setError(null);}} />
+            <span className={styles.radio} data-checked={role === value} />
+            <RoleLabel role={value}/>
+          </label>)}
+        </fieldset>
+        {value && editingWallet && !current && <LoadingSkeleton label="Checking permissions" lines={2}/>}
+        {current?.plan && <div className={styles.plan} aria-live="polite">
+          <strong>Permission changes</strong>
+          <ul>{current.plan.changes.map(change => <li key={change}>{change}</li>)}</ul>
+        </div>}
+        {current?.error && <ErrorNotice error={current.error} retry={() => setRevision(n => n+1)}/>}
+      </div> : <div className={styles.plan}><p className={styles.mono}>{plan.walletAddress}</p><p>Selected role: <strong>{labels[plan.role]}</strong></p><ul>{plan.changes.map(change => <li key={change}>{change}</li>)}</ul><p className={styles.note}>Campaign reviewer assignments stay the same.</p></div>}
+    <ErrorNotice error={error} />{busy && inFlight.current && <p role="status" className={styles.note}>{workspace.operation?.phase === "confirming" ? "Waiting for transaction confirmation and fresh permission readback…" : plan ? "Complete the access change in your wallet…" : "Checking the current protocol and wallet…"}</p>}
+    <div className={styles.dialogActions}>{plan && !busy && <RevampButton variant="secondary" onClick={() => {setEditingWallet(true); setPlan(null); setError(null);}}>Back</RevampButton>}<RevampButton disabled={busy || !reviewed} loading={busy} onClick={() => void submit()}>{plan ? "Confirm & sign" : "Change access"}</RevampButton></div>
   </Modal>;
 }
 function VerifyModal({workspace, record, onClose}: {workspace: AdminUsersState; record: AdminUserRecord; onClose: () => void}) {
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null); const inFlight = useRef(false);
   const joined = workspace.joined.data?.[record.id];
   return <Modal open title="Verify identity" description="Review saved activity. Manual verification is separate from Telegram." onClose={onClose} busy={busy}>
-    <div className={styles.verifyAccount}><div className={styles.accountLine}><UserAvatar record={record} /><div><strong>{record.displayName || "Unnamed member"}</strong><div className={styles.fullValue}><span>{record.address}</span><Copy value={record.address} label="wallet address" /></div></div></div><dl className={styles.accountDates}><div><dt>Joined</dt><dd title={joined?.error ?? undefined}>{workspace.joined.loading && !joined ? "Loading…" : date(joined?.at ?? null, true)}</dd></div><div><dt>Last active</dt><dd>{date(record.lastActiveAt, true)}</dd></div></dl></div>
+    <div className={styles.verifyAccount}><div className={styles.accountLine}><UserAvatar record={record} /><div><strong data-person-name title={record.displayName || "Unnamed member"}>{record.displayName || "Unnamed member"}</strong><div className={styles.fullValue}><span>{record.address}</span><Copy value={record.address} label="wallet address" /></div></div></div><dl className={styles.accountDates}><div><dt>Joined</dt><dd title={joined?.error ?? undefined}>{workspace.joined.loading && !joined ? <LoadingSkeleton label="Loading…"/> : date(joined?.at ?? null, true)}</dd></div><div><dt>Last active</dt><dd>{date(record.lastActiveAt, true)}</dd></div></dl></div>
     <div className={styles.verifyStats}><h3>Account activity</h3><dl><div><dt>Recorded points</dt><dd>{number(record.recordedPoints)}</dd></div><div><dt>Campaigns participated</dt><dd>{number(record.campaignsParticipated)}</dd></div><div><dt>Quests submitted</dt><dd>{number(record.questsSubmitted)}</dd></div></dl></div>
     <div className={styles.identifier}><label>User type ID</label><div className={styles.fullValue}><span>{record.id}</span><Copy value={record.id} label="user type ID" /></div></div>
-    {record.manual !== true && !workspace.manualAvailable && <p role="status" className={styles.capability}>{workspace.manualLoading ? "Checking the scoped Admin registry…" : workspace.manualUnavailableReason}</p>}<ErrorNotice error={error} />
+    {record.manual !== true && !workspace.manualAvailable && <p role="status" className={styles.capability}>{workspace.manualLoading ? <LoadingSkeleton label="Checking the scoped Admin registry…"/> : workspace.manualUnavailableReason}</p>}<ErrorNotice error={error} />
     <div className={styles.dialogActions}><RevampButton disabled={!workspace.manualAvailable || record.manual === true} loading={busy} onClick={async () => {if (inFlight.current) return; inFlight.current = true; setBusy(true); setError(null); try {await workspace.verifyIdentity(record); onClose();} catch (error) {setError(message(error));} finally {setBusy(false); inFlight.current = false;}}}>{record.manual ? "Already manually verified" : "Verify identity"}</RevampButton></div>
   </Modal>;
 }
@@ -152,7 +224,7 @@ export function AdminUsersWorkspace({workspace}: {workspace: AdminUsersState}) {
 function ScopedDirectory({workspace, identity}: {workspace: AdminUsersState; identity: string}) {
   const [accessWallet, setAccessWallet] = useState<string | null>(null), [verify, setVerify] = useState<AdminUserRecord | null>(null);
   const waitingForDates = workspace.sort.field === "joined" && !!workspace.filteredCount && !workspace.joined.data;
-  return <Access workspace={workspace}><section className={styles.directory} aria-label="User directory"><h2>Users {workspace.users.data ? `(${workspace.users.data.length})` : ""}</h2><div className={styles.filters}><div className={styles.filterGroup}><div className={styles.search}><Icon name="search" /><textarea rows={1} aria-label="Search users by name or wallet" placeholder="Search by name or CKT address…" value={workspace.search} onChange={event => workspace.onSearch(event.target.value.replace(/[\r\n]/g, ""))} /></div><RevampSelect label="Filter users by role" value={workspace.role} displayValue={`Role: ${workspace.role === "all" ? "All" : labels[workspace.role]}`} onValueChange={value => workspace.onRole(value as AdminUserRole | "all")} options={[{value: "all", label: "All roles"}, ...Object.entries(labels).map(([value, label]) => ({value, label}))]} /><RevampSelect label="Filter users by verification" value={workspace.verification} displayValue={`Verification: ${{all: "All", telegram: "Telegram", manual: "Manual", unverified: "Unverified"}[workspace.verification]}`} onValueChange={value => workspace.onVerification(value as AdminUserVerification)} options={[{value: "all", label: "All verification statuses"}, {value: "telegram", label: "Telegram"}, {value: "manual", label: "Manual"}, {value: "unverified", label: "Unverified"}]} /></div><RevampButton onClick={() => setAccessWallet("")}>Change access</RevampButton></div>
+  return <Access workspace={workspace}><section className={styles.directory} aria-label="User directory"><h2>Users {workspace.users.data ? `(${workspace.users.data.length})` : ""}</h2><div className={styles.filters}><div className={styles.filterGroup}><div className={styles.search}><Icon name="search" /><textarea rows={1} aria-label="Search users by name or wallet" placeholder="Search by name or CKT address…" value={workspace.search} onChange={event => workspace.onSearch(event.target.value.replace(/[\r\n]/g, ""))} /></div><RevampSelect label="Filter users by role" value={workspace.role} displayValue={`Role: ${workspace.role === "all" ? "All" : labels[workspace.role]}`} onValueChange={value => workspace.onRole(value as AdminUserRole | "all")} options={[{value: "all", label: "All roles"}, ...Object.entries(labels).map(([value, label]) => ({value, label}))]} /><RevampSelect label="Filter users by verification" value={workspace.verification} displayValue={`Verification: ${{all: "All", telegram: "Telegram", manual: "Manual", unverified: "Unverified"}[workspace.verification]}`} onValueChange={value => workspace.onVerification(value as AdminUserVerification)} options={[{value: "all", label: "All verifications"}, {value: "telegram", label: "Telegram"}, {value: "manual", label: "Manual"}, {value: "unverified", label: "Unverified"}]} /></div><RevampButton onClick={() => setAccessWallet("")}>Change access</RevampButton></div>
     <ResourceNotice resource={workspace.users} label="users" retry={workspace.onRetry} />
     {workspace.sort.field === "joined" && <ResourceNotice resource={workspace.joined} label="verified join dates" retry={workspace.onRetryDates} />}
     {workspace.users.data && <div className={styles.tableScroll}><table className={styles.usersTable} aria-label="Users"><colgroup>{[344, 176, 236, 152, 152, 148, 56].map((width, i) => <col key={i} style={{width: `${width / 1264 * 100}%`}} />)}</colgroup><thead><tr>
@@ -160,12 +232,11 @@ function ScopedDirectory({workspace, identity}: {workspace: AdminUsersState; ide
       <th>Role</th><th>Verification</th>
       <SortHeader workspace={workspace} field="points" title="Points recorded in the user profile. Open user details for the spendable balance.">Recorded points</SortHeader>
       <SortHeader workspace={workspace} field="lastActive">Last active</SortHeader>
-      <SortHeader workspace={workspace} field="joined">Time joined</SortHeader>
+      <SortHeader workspace={workspace} field="joined" title="Verified creation time">Time joined</SortHeader>
       <th><span className={styles.srOnly}>Actions</span></th>
-    </tr></thead><tbody>{workspace.visible.map(record => <tr key={record.id}><td><div className={styles.user}><UserAvatar record={record} /><div><div className={styles.userTitle}><Link prefetch={false} href={`/revamp/admin/users/${record.id}`}>{record.displayName || "Unnamed member"}</Link>{workspace.viewerLockHash === record.lockHash && <span className={styles.you}>You</span>}</div><span className={styles.wallet} title={record.address}>{short(record.address)}</span></div></div></td><td data-label="Role"><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} /></td><td data-label="Verification"><Verification record={record} /></td><td data-label="Recorded points">{number(record.recordedPoints)}</td><td data-label="Last active"><time dateTime={record.lastActiveAt ? new Date(record.lastActiveAt).toISOString() : undefined}>{date(record.lastActiveAt)}</time></td><td data-label="Time joined" title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading && !workspace.joined.data?.[record.id] ? "Loading…" : date(workspace.joined.data?.[record.id]?.at ?? null)}</td><td><UserActions record={record} onVerify={() => setVerify(record)} /></td></tr>)}</tbody></table></div>}
+    </tr></thead><tbody>{workspace.visible.map(record => <tr key={record.id}><td><div className={styles.user}><UserAvatar record={record} /><div><div className={styles.userTitle}><Link prefetch={false} href={`/revamp/admin/users/${record.id}`} data-person-name title={record.displayName || "Unnamed member"}>{record.displayName || "Unnamed member"}</Link>{workspace.viewerLockHash === record.lockHash && <span className={styles.you}>You</span>}</div><span className={styles.wallet} title={record.address}>{short(record.address)}</span></div></div></td><td data-label="Role"><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} /></td><td data-label="Verification"><Verification record={record} /></td><td data-label="Recorded points">{number(record.recordedPoints)}</td><td data-label="Last active"><time dateTime={record.lastActiveAt ? new Date(record.lastActiveAt).toISOString() : undefined}>{date(record.lastActiveAt)}</time></td><td data-label="Time joined" title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading && !workspace.joined.data?.[record.id] ? <LoadingSkeleton label="Loading…"/> : date(workspace.joined.data?.[record.id]?.at ?? null)}</td><td><UserActions record={record} onVerify={() => setVerify(record)} /></td></tr>)}</tbody></table></div>}
     {workspace.users.data && !waitingForDates && !workspace.visible.length && <p className={styles.empty}>{workspace.users.data.length ? "No users match these filters." : "No registered users in this protocol yet."}</p>}
     {!waitingForDates && workspace.filteredCount !== null && workspace.filteredCount > workspace.pageSize && <nav aria-label="User pages" className={styles.pagination}><RevampButton size="small" variant="secondary" disabled={workspace.page === 0} onClick={() => workspace.onPage(workspace.page - 1)}>Previous</RevampButton><span>Page {workspace.page + 1} of {Math.ceil(workspace.filteredCount / workspace.pageSize)}</span><RevampButton size="small" variant="secondary" disabled={(workspace.page + 1) * workspace.pageSize >= workspace.filteredCount} onClick={() => workspace.onPage(workspace.page + 1)}>Next</RevampButton></nav>}
-    <p className={styles.note}>Recorded points come from the user profile. Open user details to see the spendable balance. Join dates come from verified creation transactions. A user can have both manual and Telegram verification.</p>
   </section>{accessWallet !== null && <AccessModal key={`${identity}:${accessWallet}`} workspace={workspace} wallet={accessWallet} onClose={() => setAccessWallet(null)} />}{verify && <VerifyModal key={`${identity}:${verify.id}`} workspace={workspace} record={verify} onClose={() => setVerify(null)} />}</Access>;
 }
 
@@ -246,7 +317,7 @@ function AdminActivities({workspace, record}: {workspace: AdminUsersState; recor
     <ResourceNotice resource={workspace.campaigns} label="activities" retry={workspace.onRetryCampaigns} />
     <ResourceNotice resource={workspace.joined} label="registration date" retry={workspace.onRetryDates} />
     <ErrorNotice error={joined?.error ?? null} retry={workspace.onRetryDates} />
-    {!badges && <p className={styles.note}>{workspace.badges.loading ? "Loading badge activity…" : "Badge activity is unavailable."}</p>}
+    {!badges && <p className={styles.note}>{workspace.badges.loading ? <LoadingSkeleton label="Loading badge activity…"/> : "Badge activity is unavailable."}</p>}
     {events.length ? <ol className={styles.events}>{events.map(event => <li key={event.id}>
       <span className={styles.activityIcon} data-kind={event.kind} aria-hidden="true" />
       <div>
@@ -273,14 +344,14 @@ function ScopedUserProfile({workspace, scope}: {workspace: AdminUsersState; scop
   const [verifying, setVerifying] = useState(false);
   const record = workspace.target;
   const campaignRows = workspace.campaigns.data?.[campaignTab], activities = workspace.campaigns.data?.activities;
-  return <Access workspace={workspace}><nav className={styles.breadcrumb} aria-label="Breadcrumb"><Link prefetch={false} href="/revamp/admin">Platform admin</Link><span aria-hidden="true">›</span><Link prefetch={false} href="/revamp/admin/users">Users</Link><span aria-hidden="true">›</span><span>{record?.displayName || "User profile"}</span></nav><ResourceNotice resource={workspace.users} label="profile" retry={workspace.onRetry} />{workspace.users.data && !record && <p className={styles.empty}>This exact User type is not live in the current protocol.</p>}
+  return <Access workspace={workspace}><Breadcrumb parents={[{label:"Platform admin",href:"/revamp/admin"},{label:"Users", href:"/revamp/admin/users"}]} current={record?.displayName || "User profile"} /><ResourceNotice resource={workspace.users} label="profile" retry={workspace.onRetry} />{workspace.users.data && !record && <p className={styles.empty}>This exact User type is not live in the current protocol.</p>}
     {record && <div className={styles.profile}><aside className={styles.sidebar}><div className={styles.cover} data-role={record.role}><img alt="" src={`/assets/revamp/admin-users-cover-${record.role === "platform-admin" ? "admin" : record.role}.svg`} /></div><UserAvatar record={record} large /><div className={styles.identity}><h2>{record.displayName || "Unnamed member"}</h2><p>Last active · {claimedDate(record.lastActiveAt) ?? "Unavailable"}</p><Verification record={record} /><div className={styles.profileRole}><span>Role</span><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} label="Change this user's access" /></div></div>
       <div className={styles.profileTotals}><span>Spendable Points</span><strong>{number(workspace.points.data)}</strong><ResourceNotice resource={workspace.points} label="Points" retry={workspace.onRetryPoints} /><dl><div><dt>Participated</dt><dd>{number(workspace.campaigns.data?.participated.length)}</dd></div><div><dt>Created</dt><dd>{number(workspace.campaigns.data?.created.length)}</dd></div><div><dt>Quests</dt><dd>{number(activities?.length)}</dd></div></dl></div>
       <div className={styles.identifiers}><div><label>Wallet address <Copy value={record.address} label="wallet address" /></label><p>{record.address}</p></div><div><label>User type ID <Copy value={record.id} label="user type ID" /></label><p>{record.id}</p></div></div>
       <AdminBadges workspace={workspace} />
       <div className={styles.adminTools}>
         <div><span>Joined</span>
-          <p title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading ? "Loading…" : date(currentData(workspace.joined)?.[record.id]?.at ?? null, true)}</p>
+          <p title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading ? <LoadingSkeleton label="Loading…"/> : date(currentData(workspace.joined)?.[record.id]?.at ?? null, true)}</p>
         </div>
         <RevampButton variant="secondary" size="small" onClick={() => setVerifying(true)}>Verify identity</RevampButton>
       </div>
