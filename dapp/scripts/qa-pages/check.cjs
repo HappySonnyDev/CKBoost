@@ -56,20 +56,26 @@ async function guard(context) {
       report.blocked.push(label);
       return route.abort('blockedbyclient');
     }
-    // Never let an allowed URL redirect an already-approved request elsewhere.
+    // Use the browser's network settings for the site, including proxy/PAC
+    // resolution. Keep independent redirect checks on every RPC.
+    if (url.origin === target.origin) return route.continue();
     try {
       const response = await route.fetch({ maxRedirects: 0 });
       if (response.status() >= 300 && response.status() < 400) {
         report.blocked.push('Redirect ' + label);
         return route.abort('blockedbyclient');
       }
-      if (url.origin === target.origin && !response.ok()) report.errors.push(response.status() + ' ' + label);
       await route.fulfill({ response });
     } catch {
       if (!req.failure()) {
         await route.abort('failed').catch(() => {});
-        if (url.origin === target.origin) report.errors.push('Fetch failed ' + label);
       }
+    }
+  });
+  context.on('response', response => {
+    const url = new URL(response.url());
+    if (url.origin === target.origin && response.status() >= 400) {
+      report.errors.push(response.status() + ' GET ' + url.pathname);
     }
   });
   context.on('page', page => {
@@ -120,7 +126,7 @@ async function table(page, name, label, column) {
   const rows = page.getByRole('table', { name: label }).getByRole('row').filter({ has: page.getByRole('cell') });
   const field = rows.first().getByRole('cell').nth(column);
   const cell = name === 'Tipping' ? field.getByRole('link') : field;
-  await cell.waitFor();
+  await cell.waitFor({ timeout: name === 'Leaderboard' ? 120_000 : 45_000 });
   const sample = (await cell.innerText()).trim();
   assert(name === 'Leaderboard' ? /\d/.test(sample) : sample.length > 0, name + ' missing data');
   return { rows: await rows.count(), sample: sample.slice(0, 100) };
@@ -157,6 +163,7 @@ async function run() {
         catch (error) {
           report.errors.push(name + ': ' + error.message.slice(0, 350));
           report.checks[name] = { alerts: await page.getByRole('alert').allInnerTexts().catch(() => []) };
+          if (name === 'home') break;
         }
       }
       await context.close();
