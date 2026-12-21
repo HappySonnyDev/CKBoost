@@ -46,12 +46,12 @@ export function CampaignHero({ campaign, now, platformApproved, actions, banner,
         <div className={styles.introCopy}><h1>{campaign.title}</h1><p className={styles.shortDescription}>{campaign.shortDescription}</p></div>
         <div className={styles.tags}>{campaign.difficulty && <RevampTag tone={difficultyTone} className={styles.topicTag}>{difficultyLabel}</RevampTag>}{campaign.categories.map((category,index) => <RevampTag key={`${category}:${index}`} tone={topicTones[category.toLowerCase()] ?? "blue"} className={styles.topicTag}>{category}</RevampTag>)}</div>
       </div>
-      <div className={closed ? styles.deadlineRow : undefined}>
+      <div className={closed || (open && editHref) ? styles.deadlineRow : undefined}>
       <div className={`${styles.banner} ${bannerTone}`} role="status">
         {banner ?? <>
         <strong>{open ? "Quest submissions are open" : !platformApproved ? "This campaign is under review" : upcoming ? "Quest submissions open soon" : "Quest submissions are closed"}</strong>
         <span>{closed ? `The deadline was ${formatCampaignDeadline(campaign.endDate,timeZone)}.`
-          : reopened && open ? `Submit each quest by ${formatCampaignDeadline(campaign.endDate,timeZone)}.`
+          : (reopened || editHref) && open ? `Submit each quest by ${formatCampaignDeadline(campaign.endDate,timeZone)}.`
           : open ? `Submit each quest separately by ${formatCampaignSchedule(campaign.endDate)}.`
           : !platformApproved ? "Contributions open after platform approval and the campaign start time."
           : upcoming ? `You can start submitting quests on ${formatCampaignDeadline(campaign.startDate)}.`
@@ -59,7 +59,7 @@ export function CampaignHero({ campaign, now, platformApproved, actions, banner,
         {deadline}
         </>}
       </div>
-      {closed && editHref && <RevampButton asChild size="large" variant="secondary">
+      {(closed || open) && editHref && <RevampButton asChild size="large" variant="secondary">
         <Link href={editHref}><i aria-hidden className={styles.editIcon}/>Edit campaign</Link>
       </RevampButton>}
       </div>

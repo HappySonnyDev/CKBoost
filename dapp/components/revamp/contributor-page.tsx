@@ -100,7 +100,10 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
     capabilities.roles.owner && !!identity && data.signer?.client.addressPrefix==="ckt";
   const reopened=qaEditor && capabilities.submissionsOpen && confirmation?.scope===scope &&
     confirmation.end===Date.parse(campaign.endDate) && now<confirmation.until;
-  const editorOverview=expired || reopened || !!results;
+  const canEditOpen=qaEditor && !fixedSettings && capabilities.submissionsOpen && !checking && !failed && !results && !reopened;
+  const editorOverview=expired || reopened || !!results || canEditOpen;
+  const canShowPermissions=!mixedCase && reviewerPermissionsEnabled() &&
+    (capabilities.canManageStaff || capabilities.roles.reviewerView || capabilities.roles.reviewerPending);
   const schedule=(value:string)=>editorOverview ? formatCampaignSchedule(value,data.timeZone).replace(/, (\d):/,", 0$1:") : formatCampaignSchedule(value);
   const deadline=!fixedSettings && qaEditor && !results && !checking && !failed && identity && data.signer && !data.contentLoading && !data.descriptionError && <Suspense fallback={null}>
     <CampaignReopen key={scope+":"+campaign.cell.outPoint.txHash+":"+campaign.cell.outPoint.index}
@@ -116,11 +119,11 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         ? `Submissions closed on ${formatCampaignDeadline(campaign.endDate,data.timeZone)}.`
         : "Results are now available."}</span></>
         : expired && checking ? <strong>Checking campaign results…</strong> : undefined}
-      editHref={canEditExpired ? `/revamp/campaign/${campaignTypeId}/edit` : undefined} deadline={deadline} reopened={reopened} timeZone={data.timeZone}
+      editHref={canEditExpired || canEditOpen ? `/revamp/campaign/${campaignTypeId}/edit` : undefined} deadline={deadline} reopened={reopened} timeZone={data.timeZone}
       actions={editorOverview ? undefined : capabilities.canEditCampaign || capabilities.canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
       {!fixedSettings && (capabilities.canEditCampaign || capabilities.roles.reviewerView) && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/manage`}>Manage campaign</Link></RevampButton>}
       {capabilities.canViewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`}>{capabilities.canReviewSubmissions?"Review submissions":"View submissions"}</Link></RevampButton>}
-      {!mixedCase&&reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerView||capabilities.roles.reviewerPending)&&<RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link></RevampButton>}
+      {canShowPermissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link></RevampButton>}
     </> : undefined}/>
     <div className={editorOverview ? `${styles.layout} ${styles.editorLayout} ${tab==="results"?styles.resultsLayout:""}` : styles.layout}
       data-funding={tab==="results" ? showFunding : undefined}>
@@ -129,6 +132,10 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
           <button className={`${styles.tab} ${tab==="overview"?styles.tabActive:""}`} aria-current={tab==="overview"?"page":undefined} onClick={()=>changeTab("overview")}>Overview</button>
           <button className={`${styles.tab} ${tab==="quests"?styles.tabActive:""}`} aria-current={tab==="quests"?"page":undefined} onClick={()=>changeTab("quests")}>{editorOverview ? "Quests" : `Quests (${campaign.quests.length})`}</button>
           {editorOverview && capabilities.canViewSubmissions && <Link className={styles.tab} href={`/revamp/campaign/${campaignTypeId}/review`}>Submissions</Link>}
+          {canEditOpen && <span className={styles.editorLinks}>
+            <Link href={`/revamp/campaign/${campaignTypeId}/manage`}>Manage campaign</Link>
+            {canShowPermissions && <Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link>}
+          </span>}
           {results && <button className={`${styles.tab} ${tab==="results"?styles.tabActive:""}`} aria-current={tab==="results"?"page":undefined} onClick={()=>changeTab("results")}>Results</button>}
         </nav>
         {checking && !expired && params.get("tab")==="results" && <p role="status">Checking campaign results…</p>}

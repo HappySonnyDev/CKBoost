@@ -1,4 +1,6 @@
 import { ccc } from "@ckb-ccc/connector-react";
+import { getLatestDisplayName } from "@/lib/profile/profile-data";
+import type { AdminRegistration } from "./admin-activity";
 import { CampaignData, ConnectedTypeID, TippingData, UserData } from "ssri-ckboost/types";
 import { coalesceDiscoveryRead, discoveryAbortError, runDiscoveryRequest } from "./discovery-loader";
 import { profileTimestamp, readProfilePages, withProfileDeadline, type ProfileReadScope } from "./profile-model";
@@ -8,7 +10,7 @@ import { needsTipReview } from "./tip-review-queue";
 export type AdminPeriod = "weekly" | "quarterly" | "yearly";
 export interface AdminResource<T> {data: T | null;loading: boolean;error: string | null}
 export interface AdminMetric {value: number | bigint | null;deltaPercent: number | null;unavailableReason?: string;retryable?: boolean}
-export interface AdminOverviewMetrics {newUsers: AdminMetric;campaignsCreated: AdminMetric;questParticipants: AdminMetric;coverageNote: string}
+export interface AdminOverviewMetrics {newUsers: AdminMetric;campaignsCreated: AdminMetric;questParticipants: AdminMetric;coverageNote: string;registrations?: AdminRegistration[]}
 export interface AdminActionItem {id: string;type: "campaign" | "tipping";title: string;description: string;at: number | null;actionLabel: "Approve" | "Review" | "Endorse";href?: string}
 export interface AdminActivityItem {id: string;kind: "campaign" | "tipping" | "user" | "achievement" | "reward";title: string;description: string;at: number | null;href?: string}
 export interface AdminFundingAsset {id: string;symbol: string;decimals: number | null;campaignAmount: bigint | null;tippingAmount: bigint | null}
@@ -268,25 +270,31 @@ export async function readAdminOverviewMetrics(scope: ProfileReadScope, snapshot
   const creationTimes = snapshot.campaigns.map(record => profileTimestamp(record.data.created_at));
   const campaignsCreated = creationTimes.some(time => time === null) ? {value: null, deltaPercent: null, unavailableReason: "Some campaign creation timestamps are unavailable.", retryable: false} : metric(creationTimes as number[], now, ADMIN_PERIOD_DAYS[period]);
   let newUsers: AdminMetric = {value: null, deltaPercent: null};
+  let registrations: AdminRegistration[] | undefined;
   try {
-    newUsers = await withProfileDeadline(async birthSignal => {
+    const verified = await withProfileDeadline(async birthSignal => {
     const userCode = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
     const cells = await typedCells(scope, userCode, birthSignal);
     if (cells.length > ADMIN_BIRTH_MAX_PROFILES) throw new Error("Registration proof exceeds the current 40-profile request budget.");
     if (new Set(cells.map(cell => cell.cellOutput.type!.hash())).size !== cells.length) throw new Error("The current registration query contains duplicate User type identities.");
     const births = new Map<string, number>();
+    const profiles: AdminRegistration[] = [];
     let index = 0;
     await Promise.all(Array.from({length: Math.min(4, cells.length)}, async () => {
       while (index < cells.length) {
         if (birthSignal.aborted) throw discoveryAbortError();
         const cell = cells[index++], at = await readAdminUserBirth(scope, cell, birthSignal), lockHash = cell.cellOutput.lock.hash();
         births.set(lockHash, Math.min(births.get(lockHash) ?? Infinity, at));
+        profiles.push({userId: scopedId(cell, userCode, scope)!, typeHash: cell.cellOutput.type!.hash(), at,
+          name: getLatestDisplayName(UserData.decode(cell.outputData).profile_data) ?? null});
       }
     }));
-    return metric([...births.values()], now, ADMIN_PERIOD_DAYS[period]);
+    return {profiles, count: metric([...births.values()], now, ADMIN_PERIOD_DAYS[period])};
     }, signal, 15_000);
+    registrations = verified.profiles;
+    newUsers = verified.count;
   } catch (error) {newUsers.unavailableReason = error instanceof Error ? error.message : "Verified registration history is unavailable."; newUsers.retryable = true;}
-  return {newUsers, campaignsCreated, questParticipants: {value: null, deltaPercent: null, retryable: false,
+  return {newUsers, registrations, campaignsCreated, questParticipants: {value: null, deltaPercent: null, retryable: false,
     unavailableReason: "User submission records can be edited or deleted. Current retained records cannot prove complete period-unique participating wallets."},
     coverageNote: `Rolling ${ADMIN_PERIOD_DAYS[period]} days versus the preceding equal window. Registrations use proven births of currently live profiles, deduplicated by wallet; campaigns use current live records' created_at. Deleted profiles/campaigns are outside this snapshot. No complete participant or balance history is inferred.`};
 }

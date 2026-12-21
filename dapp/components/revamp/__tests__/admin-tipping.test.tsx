@@ -196,6 +196,62 @@ test("saving the original rule value releases the snapshot so a refreshed policy
   expect(screen.getByRole("table")).toHaveTextContent("5,000");
   expect(model.saveSettings).not.toHaveBeenCalled();
 });
+test("an approver lookup cannot overwrite intervening rule edits or run twice", async()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000"],approverLockHashes:[hash(3)]};
+  let finish!: (value:{lockHash:`0x${string}`;address:null})=>void;
+  const resolveApprover=jest.fn(()=>new Promise<{lockHash:`0x${string}`;address:null}>(resolve=>{finish=resolve;}));
+  const model=state({settingsAvailable:true,settings,resolveApprover});
+  mount(<TipSettingsForm state={model}/>);
+  fireEvent.change(screen.getByLabelText("New tip approver"),{target:{value:"ckt1-example"}});
+  const add=screen.getByRole("button",{name:"Add approver"});
+  act(()=>{add.click();add.click();});
+  expect(resolveApprover).toHaveBeenCalledTimes(1);
+  const remove=screen.getByRole("button",{name:"Remove rule 1"});
+  expect(remove).toBeDisabled();
+  await act(async()=>finish({lockHash:hash(4),address:null}));
+  expect(remove).toBeEnabled();
+  fireEvent.click(remove);
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  const dialog=within(await screen.findByRole("dialog"));
+  expect(dialog.getByText(hash(4))).toBeInTheDocument();
+  expect(dialog.getByText(/Only the first platform admin approval/)).toBeInTheDocument();
+  expect(model.saveSettings).not.toHaveBeenCalled();
+});
+
+test("a policy refresh blocks a stale confirmation and cancel returns to the new settings", async()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000"],approverLockHashes:[hash(3)]};
+  const model=state({settingsAvailable:true,settings});
+  const view=mount(<TipSettingsForm state={model}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Remove rule 1"}));
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  const confirm=await screen.findByRole("button",{name:"Confirm & sign"});
+  const refresh=(threshold:string)=>view.rerender(<RevampThemeProvider><TipSettingsForm state={{...model,
+    settings:{...settings,thresholdsShannons:[threshold]}}}/></RevampThemeProvider>);
+  refresh("100000000000");
+  expect(confirm).toBeEnabled();
+  refresh("500000000000");
+  expect(confirm).toBeDisabled();
+  expect(screen.getByRole("alert")).toHaveTextContent("Tip settings changed");
+  fireEvent.click(confirm);
+  expect(model.saveSettings).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"Close dialog"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Cancel changes"}));
+  expect(screen.getByRole("table")).toHaveTextContent("5,000");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a same-frame double activation submits the reviewed policy only once",async()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000"],approverLockHashes:[hash(3)]};
+  const saveSettings=jest.fn().mockResolvedValue(undefined);
+  mount(<TipSettingsForm state={state({settingsAvailable:true,settings,saveSettings})}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Remove rule 1"}));
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  const confirm=await screen.findByRole("button",{name:"Confirm & sign"});
+  await act(async()=>{confirm.click();confirm.click();});
+  expect(saveSettings).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 test("completed proposals show recorded votes without implying a historical threshold",()=>{
   mount(<TipProposalDetail state={state({detailMode:true,selected:{...detailRow(),status:"granted",requiredApprovals:1}})}/>);
   expect(screen.getByText("1 approval recorded")).toBeInTheDocument();
@@ -303,7 +359,8 @@ test("identical records after focus preserve the preview and do not duplicate an
   page.rerender(<RevampThemeProvider><TipProposalDetail state={{...model,poolLoading:true}}/></RevampThemeProvider>);
   expect(screen.getByRole("button",{name:"Confirm & sign"})).toBeDisabled();
   page.rerender(<RevampThemeProvider><TipProposalDetail state={{...model,selected:{...selected,cell:userCell(hash(4))}}}/></RevampThemeProvider>);
-  fireEvent.click(screen.getByRole("button",{name:"Confirm & sign"}));
+  const confirm=screen.getByRole("button",{name:"Confirm & sign"});
+  act(()=>{confirm.click();confirm.click();});
   const signing={key:"session",phase:"signing" as const};
   page.rerender(<RevampThemeProvider><TipProposalDetail state={{...model,operation:signing,selected:null,recordsLoading:true}}/></RevampThemeProvider>);
   page.rerender(<RevampThemeProvider><TipProposalDetail state={{...model,operation:signing}}/></RevampThemeProvider>);
@@ -800,6 +857,11 @@ test("granted admin detail copies the full verified payout ID and links to the s
     fireEvent.click(screen.getByRole("button",{name:"Copy payout transaction ID"}));
     expect(await screen.findByText("payout transaction ID copied.")).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith(payout.transactionHash);
+    writeText.mockRejectedValueOnce(new Error("Clipboard permission denied"));
+    fireEvent.click(screen.getByRole("button",{name:"payout transaction ID copied"}));
+    expect(await screen.findByText("Copy unavailable.")).toBeVisible();
+    expect(screen.queryByText("payout transaction ID copied.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Copy payout transaction ID"})).toBeEnabled();
   } finally {
     if(descriptor) Object.defineProperty(navigator,"clipboard",descriptor);
     else Reflect.deleteProperty(navigator,"clipboard");

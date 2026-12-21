@@ -1,4 +1,6 @@
 import { ccc } from "@ckb-ccc/connector-react";
+import { mergeAdminActivity } from "../admin-activity";
+import type { AdminAchievement } from "../admin-rewards-model";
 import { CampaignData, ConnectedTypeID, ProtocolData, TippingData, UserData } from "ssri-ckboost/types";
 import { buildAdminTipRows, legacyTipSettings } from "../admin-tipping-model";
 import { adminUsersFixture } from "./admin-users-fixtures";
@@ -233,6 +235,29 @@ describe("Admin overview selected period registration proofs", () => {
     jest.mocked(f.client.getTransaction).mockResolvedValue({transaction: update, status: "committed", blockNumber: 11n} as Awaited<ReturnType<ccc.Client["getTransaction"]>>);
     await expect(readAdminUserBirth(f.scope, f.userCell)).rejects.toThrow(/does not prove creation/);
   });
+  it("links only proven profiles, matching receivers by full type hash, then sorts and limits the whole feed", async () => {
+    const f = birthFixture();
+    jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells: [f.userCell], lastCursor: "done"});
+    const {registrations} = await readAdminOverviewMetrics(f.scope, f.snapshot, "weekly", undefined, NOW);
+    const typeHash = f.userCell.cellOutput.type!.hash(), userId = ccc.hashTypeId(f.creation.inputs[0], 0);
+    expect(registrations).toEqual([{typeHash, userId, name: null, at: NOW - DAY}]);
+    const achievement = {title: "First submission", claims: [
+      {id: "matched", receiverTypeHash: typeHash, grantedAt: NOW},
+      {id: "unrelated", receiverTypeHash: userId, grantedAt: NOW},
+    ]} as AdminAchievement;
+    const recorded = adminRecordedActivity(f.scope, f.snapshot);
+    const feed = mergeAdminActivity(recorded, registrations!, [achievement]);
+    expect(feed.map(event => event.kind)).toEqual(["achievement", "campaign", "user", "tipping"]);
+    expect(feed[0].description).toContain(achievement.title);
+    expect(feed[0].href).toBe(`/revamp/admin/users/${userId}`);
+    expect(feed[2].href).toBe(feed[0].href);
+    const many = Array.from({length: 21}, (_, i) => ({...recorded[0], id: String(i), at: NOW - 10 - i}));
+    const recent = mergeAdminActivity(many, registrations!, [achievement]);
+    expect(recent).toHaveLength(20);
+    expect(recent[0].kind).toBe("achievement");
+    expect(recent[19].at).toBe(NOW - 28);
+    expect(many).toHaveLength(21);
+  });
   it("counts recorded campaign windows versus the prior equal window, but leaves incomplete participants unknown", async () => {
     const f = birthFixture();
     jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells: [f.userCell], lastCursor: "done"});
@@ -248,6 +273,7 @@ describe("Admin overview selected period registration proofs", () => {
     jest.mocked(f.client.findTransactionsPaged).mockRejectedValue(new Error("Birth history unavailable"));
     const metrics = await readAdminOverviewMetrics(f.scope, f.snapshot, "weekly", undefined, NOW);
     expect(metrics.newUsers).toEqual({value: null, deltaPercent: null, unavailableReason: "Birth history unavailable", retryable: true});
+    expect(metrics.registrations).toBeUndefined();
     expect(metrics.campaignsCreated.value).toBe(1);
   });
 });

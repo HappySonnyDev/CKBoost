@@ -21,9 +21,9 @@
 .summary { padding:24px; display:flex; flex-direction:column; gap:24px; background:var(--ckb-background-surface); border-radius:8px; min-width:0; }.stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:24px; margin:0; }.stats dd { font-size:24px; line-height:32px; font-weight:700; margin:0 0 4px; }.stats dt { font-size:12px; line-height:16px; color:var(--ckb-text-secondary); }
 .progressLabels { display:flex; justify-content:space-between; margin-bottom:4px; font-size:12px; line-height:16px; color:var(--ckb-text-muted); }.track { height:8px; border-radius:4px; background:var(--ckb-background-subtle); overflow:hidden; }.track span { display:block; height:100%; background:var(--ckb-brand-text); border-radius:4px; }
 .metadata { display:flex; flex-direction:column; gap:16px; }.metadata dl { margin:0; }.dates { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }.metadata dt { font-size:12px; line-height:16px; font-weight:500; color:var(--ckb-text-muted); }.metadata dd { margin:4px 0 0; font-size:14px; line-height:20px; font-weight:700; overflow-wrap:anywhere; }
-.reviewCard .summary { border-radius:8px 8px 0 0; padding-bottom:18px; }
+.reviewCard .summary { border-radius:8px 8px 0 0; padding-bottom:12px; }
 .reviewActions {
-  padding:6px 16px 12px;
+  padding:13px 16px 12px;
   display:flex;
   flex-direction:column;
   gap:8px;

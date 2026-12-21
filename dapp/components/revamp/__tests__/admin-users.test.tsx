@@ -251,6 +251,27 @@ describe("Admin Users working presentation", () => {
     expect(events[5]).toHaveTextContent("Time unavailable");
     expect(panel.queryByText(/Telegram Verification|Quest approved|First quest submitted|Points earned|Tip received/)).not.toBeInTheDocument();
   });
+  it("shows a verified first submission separately from edited quests and the badge claim", () => {
+    const workspace = adminUsersPresentationFixture();
+    workspace.target = workspace.visible[3];
+    const first = workspace.badges.data!.badges[1];
+    first.earnedAt = first.claimedAt! - 5_000;
+    mount(<AdminUserProfile workspace={workspace} />);
+    fireEvent.click(screen.getByRole("tab", {name: "Activities"}));
+    const milestone = screen.getByText("First quest submitted").closest("li")!;
+    expect(milestone.querySelector("time")).toHaveAttribute("datetime", new Date(first.earnedAt).toISOString());
+    expect(milestone.querySelector("a")).toBeNull();
+    expect(screen.getAllByText("Quest submitted")).toHaveLength(2);
+    expect(screen.getAllByText("Badge claimed")).toHaveLength(2);
+  });
+  it.each([{historyPending:true}, {claimed:false}, {claimedAt:1}])("omits a first submission without reliable badge proof %j", patch => {
+    const workspace = adminUsersPresentationFixture();
+    workspace.target = workspace.visible[3];
+    Object.assign(workspace.badges.data!.badges[1], {earnedAt: 1735000000000}, patch);
+    mount(<AdminUserProfile workspace={workspace} />);
+    fireEvent.click(screen.getByRole("tab", {name: "Activities"}));
+    expect(screen.queryByText("First quest submitted")).toBeNull();
+  });
   it("orders the organizer's creation, verification and registration events and links to the correct campaign", () => {
     const workspace = adminUsersPresentationFixture();
     workspace.target = workspace.visible[2];

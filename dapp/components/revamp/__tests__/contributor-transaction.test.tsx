@@ -55,6 +55,41 @@ it("keeps the original transaction visible while checking without marking an unc
   expect(screen.getByText("Unverified")).toBeVisible();
 });
 
+it.each([false,true])("keeps keyboard focus on a manual receipt check until confirmation (deletion: %s)",deleting=>{
+  const operation=deleting ? "delete" as const : undefined;
+  const retryName=deleting ? "Check confirmation" : "Retry confirmation";
+  const pending=dock({operation,stage:"error"});
+  const view=render(<ContributorTransactionDock submission={pending}/>);
+  const retry=screen.getByRole("button",{name:retryName});
+  retry.focus();
+  fireEvent.click(retry);
+  const checking=dock({operation,stage:"submitted",checking:true});
+  view.rerender(<ContributorTransactionDock submission={checking}/>);
+  expect(retry).toHaveFocus();
+  expect(retry).toHaveAttribute("aria-disabled","true");
+  fireEvent.click(retry);
+  expect(checking.retry).not.toHaveBeenCalled();
+  view.rerender(<ContributorTransactionDock submission={pending}/>);
+  expect(screen.getByRole("button",{name:retryName})).toHaveFocus();
+  fireEvent.click(retry);
+  view.rerender(<ContributorTransactionDock submission={checking}/>);
+  view.rerender(<ContributorTransactionDock submission={dock({operation})}/>);
+  expect(screen.getByRole("button",{name:"Close submission progress"})).toHaveFocus();
+});
+
+it("leaves focus with the user if they move away during a receipt check",()=>{
+  const page=(submission:ReturnType<typeof dock>)=><><button>Other action</button><ContributorTransactionDock submission={submission}/></>;
+  const view=render(page(dock({stage:"error"})));
+  const retry=screen.getByRole("button",{name:"Retry confirmation"});
+  retry.focus();
+  fireEvent.click(retry);
+  view.rerender(page(dock({stage:"submitted",checking:true})));
+  const other=screen.getByRole("button",{name:"Other action"});
+  other.focus();
+  view.rerender(page(dock()));
+  expect(other).toHaveFocus();
+});
+
 it("allows a minimized confirmation to reopen without repeating the transaction", () => {
   const submission = dock({operation: "delete", minimized: true});
   render(<ContributorTransactionDock submission={submission}/>);

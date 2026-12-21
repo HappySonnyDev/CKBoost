@@ -103,6 +103,7 @@ describe("pure profile workspace", () => {
     fireEvent.click(screen.getByRole("button", {name: "Save name"}));
     expect(await screen.findByRole("heading", {name: "Yuqi"})).toBeInTheDocument();
     expect(save).toHaveBeenCalledWith("Yuqi");
+    expect(screen.getByRole("button",{name:"Edit display name"})).toHaveFocus();
   });
 
   it("explains missing QA verification before requesting a name or signature", () => {
@@ -124,6 +125,17 @@ describe("pure profile workspace", () => {
     expect(props.onSaveName).toHaveBeenCalledTimes(1); expect(props.onSaveName).toHaveBeenCalledWith("Confirmed Builder");
     expect(screen.getByRole("heading", {name: "Fiber Builder"})).toBeInTheDocument(); expect(screen.getByRole("button", {name: "Save name"})).toBeDisabled();
     await act(async () => pending.resolve()); expect(screen.getByRole("heading", {name: "Confirmed Builder"})).toBeInTheDocument(); expect(screen.getByText("Display name updated.")).toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Edit display name"})).toHaveFocus();
+  });
+
+  it("does not steal focus when the user has left the editor during confirmation",async()=>{
+    const pending=deferred(),props=fixture();
+    render(<ProfileWorkspace {...props} onSaveName={()=>pending.promise}/>);
+    editName("Yuqi");
+    const other=screen.getByRole("button",{name:"Copy full wallet address"});
+    other.focus();
+    await act(async()=>pending.resolve());
+    expect(other).toHaveFocus();
   });
 
   it("preserves the prior name on rejection and ignores late confirmation after account changes", async () => {

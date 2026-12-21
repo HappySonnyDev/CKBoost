@@ -225,6 +225,13 @@ function AdminActivities({workspace, record}: {workspace: AdminUsersState; recor
       detail:row.title, campaignId:row.id, at:row.createdAt ?? null});
   }
   if (badges?.definitionsStatus === "ready") {
+    // earnedAt is the first verified submission block, distinct from both
+    // the mutable quest timestamps and the later badge claim.
+    const first = badges.badges.find(badge => badge.classification === "first-submission" &&
+      badge.claimed && !badge.historyPending && badge.earnedAt && Number.isSafeInteger(badge.earnedAt) &&
+      badge.earnedAt > 0 && badge.claimedAt && Math.floor(badge.earnedAt / 1000) * 1000 <= badge.claimedAt);
+    if (first?.earnedAt) events.push({kind: "quest", id: "first-submission", title: "First quest submitted",
+      detail: "First submission confirmed on chain", at: first.earnedAt});
     for (const badge of badges.badges) if (badge.claimed) {
       events.push({kind: "badge", id: `badge:${badge.id}`, title: "Badge claimed", detail: badge.title, at: badge.claimedAt});
     }

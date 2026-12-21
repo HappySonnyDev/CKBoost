@@ -207,6 +207,13 @@ it("does not offer a wallet transaction or prompt to save a reverted edit", asyn
   expect(Object.keys(localStorage).some(key=>key.startsWith("ckboost:revamp:creation:"))).toBe(false);
 });
 
+it.each(["view","pendingEdit","outsider"] as const)("blocks direct schedule edits for %s on an approved campaign",async role=>{
+  await manage(role,false,true,true);
+  expect(screen.getByLabelText("Start time")).toBeDisabled();
+  expect(screen.getByLabelText("End time")).toBeDisabled();
+  expect(screen.queryByRole("button",{name:"Save changes"})).toBeNull();
+});
+
 it("puts save and cancel above the schedule for Edit without moving the start of an approved running campaign", async () => {
   await manage("acceptedEdit", false, true);
   const tabs=screen.getByRole("tablist", {name: "Campaign setup"});

@@ -5,6 +5,7 @@ import { ccc } from "@ckb-ccc/connector-react";
 import { ConnectedTypeID, TippingData } from "ssri-ckboost/types";
 import { adminUsersFixture } from "./admin-users-fixtures";
 import { readAdminRegistry } from "../admin-registry-service";
+import { readAdminAchievements, type AdminAchievement } from "../admin-rewards-model";
 import { readAdminTipCapability } from "../admin-tipping-capability";
 import { useAdminOverview } from "../use-admin-overview";
 import { makeProfileReadScope, type ProfileReadScope } from "../profile-model";
@@ -19,6 +20,7 @@ jest.mock("@/lib/providers/protocol-provider", () => ({useProtocol: () => ({prot
 jest.mock("@/lib/ckb/current-deployment", () => ({currentDeployment: {getCurrentNetwork: () => "testnet"}}));
 jest.mock("../discovery-read-client", () => ({getDiscoveryReadClient: () => mockClient}));
 jest.mock("../admin-registry-service", () => ({readAdminRegistry: jest.fn()}));
+jest.mock("../admin-rewards-model", () => ({readAdminAchievements: jest.fn()}));
 jest.mock("../admin-tipping-capability", () => ({readAdminTipCapability: jest.fn()}));
 jest.mock("../profile-model", () => ({...jest.requireActual("../profile-model"), makeProfileReadScope: jest.fn()}));
 jest.mock("../admin-overview-model", () => ({...jest.requireActual("../admin-overview-model"), readAdminCurrentSnapshot: jest.fn(), readAdminFunding: jest.fn(), readAdminFundingSeries:jest.fn(), readAdminOverviewMetrics: jest.fn(), adminNeedActions: jest.fn(), adminRecordedActivity: jest.fn()}));
@@ -44,6 +46,33 @@ beforeEach(() => {
   jest.mocked(adminRecordedActivity).mockReturnValue([{id: "actual-record", kind: "campaign", title: "Actual update", description: "Recorded timestamp", at: 1700000000000}]);
   jest.mocked(readAdminFunding).mockResolvedValue({campaignCkbShannons: 0n, tippingCkbShannons: 0n, assets: [], campaignHistory: null, tippingHistory: null, historyUnavailableReason: "History unavailable"});
   jest.mocked(readAdminOverviewMetrics).mockResolvedValue(metrics);
+});
+
+it("keeps activity links on a failed badge scan, retries just that scan and drops them on disconnect", async () => {
+  const build = jest.mocked(makeProfileReadScope).getMockImplementation()!;
+  jest.mocked(makeProfileReadScope).mockImplementation((...args) => {
+    const scope = build(...args);
+    scope.protocol.protocol_config.achievement_type_hashes = [h("d")];
+    return scope;
+  });
+  jest.mocked(readAdminOverviewMetrics).mockResolvedValue({...metrics,
+    registrations: [{userId:h("1"),typeHash:h("3"),name:"QA member",at:1700000000001}]});
+  jest.mocked(readAdminAchievements).mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce([
+    {title:"First submission",claims:[{id:"claim",receiverTypeHash:h("3"),grantedAt:1700000000002}]} as AdminAchievement,
+  ]);
+  const {result,rerender} = setup();
+  await waitFor(() => expect(result.current.activity.error).toMatch(/badge activity/i));
+  expect(result.current.activity.data?.map(item => item.kind)).toEqual(["user", "campaign"]);
+  expect(result.current.actions.error).toBeNull();
+  act(() => result.current.onRetryActivity());
+  await waitFor(() => expect(result.current.activity.data?.[0].kind).toBe("achievement"));
+  expect(result.current.activity.error).toBeNull();
+  expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1);
+  expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(1);
+  expect(readAdminAchievements).toHaveBeenCalledTimes(2);
+  mockSigner = undefined;
+  rerender();
+  expect(result.current.activity.data).toBeNull();
 });
 
 function tipSnapshot(start: number, durations: Array<number | null>) {

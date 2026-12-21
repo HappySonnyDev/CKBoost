@@ -4,7 +4,7 @@ import {buildCampaignRewards, type CampaignRewardDisplay, type CampaignRewardSou
 import {FigmaIcon} from "./figma-icon";
 import {contributorTasks} from "@/lib/revamp/contributor-model";
 import {CheckCircle} from "lucide-react";
-import {useEffect,useState,type ReactNode} from "react";
+import {useEffect,useRef,useState,type ReactNode} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import Link from "next/link";
 import type {AdminCampaignRow} from "@/lib/revamp/admin-campaigns-model";
@@ -40,6 +40,18 @@ function FixedRewards({source, display, summary=false}: {
 const topicTones:Record<string,TagTone>={development:"blue",education:"teal",fiber:"cyan",ai:"violet",hackathon:"amber"};
 export type AdminCampaignDetailProps={concluded?:boolean;rewardDisplay?:CampaignRewardDisplay;row:AdminCampaignRow;backHref:string;tab:"overview"|"quests";onTabChange:(tab:"overview"|"quests")=>void;content:AdminResource<AdminCampaignContent>;stats:AdminResource<{submissions:number;participants:number}>;onRetryContent:()=>void;onRetryStats:()=>void;onApprove:()=>void;rejectionControl?:ReactNode;rejectionPending?:boolean;approvalStatus?:ReactNode;pendingApproval?:boolean;busy?:boolean;writeUnavailableReason?:string|null;now?:number};
 export function AdminCampaignDetail(props:AdminCampaignDetailProps){const[mounted,setMounted]=useState(false);useEffect(()=>setMounted(true),[]);const{row}=props,data=row.record.data;const now=props.now??Date.now(),progress=getCampaignProgress({startDate:row.startAt!,endDate:row.endAt!},now);const points=data.quests.reduce((n,q)=>n+ccc.numFrom(q.points),0n),difficulty=getDifficultyString(data.metadata.difficulty),quests=props.content.data?.quests??data.quests;
+ const decision=useRef<HTMLDivElement>(null);
+ const pending=useRef<string|null>(null);
+ useEffect(()=>{
+   if (row.status==="under-review") {
+     pending.current=row.id;
+   } else if (!props.pendingApproval) {
+     // Confirmation removes the active action (or its dialog). Do not move
+     // focus on first load, on another campaign or while navigating elsewhere.
+     if (pending.current===row.id && document.activeElement===document.body) decision.current?.focus();
+     pending.current=null;
+   }
+ },[row.id,row.status,props.pendingApproval]);
  return <>
  <header className={styles.hero}><div className={styles.stars} aria-hidden="true"><img src="/assets/revamp/starlight.svg" alt=""/></div><div className={styles.heroInner}><img className={styles.rabbit} src="/assets/revamp/contributor-logo.svg" alt=""/><nav className={styles.breadcrumb} aria-label="Breadcrumb"><Link prefetch={false} href="/revamp/admin">Platform Admin</Link><img alt="" src="/assets/revamp/profile-breadcrumb.svg" width="12" height="12"/><Link prefetch={false} href={props.backHref}>Campaign</Link><img alt="" src="/assets/revamp/profile-breadcrumb.svg" width="12" height="12"/><span>{row.title}</span></nav><div className={styles.intro}>{props.pendingApproval?<RevampTag tone="amber">Approval pending</RevampTag>:props.concluded && row.status==="completed" ? <RevampTag tone="neutral">Concluded</RevampTag> : <AdminCampaignStatusTag status={row.status}/>}<div className={styles.introCopy}><h1>{row.title}</h1><p>{data.metadata.short_description}</p></div><div className={styles.tags}><RevampTag tone={difficulty==="Hard"?"rose":difficulty==="Medium"?"amber":difficulty==="Easy"?"green":"neutral"}>{difficulty==="Medium"?"Intermediate":difficulty}</RevampTag>{data.metadata.categories.map((category,i)=><RevampTag key={`${category}:${i}`} tone={topicTones[category.toLowerCase()]??"blue"}>{category}</RevampTag>)}</div></div></div></header>
  <div className={styles.layout}><div className={styles.content}><nav className={styles.tabs} aria-label="Campaign sections"><button type="button" aria-current={props.tab==="overview"?"page":undefined} onClick={()=>props.onTabChange("overview")}>Overview</button><button type="button" aria-current={props.tab==="quests"?"page":undefined} onClick={()=>props.onTabChange("quests")}>Quests ({data.quests.length})</button></nav>
@@ -74,12 +86,12 @@ export function AdminCampaignDetail(props:AdminCampaignDetailProps){const[mounte
    )}
   </section>
   {row.status === "rejected" ? (
-   <div className={styles.approved}>
+   <div ref={decision} className={styles.approved} role="status" tabIndex={-1}>
     <strong>Rejected</strong><p>Reason for rejection</p><p className={styles.reason}>{row.rejection?.reason}</p>
     <p className={styles.rejectionNote}>Administrator lock hash</p><code className={styles.reason}>{row.rejection?.adminLockHash}</code>
    </div>
   ) : row.status !== "under-review" && !props.pendingApproval && (
-   <div className={styles.approved}>
+   <div ref={decision} className={styles.approved} role="status" tabIndex={-1}>
     <p>Platform approval confirmed.</p>
     <Link prefetch={false} href={`/revamp/campaign/${row.id}`}>View public campaign</Link>
    </div>

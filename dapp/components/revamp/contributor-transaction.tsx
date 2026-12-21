@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import type { useContributorSubmit } from "@/lib/revamp/contributor-hooks";
 import { ProgressWheel } from "./publication-steps";
 import { RevampButton } from "./ui";
@@ -15,6 +16,16 @@ function compactId(id: string) {
 export function ContributorTransactionDock({submission}:{submission:ReturnType<typeof useContributorSubmit>}) {
   const {explorerBaseUrl}=usePendingTransactions();
   const tx=submission.transaction;
+  const close=useRef<HTMLButtonElement>(null);
+  const checkingFrom=useRef<string|null>(null);
+  useEffect(()=>{
+    // On success the retry button disappears. Only follow a manual check for
+    // this transaction, never a background recovery or a different wallet.
+    if(tx?.stage==="confirmed" && tx.txHash && checkingFrom.current===tx.txHash && document.activeElement===document.body){
+      close.current?.focus();
+    }
+    if(!tx?.checking || tx.minimized || tx.txHash!==checkingFrom.current)checkingFrom.current=null;
+  },[tx?.stage,tx?.txHash,tx?.checking,tx?.minimized]);
   if (!tx) return null;
   const unverified=Boolean(tx.txHash && (tx.stage==="error" || tx.checking || tx.unknown));
   const progress=tx.stage==="confirmed" ? 4 : tx.stage==="broadcasting" || unverified ? 2 : tx.txHash ? 3 : tx.walletStarted ? 1 : 0;
@@ -32,7 +43,7 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
       <div className={styles.dockHeading}><h2>{deleting ? "Delete submission" : "Quest submission"}</h2><p className={styles.dockSummary}>{subtitle}</p></div><div className={styles.dockControls}>
       {canCancel && <button type="button" onClick={submission.cancel}>Cancel</button>}
       {(tx.minimized || tx.stage!=="confirmed") && <button onClick={submission.minimize} aria-expanded={!tx.minimized} aria-label={tx.minimized ? "Expand submission progress" : "Minimize submission progress"}>{tx.minimized ? "+" : <img src="/assets/revamp/contributor-minimize.svg" alt="" width="16" height="16"/>}</button>}
-      {(tx.stage==="confirmed" || tx.stage==="error") && <button onClick={submission.dismiss} aria-label="Close submission progress"><img src="/assets/revamp/contributor-close.svg" alt="" width="16" height="16"/></button>}
+      {(tx.stage==="confirmed" || tx.stage==="error") && <button ref={close} onClick={submission.dismiss} aria-label="Close submission progress"><img src="/assets/revamp/contributor-close.svg" alt="" width="16" height="16"/></button>}
     </div></div>
     {!tx.minimized && <div className={styles.dockBody}>{tx.stage!=="confirmed" && <ol className={styles.steps}>{labels.map((label,index)=>{
       const done=index<progress, active=!done && !unverified && tx.stage!=="error" && tx.stage!=="confirmed" && index===progress;
@@ -60,10 +71,15 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
         </div>}
       {tx.message && <p role="status" className={styles.dockSummary}>{tx.message}</p>}
       {tx.error && <p className={styles.error} role="alert">{tx.error}</p>}
-      {(tx.stage==="error" || (tx.stage==="submitted" && (deleting || tx.checking!=null))) && tx.txHash && (tx.checking ?
-        <p role="status" className={styles.dockSummary}>Checking confirmation…</p> :
-        <RevampButton variant="secondary" size="small" onClick={()=>void submission.retry()}>
-          {deleting ? "Check confirmation" : "Retry confirmation"}
+      {(tx.stage==="error" || (tx.stage==="submitted" && (deleting || tx.checking!=null))) && tx.txHash && (
+        <RevampButton variant="secondary" size="small" aria-disabled={tx.checking || undefined}
+          onBlur={()=>{checkingFrom.current=null;}}
+          onClick={event=>{
+            if(tx.checking)return;
+            checkingFrom.current=event.currentTarget===document.activeElement ? tx.txHash??null : null;
+            void submission.retry();
+          }}>
+          {tx.checking ? <span role="status">Checking confirmation…</span> : deleting ? "Check confirmation" : "Retry confirmation"}
         </RevampButton>)}
     </div>}
   </aside>;

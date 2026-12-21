@@ -73,6 +73,16 @@ it("labels an expired admin detail as concluded only with published results", ()
   expect(screen.queryByText("Concluded")).toBeNull();
 });
 
+it.each(["rejected","active"] as const)("moves focus to the %s result when the review buttons disappear", status => {
+  const props=fixture();
+  const view=render(<AdminCampaignDetail {...props}/>);
+  screen.getByRole("button",{name:"Approve campaign"}).focus();
+  view.rerender(<AdminCampaignDetail {...props} row={{...props.row,status}}/>);
+  const result=screen.getByRole("status");
+  expect(result).toHaveFocus();
+  expect(result).toHaveTextContent(status==="rejected"?"Reason for rejection":"Platform approval confirmed.");
+});
+
 it("keeps decided states separate and never offers another review", () => {
   const props = fixture();
   const { rerender } = render(<AdminCampaignDetail {...props} row={{ ...props.row, status: "active" }} />);

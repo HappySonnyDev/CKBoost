@@ -14,6 +14,7 @@ import { readCampaignReviewRegistry } from "./admin-campaigns-model";
 import { readAdminTipCapability } from "./admin-tipping-capability";
 import { buildAdminTipRows, legacyTipSettings, type AdminTipRow } from "./admin-tipping-model";
 import { useTipDeadline } from "./use-tip-deadline";
+import { mergeAdminActivity } from "./admin-activity";
 import { adminNeedActions, adminRecordedActivity, isOverviewAdmin, readAdminCurrentSnapshot, readAdminFunding, readAdminFundingSeries, readAdminOverviewMetrics,
   type AdminPeriod, type AdminResource, type AdminActionItem, type AdminActivityItem } from "./admin-overview-model";
 
@@ -124,6 +125,22 @@ export function useAdminOverview() {
     queryKey: [...key, "period", period, recordsQuery.dataUpdatedAt], enabled: Boolean(allowed && snapshot), retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminOverviewMetrics(scope!, snapshot!, period, signal); await guard(captured); return result;}, signal, 20_000),
   });
+  const metrics = resource(metricsQuery, Boolean(allowed && snapshot));
+  const registrations = metrics.data?.registrations;
+  const needsBadges = Boolean(registrations?.length && scope?.protocol.protocol_config.achievement_type_hashes?.length);
+  const badgesQuery = useQuery({
+    queryKey: [...key, "activity-badges", recordsQuery.dataUpdatedAt], enabled: needsBadges,
+    retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
+    queryFn: ({signal}) => withProfileDeadline(async active => {
+      const captured = current.current;
+      const {readAdminAchievements} = await import("./admin-rewards-model");
+      await guard(captured);
+      const definitions = await readAdminAchievements(scope!, active);
+      await guard(captured);
+      return definitions;
+    }, signal, 20_000),
+  });
+  const badges = resource(badgesQuery, needsBadges);
   const currentResource = resource(recordsQuery, allowed);
   let actionsData: AdminActionItem[] | null = null, activityData: AdminActivityItem[] | null = null, recordsError = currentResource.error;
   try {if (scope && snapshot) activityData = adminRecordedActivity(scope, snapshot);}
@@ -144,7 +161,13 @@ export function useAdminOverview() {
   const [, setNow] = useState(0);
   useTipDeadline(tips, setNow);
   const actions: AdminResource<AdminActionItem[]> = {data: actionError ? null : actionsData, loading: currentResource.loading || policy.loading || reviews.loading, error: actionError};
-  const activity: AdminResource<AdminActivityItem[]> = {data: recordsError ? null : activityData, loading: currentResource.loading, error: recordsError};
+  const missingRegistrations = metrics.error || metrics.data?.newUsers.unavailableReason;
+  const activity: AdminResource<AdminActivityItem[]> = {
+    data: recordsError || !activityData ? null : mergeAdminActivity(activityData, registrations ?? [], badges.data ?? []),
+    loading: currentResource.loading || metrics.loading || badges.loading,
+    error: recordsError ?? (missingRegistrations ? "Registration and badge activity unavailable." :
+      badges.error ? "Badge activity unavailable." : null),
+  };
   const funding = resource(fundingQuery, Boolean(allowed && snapshot));
   if (funding.data && historyEnabled) funding.data = {
     ...funding.data, campaignHistory: campaign.isSuccess ? campaign.data : null,
@@ -153,16 +176,20 @@ export function useAdminOverview() {
     historyUnavailableReason: "No confirmed native CKB funding changes.",
   };
   if (allowed && recordsError) funding.error = recordsError;
-  const metrics = resource(metricsQuery, Boolean(allowed && snapshot));
   if (allowed && recordsError) metrics.error = recordsError;
   return {access, error, period, onPeriodChange: (value: AdminPeriod) => setPeriod(value), metrics, actions, funding, activity,
     protocolTypeHash: scope?.protocolHash ?? null,
     metricsDescription: metrics.data?.coverageNote ?? "Rolling 7/90/365-day periods. Only verified registration births and current campaign creation records are counted; complete participant history is unavailable.",
-    currentDataDescription: "Charts show native CKB changes with six confirmations for current campaigns and the tipping pool. Typed-cell storage is excluded. Activity shows up to 20 current record timestamps.",
+    currentDataDescription: "Charts show native CKB changes with six confirmations for current campaigns and the tipping pool. Typed-cell storage is excluded. Activity shows up to 20 campaign and tip records, live profile registrations and badge claims for those profiles.",
     onConnect: open, onRetry: () => {setRevision(value => value + 1); void protocol.refreshProtocolData().catch(() => {});},
     onRetryMetrics: () => {if (allowed && snapshot) void metricsQuery.refetch();},
     onRetryActions: () => {if (allowed) void (policy.error ? policyQuery.refetch() : reviews.error ? reviewsQuery.refetch() : recordsQuery.refetch());},
     onRetryFunding: () => {if (allowed && snapshot) void fundingQuery.refetch(); else if (allowed) void recordsQuery.refetch();},
-    onRetryActivity: () => {if (allowed) void recordsQuery.refetch();},
+    onRetryActivity: () => {
+      if (!allowed) return;
+      if (!recordsError && snapshot && missingRegistrations) void metricsQuery.refetch();
+      else if (!recordsError && badges.error) void badgesQuery.refetch();
+      else void recordsQuery.refetch();
+    },
   };
 }

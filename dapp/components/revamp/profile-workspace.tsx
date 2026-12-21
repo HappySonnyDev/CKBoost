@@ -285,6 +285,7 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
   const [mounted, setMounted] = useState(false);
   const [editing, setEditing] = useState(false);
   const editNameButton = useRef<HTMLButtonElement>(null);
+  const pendingNameFocus = useRef<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [savedName, setSavedName] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -298,6 +299,14 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
   useEffect(() => {setMounted(true); return () => {nameOperation.current++; copyOperation.current++;};}, []);
   useEffect(() => {nameOperation.current++; copyOperation.current++; busy.current = false; setEditing(false); setSaving(false); setSavedName(null); setNameError(null); clear(); setTab("campaigns"); setCampaignTab("participated"); setSort(null);}, [scope, clear]);
   useEffect(() => {setSavedName(null);}, [identity?.displayName]);
+  // The submit button disappears after confirmation. Wait for the edit
+  // button to be enabled, and respect any focus moved during the wallet wait.
+  useEffect(() => {
+    if (editing || saving || !pendingNameFocus.current) return;
+    const owner = pendingNameFocus.current;
+    pendingNameFocus.current = null;
+    if (owner === identity?.lockHash && document.activeElement === document.body) editNameButton.current?.focus();
+  }, [editing, saving, identity?.lockHash]);
   const displayName = savedName ?? identity?.displayName ?? (identity?.userTypeId ? "Member" : "Wallet connected");
   const campaignRows = useMemo(() => {
     const values = [...(campaigns.data?.[campaignTab] ?? [])];
@@ -334,6 +343,7 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
     const next = draftName.trim();
     if (!next) {setNameError("Enter a display name."); return;}
     const operation = ++nameOperation.current, snapshot = scope;
+    pendingNameFocus.current = identity?.lockHash ?? null;
     busy.current = true; setSaving(true); setNameError(null);
     try {await props.onSaveName(next); if (operation === nameOperation.current && snapshot === currentScope.current) {setSavedName(next); setEditing(false); show("success", "Display name updated.");}}
     catch (error) {if (operation === nameOperation.current && snapshot === currentScope.current) setNameError(message(error));}
