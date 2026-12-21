@@ -1,0 +1,68 @@
+import { getStore } from "@netlify/blobs";
+import { ENDPOINT, MAX_BYTES, SITE, validEvent } from "./event.mjs";
+
+const QA_SITE_ID = "0666e979-ff70-45ab-8ad2-cc385406114b";
+const headers = {
+  "Cache-Control": "no-store",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "X-Content-Type-Options": "nosniff",
+  "X-Robots-Tag": "noindex, nofollow",
+};
+const reply = (status, data = {error: "QA content unavailable."}) => Response.json(data, {status, headers});
+
+async function readBody(request) {
+  if (Number(request.headers.get("content-length")) > MAX_BYTES) return null;
+  const reader = request.body.getReader(), chunks = [];
+  let length = 0;
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > MAX_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = await new Blob(chunks).arrayBuffer();
+  return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
+}
+
+// Scope persists across releases of this one QA site. No tokens, custom
+// endpoints, cross-site stores, list, update or delete API are exposed.
+const storage = () => getStore({name: "revamp-qa-public-events-v1", consistency: "strong"});
+export async function serve(request, context, open = storage) {
+  const url = new URL(request.url);
+  if (context.site?.id !== QA_SITE_ID || url.origin !== SITE || url.pathname !== ENDPOINT ||
+      (context.deploy?.context && context.deploy.context !== "production")) return reply(404);
+  const id = url.searchParams.get("id");
+  if (!id || !/^[0-9a-f]{64}$/.test(id) || url.search !== "?id=" + id) return reply(400);
+  if (!["GET", "POST"].includes(request.method)) return reply(405);
+  const key = "events/" + id;
+  try {
+    if (request.method === "GET") {
+      const event = await open().get(key, {type: "json"});
+      if (!event) return reply(404);
+      return validEvent(event, id) ? reply(200, event) : reply(502);
+    }
+    if (request.headers.get("origin") !== SITE ||
+        (request.headers.has("sec-fetch-site") && request.headers.get("sec-fetch-site") !== "same-origin")) return reply(403);
+    if (request.headers.get("content-type") !== "application/json" || request.headers.has("content-encoding")) return reply(415);
+    let event;
+    try { event = await readBody(request); } catch { return reply(400); }
+    if (event === null) return reply(413);
+    if (!validEvent(event, id) || Math.abs(Date.now() / 1000 - event.created_at) > 600) return reply(422);
+    const {modified} = await open().setJSON(key, event, {onlyIfNew: true});
+    return reply(modified ? 201 : 200, {id});
+  } catch {
+    // Neither malformed content nor private provider diagnostics belong in
+    // browser responses or function logs.
+    return reply(503);
+  }
+}
+
+export default (request, context) => serve(request, context);
+export const config = {
+  rateLimit: {action: "rate_limit", aggregateBy: ["ip", "domain"], windowSize: 60, windowLimit: 120},
+};
