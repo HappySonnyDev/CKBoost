@@ -9,18 +9,22 @@ import {dirname, join} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {setupOnboarding} from "./onboarding.mjs";
 import {getIsolatedRuntime, isolatedRuntimeEnvironment} from "./runtime.mjs";
+import {branch, checkNetlify, isFork} from "./release-scope.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here,"../../..");
 const git = (...args) => execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
-const branch = "codex/ckboost-revamp";
-if (git("branch","--show-current") !== branch ||
-    !/^(?:git@github\.com:|https:\/\/github\.com\/)HappySonnyDev\/CKBoost(?:\.git)?$/.test(git("remote","get-url","origin"))) {
-  throw Error("Build only HappySonnyDev/CKBoost on " + branch);
-}
 const preview = process.argv[2] === "--local";
 const commit = git("rev-parse","HEAD");
-if (!preview && (git("status","--porcelain","--","dapp/scripts/qa-host") ||
-    git("rev-parse","origin/" + branch) !== commit)) throw Error("Publish only the pushed QA host revision.");
+if (process.env.NETLIFY) {
+  checkNetlify(process.env, commit);
+  if (preview) throw Error("Cannot publish a local preview.");
+} else {
+  if (git("branch","--show-current") !== branch || !isFork(git("remote","get-url","origin"))) {
+    throw Error("Build only HappySonnyDev/CKBoost on " + branch);
+  }
+  if (!preview && git("rev-parse","origin/" + branch) !== commit) throw Error("Publish only the pushed QA host revision.");
+}
+if (!preview && git("status","--porcelain","--","dapp/scripts/qa-host")) throw Error("Uncommitted QA build files.");
 const tmp = mkdtempSync(join(tmpdir(),"ckboost-qa-"));
 const out = join(tmp,"site"), web = join(out,"public"), functions = join(out,"functions");
 const dapp = join(tmp,"dapp"), sdk = join(tmp,"packages/ssri-ckboost"), source = join(dapp,"scripts/qa-host");

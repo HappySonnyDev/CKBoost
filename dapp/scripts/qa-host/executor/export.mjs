@@ -8,33 +8,43 @@ import { gzipSync } from "node:zlib";
 import { SSRI_IMAGE } from "../../ssri-qa.mjs";
 import { config } from "./function.mjs";
 import { files, image, verify } from "./native.mjs";
+import { extractOci } from "./oci.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 function docker(...args) {
   return execFileSync("docker", args, { encoding: "utf8", timeout: 30000 }).trim();
 }
 
-function extract(tmp) {
-  if (SSRI_IMAGE !== image) throw Error("SSRI image changed. Review required.");
+function extractDocker(tmp) {
   const inspect = docker("image", "inspect", image, "--format", "{{.Os}}/{{.Architecture}} {{json .RepoDigests}}");
   if (!inspect.startsWith("linux/amd64 ") || !JSON.parse(inspect.slice(12)).includes(image)) {
     throw Error("An exact local linux/amd64 SSRI image is required.");
   }
   const bin = join(tmp, "bin");
   mkdirSync(bin, { mode: 0o700 });
-  const archive = {};
+  const contents = {};
   const container = docker("create", "--pull=never", "--platform=linux/amd64", "--network=none", image);
   if (!/^[a-f0-9]{64}$/.test(container)) throw Error("Expected temporary container ID.");
   try {
     for (const path of Object.keys(files)) {
       const file = join(bin, basename(path));
       docker("cp", container + ":" + path, file);
-      const bytes = readFileSync(file);
-      verify(path, bytes);
-      archive[path] = gzipSync(bytes, { level: 9 }).toString("base64");
+      contents[path] = readFileSync(file);
     }
   } finally {
     docker("rm", container);
+  }
+  return contents;
+}
+
+function extract(tmp) {
+  if (SSRI_IMAGE !== image) throw Error("SSRI image changed. Review required.");
+  const contents = process.env.CKBOOST_QA_OCI === "1" ? extractOci() : extractDocker(tmp);
+  const archive = {};
+  for (const path of Object.keys(files)) {
+    const bytes = contents[path];
+    verify(path, bytes);
+    archive[path] = gzipSync(bytes, { level: 9 }).toString("base64");
   }
   return archive;
 }

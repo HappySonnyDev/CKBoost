@@ -1,7 +1,13 @@
-# Applies only to the clean QA artifact directory, never the existing Next site.
+"$schema" = "https://open-api.netlify.com/netlify.schema.json"
+# Only the QA project has dapp/scripts/qa-host as its Git base directory.
 [build]
+  command = "node ci.mjs"
+  ignore = 'test "$BRANCH" != "codex/ckboost-revamp" || test "$CONTEXT" != "production"'
   publish = "public"
   functions = "functions"
+
+[build.environment]
+  NODE_VERSION = "22.19.0"
 
 [functions]
   node_bundler = "esbuild"
