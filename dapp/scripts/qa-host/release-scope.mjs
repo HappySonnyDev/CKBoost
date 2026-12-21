@@ -20,7 +20,11 @@ export function checkNetlify(env, commit) {
 }
 
 export function checkRevision(commit, remote) {
-  if (remote.trim() !== commit + "\trefs/heads/" + branch) {
-    throw Error("QA branch changed. Only the current pushed commit can be published.");
+  const [tip, ref, ...extra] = remote.trim().split("\t");
+  if (!/^[0-9a-f]{40}$/.test(tip) || ref !== "refs/heads/" + branch || extra.length) {
+    throw Error("Cannot verify a single QA branch tip. Publication stopped.");
+  }
+  if (tip !== commit) {
+    throw Error(`QA branch changed from ${commit.slice(0, 12)} to ${tip.slice(0, 12)}. Skipping stale build.`);
   }
 }

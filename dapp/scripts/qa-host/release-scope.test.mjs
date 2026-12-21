@@ -32,7 +32,8 @@ test("skip unrelated Git builds before installing dependencies",()=>{
 test("reject outdated or ambiguous branch tips",()=>{
   const remote = sha + "\trefs/heads/" + branch;
   checkRevision(sha,remote+"\n");
-  for (const value of ["",remote+"2",remote.replace(sha,"b".repeat(40)),remote+"\n"+remote]) {
-    assert.throws(()=>checkRevision(sha,value),/branch changed/);
+  assert.throws(()=>checkRevision(sha,remote.replace(sha,"b".repeat(40))),/branch changed from a{12} to b{12}/);
+  for (const value of ["",remote+"2",remote+"\n"+remote,remote.replace(sha,"invalid"),remote+"\tother"]) {
+    assert.throws(()=>checkRevision(sha,value),/Cannot verify/);
   }
 });

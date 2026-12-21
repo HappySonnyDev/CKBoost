@@ -13,8 +13,9 @@ and functions directory `functions`, with paths relative to that base.
 Do not enable additional branch deploys or pull request previews.
 Keep the repository root and dapp Next.js configurations unchanged.
 
-The Git connection uses a read-only deploy key and a push-only webhook on the
-fork. Netlify calls the primary URL of this independent QA site production.
+The read-only deploy key covers the fork. GitHub sends the fork's push
+events to Netlify, which filters them to the one configured branch.
+Netlify calls the primary URL of this independent QA site production.
 The branch filter, site ID, repository, context, commit and pinned Testnet
 protocol are checked before publication. A stale build fails if the remote
 branch has moved. The build downloads the pinned Linux image layers over
@@ -23,13 +24,15 @@ The QA host gets no GitHub token, signing keys or original project settings.
 
 Check [the live version](https://ckboost-revamp-qa.netlify.app/qa-version.json)
 against the pushed SHA, then run `node endpoint-check.mjs <full-sha>` here.
-If a build fails, inspect the QA project's deploy log and push a correction
-to the same branch. The currently published deploy remains available.
+If a newer commit arrives mid-build, look for its deploy before retrying.
+The log identifies the stale and current commits. For other failures inspect
+the QA project's deploy log and push a correction to the same branch.
+The currently published deploy remains available.
 
 ## Local release checks
 
 1. Use Node 22, the project's locked dapp and SDK dependencies, esbuild 0.28.1 and the reviewed linux/amd64 image from `scripts/ssri-qa.mjs`. Set `QA_ESBUILD_MODULE` to an absolute esbuild module directory when it is installed outside dapp.
-2. Run `node --test runtime.test.mjs storage/*.test.mjs executor/*.test.mjs ../ssri-compat-bridge.test.cjs` from this directory. The private verification workstation can additionally run `node runtime.test.mjs --verify-source`. Never publish the local QA workspace or receipts.
+2. Run `node --test release-scope.test.mjs runtime.test.mjs storage/*.test.mjs executor/*.test.mjs ../ssri-compat-bridge.test.cjs` from this directory. The private verification workstation can additionally run `node runtime.test.mjs --verify-source`. Never publish the local QA workspace or receipts.
 3. For an unpublished renderer smoke test run `node build.mjs --local` and pass the reported site directory to `node check.cjs`. The browser test requires Playwright and optional `PLAYWRIGHT_PATH` and `CHROME_PATH`. Local mode omits the native function.
 4. Push only the reviewed branch. Run `node build.mjs` on that exact head. It reads application files from the commit, locks the public Testnet runtime to its reviewed digest and emits a fresh, isolated directory containing only public web assets, the QA functions and QA Netlify settings. The native executor comes from the digest-pinned image with file hashes verified during packaging and at invocation.
 5. To exercise the cloud extraction locally set `CKBOOST_QA_OCI=1` before building. Run `node check.cjs <site-directory>` on this output. It uses a blank browser, blocks all transactions and checks the wallet selector and anonymous role checks. Do not separately publish this local build.
