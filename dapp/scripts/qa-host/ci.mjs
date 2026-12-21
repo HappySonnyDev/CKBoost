@@ -21,6 +21,11 @@ for (const project of ["packages/ssri-ckboost","dapp"]) {
   run(join(tools,"node_modules/.bin/pnpm"),["--dir",join(root,project),"install",
     "--frozen-lockfile","--ignore-scripts","--reporter=append-only"]);
 }
+// The runtime tests import the compiled Molecule codec. A fresh checkout
+// contains its generated TS source, but no workstation dist directory.
+const sdk = join(root,"packages/ssri-ckboost");
+run(join(tools,"node_modules/.bin/esbuild"),[join(sdk,"src/generated/ckboost.ts"),
+  "--platform=node","--format=esm","--outfile=" + join(sdk,"dist/generated/ckboost.js")]);
 run(process.execPath,["--test","release-scope.test.mjs","runtime.test.mjs",
   ...["storage","executor"].flatMap(dir => readdirSync(join(here,dir))
     .filter(name => name.endsWith(".test.mjs")).map(name => join(dir,name))),
