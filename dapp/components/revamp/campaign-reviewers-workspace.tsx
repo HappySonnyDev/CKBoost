@@ -116,7 +116,7 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
  });
  const alert=error&&<p role="alert" className={styles.error}>{error}</p>;
  function exportReceipt(){if(!receipt)return;const url=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)],{type:"application/json"})),a=document.createElement("a");a.href=url;a.download="campaign-reviewer-receipt.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
- return <RevampSiteShell><main id="revamp-main" className={styles.main}>
+ return <RevampSiteShell><main id="revamp-main" className={styles.main} data-reviewers>
   <Link className={styles.back} href={`/revamp/campaign/${campaignTypeId}`}>← Campaign</Link><RevampTag tone="green">Independent Testnet QA</RevampTag><div className={styles.heading}><div><h1>{heading}</h1>{currentSnapshot?.campaignData&&<p>{currentSnapshot.campaignData.metadata.title}</p>}</div><RevampButton variant="secondary" disabled={busy} onClick={()=>setAttempt(n=>n+1)}>Refresh permissions</RevampButton></div>
   {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{signer&&!currentSnapshot&&!error&&<p role="status">Loading current campaign permissions…</p>}{!prepared&&!receipt&&alert}{notice&&!receipt&&<p role="status">{notice}</p>}
   {currentSnapshot&&<>

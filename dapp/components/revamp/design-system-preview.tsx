@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { RevampAlert, RevampButton, RevampIcon, RevampInput, RevampSelect, RevampSwitch, RevampTag, RevampText, RevampTextarea } from "./ui";
+import { RequiredFieldsSubmit, RevampAlert, RevampButton, RevampIcon, RevampInput, RevampSelect, RevampSwitch, RevampTag, RevampText, RevampTextarea } from "./ui";
 import { useRevampTheme } from "./theme";
 import { radii, spacing, tagTones, themeTokens, typography, type TypographyVariant } from "./tokens";
 import { SnackbarButton, useRevampSnackbar } from "./snackbar";
@@ -38,6 +38,7 @@ export function DesignSystemPreview() {
   const [difficulty, setDifficulty] = useState("all");
   const [enabled, setEnabled] = useState(true);
   const [campaignName, setCampaignName] = useState("");
+  const nameInput = useRef<HTMLInputElement>(null);
   const [submitted, setSubmitted] = useState(false);
   const nameError = submitted && !campaignName.trim();
 
@@ -105,27 +106,51 @@ export function DesignSystemPreview() {
       </Section>
 
       <Section id="fields" number="05" title="Form controls" description="Try focus, validation, dropdown selection, and disabled or read-only states.">
-        <form noValidate className={styles.twoColumns} onSubmit={event => {event.preventDefault(); setSubmitted(true);}}>
+        <form noValidate className={styles.twoColumns} onSubmit={event => {
+          event.preventDefault();
+          setSubmitted(true);
+          if (!campaignName.trim()) nameInput.current?.focus();
+        }}>
           <div className={styles.panel}>
-            <label className={styles.field}><span>Campaign name <span className={styles.required}>*</span></span><RevampInput placeholder="Give your campaign a name" value={campaignName} onChange={event => {setCampaignName(event.target.value); setSubmitted(false);}} required aria-invalid={nameError} aria-describedby="campaign-name-help" /><small id="campaign-name-help" className={nameError ? styles.errorText : styles.muted}>{nameError ? 'Enter a campaign name.' : 'A short, clear title helps people find your campaign.'}</small></label>
-            <label className={styles.field}><span>Description</span><RevampTextarea placeholder="What will contributors learn or build?" rows={3} /></label>
+            <div className={styles.field}>
+              <label htmlFor="preview-campaign-name">Campaign name <span className={styles.required}>*</span></label>
+              <RevampInput id="preview-campaign-name" ref={nameInput} placeholder="Give your campaign a name" value={campaignName}
+                onChange={event => {setCampaignName(event.target.value); setSubmitted(false);}}
+                required aria-invalid={nameError} aria-describedby="campaign-name-help" />
+              <small id="campaign-name-help" aria-live="polite" className={nameError ? styles.errorText : styles.muted}>
+                {nameError ? 'Enter a campaign name.' : 'A short, clear title helps people find your campaign.'}
+              </small>
+            </div>
+            <label className={styles.field}><span>Description</span><RevampTextarea placeholder="What will contributors learn or build?" /></label>
             <div className={styles.field}><span>Difficulty</span><RevampSelect label="Difficulty" value={difficulty} onValueChange={setDifficulty} options={[{value:'all',label:'All difficulties'},{value:'easy',label:'Easy'},{value:'intermediate',label:'Intermediate'},{value:'hard',label:'Hard'}]} /></div>
             <div className={styles.row}><RevampSwitch id="preview-updates" checked={enabled} onCheckedChange={setEnabled} /><label htmlFor="preview-updates">Campaign updates {enabled ? 'on' : 'off'}</label></div>
-            <div className={styles.row}><RevampButton type="submit">Validate example</RevampButton>{submitted && !nameError && <span className={styles.successText} role="status">Example validated. Nothing is published.</span>}</div>
+            <div className={styles.row}>
+              <RequiredFieldsSubmit incomplete={!campaignName.trim()} align="start">Validate example</RequiredFieldsSubmit>
+              {submitted && !nameError && <span className={styles.successText} role="status">Example validated. Nothing is published.</span>}
+            </div>
           </div>
           <div className={styles.panel}>
             <label className={styles.field}><span>Small · 32px</span><RevampInput fieldSize="small" placeholder="Compact input" /></label>
             <label className={styles.field}><span>Large · 48px</span><RevampInput fieldSize="large" placeholder="Comfortable input" /></label>
             <label className={styles.field}><span>Read only</span><RevampInput readOnly value="CKBoost / Community" /></label>
             <label className={styles.field}><span>Disabled</span><RevampInput disabled placeholder="Unavailable field" /></label>
-            <label className={styles.field}><span>Error</span><RevampInput aria-invalid="true" aria-describedby="preview-error-help" defaultValue="Invalid example" /><small id="preview-error-help" className={styles.errorText}>Please check this value.</small></label>
+            <div className={styles.field}>
+              <label htmlFor="preview-error">Error</label>
+              <RevampInput id="preview-error" aria-invalid="true" aria-describedby="preview-error-help" defaultValue="Invalid example" />
+              <small id="preview-error-help" className={styles.errorText}>Please check this value.</small>
+            </div>
             <div className={styles.row}><RevampSwitch aria-label="Disabled switch example" disabled /><span className={styles.muted}>Disabled switch</span></div>
           </div>
         </form>
       </Section>
 
       <Section id="tags" number="06" title="Tags & badges" description="Nine semantic tones, with square tags and outlined status pills.">
-        <div className={styles.panel}><div className={styles.row}>{tagTones.map(tone => <RevampTag key={tone} tone={tone}>{tone[0].toUpperCase() + tone.slice(1)}</RevampTag>)}</div><div className={styles.row}><RevampTag tone="rose" pill>Ending soon</RevampTag><RevampTag tone="green" pill>Active</RevampTag><RevampTag tone="cyan" pill>Upcoming</RevampTag><RevampTag pill>Completed</RevampTag></div></div>
+        <div className={styles.panel}>
+          {[false, true].map(pill => <div key={String(pill)} className={styles.row}>
+            {tagTones.map(tone => <RevampTag key={tone} tone={tone} pill={pill}>{tone[0].toUpperCase() + tone.slice(1)}</RevampTag>)}
+          </div>)}
+          <div className={styles.row}><RevampTag tone="rose" pill>Ending soon</RevampTag><RevampTag tone="green" pill>Active</RevampTag><RevampTag tone="cyan" pill>Upcoming</RevampTag><RevampTag pill>Completed</RevampTag></div>
+        </div>
       </Section>
 
       <Section id="feedback" number="07" title="Feedback" description="Functional colors remain distinct in both modes.">

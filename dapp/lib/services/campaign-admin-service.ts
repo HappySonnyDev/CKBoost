@@ -1081,7 +1081,8 @@ export class CampaignAdminService {
   async approveCompletion(
     campaignTypeId: ccc.Hex,
     questId: number,
-    userTypeIds: ccc.Hex[]
+    userTypeIds: ccc.Hex[],
+    options?: {allowFeeRetry: false}
   ): Promise<string> {
     const actorLock=(await this.signer.getRecommendedAddressObj()).script;
     const tx = await this.buildApproveCompletionTransaction(
@@ -1092,7 +1093,10 @@ export class CampaignAdminService {
 
     await this.ensureSignerPlainCkbInput(tx,actorLock);
     const preserved=new Set(tx.outputs.flatMap((output,index)=>output.type?.codeHash===this.campaignTypeCodeHash?[index]:[]));
-    const txHash = await sendTransactionWithFeeRetry(guardPrivilegedActorSigner(this.signer,actorLock.hash()), tx,{preserveOutputCapacityIndices:preserved});
+    const txHash = await sendTransactionWithFeeRetry(guardPrivilegedActorSigner(this.signer,actorLock.hash()), tx,{
+      preserveOutputCapacityIndices: preserved,
+      ...(options?.allowFeeRetry === false ? {allowFeeRetry: false} : {}),
+    });
 
     log.info("Quest completions approved with Points minting:", {
       campaignTypeId,

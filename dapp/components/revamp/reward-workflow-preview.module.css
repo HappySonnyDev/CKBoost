@@ -161,11 +161,21 @@
 .fundingFields input { padding-inline: 16px; font-size: 14px; line-height: 20px; }
 .fundingWallet { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; }
 .joyId {
+  position: relative;
   flex: none;
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: var(--ckb-background-subtle) url('/assets/revamp/reward-joyid.png') center/32px 28px no-repeat;
+  background: var(--ckb-background-subtle);
+}
+.joyId::before {
+  content: "";
+  position: absolute;
+  inset-inline: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  aspect-ratio: 32 / 27;
+  background: url('/assets/revamp/reward-joyid.png') center/contain no-repeat;
 }
 .fundingAddress {
   display: flex;
@@ -173,6 +183,9 @@
   flex-wrap: wrap;
   gap: 4px;
   color: var(--ckb-text-secondary);
+}
+@media (pointer: coarse) {
+  .fundingAddress button { padding: 9px; }
 }
 .fundingAddress button > span {
   display: block;

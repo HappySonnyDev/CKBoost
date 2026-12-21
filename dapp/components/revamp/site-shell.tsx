@@ -15,8 +15,12 @@ import { WalletMenu } from "./wallet-menu";
 import { useRevampTheme } from "./theme";
 import { FigmaIcon } from "./figma-icon";
 import styles from "./site-shell.module.css";
+// Keep the dialog styles mounted across hot updates and lazy wallet chunks.
+import "./onboarding.module.css";
+import "./avatar-crop.module.css";
 
 const BusinessHeader = dynamic(() => import("./business-header"));
+const HomeOnboarding = dynamic(() => import("./qa-onboarding").then(m => m.HomeOnboarding), {ssr: false});
 
 export function RevampSiteHeader() {
   const pathname = usePathname();
@@ -130,6 +134,9 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
         <RevampIcon name={theme === "dark" ? "sun" : "moon"} />
       </RevampButton>
     </div>
+    {process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1"
+      && pathname === "/revamp" && account.lockHash && scope.protocolCell && !scope.protocolLoading && !scope.protocolError &&
+      <HomeOnboarding key={account.lockHash} actor={account.lockHash} protocol={scope.protocolCell} />}
   </header>;
 }
 

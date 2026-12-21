@@ -12,6 +12,7 @@
   min-width: 0;
   text-align: start;
   white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 

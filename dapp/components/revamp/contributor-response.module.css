@@ -33,19 +33,26 @@ form .evidence {
   color: var(--ckb-text-secondary);
 }
 
-.footer [role="tooltip"] {
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--ckb-text-primary);
-  max-width: min(260px, calc(100vw - 72px));
-  pointer-events: none;
+.footer:has(.editButton) {
+  container-type: inline-size;
+}
+
+.footer .editButton {
+  min-width: 130px;
 }
 
 .editIcon {
+  display: none;
   width: 14px;
   height: 14px;
   background: currentColor;
   mask: url("/assets/revamp/admin-tip-edit.svg") center / contain no-repeat;
+}
+
+/* The confirmation icon must not force another action row on narrow cards. */
+@container (min-width: 680px) {
+  .editButton:has(.editIcon) { min-width: 154px; }
+  .editIcon { display: block; }
 }
 
 .doneLabel {

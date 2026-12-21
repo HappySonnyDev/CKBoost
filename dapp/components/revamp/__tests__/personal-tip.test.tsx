@@ -7,9 +7,9 @@ import {tipPoolLock} from "@/lib/revamp/admin-tipping-model";
 import {personalTipAssets,personalTipReceiptKey,preparePersonalTip,readPersonalTipBalance,signPersonalTip,submitPersonalTip,ProposalTipUnavailable,
   type PersonalTipMemo,type PersonalTipReceipt} from "@/lib/revamp/personal-tip-transactions";
 import {RevampThemeProvider} from "../theme";
-import {DirectTipModal} from "../personal-tip";
+import {DirectTipModal,ProfileTipButton} from "../personal-tip";
 
-let mockAccount: {address:string;lockHash:ccc.Hex;isConnected:boolean};
+let mockAccount: {address:string|null;lockHash:ccc.Hex|null;isConnected:boolean};
 const mockSigner={getRecommendedAddressObj:jest.fn()};
 jest.mock("@ckb-ccc/connector-react",()=>({
   ccc:{...jest.requireActual("@ckb-ccc/core"),useSigner:()=>mockSigner,useCcc:()=>({open:jest.fn()})},
@@ -71,6 +71,28 @@ function fixture({pool=false,proposal=null,token=false,phase="signed"}:{
   return {modal,original,other,onConfirmed,onClose,key,receipt,getTipHeader,transaction,scope,client};
 }
 
+it("returns focus to Send tip even when resolving the wallet remounts the form",async()=>{
+  const f=fixture();
+  localStorage.removeItem(f.key);
+  const account=mockAccount;
+  const trigger=<button>Send tip</button>;
+  const view=render(<>{trigger}</>);
+  const opener=screen.getByRole("button",{name:"Send tip"});
+  opener.focus();
+  mockAccount={...account,lockHash:null,address:null};
+  view.rerender(<>{trigger}{f.modal()}</>);
+  await screen.findByText("Checking wallet…");
+  mockAccount=account;
+  view.rerender(<>{trigger}{f.modal()}</>);
+  const close=await screen.findByRole("button",{name:"Close dialog"});
+  expect(close).toHaveFocus();
+  fireEvent.keyDown(close,{key:"Escape"});
+  expect(f.onClose).toHaveBeenCalledTimes(1);
+  view.rerender(<>{trigger}</>);
+  await waitFor(()=>expect(opener).toHaveFocus());
+  expect(signPersonalTip).not.toHaveBeenCalled();
+});
+
 async function reviewProposal(){
   const proposal=userHash("a");
   const f=fixture({proposal});
@@ -128,6 +150,17 @@ test.each(["ckb","udt"])("MAX cannot fill zero or start a review without spendab
   fireEvent.change(screen.getByLabelText("Tip amount"),{target:{value:"1"}});
   expect(screen.getByRole("button",{name:"Continue to wallet"})).toBeDisabled();
   expect(preparePersonalTip).not.toHaveBeenCalled();
+});
+
+test("the proposal form does not advertise unavailable UDTs when only CKB is supported", async () => {
+  const id = userHash("a");
+  const f = fixture({proposal:id});
+  localStorage.removeItem(f.key);
+  jest.mocked(personalTipAssets).mockReturnValue(personalTipAssets(f.scope).filter(asset=>asset.kind==="ckb"));
+  render(f.modal(f.original,id));
+  expect(await screen.findByText("Tip with CKB from your connected wallet.")).toBeVisible();
+  expect(screen.queryByText(/any supported UDT/)).toBeNull();
+  expect(signPersonalTip).not.toHaveBeenCalled();
 });
 
 test("MAX replaces a reviewed amount with available CKB and preserves the message",async()=>{
@@ -405,6 +438,37 @@ test.each([
   expect(screen.getByRole("link",{name:"View transaction"})).toHaveAttribute("href","https://pudge.explorer.nervos.org/transaction/"+f.receipt.transactionHash);
   expect(screen.getByText("Done")).toBeEnabled();
   expect(f.onConfirmed).toHaveBeenCalledTimes(1);
+});
+
+test.each([[false,"100 CKB"],[true,"3 QAUDT"]] as const)("profile closes only on verified success and refreshes the matching history (%s)",async(token,amount)=>{
+  const f=fixture({token,phase:"broadcast-attempted"});
+  const history=["profile-personal-tips",f.scope.network,f.scope.protocolHash,f.original.lockHash];
+  const unrelated=[history[0],history[1],userHash("3"),history[3]];
+  f.client.setQueryData(history,[]);
+  f.client.setQueryData(unrelated,[]);
+  render(<QueryClientProvider client={f.client}><RevampThemeProvider>
+    <main><ProfileTipButton scope={f.scope} recipient={f.original}/></main>
+  </RevampThemeProvider></QueryClientProvider>);
+  const button=screen.getByRole("button",{name:"Send tip"});
+  button.focus();
+  fireEvent.click(button);
+  f.getTipHeader.mockResolvedValueOnce({number:14n});
+  fireEvent.click(await screen.findByText("Check confirmation"));
+  expect(await screen.findByText(/Awaiting six confirmations/)).toBeInTheDocument();
+  expect(screen.queryByText(/Tip sent!/)).not.toBeInTheDocument();
+  expect(f.client.getQueryState(history)?.isInvalidated).toBe(false);
+  fireEvent.click(screen.getByText("Check confirmation"));
+  const toast=await screen.findByRole("button",{name:`Dismiss notification · Tip sent! ${amount} transferred to Alice.`});
+  expect(toast.closest("main")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(f.client.getQueryState(history)?.isInvalidated).toBe(true);
+  expect(f.client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+  await waitFor(()=>expect(button).toHaveFocus());
+  fireEvent.click(button);
+  expect(screen.queryByText(/Tip sent!/)).not.toBeInTheDocument();
+  expect(await screen.findByLabelText("Tip amount")).toHaveValue("");
+  expect(signPersonalTip).not.toHaveBeenCalled();
+  expect(submitPersonalTip).not.toHaveBeenCalled();
 });
 
 test("a removed token cannot be resubmitted or displayed as a CKB success",async()=>{

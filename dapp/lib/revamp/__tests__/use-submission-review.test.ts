@@ -6,6 +6,7 @@ import {markReviewedDeposit,returnAfterConfirmedDeposit,startReviewFunding} from
 import {encodeCampaignReviewers,REVIEWER_QA_PROTOCOL} from "../reviewer-access";
 import { buildReviewQueue } from "../submission-review";
 import { REVIEW_AUTH_TIMEOUT_MS, REVIEW_SCAN_TIMEOUT_MS } from "../review-request";
+import {reviewReceiptKey} from "../review-approval-receipt";
 
 const mockFetch = jest.fn();
 const mockDirectApprove = jest.fn();
@@ -19,6 +20,7 @@ jest.mock("../reviewer-access-code",()=>({reviewerPermissionsEnabled:()=>mockFun
 jest.mock("../completion-approval-funding",()=>({readCompletionApprovalFunding:(...args:unknown[])=>mockFundingRead(...args)}));
 let mockServiceSigner: ccc.Signer;
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {useSigner: jest.fn(), hexFrom: (value: unknown) => value, stringify: JSON.stringify,
+  Transaction: jest.requireActual("@ckb-ccc/core").ccc.Transaction,
   Cell: {from: (value: unknown) => value}}, ssri: {ExecutorJsonRpc: jest.fn()}}));
 jest.mock("../../../../packages/ssri-ckboost/dist/index.js", () => ({Campaign: jest.fn()}));
 jest.mock("../../../../packages/ssri-ckboost/dist/generated/index.js", () => ({
@@ -70,7 +72,7 @@ function reviewClient() {
     findCellsByType: jest.fn(async function* () {yield {outputData: {submission_records: [record]}};}),
     waitTransaction: jest.fn(async () => receipt()),
     getTransactionWithHeader: jest.fn(async () => ({header: {timestamp: 123456}})),
-    getTransactionNoCache: jest.fn(async () => ({status: "pending"})),
+    getTransactionNoCache: jest.fn(async ():Promise<{status:string;transaction?:{hash:()=>string}}> => ({status: "pending"})),
   };
 }
 const load = async () => {
@@ -481,6 +483,161 @@ describe("live review authority and transaction lifecycle", () => {
     mockProtocol.mockImplementation(async()=>({outPoint:{txHash:`0x${"88".repeat(32)}`,index:0n},outputData:protocol,cellOutput:{type:{hash:()=>REVIEWER_QA_PROTOCOL},lock:{hashType:"type"}}}));
     mockCampaign.mockImplementation(async()=>({outPoint:{txHash:`0x${"55".repeat(32)}`,index:0n},outputData:campaign,cellOutput:{type:{codeHash:campaignCode,hashType:"type",args:connected(id,REVIEWER_QA_PROTOCOL),hash:()=>campaignHash},lock:{codeHash:lockCode,hashType:"type",args:connected(otherOwner,REVIEWER_QA_PROTOCOL)}}}));
   }
+  describe("isolated QA direct approval receipts", () => {
+    const tx = ccc.Transaction.from({witnesses:["0x1234abcd"]});
+    const hash = tx.hash();
+    const send = jest.fn<Promise<ccc.Hex>, [ccc.TransactionLike]>(async () => hash);
+    const confirmed = () => {
+      const response = receipt();
+      response.transaction.hash = () => hash;
+      return response;
+    };
+    const storageKey = () => reviewReceiptKey(signer.client, REVIEWER_QA_PROTOCOL, id, reviewer)!;
+    beforeEach(() => {
+      mockFundingEnabled = true;
+      setQaReviewer(true, "edit");
+      campaign.ending_time = Math.ceil(Date.now()/1000) + 3600;
+      Object.assign(client, {
+        addressPrefix:"ckt",
+        async sendTransaction(this:ccc.Client, signed:ccc.TransactionLike) {return this.sendTransactionNoCache(signed);},
+        sendTransactionNoCache:send,
+      });
+      jest.mocked(signer.sendTransaction).mockImplementation(async function(this:ccc.Signer, signed) {
+        return this.client.sendTransaction(signed);
+      });
+      mockDirectApprove.mockImplementation(async () => mockServiceSigner.sendTransaction(tx));
+      client.waitTransaction.mockResolvedValue(confirmed());
+    });
+    afterEach(() => {localStorage.clear();});
+
+    it.each(["lost response", "wrong hash"])("keeps the original approval through %s, reload and a newer campaign cell", async scenario => {
+      let savedAtDispatch: string | null = null;
+      send.mockImplementationOnce(async () => {
+        savedAtDispatch = localStorage.getItem(storageKey());
+        if (scenario === "lost response") throw Error("RPC timed out");
+        return campaignHash as ccc.Hex;
+      });
+      const first = await load();
+      await act(async () => first.result.current.approve(0, currentRows()));
+      expect(savedAtDispatch).toContain(hash);
+      expect(savedAtDispatch).not.toContain("1234abcd");
+      expect(mockDirectApprove).toHaveBeenCalledWith(id, 0, [userId], {allowFeeRetry:false});
+      expect(first.result.current.approval).toMatchObject({phase:"pending",txHash:hash});
+      expect(first.result.current.approval?.feedback).toBeUndefined();
+      expect(first.result.current.busy).toBe(true);
+      expect(client.waitTransaction).not.toHaveBeenCalled();
+      await act(async () => first.result.current.approve(0, currentRows()));
+      first.unmount();
+      const original = mockCampaign.getMockImplementation()!;
+      mockCampaign.mockImplementation(async () => ({...await original(), outPoint:{txHash:campaignHash,index:1n}}));
+      campaign.quests[0].accepted_submission_user_type_ids = [userId,otherOwner];
+      const {result} = await load();
+      expect(result.current.approval).toMatchObject({phase:"pending",txHash:hash});
+      await act(async () => result.current.approve(0, currentRows()));
+      await act(async () => result.current.checkConfirmation());
+      expect(client.waitTransaction).toHaveBeenCalledWith(hash, 1, 180000, 3000);
+      expect(result.current.approval?.phase).toBe("confirmed");
+      expect(result.current.dataset?.context.campaignCell.outPoint.txHash).toBe(campaignHash);
+      expect(result.current.dataset?.campaignData.quests[0].accepted_submission_user_type_ids).toEqual([userId,otherOwner]);
+      expect(localStorage.getItem(storageKey())).toBeNull();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(signer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(mockDirectApprove).toHaveBeenCalledTimes(1);
+    });
+
+    it("only releases a lost response after a matching rejection, never an unknown or mismatched status", async () => {
+      send.mockRejectedValueOnce(Error("RPC timeout"));
+      const {result} = await load();
+      await act(async () => result.current.approve(0, currentRows()));
+      client.waitTransaction.mockResolvedValueOnce(receipt()).mockRejectedValue(Error("Timed out"));
+      client.getTransactionNoCache.mockRejectedValueOnce(Error("Offline"))
+        .mockResolvedValueOnce({status:"rejected", transaction:{hash:() => campaignHash}})
+        .mockResolvedValueOnce({status:"rejected", transaction:tx});
+      for (let i=0; i<2; i++) {
+        await act(async () => result.current.checkConfirmation());
+        expect(result.current.approval?.phase).toBe("pending");
+        expect(result.current.approval?.feedback).toBeUndefined();
+        expect(localStorage.getItem(storageKey())).toContain(hash);
+        await act(async () => result.current.approve(0, currentRows()));
+      }
+      await act(async () => result.current.checkConfirmation());
+      expect(result.current.approval).toMatchObject({phase:"error",feedback:{result:"rejected"}});
+      expect(result.current.busy).toBe(false);
+      expect(localStorage.getItem(storageKey())).toBeNull();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(signer.sendTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it("blocks simultaneous review prompts before the first wallet has returned a hash", async () => {
+      const first = await load(), second = await load();
+      let resolve!: (hash:ccc.Hex) => void;
+      const signature = new Promise<ccc.Hex>(done => {resolve = done;});
+      jest.mocked(signer.sendTransaction).mockReturnValueOnce(signature);
+      let action!: Promise<void>;
+      act(() => {action = first.result.current.approve(0, currentRows());});
+      await waitFor(() => expect(signer.sendTransaction).toHaveBeenCalledTimes(1));
+      await act(async () => second.result.current.approve(0, currentRows()));
+      expect(second.result.current.approval?.message).toContain("already in progress");
+      expect(signer.sendTransaction).toHaveBeenCalledTimes(1);
+      await act(async () => {resolve(hash); await action;});
+      expect(first.result.current.approval?.phase).toBe("confirmed");
+    });
+
+    it("does not bypass an unreadable receipt or access storage outside the isolated QA protocol", async () => {
+      localStorage.setItem(storageKey(), "unreadable");
+      const {result} = await load();
+      expect(result.current.error).toContain("saved approval");
+      await act(async () => result.current.approve(0, currentRows()));
+      expect(mockDirectApprove).not.toHaveBeenCalled();
+      expect(reviewReceiptKey(signer.client, protocolHash, id, reviewer)).toBeUndefined();
+      mockFundingEnabled = false;
+      expect(reviewReceiptKey(signer.client, REVIEWER_QA_PROTOCOL, id, reviewer)).toBeUndefined();
+    });
+
+    it("keeps a second mounted queue from reopening the wallet and protects the receipt across a wallet change", async () => {
+      const first = await load(), second = await load();
+      send.mockRejectedValueOnce(Error("Node lost response"));
+      await act(async () => first.result.current.approve(0, currentRows()));
+      await act(async () => second.result.current.approve(0, currentRows()));
+      expect(second.result.current.approval).toMatchObject({phase:"pending",txHash:hash});
+      expect(signer.sendTransaction).toHaveBeenCalledTimes(1);
+      currentHash = otherOwner;
+      protocol.protocol_config.admin_lock_hash_vec = [otherOwner];
+      const next = {...signer} as typeof signer;
+      jest.mocked(ccc.useSigner).mockReturnValue(next);
+      second.rerender();
+      await waitFor(() => expect(second.result.current.dataset?.signer).toBe(next));
+      expect(second.result.current.approval).toBeNull();
+      expect(second.result.current.busy).toBe(false);
+      expect(localStorage.getItem(storageKey())).toContain(hash);
+      expect(client.waitTransaction).not.toHaveBeenCalled();
+    });
+
+    it("prevents a broadcast on quota failure and never records an unsubmitted wallet cancellation", async () => {
+      const {result} = await load();
+      jest.mocked(signer.sendTransaction).mockRejectedValueOnce(Error("Wallet request cancelled"));
+      await act(async () => result.current.approve(0, currentRows()));
+      expect(result.current.approval?.feedback?.result).toBe("canceled");
+      expect(localStorage.getItem(storageKey())).toBeNull();
+      const storage = jest.spyOn(Storage.prototype,"setItem").mockImplementationOnce(() => {throw Error("Quota exceeded");});
+      try {await act(async () => result.current.approve(0, currentRows()));} finally {storage.mockRestore();}
+      expect(result.current.approval?.message).toContain("Nothing was broadcast");
+      expect(result.current.busy).toBe(false);
+      expect(localStorage.getItem(storageKey())).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    });
+    it("checks a revoked Edit grant before saving the receipt or submitting to the RPC", async () => {
+      const {result} = await load();
+      jest.mocked(signer.sendTransaction).mockImplementationOnce(async function(this:ccc.Signer, signed) {
+        setQaReviewer(true, "view");
+        return this.client.sendTransaction(signed);
+      });
+      await act(async () => result.current.approve(0, currentRows()));
+      expect(result.current.access).toBe("denied");
+      expect(localStorage.getItem(storageKey())).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
   it("rechecks the whole campaign queue, deadline, and Edit permission before publishing",async()=>{
     mockFundingEnabled=true;setQaReviewer(true,"edit");
     const {result}=await load(),data=result.current.dataset!;

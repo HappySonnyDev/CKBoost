@@ -94,6 +94,9 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
   useEffect(() => signer?.onReplaced?.(() => setRevision(value => value + 1)), [signer, revision]);
 
   useEffect(() => {
+    // Disconnect can be followed by the same CCC signer instance, now
+    // representing another account. Never reuse the previous resolution.
+    setResolved(null);
     if (!signer) return;
     let cancelled = false;
     signer.getRecommendedAddressObj().then(address => {

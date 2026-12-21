@@ -23,7 +23,7 @@ function setup(){
   jest.mocked(readProtocolAdminRegistry).mockResolvedValue(registry);
   jest.mocked(readLeaderboardEvidence).mockRejectedValue(new Error("signal is aborted without reason"));
   jest.mocked(readPublicContributors).mockResolvedValue(new Map([[lockHash,{
-    lockHash,lock,address:targetAddress.toString(),name:"QA Contributor",userTypeId:null,telegram:false,submissions:[],
+    lockHash,lock,address:targetAddress.toString(),name:"QA Contributor",avatar:"kai",userTypeId:null,telegram:false,submissions:[],
   }]]));
   const result={record:{periodId:period.id},claims:[{recipient:lock,claimed:false}],finalPreview:{period,
     ranking:[{rank:1,lockScript:lock,lockHash,points:"1",eligible:true,approvedQuests:2,
@@ -166,7 +166,7 @@ test("a failed all-time scan does not override a pending or verified final ranki
   expect(result.current.rows).toBeNull();
   await act(async()=>{resolve(published);await pending;});
   await waitFor(()=>expect(result.current.rows?.[0]).toMatchObject({
-    name:"QA Contributor",lockHash,points:1n,rank:1,eligible:true,questWins:2,
+    name:"QA Contributor",avatar:"kai",lockHash,points:1n,rank:1,eligible:true,questWins:2,
     userTypeId:userHash("b"),userTypeHash:userHash("d"),telegram:true,
     snapshot:{...published.finalPreview!.ranking[0],periodId:period.id},
   }));

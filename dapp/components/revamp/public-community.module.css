@@ -6,6 +6,31 @@
 .modalSelect[data-state]{z-index:90}.heroInner[data-kind=tipping]{padding-top:32px}.heroInner[data-kind=tipping] p{margin-top:4px}.tipArt{right:97px}
 @media(max-width:800px){.hero{height:auto;min-height:176px}.heroInner{min-height:176px}.tipArt{right:8px;top:24px;width:120px;height:auto}.heroInner[data-kind=tipping]{padding-top:24px}.hero p{max-width:65%}}
 
+/* Reserve space for the art even when the introduction wraps on a tablet. */
+@media (min-width: 801px) {
+  .hero:has([data-kind="tipping"]) { height: auto; }
+  .heroInner[data-kind="tipping"] {
+    --art-width: min(32vw, 352px);
+    --art-end: clamp(32px, 16vw - 130px, 97px);
+    min-height: 144px;
+    height: auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding-block: 12px 16px;
+    padding-right: calc(var(--art-end) + var(--art-width) + 24px);
+  }
+  .tipArt {
+    inset: 50% var(--art-end) auto auto;
+    transform: translateY(-50%);
+    width: var(--art-width);
+    height: auto;
+  }
+}
+@media (max-width: 1199px) {
+  .heroInner h1, .heroInner p { width: fit-content; background: var(--ckb-background-canvas); }
+}
+
 .modal { overflow-wrap: anywhere; }
 .modalActions { flex-wrap: wrap; }
 .modalActions > button { white-space: normal; height: auto; min-height: 40px; }
@@ -13,7 +38,16 @@
 /* Size to the ranking pane, which can narrow again when the sidebar reappears. */
 .card > [role="table"] { container: ranks / inline-size; }
 .metricLabel { display: none; }
-@container ranks (max-width: 619px) {
+/* The five wide columns need 702px before a scrollbar. The sidebar can
+   leave less than that on a desktop, even with a wide browser window. */
+@container ranks (620px <= width < 720px) {
+  .rankHead, .rankRow {
+    grid-template-columns: 48px minmax(0, 1fr) 108px 72px 100px;
+    gap: 12px;
+    padding-inline: 16px;
+  }
+}
+@container ranks (width < 620px) {
   .rankHead {
     position: absolute;
     width: 1px;
@@ -30,8 +64,13 @@
   }
   .rankRow > span:first-child { grid-area: 1 / 3; justify-self: end; }
   .rankRow > span:nth-child(2) { grid-area: 1 / 1 / 2 / 3; }
-  .rankRow .personCopy a.personName { white-space: normal; }
-  .rankRow > span:nth-child(n+3) { text-align: left; align-self: stretch; }
+  .rankRow > span:nth-child(n+3) {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    text-align: left;
+    align-self: stretch;
+  }
   .metricLabel {
     display: block;
     font-size: 12px;
@@ -74,6 +113,8 @@
 
 /* The pinned copy sits outside the scrolling rows so all eight remain readable. */
 .rankViewport { overflow-x: hidden; overflow-y: auto; }
+.rankViewport[data-guest="true"] { max-height: 508px; }
+.rankRow .crown { display: block; }
 .rankRow[data-placeholder="true"] { visibility: hidden; }
 .rankRow.pinned { position: relative; min-height: 56px; border: 0; }
 .rankRow.pinned::before {
@@ -85,14 +126,53 @@
 }
 .rankRow > span { min-width: 0; overflow-wrap: anywhere; }
 .rankRow .personCopy > span:first-child { display: flex; align-items: baseline; }
-.rankRow .personCopy .you { flex-shrink: 0; }
+.rankRow .personCopy .you { flex-shrink: 0; margin-left: 16px; }
+.rankRow .personCopy a.personName { white-space: normal; overflow-wrap: anywhere; }
 .rankRow .person .avatar { color: var(--ckb-accent-text); }
 .rankRow .person .avatar, .rankRow > span, .rankHead { font-weight: 500; }
-.rankRow[data-own="true"] .personName { color: var(--ckb-text-primary); }
-.rankRow .copy, .popover .copy, .personCopy .copy, .walletIdentity .copy { width: 14px; height: 14px; background: currentColor; mask: url("/assets/revamp/creation-copy.svg") center / contain no-repeat; }
-.rankRow .copy img, .popover .copy img, .personCopy .copy img, .walletIdentity .copy img { display: none; }
+.rankRow .copy, .popover .copy, .personCopy .copy, .recipient .copy, .walletIdentity .copy { width: 14px; height: 14px; background: currentColor; mask: url("/assets/revamp/creation-copy.svg") center / contain no-repeat; }
+.rankRow .copy img, .popover .copy img, .personCopy .copy img, .recipient .copy img, .walletIdentity .copy img { display: none; }
+button.copy[data-copied=true] {
+  color: var(--ckb-status-success-text);
+  background: currentColor;
+  mask: url("/assets/revamp/contributor-check.svg") center / contain no-repeat;
+}
+.address:has(.copyFallback), .walletIdentity small:has(.copyFallback) { flex-wrap: wrap; }
+.copyFallback {
+  display: block;
+  flex-basis: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 16px;
+}
+.copyFallback code { display: block; user-select: all; }
 .leaderboardFilters { gap: 16px; }
-.leaderboardFilters .timeSelect { font-size: 14px; padding-inline: 16px; max-width: 100%; }
+.leaderboardFilters .timeSelect {
+  max-width: 100%;
+  min-height: 40px;
+  height: auto;
+  padding: 7px 8px 7px 16px;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.leaderboardFilters .timeSelect > span { min-width: 0; }
+.leaderboardFilters .timeSelect > svg { flex: none; }
+.timeOptions { width: var(--radix-select-trigger-width); overflow-wrap: anywhere; }
+.timeOptions [data-radix-select-viewport] { padding-inline: 0; }
+.timeOptions [role="option"] { padding-inline: 16px 12px; }
+.timeOptions [role="option"][data-state="checked"] { color: var(--ckb-text-primary); }
+.timeOptions [role="option"][data-disabled] {
+  min-height: 28px;
+  padding-block: 7px 4px;
+  border-top: 1px solid var(--ckb-border-subtle);
+  border-radius: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
 .leaderboardFilters .periodDates { font-size: 14px; line-height: 20px; font-weight: 400; }
 .heroInner[data-kind="leaderboard"] p { font-weight: 400; }
 .ongoing, .concluded { border-radius: 24px; padding: 3px 8px; border: 1px solid var(--ckb-border-strong); font-size: 12px; line-height: 16px; font-weight: 500; }
@@ -103,10 +183,13 @@
 .standing[data-view="final"] { gap: 16px; }
 .standingHeader button { min-width: 102px; }
 .standingHeader .concluded { min-width: 61px; min-height: 24px; text-align: center; }
-@media (min-width: 1101px) {
+@container ranks (width >= 720px) {
   /* Match the 320px user column inside the desktop table's inset border. */
-  .cardHeader, .rankHead, .rankRow { padding-inline-end: 22px; }
+  .rankHead, .rankRow { padding-inline-end: 22px; }
   .rankHead { line-height: 16px; }
+}
+@media (min-width: 1101px) {
+  .cardHeader { padding-inline-end: 22px; }
   /* The 408px final card has a 360px content area starting 25px from its edge. */
   .standing[data-view="final"] { padding-inline-end: 22px; }
 }
@@ -201,11 +284,10 @@ button.avatar { padding: 0; }
 .prizeGroup .prizeTotal { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:8px; }
 @media (min-width:801px) {
   /* The 360px asset summary extends 2px past the 358px tier grid. */
-  .standing[data-view="final"] + .prizes .prizeGroup { margin-inline-end:-2px; }
-  .standing[data-view="final"] + .prizes .prizeGroup > :not(.prizeTotal) { margin-inline-end:2px; }
+  .standing:is([data-view="final"], [data-view="disconnected"]) + .prizes .prizeGroup { margin-inline-end:-2px; }
+  .standing:is([data-view="final"], [data-view="disconnected"]) + .prizes .prizeGroup > :not(.prizeTotal) { margin-inline-end:2px; }
 }
-.prizeGroup .prizeIcon { flex-basis:14px; height:14px; }
-.prizeGroup .prizeTotal strong svg { flex:none; }
+.prizeGroup .prizeTotal strong svg { flex:none; width:16px; height:16px; }
 .prizeGroup .tierHead, .prizeGroup .tier { display:grid; gap:8px; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
 .prizeGroup[data-count="2"] { --prize-columns: minmax(0,122fr) minmax(0,110fr) minmax(0,110fr); }
 .prizeGroup[data-count="3"] { --prize-columns: minmax(0,122fr) minmax(0,100fr) minmax(0,56fr) minmax(0,56fr); }

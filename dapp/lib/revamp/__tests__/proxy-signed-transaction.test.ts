@@ -1,5 +1,6 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import { CampaignAdminService } from "@/lib/services/campaign-admin-service";
+import { sendTransactionWithFeeRetry } from "@/lib/ckb/transaction-wrapper";
 
 jest.mock("@ckb-ccc/connector-react", () => ({
   ccc: jest.requireActual("@ckb-ccc/core").ccc,
@@ -18,10 +19,31 @@ jest.mock("@/lib/ckb/deployment-manager", () => ({
   deploymentManager: { getCurrentNetwork: () => "testnet", getContractCodeHash: () => undefined },
 }));
 jest.mock("@/lib/services/udt-registry", () => ({ udtRegistry: {} }));
-jest.mock("@/lib/ckb/transaction-wrapper", () => ({}));
+jest.mock("@/lib/ckb/transaction-wrapper", () => ({sendTransactionWithFeeRetry:jest.fn()}));
 jest.mock("@/lib/utils/api", () => ({ injectProxyAuthenticationCell: jest.fn(async () => {}) }));
 jest.mock("@/lib/pending-transactions", () => ({ registerPendingTransaction: jest.fn() }));
 jest.mock("@/lib/ckb/claimable-pool", () => ({ getClaimablePoolLockCodeHash: () => undefined }));
+
+it.each([true, false])("preserves capacity and disables automatic fee prompts only for opted-in direct approvals (%s)", async isolated => {
+  const hex = (byte: string) => `0x${byte.repeat(32)}` as ccc.Hex;
+  const lock = ccc.Script.from({codeHash:hex("11"),hashType:"type",args:"0x"});
+  const type = ccc.Script.from({codeHash:hex("22"),hashType:"type",args:"0x"});
+  const signer = {getRecommendedAddressObj:async () => ({script:lock})} as unknown as ccc.Signer;
+  const service = new CampaignAdminService(signer, hex("66"), hex("77"), type.codeHash, null);
+  const tx = ccc.Transaction.from({outputs:[{lock,type,capacity:500_00000000n}],outputsData:["0x"]});
+  const internals = service as unknown as {
+    buildApproveCompletionTransaction: () => Promise<ccc.Transaction>;
+    ensureSignerPlainCkbInput: () => Promise<void>;
+  };
+  jest.spyOn(internals,"buildApproveCompletionTransaction").mockResolvedValue(tx);
+  jest.spyOn(internals,"ensureSignerPlainCkbInput").mockResolvedValue();
+  jest.mocked(sendTransactionWithFeeRetry).mockResolvedValueOnce(hex("55"));
+  await service.approveCompletion(hex("88"),0,[hex("99")],isolated ? {allowFeeRetry:false} : undefined);
+  expect(sendTransactionWithFeeRetry).toHaveBeenLastCalledWith(signer,tx,{
+    preserveOutputCapacityIndices:new Set([0]),
+    ...(isolated ? {allowFeeRetry:false} : {}),
+  });
+});
 
 it("preserves every proxy-signed raw field while hydrating the local input cache", async () => {
   const hex = (byte: string) => `0x${byte.repeat(32)}` as ccc.Hex;

@@ -97,6 +97,30 @@ describe("lean header account", () => {
     expect(result.current).toMatchObject({isConnected: false, address: null, lockHash: null, points: null});
   });
 
+  it("does not restore the previous identity while reconnecting the very same signer", async () => {
+    const first = wallet(), second = wallet(ownerB, "walletbbbb");
+    const rpc = client([points(5n), points(8n, ownerB)]);
+    connected(first.signer, rpc);
+    const { result, rerender } = mount();
+    await waitFor(() => expect(result.current.points).toBe(5n));
+
+    connected(undefined, rpc);
+    rerender({protocolCell: protocol()});
+    expect(result.current.isConnected).toBe(false);
+    // CCC can reuse the same EVM signer after disconnect. The selected account
+    // may have changed without an accountsChanged listener during that gap.
+    const next = deferred<ccc.Address>();
+    jest.mocked(first.signer.getRecommendedAddressObj).mockReturnValue(next.promise);
+    connected(first.signer, rpc);
+    rerender({protocolCell: protocol()});
+    expect(result.current).toMatchObject({
+      isConnected: true, address: null, lockHash: null, points: null, pointsStatus: "loading",
+    });
+    await act(async () => next.resolve(second.address as ccc.Address));
+    await waitFor(() => expect(result.current.points).toBe(8n));
+    expect(result.current.lockHash).toBe(ownerB);
+  });
+
   it("updates the active wallet on repeated account changes from the same signer", async () => {
     const first = wallet(), second = wallet(ownerB, "walletbbbb");
     const getAddress = jest.fn(async () => first.address);

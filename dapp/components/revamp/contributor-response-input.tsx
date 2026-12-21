@@ -24,5 +24,5 @@ export function ContributorResponseTextarea({compact = false, value, ...props}: 
     observer.observe(parent);
     return () => observer.disconnect();
   }, [resize]);
-  return <RevampTextarea {...props} ref={ref} value={value}/>;
+  return <RevampTextarea rows={2} {...props} ref={ref} value={value}/>;
 }

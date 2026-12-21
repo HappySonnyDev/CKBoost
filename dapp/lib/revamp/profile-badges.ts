@@ -21,8 +21,9 @@ export interface ProfileBadge {
   claimed: boolean;
   /** Unix milliseconds. A receiver record proves claimed even if its date is invalid. */
   claimedAt: number | null;
-  /** Only a separately verified winning result establishes this time. */
+  /** Independently verified eligibility event, never inferred from the grant time. */
   earnedAt?: number | null;
+  historyPending?: boolean;
   /** null means eligibility is unknown, rather than ineligible. */
   claimable: boolean | null;
 }

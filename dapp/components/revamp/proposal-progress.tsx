@@ -1,7 +1,8 @@
 "use client";
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useId, useRef, useState} from "react";
 import {ProgressWheel, LaunchSteps} from "./publication-steps";
 import styles from "./creation-launch-dock.module.css";
+import form from "./community-tip-form.module.css";
 
 const steps = [
   "Initialize proposal comments",
@@ -18,6 +19,7 @@ const instructions = [
 
 export function ProposalProgress({step, onCancel}: {step: 0 | 1 | 2 | 3; onCancel: () => void}) {
   const [collapsed, setCollapsed] = useState(false);
+  const stepsId = useId();
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
     // The review dialog has unmounted. Keep focus on the new status, not Cancel.
@@ -25,7 +27,7 @@ export function ProposalProgress({step, onCancel}: {step: 0 | 1 | 2 | 3; onCance
   }, []);
   return (
     <section ref={panel} tabIndex={-1} className={styles.dock + " " + styles.proposalDock} aria-label="Tip proposal progress">
-      <div className={styles.header}>
+      <div className={styles.header + " " + form.progressHeader}>
         <ProgressWheel count={step} steps={steps} label="Tip proposal steps"/>
         <div className={styles.heading}>
           <strong>Submit tip proposal</strong>
@@ -33,11 +35,12 @@ export function ProposalProgress({step, onCancel}: {step: 0 | 1 | 2 | 3; onCance
         </div>
         {step < 2 && <button className={styles.cancel} type="button" onClick={onCancel}>Cancel</button>}
         <button type="button" className={styles.toggle} onClick={() => setCollapsed(!collapsed)}
-          aria-expanded={!collapsed} aria-label={collapsed ? "Expand proposal progress" : "Minimize proposal progress"}>
+          aria-expanded={!collapsed} aria-controls={collapsed ? undefined : stepsId}
+          aria-label={collapsed ? "Expand proposal progress" : "Minimize proposal progress"}>
           <img alt="" src={collapsed ? "/assets/revamp/creation-expand-progress.svg" : "/assets/revamp/creation-minimize.svg"}/>
         </button>
       </div>
-      {!collapsed && <div className={styles.body}>
+      {!collapsed && <div id={stepsId} className={styles.body}>
         <LaunchSteps count={step} steps={steps} failed={false}/>
       </div>}
     </section>

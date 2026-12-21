@@ -8,6 +8,8 @@ import { usePublishedCampaign } from "@/lib/revamp/use-campaign-results";
 import { readReviewApprovalTime } from "@/lib/revamp/contributor-approval-time";
 import { reviewerPermissionsEnabled } from "@/lib/revamp/reviewer-access-code";
 import { SubmissionReviewPage, SubmissionReviewWorkspace } from "../submission-review";
+import { formatCampaignDeadline } from "@/lib/revamp/campaign-discovery";
+import { createDisplayNameRecord } from "@/lib/profile/profile-data";
 import {planApprovalFunding} from "@/lib/revamp/review-funding-amounts";
 import {currentReviewFunding} from "@/lib/revamp/submission-review-feedback";
 import {markReviewedDeposit,returnAfterConfirmedDeposit,startReviewFunding,takeReviewFundingReturn} from "@/lib/revamp/submission-review-feedback";
@@ -17,6 +19,7 @@ let mockMutationBlock="";
 jest.mock("@/lib/revamp/use-campaign-results",()=>({usePublishedCampaign:jest.fn(()=>false)}));
 jest.mock("@/lib/revamp/use-campaign-mutation",()=>({useCampaignMutationBlock:()=>mockMutationBlock}));
 jest.mock("../reward-conclusion-actions",()=>({__esModule:true,default:()=> <button>Conclude campaign</button>}));
+jest.mock("../campaign-reopen", () => ({__esModule:true,default:() => <button>Extend deadline</button>}));
 jest.mock("@/lib/revamp/review-funding-wallet", () => ({
   readReviewFundingWallet: async () => ({address:"ckt1test2rlz",native:50000000000n,token:0n,
     largest:50000000000n,fee:100000n,storage:15400000000n,change:6300000000n}),
@@ -31,7 +34,7 @@ jest.mock("../theme", () => ({useRevampTheme: () => ({theme: "dark", portalConta
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: React.ReactNode}) => <>{children}</>}));
 jest.mock("next/link",()=>({__esModule:true,default:({children,href,onNavigate}:{children:React.ReactNode;href:string;onNavigate?:()=>void})=>
  <a href={href} onClick={event=>{event.preventDefault();onNavigate?.();}}>{children}</a>}));
-jest.mock("@/lib/utils/campaign-utils", () => ({cellToCampaignDisplay: (cell: {outputData: CampaignDataLike}) => ({title: cell.outputData.metadata.title, shortDescription: "Campaign description", categories: ["Education"], difficulty: "easy", startDate: 1000, endDate: 2000, endorserName: "Endorser"})}));
+jest.mock("@/lib/utils/campaign-utils", () => ({cellToCampaignDisplay: (cell: {outputData: CampaignDataLike}) => ({title: cell.outputData.metadata.title, shortDescription: "Campaign description", categories: ["Education"], difficulty: "easy", startDate: 1000, endDate: Number(cell.outputData.ending_time || 2) * 1000, endorserName: "Endorser"})}));
 jest.mock("../ui", () => ({...jest.requireActual("../ui"), RevampSelect: ({label, value, options, onValueChange}: {label: string; value: string; options: {value: string; label: string}[]; onValueChange: (value: string) => void}) => <select aria-label={label} value={value} onChange={event => onValueChange(event.target.value)}>{options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>}));
 
 const campaignId = `0x${"aa".repeat(32)}`;
@@ -62,6 +65,83 @@ function fixture(single = false) {
 }
 
 describe("review workspace interactions", () => {
+  it("shows a real deadline to View and only mounts reopening for an eligible Edit wallet on the independent QA deployment", async () => {
+    const env = {...process.env};
+    try {
+      process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
+      process.env.NEXT_PUBLIC_CKBOOST_ORGANIZER_AUTH_LOCK_HASHES=campaignId;
+      jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+      const {campaign, review}=fixture(true);
+      const dataset=review.dataset!;
+      campaign.ending_time=1_700_000_000;
+      dataset.signer={client:{addressPrefix:"ckt"}} as ccc.Signer;
+      const context=dataset.context;
+      context.protocolCell={cellOutput:{type:{hash:()=>pin.protocolTypeHash}}} as ccc.Cell;
+      Object.assign(context.campaignCell,{outPoint:{txHash:campaignId,index:0n},cellOutput:{lock:{codeHash:campaignId}}});
+      context.capabilities.roles={...context.capabilities.roles,admin:false};
+      context.capabilities.canEditCampaign=false;
+      const workspace = () => <SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>;
+      const view=render(workspace());
+      const extend=()=>screen.queryByRole("button",{name:"Extend deadline"});
+      expect(screen.getByText("Submissions closed")).toBeVisible();
+      expect(screen.getByText(`The deadline was ${formatCampaignDeadline(Number(campaign.ending_time)*1000)}.`)).toBeVisible();
+      expect(extend()).toBeNull();
+      context.capabilities.canEditCampaign=true;
+      view.rerender(workspace());
+      expect(await screen.findByRole("button",{name:"Extend deadline"})).toBeVisible();
+      process.env.NEXT_PUBLIC_CKBOOST_ORGANIZER_AUTH_LOCK_HASHES="";
+      view.rerender(workspace());
+      expect(extend()).toBeNull();
+      process.env.NEXT_PUBLIC_CKBOOST_ORGANIZER_AUTH_LOCK_HASHES=campaignId;
+      mockMutationBlock="Checking results";
+      view.rerender(workspace());
+      expect(extend()).toBeNull();
+      mockMutationBlock="";
+      jest.mocked(usePublishedCampaign).mockReturnValueOnce(true);
+      view.rerender(workspace());
+      expect(screen.getByText("Concluded")).toBeVisible();
+      expect(screen.queryByText("Submissions closed")).toBeNull();
+      expect(extend()).toBeNull();
+      expect(screen.queryByRole("button",{name:"Approve"})).toBeNull();
+      process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="0";
+      view.rerender(workspace());
+      expect(extend()).toBeNull();
+    } finally {
+      mockMutationBlock="";
+      jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+      for (const key of ["NEXT_PUBLIC_CKBOOST_ISOLATED_QA","NEXT_PUBLIC_CKBOOST_ORGANIZER_AUTH_LOCK_HASHES"]) {
+        if (env[key] === undefined) delete process.env[key];
+        else process.env[key]=env[key];
+      }
+    }
+  });
+  it("shows the profile portrait and copies only the selected contributor's full address, with a manual fallback", async () => {
+    const previous=Object.getOwnPropertyDescriptor(navigator,"clipboard");
+    const writeText=jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error("Blocked"));
+    Object.defineProperty(navigator,"clipboard",{value:{writeText},configurable:true});
+    try {
+      const {campaign,review}=fixture(true);
+      const first="ckt1"+"q".repeat(90)+"9x4k", second="ckt1"+"x".repeat(90)+"9x4k";
+      review.dataset!.submissions=new Map([[0,[{...response(ada,0,1000),walletAddress:first},{...response(bea,0,2000),walletAddress:second}]]]);
+      review.dataset!.userDetails=new Map(details).set(ada,{...details.get(ada)!,profile_data:[createDisplayNameRecord("Ada Liu","kai")]});
+      const {container}=render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);
+      expect(await screen.findByRole("heading",{name:"Ada Liu"})).toBeVisible();
+      expect(container.querySelector('img[src*="kai-studio-headphones"]')).toBeInTheDocument();
+      const copy=()=>screen.getByRole("button",{name:"Copy contributor wallet address"});
+      fireEvent.click(copy());
+      expect(await screen.findByText("Copied")).toBeVisible();
+      expect(writeText).toHaveBeenLastCalledWith(first);
+      fireEvent.click(within(screen.getByRole("list",{name:"Contributors"})).getByText("Bea"));
+      expect(screen.queryByText("Copied")).toBeNull();
+      fireEvent.click(copy());
+      expect(await screen.findByText(second)).toBeVisible();
+      expect(writeText).toHaveBeenLastCalledWith(second);
+      expect(review.approve).not.toHaveBeenCalled();
+    } finally {
+      if(previous)Object.defineProperty(navigator,"clipboard",previous);
+      else Reflect.deleteProperty(navigator,"clipboard");
+    }
+  });
   it("uses the verified pool status for the review header even when there were no winners", () => {
     const {campaign,review}=fixture(true);
     campaign.ending_time=1;

@@ -85,11 +85,26 @@ export function CommunityTipFormPage({tipId}: {tipId?: string}) {
 
 function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   const signer = ccc.useSigner(),
-    {open} = ccc.useCcc(),
+    {open, isOpen} = ccc.useCcc(),
     router = useRouter(),
     queries = useQueryClient();
   const {scope, selected: row} = state,
     actor = state.account.lockHash;
+  const [connectorOpened, setConnectorOpened] = useState(false);
+  const connectorOpener = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (isOpen) {
+      if (!state.account.isConnected) setConnectorOpened(true);
+      return;
+    }
+    // The header shares this connector. Restore only our own invocation.
+    const opener = connectorOpener.current;
+    connectorOpener.current = null;
+    if (!opener?.isConnected || state.account.isConnected) return;
+    const active = document.activeElement;
+    // CCC hides its shadow host on close, which may still hold focus until paint.
+    if (active === document.body || active?.matches("ccc-connector")) opener.focus();
+  }, [isOpen, state.account.isConnected]);
   const qa = useMemo(isCommunityQa, []) && scope?.network === "testnet" && scope.protocolHash === release.protocolHash;
   const capability = useQuery({
     queryKey: ["community-tip-capability", scope?.protocolHash, scope?.protocolCell.outPoint.txHash],
@@ -122,6 +137,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     summary: fields.summary.trim(),
   };
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const missingAmount = Boolean(errors.rewards && !Object.keys(errors).some(key => key.startsWith("reward-")));
   const [review, setReview] = useState(false);
   const [progress, setProgress] = useState<0 | 1 | 2 | 3 | null>(null);
   const [localStage, setLocalStage] = useState<"comments" | "description" | null>(null);
@@ -147,6 +163,12 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [recoveryAttempt, setRecoveryAttempt] = useState(0);
   const reviewButton = useRef<HTMLButtonElement>(null);
+  const focusInvalid = useRef(false);
+  useEffect(() => {
+    if (!focusInvalid.current) return;
+    focusInvalid.current = false;
+    reviewButton.current?.form?.querySelector<HTMLElement>('[aria-invalid="true"],button[aria-describedby="proposal-rewards-error"]')?.focus();
+  }, [errors]);
   const confirmedLink = useRef<HTMLAnchorElement>(null);
   const restoreFocus = useRef(false);
   useEffect(() => {
@@ -240,6 +262,17 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   }, [row, tipId, mayEdit, address, state.registry]);
 
   const [editingReward, setEditingReward] = useState<number | null>(null);
+  const addRewardButton = useRef<HTMLButtonElement>(null);
+  const lastRewardAmount = useRef<HTMLInputElement>(null);
+  const rewardFocus = useRef<"add" | "amount" | null>(null);
+  useEffect(() => {
+    // The Add button becomes disabled at the limit. Move focus only after
+    // the new input is mounted or removing a row has re-enabled the button.
+    const target = rewardFocus.current;
+    rewardFocus.current = null;
+    if (target === "amount") lastRewardAmount.current?.focus();
+    if (target === "add") addRewardButton.current?.focus();
+  }, [draft.rewards.length]);
   const max = BigInt(state.registry?.data?.tipping.expirationSeconds ?? "0");
   const savedDuration = row?.data.metadata.contribution_type_tags
     .find((tag) => tag.startsWith("ckboost:expiration-seconds:"))
@@ -267,7 +300,8 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     setLocalReference("");
     setFields((d) => ({...d, [key]: value}));
     setPrepared(null);
-    setErrors({});
+    // Keep outstanding errors visible and re-index reward errors after removing a row.
+    if (Object.keys(errors).length) setErrors(validateAdminTipDraft({...draft, [key]: value}, assets));
     setError(null);
   }
 
@@ -374,8 +408,9 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   function prepare() {
     if (!canWrite || !mayEdit || !scope || !signer || !actor || receipt || busy) return;
     const found = validateAdminTipDraft(draft, assets);
+    focusInvalid.current = Object.keys(found).length > 0;
     setErrors(found);
-    if (Object.keys(found).length) return;
+    if (focusInvalid.current) return;
     setReview(true);
     setPrepared(null);
     // Resubmissions do not inherit the new form's query string. A previous QA
@@ -431,14 +466,13 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
           markExpired();
           return;
         }
-        if (verified) {
-          checkDescription(verified.reference);
-          setProgress(2);
-        }
+        if (verified) checkDescription(verified.reference);
         if (!tipId) localStorage.setItem(lastKey, prepared.campaignTypeId);
         setNotice("Checking the transaction before requesting a signature…");
         saved = await communityTipTransport.sign(signer, prepared, guard, undefined, () => {
-          if (guard()) setNotice("Waiting for your wallet. Keep this tab open. If no window appears, open your wallet extension to check for a signature request.");
+          if (!guard()) return;
+          if (verified) setProgress(2);
+          setNotice("Waiting for your wallet. Keep this tab open. If no window appears, open your wallet extension to check for a signature request.");
         });
         if (!guard()) return;
         setNotice(null);
@@ -546,11 +580,26 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
           </div>
         ) : !state.account.isConnected ? (
           <div className={common.notice}>
-            <p>Connect your wallet to submit a proposal.</p>
-            <RevampButton onClick={open}>Connect wallet</RevampButton>
+            {connectorOpened && !isOpen ? (
+              <p role="status">No account connected. Unlock your wallet and allow this site to access an account, then try again.</p>
+            ) : <p>Connect your wallet to submit a proposal.</p>}
+            <RevampButton
+              disabled={isOpen}
+              onClick={(event) => {
+                connectorOpener.current = event.currentTarget;
+                open();
+              }}
+            >
+              Connect wallet
+            </RevampButton>
           </div>
         ) : !actor ? (
-          verification
+          state.account.error && !state.account.isLoading ? (
+            <div role="alert" className={common.error}>
+              We couldn’t read your wallet account.{" "}
+              <button type="button" className={common.textLink} onClick={state.account.refresh}>Retry wallet</button>
+            </div>
+          ) : <p role="status" className={common.note}>Checking your wallet account…</p>
         ) : recoveryError ? (
           <div role="alert" className={common.error}>
             <p>{recoveryError}</p>
@@ -668,6 +717,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                   <RevampSelect
                     label={`Reward ${i + 1} asset`}
                     triggerClassName={form.select}
+                    contentClassName={form.assetOptions}
                     value={reward.assetId}
                     disabled={busy}
                     onValueChange={(id) => {
@@ -685,9 +735,10 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                     }))}
                   />
                   <RevampInput
+                    ref={i === draft.rewards.length - 1 ? lastRewardAmount : undefined}
                     aria-label={`Reward ${i + 1} amount`}
-                    aria-invalid={Boolean(errors[`reward-${i}`])}
-                    aria-describedby={errors[`reward-${i}`] ? `proposal-reward-${i}-error` : undefined}
+                    aria-invalid={Boolean(errors[`reward-${i}`]) || (i === 0 && missingAmount)}
+                    aria-describedby={errors[`reward-${i}`] ? `proposal-reward-${i}-error` : i === 0 && missingAmount ? "proposal-rewards-error" : undefined}
                     inputMode="decimal"
                     value={editingReward === i ? reward.amount : reward.amount.replace(/^\d{1,39}(?=\.|$)/,
                       digits => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ","))}
@@ -706,12 +757,10 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                     className={form.trash}
                     disabled={busy}
                     aria-label={`Remove reward ${i + 1}`}
-                    onClick={() =>
-                      update(
-                        "rewards",
-                        draft.rewards.filter((_, n) => n !== i)
-                      )
-                    }
+                    onClick={() => {
+                      if (i === draft.rewards.length - 1) rewardFocus.current = "add";
+                      update("rewards", draft.rewards.filter((_, n) => n !== i));
+                    }}
                   >
                     <span aria-hidden="true" />
                   </button>
@@ -723,19 +772,23 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                 </div>
               ))}
               <button
+                ref={addRewardButton}
                 type="button"
                 className={form.add}
+                aria-describedby={errors.rewards && !draft.rewards.length ? "proposal-rewards-error" : undefined}
                 data-exhausted={draft.rewards.length >= assets.length || undefined}
                 disabled={busy || draft.rewards.length >= assets.length}
                 onClick={() => {
                   const next = assets.find((a) => !draft.rewards.some((r) => r.assetId === a.id));
-                  if (next) update("rewards", [...draft.rewards, {assetId: next.id, amount: ""}]);
+                  if (!next) return;
+                  rewardFocus.current = "amount";
+                  update("rewards", [...draft.rewards, {assetId: next.id, amount: ""}]);
                 }}
               >
                 Add reward
               </button>
               {errors.rewards && (
-                <p role="alert">
+                <p role="alert" id="proposal-rewards-error">
                   {errors.rewards}
                 </p>
               )}

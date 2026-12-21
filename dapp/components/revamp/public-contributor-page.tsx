@@ -1,5 +1,5 @@
 "use client";
-import {useMemo,useState} from "react";
+import {useMemo} from "react";
 import {useQuery} from "@tanstack/react-query";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -15,8 +15,7 @@ import {RevampSiteShell} from "./site-shell";
 import {ProfileWorkspace,profileClaimedBadges,type ProfileResource} from "./profile-workspace";
 import {useProfileTipGrants} from "@/lib/revamp/use-profile-tip-grants";
 import {ProfileActivity} from "./profile-activity";
-import {RevampButton} from "./ui";
-import {DirectTipModal} from "./personal-tip";
+import {ProfileTipButton} from "./personal-tip";
 import tipping from "./public-tipping.module.css";
 
 export function PublicContributorPage({lockHash}:{lockHash:string}){
@@ -44,7 +43,7 @@ export function PublicContributorPage({lockHash}:{lockHash:string}){
   queryFn: ({signal}) => resolvePublicWallet(base!, lockHash as ccc.Hex, signal),
  });
  const person = known ?? resolved.data ?? null;
- const viewer = useHeaderAccount({protocolCell: base?.protocolCell ?? null}), {open} = ccc.useCcc(), [tip,setTip] = useState(false);
+ const viewer = useHeaderAccount({protocolCell: base?.protocolCell ?? null}), {open} = ccc.useCcc();
  const scope = useMemo(() => base && person
   ? makeProfileReadScope(base.client, base.protocolCell, ccc.Address.fromScript(person.lock, base.client), base.network)
   : null, [base, person]);
@@ -69,8 +68,10 @@ export function PublicContributorPage({lockHash}:{lockHash:string}){
  return <RevampSiteShell><ProfileWorkspace publicView breadcrumb={<nav className={tipping.breadcrumb} style={{padding:0,marginBottom:24}} aria-label="Breadcrumb"><Link href="/revamp/leaderboard" prefetch={false}>Leaderboard</Link><span>›</span><span>{person?.name??"Contributor"}</span></nav>}
  status={error?"error":loading?"loading":person?"ready":"error"} identity={profileIdentity} error={error?.message??(!loading&&!person?"No public contributor profile was found for this wallet.":null)} roleLabel={scope?profileRoleLabel(scope,campaigns.data?.reviewerAssigned):null}
  points={resource(points.data,Boolean(scope&&points.isPending),points.error)} campaigns={resource(campaigns.data,Boolean(scope&&campaigns.isPending),campaigns.error)} activities={resource(campaigns.data?.activities,Boolean(scope&&campaigns.isPending),campaigns.error)} rewards={resource(rewards.data,Boolean(scope&&rewards.isPending),rewards.error)} achievements={resource(verifiedBadges ? profileClaimedBadges(verifiedBadges.badges) : undefined,Boolean(scope&&badges.isPending),badges.error)} achievementDefinitionsStatus={badges.data?.definitionsStatus}
- sidebarAction={person&&viewer.lockHash!==person.lockHash?<RevampButton onClick={()=>viewer.isConnected?setTip(true):open()}>Send tip</RevampButton>:null}
+ sidebarAction={person&&scope&&viewer.lockHash!==person.lockHash?<ProfileTipButton
+  key={[scope.network,scope.protocolHash,person.lockHash,viewer.lockHash].join(":")}
+  scope={scope} recipient={person} onConnect={viewer.isConnected?undefined:open}/>:null}
  tipHistory={tips.history} onTabChange={tips.onTabChange}
  activitiesContent={scope?<ProfileActivity key={scope.lockHash} scope={scope} tipHistory={tips.history} submissions={campaigns.data?.activities??[]} badges={badges.data?.badges??[]} people={people.data}/>:undefined}
- onRetry={retry} onRetryPoints={()=>void points.refetch()} onRetryCampaigns={()=>void campaigns.refetch()} onRetryRewards={()=>void rewards.refetch()} onRetryAchievements={()=>void badges.refetch()}/>{tip&&person&&scope&&<DirectTipModal scope={scope} recipient={person} onClose={()=>setTip(false)}/>}</RevampSiteShell>;
+ onRetry={retry} onRetryPoints={()=>void points.refetch()} onRetryCampaigns={()=>void campaigns.refetch()} onRetryRewards={()=>void rewards.refetch()} onRetryAchievements={()=>void badges.refetch()}/></RevampSiteShell>;
 }

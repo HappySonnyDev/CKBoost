@@ -4,13 +4,14 @@ import {decodeClaimablePoolData, encodeClaimablePoolData} from "ckb-claimable-po
 import {getLeaderboardClaimPin,leaderboardClaimRecipient,verifyLeaderboardClaimCode} from "./leaderboard-claims";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import {REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "./reward-qa-scope";
-import {getLatestDisplayName} from "@/lib/profile/profile-data";
+import {getLatestDisplayName,getLatestProfileAvatar} from "@/lib/profile/profile-data";
 import {extractIdentityDisplayName} from "@/lib/utils/identity";
 import {profileTimestamp, readProfilePages, type ProfileReadScope} from "./profile-model";
 import type {AdminRewardPeriod} from "./admin-rewards-model";
 import type {RewardSettlementRank} from "./reward-settlement-model";
 
 export interface PublicContributor {
+  avatar?:string|null;
   lockHash:ccc.Hex; lock:ccc.Script; address:string; name:string|null; userTypeId:ccc.Hex|null; userTypeHash?:ccc.Hex;
   telegram:boolean; submissions:Array<{campaign:ccc.Hex;quest:bigint;at:number|null}>;
 }
@@ -66,6 +67,7 @@ export async function readPublicContributors(scope:ProfileReadScope,signal?:Abor
     const data=UserData.decode(cell.outputData),lock=cell.cellOutput.lock,lockHash=lock.hash();
     if(result.has(lockHash))throw new Error("Multiple current profiles exist for one contributor. Retry after resolving the identity.");
     result.set(lockHash,{lockHash,lock,address:(await ccc.Address.fromScript(lock,scope.client)).toString(),name:getLatestDisplayName(data.profile_data)??extractIdentityDisplayName(data.verification_data.identity_verification_data),userTypeId:id,userTypeHash:cell.cellOutput.type!.hash(),telegram:data.verification_data.telegram_personal_chat_id>0n,
+      ...(process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && scope.network === "testnet" ? {avatar:getLatestProfileAvatar(data.profile_data)} : {}),
       submissions:data.submission_records.map(r=>({campaign:hash(r.campaign_type_id),quest:ccc.numFrom(r.quest_id),at:profileTimestamp(r.submission_timestamp)}))});
   }return result;
 }

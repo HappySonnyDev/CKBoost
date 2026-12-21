@@ -2,7 +2,7 @@ import "@testing-library/jest-dom";
 import {fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import {ccc} from "@ckb-ccc/connector-react";
 import type {PublicContributor} from "@/lib/revamp/public-leaderboard-model";
-import {ContributorIdentity} from "../community-shared";
+import {ContributorIdentity, CopyWallet} from "../community-shared";
 import {RevampThemeProvider} from "../theme";
 
 // Keep the real popover, portal, links and tip button. No wallet or remote queries.
@@ -26,6 +26,27 @@ function setup(own = false) {
   render(<RevampThemeProvider><ContributorIdentity person={person} own={own} onTip={onTip}/></RevampThemeProvider>);
   return {onTip, trigger: screen.getByRole("button", {name: "Ada Lee profile preview"})};
 }
+
+it("offers the current full address when clipboard access fails and clears it after a retry", async () => {
+  const original=Object.getOwnPropertyDescriptor(navigator,"clipboard");
+  const writeText=jest.fn().mockRejectedValueOnce(new Error("Permission denied")).mockResolvedValue(undefined);
+  Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText}});
+  try {
+    const {rerender}=render(<CopyWallet value={person.address}/>);
+    const copy=screen.getByRole("button",{name:"Copy wallet address"});
+    fireEvent.click(copy);
+    expect(await screen.findByRole("alert")).toHaveTextContent(person.address);
+    rerender(<CopyWallet value="ckt1-second-address"/>);
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(copy);
+    expect(await screen.findByRole("button",{name:"Copied wallet address"})).toBeVisible();
+    expect(writeText).toHaveBeenLastCalledWith("ckt1-second-address");
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    if(original)Object.defineProperty(navigator,"clipboard",original);
+    else Reflect.deleteProperty(navigator,"clipboard");
+  }
+});
 
 it("keeps the name linked, opens a keyboard preview and restores focus on Escape", async () => {
   const {trigger} = setup();

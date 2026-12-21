@@ -48,25 +48,33 @@ function Participant({person,me,avatar=false,unranked=false}:{person:Person;me?:
   </div>;
 }
 
-function pointsClaimHref(winner:Winner, me?:string|null, meLock?:string|null) {
-  const claim = winner.pointsClaim;
-  return !winner.claimed && claim && winner.id === me?.toLowerCase() && claim.lockHash === meLock?.toLowerCase()
-    ? `/revamp/rewards/qa/${claim.campaignId}/token-claims?asset=points` : undefined;
+function winnerClaimHref(winner:Winner, me?:string|null, meLock?:string|null) {
+  const claim = winner.pointsClaim ?? winner.payoutClaim;
+  if (!claim || (winner.pointsClaim && winner.payoutClaim) || winner.claimed || !winner.awards.length ||
+    winner.id!==me?.toLowerCase() || claim.lockHash!==meLock?.toLowerCase()) return;
+  const base=`/revamp/rewards/qa/${claim.campaignId}`;
+  if (winner.pointsClaim) return base+"/token-claims?asset=points";
+  if (winner.payoutClaim?.asset==="native") return base+"/claims";
+  if (winner.payoutClaim?.asset==="qaudt") return base+"/token-claims?asset=qaudt";
 }
 
 function awardStatus(winner: Winner) {
   if (!winner.awards.length) return winner.outside ? "Off-platform" : "Placement only";
-  if (winner.outside && winner.awards.length === 1 && / Points?$/.test(winner.awards[0]))
-    return winner.claimed ? "Points claimed" : "Points claimable";
+  if (winner.outside) {
+    const asset=winner.awards.length>1 ? "Testnet rewards" : / Points?$/.test(winner.awards[0]) ? "Points"
+      : winner.awards[0].endsWith(" tCKB") ? "tCKB" : "QAUDT";
+    return asset+(winner.claimed ? " claimed" : " claimable");
+  }
   return winner.claimed ? "Claimed" : "Claimable";
 }
 
 function claimLabel(winner: Winner) {
+  if (winner.payoutClaim) return winner.payoutClaim.asset==="native" ? "Claim tCKB" : "Claim QAUDT";
   return winner.pointsClaim?.mixed ? "Claim winner rewards" : "Claim Points";
 }
 
 function OrganizerAward({amount}: {amount: string}) {
-  return <small>{amount} on Mainnet · Paid separately by the organizer. Payment unverified.</small>;
+  return <small>{amount} on Mainnet · Separate organizer payment. Payment unverified.</small>;
 }
 
 function WinnerCelebration({winner,title,claimHref}:{winner:Winner;title:string;claimHref?:string}) {
@@ -95,12 +103,15 @@ export function CampaignResultsPanel({results,me,meLock,reviewPath,timeZone}:{
   const groups=results.groups.filter(g=>g.winners.length);
   const count=new Set(groups.flatMap(g=>g.winners.map(w=>w.id))).size;
   const contributor = !reviewPath && me && meLock;
+  const myIndex=results.rankings.findIndex(row=>row.id===me?.toLowerCase());
+  const standing=results.rankings[myIndex];
   return <div className={styles.results}>
     {contributor && groups.map(group=>{
       const winner=group.winners.find(w=>w.id===me.toLowerCase());
-      if (!winner || (winner.pointsClaim && winner.pointsClaim.lockHash!==meLock.toLowerCase())) return null;
+      const claim=winner?.pointsClaim ?? winner?.payoutClaim;
+      if (!winner || (claim && claim.lockHash!==meLock.toLowerCase())) return null;
       return <WinnerCelebration key={group.id} winner={winner} title={group.title}
-        claimHref={pointsClaimHref(winner, me, meLock)}/>;
+        claimHref={winnerClaimHref(winner, me, meLock)}/>;
     })}
     <section className={styles.panel} aria-labelledby="winner-list">
       <h2 id="winner-list">Winner list</h2>
@@ -116,7 +127,7 @@ export function CampaignResultsPanel({results,me,meLock,reviewPath,timeZone}:{
           <div className={styles.winners} data-ranked={ranked} data-action={!!reviewPath}>
             <div className={styles.legend} aria-hidden>{ranked && <span>Rank</span>}<span>Winner</span><span>Rewards bonus</span><span>Status</span></div>
             {group.winners.map(w=>{
-              const claimHref=reviewPath && pointsClaimHref(w,me,meLock);
+              const claimHref=reviewPath && winnerClaimHref(w,me,meLock);
               return <div key={w.id} className={styles.award}>
               {ranked && <span className={styles.place}>
                 <Crown rank={w.rank}/>{recognition[w.rank]?.place}
@@ -135,10 +146,16 @@ export function CampaignResultsPanel({results,me,meLock,reviewPath,timeZone}:{
       })}
     </section>
     <section className={styles.rankings} aria-labelledby="campaign-rankings">
-      <header><h2 id="campaign-rankings">Campaign rankings</h2><p>Ranked by Points from approved quests. Winner bonuses are excluded.</p></header>
+      <header>
+        <div><h2 id="campaign-rankings">Campaign rankings</h2><p>Ranked by Points from approved quests. Winner bonuses are excluded.</p></div>
+        {standing && <div className={styles.standing}>
+          <small>Your standing</small>
+          <strong>#{myIndex+1} · {standing.points.toString()} {standing.points===1n?"Point":"Points"}</strong>
+        </div>}
+      </header>
       <table aria-label="Campaign rankings">
         <thead><tr><th>Rank</th><th>Participant</th><th>Total Points</th></tr></thead>
-        <tbody>{results.rankings.map((row,i)=><tr key={row.id}>
+        <tbody>{results.rankings.map((row,i)=><tr key={row.id} aria-current={i===myIndex ? "true" : undefined}>
           <td>#{i+1}</td><td><Participant person={row} avatar me={me}/></td><td>{row.points.toString()}</td>
         </tr>)}</tbody>
       </table>

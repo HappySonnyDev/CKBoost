@@ -304,6 +304,10 @@ export function RewardWorkflowQaudtResults({
     previewError = message(e);
   }
   const feedbackError = error || previewError;
+  const poolName = view?.mixed ? "CKB and Points" : asset;
+  const heading = view?.state.concluded
+    ? `Published ${poolName} results`
+    : allowed && !receipt ? `Publish ${asset} winner results` : `${poolName} winner results`;
   const quests =
     view?.snapshot.campaignData?.quests
       .filter((q) => view.state.quotas.some((value) => value.quest === Number(q.quest_id)))
@@ -314,11 +318,11 @@ export function RewardWorkflowQaudtResults({
         <WorkflowTokenNav id={campaignTypeId} kind={tokenKind} page="token-results" />
         <div className={styles.heading}>
           <div>
-            <h1>{view?.mixed ? "CKB and Points winner results" : `Publish ${asset} winner results`}</h1>
-            <p>
-              {view?.snapshot.campaignData?.metadata.title ??
-                "Select accepted contributors and reserve funded quest bonuses."}
-            </p>
+            <h1>{heading}</h1>
+            <p>{view?.snapshot.campaignData?.metadata.title ?? "Check this campaign’s reward results."}</p>
+            {view?.state.concluded && (
+              <p>These results are read only. The claims page checks whether this wallet has an unclaimed bonus.</p>
+            )}
           </div>
           <RevampButton variant="secondary" disabled={busy || loading} onClick={() => setAttempt((n) => n + 1)}>
             Refresh reward results
@@ -351,11 +355,11 @@ export function RewardWorkflowQaudtResults({
             </div>
             {view.state.concluded && (
               <section className={styles.panel}>
-                <h2>Published winners</h2>
+                <h2>{view.state.awards.length ? "Published winners" : "No winners"}</h2>
                 <div className={styles.actions}>
                   {view.mixed
                     ? <Link href={`/revamp/campaign/${campaignTypeId}`}>View campaign →</Link>
-                    : <Link href={tokenHref(campaignTypeId, "tokens", tokenKind)}>Return unused rewards →</Link>}
+                    : <Link href={tokenHref(campaignTypeId, "tokens", tokenKind)}>View unused rewards →</Link>}
                 </div>
                 {view.state.awards.length ? (
                   <ul className={styles.list}>

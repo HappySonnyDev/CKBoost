@@ -10,6 +10,11 @@ type Proof<T> = {
   address: string; lockHash: string; result: T; signal: AbortSignal;
 };
 
+function needsHistory(b: ProfileBadgeResult["badges"][number]) {
+  return b.claimed && !!b.claimedAt && !b.earnedAt &&
+    (b.classification === "first-submission" || b.classification === "telegram-verification");
+}
+
 // Keep optional proof reads separate from the registry request. A missing
 // proof must never obscure claims or reuse another profile's eligibility.
 function useBadgeProofs(
@@ -21,6 +26,7 @@ function useBadgeProofs(
 ) {
   const [verified, setVerified] = useState<Proof<ProfileBadgeResult> | null>(null);
   const [submission, setSubmission] = useState<Proof<boolean> | null>(null);
+  const [history, setHistory] = useState<Proof<Map<string, number>> | null>(null);
   const address = identity?.address, lockHash = identity?.lockHash;
   const enabled = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && !!result && !!client &&
     client.addressPrefix === "ckt" && !!protocolCell && !!address && !!lockHash &&
@@ -38,6 +44,13 @@ function useBadgeProofs(
     const controller = new AbortController();
     const signal = controller.signal;
     const request = {source: result, client, protocolCell, address, lockHash, signal};
+    if (result.badges.some(needsHistory)) {
+      void import("./qa-claimed-badge-history").then(module =>
+        module.readClaimedBadgeDates(result, client, protocolCell, {address, lockHash}, signal)
+      ).catch(() => new Map<string, number>()).then(dates => {
+        if (!signal.aborted) setHistory({...request, result:dates});
+      });
+    }
     if (checkingSubmission) {
       void import("./qa-first-submission-badge-eligibility").then(module => !signal.aborted &&
         module.isQaFirstSubmissionVerified(result, client, protocolCell, {address, lockHash}, signal)
@@ -48,6 +61,10 @@ function useBadgeProofs(
     // The two independently verified QA fixtures belong to distinct accounts.
     // Load only the proof for this wallet, keeping the original claimed rows
     // visible if the optional proof request fails or the account changes.
+    // Historical reads also cover a spent verification output. Only a new
+    // claim needs the proof bound to the exact, still-live original output.
+    if (address === QA_TELEGRAM_BADGE_ADDRESS && result.badges.some(b =>
+        b.classification === "telegram-verification" && b.claimed)) return () => controller.abort();
     const verify = address === QA_TELEGRAM_BADGE_ADDRESS
       ? import("./qa-telegram-badge-eligibility").then(module => module.verifyQaTelegramBadge)
       : import("./qa-first-win-eligibility").then(module => module.verifyQaFirstWinBadge);
@@ -64,15 +81,22 @@ function useBadgeProofs(
   const current = <T,>(proof: Proof<T> | null) => enabled && proof && !proof.signal.aborted && proof.source === result &&
     proof.client === client && proof.protocolCell === protocolCell && proof.address === address && proof.lockHash === lockHash
     ? proof.result : undefined;
-  const enriched = current(verified), eligible = current(submission);
+  const enriched = current(verified), eligible = current(submission), dates = current(history);
   // The two proofs may finish in either order. Never replace a newer badge
   // row with the rest of the snapshot from a different optional read.
   const visible = useMemo(() => {
-    const base = enriched ?? result;
+    let base = enriched ?? result;
+    if (enabled && base?.badges.some(needsHistory) && (!dates || dates.size)) {
+      base = {...base, badges:base.badges.map(b => {
+        if (!needsHistory(b)) return b;
+        if (!dates) return {...b, historyPending:true};
+        return dates.has(b.id) ? {...b, earnedAt:dates.get(b.id)} : b;
+      })};
+    }
     if (!checkingSubmission || !eligible || !base || base.badges[0] !== first) return base;
     const badges = [{...first, claimable: true}, ...base.badges.slice(1)];
     return {...base, badges, eligibilityUnavailableReason: badges.some(b => b.claimable === null) ? base.eligibilityUnavailableReason : null};
-  }, [checkingSubmission, eligible, first, enriched, result]);
+  }, [checkingSubmission, eligible, first, enriched, result, dates, enabled]);
   return { result: visible, telegramPending: checkingTelegram && !enriched,
     firstSubmissionPending: checkingSubmission && eligible === undefined };
 }

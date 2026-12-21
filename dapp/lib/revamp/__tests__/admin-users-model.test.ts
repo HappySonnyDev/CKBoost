@@ -1,5 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ProtocolData, UserData} from "ssri-ckboost/types";
+import {createDisplayNameRecord} from "@/lib/profile/profile-data";
 import {readAdminTelegramVerifiedAt} from "../admin-users-model";
 import {adminUserFromCell, adminTargetProfile, applyAdminManualVerifications, filterAdminUsers, makeAdminAccessPlan, makeAdminVerificationPayload, readAdminUser, readAdminUserJoinDates, readAdminUsers, sortAdminUsers, type AdminUserSort} from "../admin-users-model";
 import {readAdminUserBirth} from "../admin-overview-model";
@@ -8,6 +9,20 @@ jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/
 jest.mock("../admin-overview-model", () => ({...jest.requireActual("../admin-overview-model"), readAdminUserBirth: jest.fn()}));
 beforeEach(() => jest.clearAllMocks());
 describe("Admin Users exact identities and facts", () => {
+  it("uses the current profile portrait for both the directory and detail only on isolated Testnet", () => {
+    const f = adminUsersFixture();
+    const profile_data = [createDisplayNameRecord("Old name", "sam"), createDisplayNameRecord("New name")];
+    const cell = ccc.Cell.from({...f.userCell(), outputData: ccc.hexFrom(UserData.encode({...f.data, profile_data}))});
+    const env = jest.replaceProperty(process, "env", {...process.env, NEXT_PUBLIC_CKBOOST_ISOLATED_QA: "1"});
+    try {
+      const row = adminUserFromCell(f.scope, cell);
+      expect(row).toMatchObject({displayName: "New name", avatar: "sam"});
+      expect(adminTargetProfile(f.scope, row).identity.avatar).toBe("sam");
+      expect(adminUserFromCell({...f.scope, network: "mainnet"}, cell).avatar).toBeUndefined();
+      process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "0";
+      expect(adminUserFromCell(f.scope, cell).avatar).toBeUndefined();
+    } finally {env.restore();}
+  });
   it("times the actual Telegram change, excluding later edits and refusing gaps or orphaned blocks", async () => {
     const f=adminUsersFixture(), base=f.userCell(), script=base.cellOutput;
     const chain: ccc.Transaction[]=[];

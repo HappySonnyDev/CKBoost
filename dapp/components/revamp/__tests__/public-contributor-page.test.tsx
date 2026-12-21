@@ -13,7 +13,7 @@ import {RevampThemeProvider} from "../theme";
 
 jest.mock("next/link", () => ({__esModule: true, default: ({children, href}: {children: ReactNode; href: string}) => <a href={href}>{children}</a>}));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: ReactNode}) => children}));
-jest.mock("../personal-tip", () => ({DirectTipModal: () => null}));
+jest.mock("../personal-tip", () => ({ProfileTipButton: () => null}));
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {...jest.requireActual("@ckb-ccc/core"), useCcc: () => ({})}}));
 jest.mock("@/lib/revamp/use-header-account", () => ({useHeaderAccount: () => ({isConnected: false})}));
 jest.mock("@/lib/revamp/use-public-protocol", () => ({usePublicProtocol: jest.fn()}));

@@ -10,7 +10,7 @@ import { contributorCapabilities, contributorQuestState } from "@/lib/revamp/con
 import type { useContributorCampaign, useContributorSubmit } from "@/lib/revamp/contributor-hooks";
 import { contributorDraftKey, contributorFieldKind, contributorTasks, MAX_CONTRIBUTOR_FILE_BYTES, parseContributorResponses, readContributorDraft, validateContributorResponses, type ContributorResponses } from "@/lib/revamp/contributor-model";
 import { unwrapStorageReference } from "@/lib/utils/campaign-nostr-content";
-import { RevampButton, RevampInput, RevampTag } from "./ui";
+import { RequiredFieldsSubmit, RevampButton, RevampInput, RevampTag } from "./ui";
 import { CreationModal } from "./creation-modal";
 import { FigmaIcon } from "./figma-icon";
 import { SafeEvidenceValue } from "./submission-evidence";
@@ -81,6 +81,8 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission}
   const status=state.accepted ? "Approved" : state.submission ? "Under review" : started ? "In progress" : "Not started";
   const statusTone=state.accepted ? "green" : state.submission ? "amber" : started ? "violet" : "neutral";
   const reference=state.submission?.submission_content ? unwrapStorageReference(state.submission.submission_content) : "";
+  const showEvidence=!editable && reference.startsWith("nevent1");
+  const showingConfirmation=submission.transaction?.stage==="confirmed" && !submission.transaction.operation && submission.transaction.questId===questId;
   const busy=submission.busy || fileLoading;
   const sending=submission.busy && submission.transaction?.questId===questId && !submission.transaction.operation;
   // The dialog belongs only to the exact record and wallet that opened it.
@@ -148,9 +150,9 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission}
       <div className={styles.questDescription}><ContributorRichText content={quest.metadata.short_description || quest.metadata.long_description || ""}/></div>
       {contentError && <div className={styles.prerequisite} role="alert">{contentError}<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry quest content</RevampButton></div>}
       {state.submission && (data.evidenceLoading || evidenceError) && <div className={styles.prerequisite} role={evidenceError?"alert":"status"}>{evidenceError || "Loading your submitted responses…"}{evidenceError && <RevampButton variant="secondary" size="small" onClick={data.reload}>Retry evidence</RevampButton>}</div>}
-      <form onSubmit={handleSubmit} noValidate>
+      <form onSubmit={handleSubmit} noValidate data-pending-evidence={showEvidence && !state.accepted && !showingConfirmation || undefined}>
         <div className={styles.fields} data-sending={sending || undefined}>
-          {state.submission && !editable && reference.startsWith("nevent1") && <ContributorEvidencePanel reference={reference} verified={!data.evidenceLoading && !evidenceError && typeof existing==="string"}/>}
+          {showEvidence && <ContributorEvidencePanel reference={reference} verified={!data.evidenceLoading && !evidenceError && typeof existing==="string"}/>}
           {(editable || state.submission) && <h3 className={styles.responsesHeading}>Subtask responses</h3>}
           {tasks.map((task,field)=>{
           const kind=contributorFieldKind(task), id=`quest-${questId}-response-${field}`;
@@ -193,19 +195,15 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission}
             {!sending && (state.submission
               ? <RevampButton variant="secondary" disabled={busy} onClick={cancel}>Cancel</RevampButton>
               : <RevampButton variant="secondary" disabled={busy} onClick={saveProgress}>Save progress</RevampButton>)}
-            <span className={styles.submitWrap}>
-              <RevampButton className={styles.submitButton} type="submit" loading={sending || fileLoading}
-                disabled={busy} aria-disabled={invalid || undefined} aria-describedby={invalid?`quest-${questId}-submit-feedback`:undefined}>
-                {sending?"Submitting…":state.submission?"Save changes":"Submit quest"}
-              </RevampButton>
-              {invalid && <span className={styles.requiredTooltip} data-visible={message==="Complete all required fields." || undefined}
-                id={`quest-${questId}-submit-feedback`} role="tooltip">Complete all required fields.</span>}
-            </span>
+            <RequiredFieldsSubmit className={styles.submitButton} loading={sending || fileLoading}
+              disabled={busy} aria-disabled={invalid || undefined} incomplete={invalid}
+              pinned={message==="Complete all required fields."}>
+              {sending?"Submitting…":state.submission?"Save changes":"Submit quest"}
+            </RequiredFieldsSubmit>
           </> : !data.signer && capabilities.submissionsOpen ? <RevampButton onClick={open}>Connect wallet</RevampButton>
             : state.submission ? capabilities.canEditSubmission && !contentError && !evidenceError && !data.evidenceLoading &&
-              <RevampButton variant="secondary" disabled={submission.busy} onClick={start}>
-                {submission.transaction?.stage==="confirmed" && !submission.transaction.operation && submission.transaction.questId===questId &&
-                  <span className={responseStyles.editIcon} aria-hidden="true" />}
+              <RevampButton className={responseStyles.editButton} variant="secondary" disabled={submission.busy} onClick={start}>
+                {showingConfirmation && <span className={responseStyles.editIcon} aria-hidden="true" />}
                 Edit submission
               </RevampButton>
             : capabilities.canSubmitQuest && !contentError && <RevampButton className={styles.startQuest} disabled={submission.busy} onClick={start}>Start quest</RevampButton>}

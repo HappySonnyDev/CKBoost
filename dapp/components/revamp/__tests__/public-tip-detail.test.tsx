@@ -270,6 +270,17 @@ describe("approval and endorsement review", () => {
     expect(review.approve).toHaveBeenCalledTimes(1);
   });
 
+  it("closes personal tipping immediately when endorsement reports expiry before the timer", async () => {
+    const {state, start, reject} = reviewProposal("endorsing");
+    start();
+    await reject(expiredError);
+    expect(state.selected.status).toBe("endorsing");
+    expect(screen.getByText("Expired")).toBeVisible();
+    expect(screen.getByText("This proposal has expired.")).toBeVisible();
+    expect(screen.queryByRole("button", {name: "Add personal tip"})).toBeNull();
+    expect(screen.queryByText(/^Expires /)).toBeNull();
+  });
+
   it("explains a deadline reached during review without calling the wallet", () => {
     const {review, expire} = reviewProposal();
     expire();
@@ -351,6 +362,9 @@ it.each(["author", "recipient", "visitor"])("shows the rejection reason and only
   if (viewer === "recipient") state.account.lockHash = row.recipient.lockHash;
   setup(fixture);
   expect(screen.getByText("Please include a public link.")).toBeVisible();
+  expect(screen.getByText(viewer === "author"
+    ? "You can update this proposal and submit it for review again."
+    : "This proposal was rejected after review.")).toBeVisible();
   expect(screen.getByRole("heading", {name: row.title, level: 2})).toBeVisible();
   const edit = screen.queryByRole("link", {name: "Edit and resubmit"});
   if (viewer === "author") expect(edit).toHaveAttribute("href", "/revamp/tipping/" + row.id + "/edit");
@@ -471,6 +485,24 @@ it("shows the recorded approver and endorser without substituting today's thresh
   expect(endorsement.queryByText(/of 8|\/ 8/)).toBeNull();
 });
 
+it.each([
+  [2, "1 of 2 endorsements"],
+  [1, "1 of 1 endorsement"],
+  [0, "1 endorsement · 0 required"],
+  [-1, "1 endorsement"],
+] as const)("uses the verified target on this endorsement (%s), excluding publication", async (requiredEndorsements, label) => {
+  const fixture = tipDetailFixture();
+  const event = fixture.state.history.find(item => item.kind === "endorsed")!;
+  Object.assign(event, {requiredEndorsements});
+  setup(fixture);
+  await screen.findByText("Community tip paid");
+  const receipt = open(/Proposal endorsed/);
+  expect(receipt.getByText(label)).toBeVisible();
+  expect(receipt.queryByText(/of 8/)).toBeNull();
+  fireEvent.click(receipt.getByRole("button", {name: "Done"}));
+  await waitFor(() => expect(screen.getByRole("button", {name: /Proposal endorsed/})).toHaveFocus());
+});
+
 it("shows incoming tips linked to this proposal only, including direction and the actual transaction", () => {
   const fixture = tipDetailFixture("endorsing");
   const tips = fixture.state.personalTips;
@@ -524,6 +556,18 @@ it("keeps saved-tip confirmation available to a sender when an expired proposal 
   expect(screen.getByText("Check only")).toBeVisible();
   expect(screen.queryByRole("button",{name:"Add personal tip"})).toBeNull();
   expect(mockOpen).not.toHaveBeenCalled();
+});
+
+it("shows only the deadline outside the three-day reminder window", () => {
+  const fixture = tipDetailFixture("endorsing");
+  const deadline = "2027-01-08T12:00:00.000Z";
+  fixture.state.selected.expiresAt = Date.parse(deadline);
+  fixture.state.now = Date.parse(deadline) - 3 * 86_400_000 - 1;
+  const {refreshView} = setup(fixture);
+  expect(screen.getByText("Expires Jan 8, 2027 at 12:00 UTC")).toHaveAttribute("datetime", deadline);
+  fixture.state.now++;
+  refreshView();
+  expect(screen.getByText("Expires in 3 days (Jan 8, 2027 at 12:00 UTC)")).toHaveClass("urgent");
 });
 
 it("shows the exact expiry for a short endorsement window instead of rounding up to a day", () => {

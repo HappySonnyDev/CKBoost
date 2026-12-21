@@ -254,6 +254,14 @@
   border: 0;
 }
 
+.body:has(.detailPage) {
+  padding-bottom: 32px;
+}
+.breadcrumb > span:last-child {
+  color: var(--ckb-text-primary);
+}
+.breadcrumb > a { flex: none; }
+.breadcrumb { align-items: flex-start; }
 .detailPage .requested {
   gap: 16px;
 }
@@ -308,6 +316,9 @@
 }
 .detailPage .people > div {
   min-width: 0;
+}
+.detailPage .personal {
+  overflow-wrap: anywhere;
 }
 .detailPage .personal h2 {
   margin-bottom: 4px;

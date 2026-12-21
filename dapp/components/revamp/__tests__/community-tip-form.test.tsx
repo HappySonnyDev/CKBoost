@@ -19,8 +19,10 @@ import {
 } from "@/lib/revamp/community-tipping-transactions";
 
 const mockPush = jest.fn(),
+  mockOpen = jest.fn(),
   mockSigner = {signMessage: jest.fn()},
   mockPublish = jest.fn();
+let mockConnectorOpen = false;
 jest.mock("@/lib/revamp/qa-proposal-description", () => ({
   ProposalDraftMismatch: jest.requireActual("@/lib/revamp/qa-proposal-description").ProposalDraftMismatch,
   localProposalEventId: jest.requireActual("@/lib/revamp/qa-proposal-description").localProposalEventId,
@@ -37,7 +39,7 @@ jest.mock("next/link", () => ({
   ),
 }));
 jest.mock("@ckb-ccc/connector-react", () => ({
-  ccc: {...jest.requireActual("@ckb-ccc/core"), useSigner: () => mockSigner, useCcc: () => ({open: jest.fn()})},
+  ccc: {...jest.requireActual("@ckb-ccc/core"), useSigner: () => mockSigner, useCcc: () => ({open: mockOpen, isOpen: mockConnectorOpen})},
 }));
 jest.mock("@/lib/revamp/use-public-tipping", () => ({usePublicTipping: jest.fn()}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs", () => ({
@@ -137,6 +139,7 @@ async function create() {
 }
 beforeEach(() => {
   jest.resetAllMocks();
+  mockConnectorOpen = false;
   localStorage.clear();
   global.fetch = jest.fn();
   setState();
@@ -154,6 +157,94 @@ afterEach(() => {
   expect(fetchCalls).not.toHaveBeenCalled();
   expect(mockPublish).not.toHaveBeenCalled();
   expect(mockSigner.signMessage).not.toHaveBeenCalled();
+});
+
+test("closing the connector without an account allows an explicit reconnect and never activates the previous draft", async () => {
+  const disconnected = {account: {isConnected: false, lockHash: null}, verificationStatus: "disconnected", verifiedTelegram: false};
+  setState(disconnected);
+  const rerender = mount();
+  const connect = () => screen.getByRole("button", {name: "Connect wallet"});
+  expect(connect()).not.toHaveFocus();
+  fireEvent.click(connect());
+  expect(mockOpen).toHaveBeenCalledTimes(1);
+  mockConnectorOpen = true;
+  rerender(disconnected);
+  expect(connect()).toBeDisabled();
+  mockConnectorOpen = false;
+  rerender(disconnected);
+  expect(connect()).toHaveFocus();
+  expect(screen.getByText(/allow this site to access an account/i)).toBeInTheDocument();
+  expect(screen.queryByLabelText("Proposal title")).toBeNull();
+  fireEvent.click(connect());
+  expect(mockOpen).toHaveBeenCalledTimes(2);
+  rerender({});
+  fill("Proposal title", "First account");
+  rerender(disconnected);
+  expect(screen.queryByLabelText("Proposal title")).toBeNull();
+  rerender({account: {isConnected: true, lockHash: other}});
+  expect(screen.getByLabelText("Proposal title")).toHaveValue("");
+  expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+  expect(transport.sign).not.toHaveBeenCalled();
+  expect(transport.broadcast).not.toHaveBeenCalled();
+});
+
+test("closing the shared wallet selector does not steal focus from other controls", () => {
+  const disconnected = {account: {isConnected: false, lockHash: null}, verificationStatus: "disconnected", verifiedTelegram: false};
+  setState(disconnected);
+  const rerender = mount();
+  const connect = screen.getByRole("button", {name: "Connect wallet"});
+  const link = screen.getByRole("link", {name: "Tipping"});
+  mockConnectorOpen = true;
+  rerender(disconnected);
+  mockConnectorOpen = false;
+  rerender(disconnected);
+  expect(connect).not.toHaveFocus();
+
+  fireEvent.click(connect);
+  mockConnectorOpen = true;
+  rerender(disconnected);
+  link.focus();
+  mockConnectorOpen = false;
+  rerender(disconnected);
+  expect(link).toHaveFocus();
+});
+
+test("closing the wallet selector releases focus from its hidden shadow host on each retry", () => {
+  const disconnected = {account: {isConnected: false, lockHash: null}, verificationStatus: "disconnected", verifiedTelegram: false};
+  setState(disconnected);
+  const rerender = mount();
+  const connect = screen.getByRole("button", {name: "Connect wallet"});
+  const host = render(React.createElement("ccc-connector", {tabIndex: -1})).container.firstElementChild as HTMLElement;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    fireEvent.click(connect);
+    mockConnectorOpen = true;
+    rerender(disconnected);
+    host.hidden = false;
+    host.focus();
+    expect(host).toHaveFocus();
+    host.hidden = true;
+    mockConnectorOpen = false;
+    rerender(disconnected);
+    expect(connect).toHaveFocus();
+  }
+  expect(mockOpen).toHaveBeenCalledTimes(2);
+});
+
+test("wallet address failures retry the wallet read before checking Telegram or opening the form", () => {
+  const refresh = jest.fn(), retryVerification = jest.fn();
+  const account = {isConnected: true, lockHash: null, refresh};
+  setState({account, verificationStatus: "checking", verifiedTelegram: false});
+  const rerender = mount();
+  expect(screen.getByText(/checking your wallet account/i)).toBeInTheDocument();
+  rerender({account: {...account, error: "No account"}, verificationStatus: "error", verifiedTelegram: false, retryVerification});
+  expect(screen.queryByText(/Telegram/)).toBeNull();
+  expect(screen.queryByLabelText("Proposal title")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "Retry wallet"}));
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(retryVerification).not.toHaveBeenCalled();
+  expect(mockOpen).not.toHaveBeenCalled();
+  expect(transport.sign).not.toHaveBeenCalled();
+  expect(transport.broadcast).not.toHaveBeenCalled();
 });
 
 test("a QA proposal uses only its on-chain summary and requires explicit transaction review", async () => {
@@ -906,6 +997,27 @@ test("changing the reward asset never carries the old numeric amount into a new 
   expect(prepareCommunityTipAction).not.toHaveBeenCalled();
 });
 
+test("focus follows the new reward even at the asset limit and returns to Add after removal", async () => {
+  mount();
+  await waitFor(() => expect(screen.getByRole("button", {name: "Submit for review"})).toBeEnabled());
+  const add = screen.getByRole("button", {name: "Add reward"});
+  add.focus();
+  fireEvent.click(add);
+  expect(add).toBeDisabled();
+  expect(screen.getByLabelText("Reward 2 amount")).toHaveFocus();
+  for (const index of [2, 1]) {
+    const remove = screen.getByRole("button", {name: `Remove reward ${index}`});
+    act(() => remove.focus());
+    fireEvent.click(remove);
+    expect(remove).not.toBeInTheDocument();
+    expect(add).toBeEnabled();
+    expect(add).toHaveFocus();
+  }
+  fireEvent.click(add);
+  expect(screen.getByLabelText("Reward 1 amount")).toHaveFocus();
+  expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+});
+
 test("reward rows keep exact grouped values, prevent duplicate assets and preserve the remaining amount", async () => {
   mount();
   const first = screen.getByLabelText("Reward 1 amount");
@@ -949,7 +1061,36 @@ test("malformed group separators and missing fields have inline errors and canno
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(document.getElementById(field.getAttribute("aria-describedby")!)).toHaveAttribute("role", "alert");
   }
+  expect(screen.getByLabelText("Proposal title")).toHaveFocus();
+  fill("Proposal title", "QA local");
+  expect(screen.getByLabelText("Proposal title")).toHaveFocus();
+  expect(screen.getByLabelText("Proposal title")).toHaveAttribute("aria-invalid", "false");
+  expect(screen.getByLabelText("Reward 1 amount")).toHaveAccessibleDescription("Enter a valid non-negative decimal amount.");
+  fireEvent.click(submit);
+  expect(screen.getByLabelText("Recipient CKB address")).toHaveFocus();
   expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+  expect(transport.sign).not.toHaveBeenCalled();
+});
+
+test("after a failed review, the user can correct the amount or add a deleted reward", async () => {
+  mount();
+  fill("Proposal title", "QA local");
+  fill("Recipient CKB address", address);
+  fill("Contribution summary", "Fix missing rewards");
+  fill("Reward 1 amount", "0");
+  const submit = screen.getByRole("button", {name: "Submit for review"});
+  await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.click(submit);
+  expect(screen.getByLabelText("Reward 1 amount")).toHaveFocus();
+  expect(screen.getByLabelText("Reward 1 amount")).toHaveAccessibleDescription(/Add at least one reward/);
+  fireEvent.click(screen.getByRole("button", {name: "Remove reward 1"}));
+  fireEvent.click(submit);
+  const add = screen.getByRole("button", {name: "Add reward"});
+  expect(add).toHaveFocus();
+  expect(add).toHaveAccessibleDescription(/Add at least one reward/);
+  fireEvent.click(add);
+  fill("Reward 1 amount", "100");
+  expect(screen.queryByText(/Add at least one reward/)).toBeNull();
   expect(transport.sign).not.toHaveBeenCalled();
 });
 
@@ -1048,6 +1189,26 @@ describe("isolated proposal comments", () => {
     expect(transport.broadcast).not.toHaveBeenCalled();
   });
 
+  test("the wallet step starts only once the checked transaction reaches the signer", async () => {
+    let dispatch!: () => void;
+    let reject!: (e: Error) => void;
+    transport.sign.mockImplementationOnce((_signer, _prepared, _guard, _storage, onRequest) =>
+      new Promise((_resolve, fail) => { dispatch = onRequest!; reject = fail; }));
+    const {sign} = await localReview();
+    fireEvent.click(sign);
+    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
+    fireEvent.click(await screen.findByRole("button", {name: "Continue to wallet"}));
+    expect(await screen.findByText(/Checking the transaction before/)).toBeVisible();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    act(() => dispatch());
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
+    expect(screen.queryByRole("button", {name: "Cancel"})).toBeNull();
+    await act(async () => reject(new Error("Request cancelled")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Request cancelled");
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
   test.each(["cancel", "switch"])("ignores an authorization returned after %s", async (action) => {
     let finish!: (value: typeof authorization) => void;
     local.authorizeProposalComments.mockReturnValue(new Promise(resolve => {finish = resolve;}));
@@ -1070,6 +1231,15 @@ describe("isolated proposal comments", () => {
     const {sign} = await localReview();
     fireEvent.click(sign);
     await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "1"));
+    const minimize = screen.getByRole("button", {name: "Minimize proposal progress"});
+    const stepsId = minimize.getAttribute("aria-controls")!;
+    expect(document.getElementById(stepsId)).toHaveTextContent("Store and verify the description");
+    fireEvent.click(minimize);
+    expect(minimize).toHaveAttribute("aria-expanded", "false");
+    expect(document.getElementById(stepsId)).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "Expand proposal progress"}));
+    expect(minimize).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById(stepsId)).toBeVisible();
     fireEvent.click(screen.getByRole("button", {name:"Cancel"}));
     await act(async () => finish(description));
     expect(prepareCommunityTipAction).not.toHaveBeenCalled();

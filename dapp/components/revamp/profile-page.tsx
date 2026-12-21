@@ -16,6 +16,9 @@ import { RevampButton } from "./ui";
 import { useProfileTipGrants } from "@/lib/revamp/use-profile-tip-grants";
 import { ProfileActivity } from "./profile-activity";
 import claimStyles from "./profile-task-claims.module.css";
+import {qaNameEnabled} from "@/lib/revamp/qa-profile-name-scope";
+
+const QaOnboarding = dynamic(() => import("./qa-onboarding").then(m => m.QaOnboarding), {ssr: false});
 
 // Keep the panel stylesheet in the route even on a cold load of the wallet chunk.
 const TaskClaims = dynamic(() => import("./profile-task-claims").then(m => m.ProfileTaskClaims), {
@@ -29,6 +32,8 @@ export function ProfilePage() {
   const qaClaims = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && scope?.network === "testnet";
   const [claims, setClaims] = useState<{actor: string; count: number; history: ProfileRewardRow[]}>();
   const actor = scope?.lockHash;
+  const [editing, setEditing] = useState<string>();
+  const onboarding = process.env.NODE_ENV === "development" && qaClaims && typeof window !== "undefined" && qaNameEnabled(location.host);
   const updateCount = useCallback((count: number) => {
     if (actor) setClaims(old => ({actor, count, history: old?.actor === actor ? old.history : []}));
   }, [actor]);
@@ -61,12 +66,16 @@ export function ProfilePage() {
       throw error;
     }
   }
-  return <RevampSiteShell><ProfileWorkspace {...workspace}
+  return <RevampSiteShell>
+    {onboarding && actor && workspace.identity?.lockHash === actor &&
+      <QaOnboarding key={actor} identity={workspace.identity} editing={editing === actor} dismiss={() => setEditing(undefined)} />}
+    <ProfileWorkspace {...workspace}
     tipHistory={tips.history}
     onTabChange={tab => {workspace.onTabChange(tab); tips.onTabChange(tab);}}
     activitiesContent={workspace.scope?<ProfileActivity key={workspace.scope.lockHash} scope={workspace.scope} tipHistory={tips.history} submissions={workspace.activities.data??[]} badges={badges.badges}/>:undefined}
     onSaveName={saveName}
-    nameSaveUnavailable={missingQaVerifier}
+    onEditProfile={onboarding ? () => setEditing(actor) : undefined}
+    nameSaveUnavailable={missingQaVerifier && !onboarding}
     rewardsDescription={workspace.rewardsLabel}
     claimsPanel={qaClaims && scope && <TaskClaims key={scope.lockHash} scope={scope} userId={workspace.identity?.userTypeId ?? null}
       mixedParticipant={workspace.campaigns.data?.participated.some(c => c.id === mixedTest.campaignTypeId)}

@@ -10,11 +10,12 @@ import type {ProfileTipHistory} from "@/lib/revamp/use-profile-tip-grants";
 import {RevampButton, RevampInput, RevampTag} from "./ui";
 import {FigmaIcon} from "./figma-icon";
 import {useRevampSnackbar} from "./snackbar";
+import {ProfileAvatar} from "./profile-avatar";
 import styles from "./profile-workspace.module.css";
 
 export type ProfileTab = "campaigns" | "activities" | "rewards";
 export type ProfileResource<T> = {data: T | null; loading: boolean; error: string | null};
-export type ProfileIdentity = {address: string; lockHash: string; userTypeId: string | null; displayName: string | null; lastActiveAt: number | null; verifiedTelegram?: boolean};
+export type ProfileIdentity = {address: string; lockHash: string; userTypeId: string | null; displayName: string | null; avatar?: string | null; lastActiveAt: number | null; verifiedTelegram?: boolean};
 export type ProfileCampaignRow = {id: string; title: string; questsSubmitted: number | null; pointsEarned: bigint | null};
 export type ProfileActivityRow = {id: string; campaignId: string; campaignTitle: string; questId: number; questTitle?: string; submittedAt: number | null; status: "pending" | "approved"};
 export type ProfileRewardRow = import("@/lib/revamp/profile-model").ProfileRewardRow;
@@ -25,6 +26,7 @@ export type ProfileClaimedBadge = {
   kind?: "telegram" | "first-submission" | "first-quest-win";
   claimedAt?: number | null;
   earnedAt?: number | null;
+  historyPending?: boolean;
   description?: string | null;
 };
 
@@ -35,6 +37,7 @@ export function profileClaimedBadges(badges: readonly ProfileBadge[]): ProfileCl
     kind: badge.classification === "telegram-verification" ? "telegram" : badge.classification === "other" ? undefined : badge.classification,
     claimedAt: badge.claimedAt,
     earnedAt: badge.earnedAt,
+    historyPending: badge.historyPending,
     description: badge.description,
   }));
 }
@@ -63,6 +66,7 @@ export type ProfileWorkspaceProps = {
   onRetryAchievements?: () => void;
   /** Resolve only after the actual name transaction is confirmed. */
   onSaveName?: (name: string) => Promise<void>;
+  onEditProfile?: () => void;
   nameSaveUnavailable?: boolean;
   onTabChange?: (tab: ProfileTab) => void;
   tipHistory?: ProfileTipHistory;
@@ -121,7 +125,7 @@ function ClaimedBadges({badges, mounted}: {badges: ProfileClaimedBadge[]; mounte
       name={badge.name}
       description={badge.description || (kind === "first-quest-win" ? badgeArtwork[kind].description : undefined)}
       claimedLabel={mounted ? claimedDate(badge.claimedAt ?? null) ?? "Unavailable" : "Loading local time…"}
-      earnedLabel={mounted ? claimedDate(badge.earnedAt ?? null) ?? undefined : undefined}
+      earnedLabel={mounted && badge.historyPending ? "Checking history…" : mounted ? claimedDate(badge.earnedAt ?? null) ?? undefined : undefined}
       open={active === badge.id}
       onOpenChange={open => setActive(current => open ? badge.id : current === badge.id ? null : current)}
     /> : <span className={styles.unknownBadge}>{badge.name}</span>}</li>;
@@ -338,7 +342,7 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
   function sortCampaign(key: "title" | "questsSubmitted" | "pointsEarned") {setSort(previous => ({key, direction: previous?.key === key && previous.direction === "ascending" ? "descending" : "ascending"}));}
   function sortable(label: string, key: "title" | "questsSubmitted" | "pointsEarned") {return <th scope="col" aria-sort={sort?.key === key ? sort.direction : "none"}><button type="button" onClick={() => sortCampaign(key)} aria-label={`Sort by ${label.toLowerCase()}`}>{label}<AssetIcon kind="sort" /></button></th>;}
 
-  return <main className={styles.main} id="revamp-main">
+  return <main className={styles.main} id="revamp-main" tabIndex={-1}>
     <div className={styles.container} data-claims={props.claimsPanel ? true : undefined}>
       {props.publicView?props.breadcrumb:<h1>My profile</h1>}
       {snackbar}
@@ -350,10 +354,15 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
           <aside className={styles.sidebar} aria-label="Profile details">
             <div className={styles.portrait}>
               <div className={styles.cover}><img src="/assets/revamp/profile-cover.svg" width="1512" height="112" alt="" /></div>
-              <div className={styles.avatar} aria-hidden="true">{initials(savedName ?? identity.displayName)}</div>
+              <div className={styles.avatar} aria-hidden="true"><ProfileAvatar value={identity.avatar} fallback={initials(savedName ?? identity.displayName)} /></div>
             </div>
             <div className={styles.identity}>
-              <div className={styles.nameRow}><h2>{displayName}</h2>{props.onSaveName && <button ref={editNameButton} type="button" className={styles.editButton} aria-label="Edit display name" aria-expanded={editing} onClick={() => {setDraftName(savedName ?? identity.displayName ?? ""); setNameError(null); setEditing(true);}} disabled={saving || status === "loading"}><AssetIcon kind="edit" /></button>}</div>
+              <div className={styles.nameRow}><h2>{displayName}</h2>{(props.onEditProfile || props.onSaveName) &&
+                <button ref={editNameButton} type="button" className={styles.editButton}
+                  aria-label={props.onEditProfile ? "Edit display name and avatar" : "Edit display name"}
+                  aria-haspopup={props.onEditProfile ? "dialog" : undefined} aria-expanded={props.onEditProfile ? undefined : editing}
+                  onClick={props.onEditProfile ?? (() => {setDraftName(savedName ?? identity.displayName ?? ""); setNameError(null); setEditing(true);})}
+                  disabled={saving || status === "loading"}><AssetIcon kind="edit" /></button>}</div>
               {editing && props.nameSaveUnavailable && <div className={styles.nameForm}>
                 <p role="status">This QA environment needs a profile verification service to save display names here.</p>
                 <RevampButton type="button" size="small" variant="secondary" onClick={() => {setEditing(false); editNameButton.current?.focus();}}>Close</RevampButton>

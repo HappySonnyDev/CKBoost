@@ -7,6 +7,8 @@ import {useBadgeEligibility, useVerifiedWinBadges} from "../use-verified-win-bad
 const mockVerify = jest.fn();
 const mockTelegram = jest.fn();
 const mockSubmission = jest.fn();
+const mockDates = jest.fn();
+jest.mock("../qa-claimed-badge-history", () => ({readClaimedBadgeDates: mockDates}));
 jest.mock("../qa-first-submission-badge-eligibility", () => ({isQaFirstSubmissionVerified: mockSubmission}));
 jest.mock("../qa-telegram-badge-eligibility", () => ({verifyQaTelegramBadge: mockTelegram}));
 jest.mock("../qa-first-win-eligibility", () => ({verifyQaFirstWinBadge: mockVerify}));
@@ -27,10 +29,29 @@ beforeEach(() => {
   mockVerify.mockReset();
   mockTelegram.mockReset();
   mockSubmission.mockReset();
+  mockDates.mockReset();
 });
 afterEach(() => {
   if (original === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
   else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = original;
+});
+
+it("keeps historical dates separate from live eligibility and clears them on a wallet change", async () => {
+  const first = {...initial.badges[0], id:QA_FIRST_WIN_REGISTRY + ":0", title:"First Submission",
+    classification:"first-submission" as const, claimed:true, claimedAt:1700100000000, claimable:false};
+  const tg = {...first,id:QA_FIRST_WIN_REGISTRY + ":2", title:"Telegram Verification",classification:"telegram-verification" as const};
+  const source = {...initial, badges:[first, initial.badges[0], tg]};
+  mockDates.mockResolvedValueOnce(new Map([[first.id,1700000000000],[tg.id,1700010000000]])).mockRejectedValueOnce(Error("offline"));
+  const {result,rerender} = renderHook(({address})=>useBadgeEligibility(source,client,cell,{...target,address}),
+    {initialProps:{address:String(QA_TELEGRAM_BADGE_ADDRESS)}});
+  expect(result.current.result?.badges[0]).toMatchObject({historyPending:true,claimed:true,claimable:false});
+  await waitFor(()=>expect(result.current.result?.badges[0]).toEqual({...first,earnedAt:1700000000000}));
+  expect(result.current.result?.badges[2]).toEqual({...tg,earnedAt:1700010000000});
+  expect(mockTelegram).not.toHaveBeenCalled();
+  expect(mockSubmission).not.toHaveBeenCalled();
+  rerender({address:"another"});
+  await act(async()=>{});
+  expect(result.current.result).toBe(source);
 });
 
 it.each(["disabled","mainnet","unrelated protocol","no win"])("skips optional reward workflow reads for %s", async mode => {

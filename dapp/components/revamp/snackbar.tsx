@@ -1,7 +1,7 @@
 "use client";
 
 import * as Toast from "@radix-ui/react-toast";
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEventHandler } from "react";
 import { RevampText } from "./ui";
 import styles from "./snackbar.module.css";
 
@@ -11,7 +11,7 @@ type Notice = { tone: Tone; message: string };
 // The leading X is the error glyph. The entire surface is the dismiss target.
 export function SnackbarButton({ tone, message, label, onClick }: Notice & {
   label: string;
-  onClick: () => void;
+  onClick: MouseEventHandler<HTMLButtonElement>;
 }) {
   return <button type="button" className={styles.snackbar} data-tone={tone} aria-label={label} onClick={onClick}
     style={{
@@ -26,6 +26,35 @@ export function SnackbarButton({ tone, message, label, onClick }: Notice & {
 
 function Snackbar({ notice, dismiss }: { notice: Notice; dismiss: () => void }) {
   const viewport = useRef<HTMLOListElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    // Radix routes Tab through focus proxies beside the viewport, and F8 to the viewport itself.
+    const region = viewport.current?.parentElement;
+    if (!region) return;
+    const remember = (event: FocusEvent) => {
+      const from = event.relatedTarget;
+      if (from instanceof Node && region.contains(from)) return;
+      previous.current = from instanceof HTMLElement ? from : null;
+    };
+    region.addEventListener("focusin", remember, true);
+    return () => region.removeEventListener("focusin", remember, true);
+  }, []);
+
+  const restoreFocus = () => {
+    const target = previous.current;
+    if (viewport.current?.contains(document.activeElement) && target?.isConnected &&
+      !target.closest(':disabled, [aria-disabled="true"], [hidden], [inert]')) {
+      target.focus({ preventScroll: true });
+    }
+  };
+  const handleEnter = (event: KeyboardEvent) => {
+    // The F8 viewport and toast item are focusable but have no native Enter action.
+    if (event.key !== "Enter" || event.target !== event.currentTarget || event.defaultPrevented) return;
+    event.preventDefault();
+    restoreFocus();
+    dismiss();
+  };
+
   useLayoutEffect(() => {
     const node = viewport.current;
     const footer = node?.closest("main")?.parentElement?.querySelector(":scope > footer");
@@ -48,11 +77,14 @@ function Snackbar({ notice, dismiss }: { notice: Notice; dismiss: () => void }) 
   }, []);
 
   return <Toast.Provider duration={5000}>
-    <Toast.Root open onOpenChange={open => { if (!open) dismiss(); }}
+    <Toast.Root open onOpenChange={open => { if (!open) dismiss(); }} onEscapeKeyDown={restoreFocus} onKeyDown={handleEnter}
       type={notice.tone === "error" ? "foreground" : "background"} tabIndex={-1} className={styles.toast}>
-      <SnackbarButton {...notice} label={`Dismiss notification · ${notice.message}`} onClick={dismiss} />
+      <SnackbarButton {...notice} label={`Dismiss notification · ${notice.message}`} onClick={event => {
+        if (event.detail === 0) restoreFocus();
+        dismiss();
+      }} />
     </Toast.Root>
-    <Toast.Viewport ref={viewport} className={styles.viewport} />
+    <Toast.Viewport ref={viewport} className={styles.viewport} onKeyDown={handleEnter} />
   </Toast.Provider>;
 }
 

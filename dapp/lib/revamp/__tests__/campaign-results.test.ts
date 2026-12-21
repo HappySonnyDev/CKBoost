@@ -22,7 +22,7 @@ afterEach(()=>{
   else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=original;
 });
 
-function fixture(issue="") {
+function fixture(issue="",asset:"points"|"native"|"qaudt"="points") {
   const f=rewardQaFixture(workflowOperatorLock());
   mockRuntime=f.runtime;
   const {client,campaignCell,campaignId,protocolCell,actor}=f;
@@ -34,30 +34,43 @@ function fixture(issue="") {
   const codes=protocol.protocol_config.script_code_hashes;
   const points=ccc.Script.from({codeHash:codes.ckb_boost_points_udt_type_code_hash,hashType:"type",args:f.runtime.protocol.typeHash});
   const qaudt=ccc.Script.from(QA_UDT_TYPE_SCRIPT);
+  const amounts=asset==="points"?[0n,0n,15n]:asset==="native"?[CKB,0n]:[0n,15n];
+  if (issue==="unused Points") amounts.push(0n);
+  if (issue==="external only") amounts.fill(0n);
+  const balances=[...amounts];
+  if (issue==="mixed pool") balances[asset==="qaudt"?0:1]=1n;
+  const frozen=actor.clone();
+  if (issue==="unsupported lock") frozen.args="0x12";
   const state:WorkflowState={
     owner:f.actorHash,revision:4n,concluded:true,reviewers:[],
-    assets:["0x",ccc.hexFrom(qaudt.toBytes()),ccc.hexFrom(points.toBytes())],
-    quotas:[{quest:1,balances:[0n,issue==="mixed pool"?1n:0n,15n]}],
-    awards:[{quest:1,user,rank:1,amounts:[0n,0n,15n],claimed:issue==="claimed",
-      mainnetCkb:issue==="external prize"?CKB:0n,lock:ccc.hexFrom(actor.toBytes())}],
+    assets:["0x",ccc.hexFrom(qaudt.toBytes()),...(amounts.length===3?[ccc.hexFrom(points.toBytes())]:[])],
+    quotas:[{quest:1,balances}],
+    awards:[{quest:1,user,rank:1,amounts,claimed:issue==="claimed",
+      mainnetCkb:issue.startsWith("external")?CKB:0n,lock:ccc.hexFrom(frozen.toBytes())}],
   };
+  const data=encodeRewardWorkflow(state);
+  const capacity=issue==="short pool"
+    ? ccc.CellOutput.from({lock:script,type:script},data).capacity+balances[0]-1n : 1000n*CKB;
   const before=ccc.Transaction.from({outputs:[{lock:script,type:script,capacity:1000n*CKB}],
     outputsData:[encodeRewardWorkflow({...state, concluded:false,revision:3n,awards:[]})]});
   const parent=ccc.Transaction.from({inputs:[{previousOutput:{txHash:before.hash(),index:0}}],
-    outputs:[{lock:script,type:script,capacity:1000n*CKB}],
-    outputsData:[encodeRewardWorkflow(state)]});
+    outputs:[{lock:script,type:script,capacity}],outputsData:[data]});
   const pool=ccc.Cell.from({outPoint:{txHash:parent.hash(),index:0},cellOutput:parent.outputs[0],outputData:parent.outputsData[0]});
+  const token=asset==="points"?points:qaudt;
   const escrow=ccc.Cell.from({outPoint:{txHash:h(55),index:1},cellOutput:{capacity:300n*CKB,lock:script,
-    type:issue==="wrong token"?qaudt:points},outputData:ccc.hexFrom(ccc.numToBytes(issue==="short escrow"?14n:15n,16))});
+    type:issue==="wrong token"?(token===points?qaudt:points):token},outputData:ccc.hexFrom(ccc.numToBytes(issue==="short escrow"?14n:15n,16))});
+  if (issue==="short storage") escrow.cellOutput.capacity=CKB;
   const type={codeHash:codes.ckb_boost_user_type_code_hash,hashType:"type" as const,
     args:ccc.hexFrom(ConnectedTypeID.encode({type_id:user,connected_key:f.runtime.protocol.typeHash}))};
-  const lock=actor.clone();
+  const lock=frozen.clone();
   if (issue==="profile moved") lock.args="0x12";
   const profile=ccc.Cell.from({outPoint:{txHash:user,index:0},cellOutput:{type,lock,capacity:1000n*CKB},
     outputData:ccc.hexFrom(UserData.encode({verification_data:{telegram_personal_chat_id:0,identity_verification_data:"0x"},
       total_points_earned:0,last_activity_timestamp:1,submission_records:[],profile_data:[],last_bonus_streak_at:0}))});
-  const cells=[pool,escrow,...(issue==="profile missing"?[]:[profile])];
+  const hasEscrow=asset==="native"?issue==="unexpected token":issue!=="missing escrow";
+  const cells=[pool,...(hasEscrow?[escrow]:[]),...(issue==="profile missing"?[]:[profile])];
   for (const cell of cells) f.lives.set(f.point(cell.outPoint),cell);
+  if (issue==="stale escrow") f.lives.delete(f.point(escrow.outPoint));
   Object.assign(client,{
     getTransactionNoCache:async(hash:ccc.Hex)=>{
       if (hash===before.hash()) {
@@ -86,6 +99,29 @@ it("keeps a verified claim available when the publication history is pruned",asy
   const results=await fixture("pruned").read();
   expect(results?.publishedAt).toBeUndefined();
   expect(results?.groups[0].winners[0].pointsClaim).toBeDefined();
+});
+
+describe.each(["native","qaudt"] as const)("%s results",asset=>{
+  it.each(["no Points slot","unused Points","external prize"])("exposes only the verified payout route with %s",async issue=>{
+    const f=fixture(issue,asset);
+    const results=await f.read();
+    const winner=results!.groups[0].winners[0];
+    expect(winner).toMatchObject({id:f.user,awards:[asset==="native"?"1 tCKB":"15 QAUDT"],
+      payoutClaim:{campaignId:f.campaignId,lockHash:f.lockHash,asset}});
+    expect(winner.pointsClaim).toBeUndefined();
+    expect(winner.outside).toBe(issue==="external prize"?"1 CKB":undefined);
+    expect(results!.rankings[0].points).toBe(7n);
+  });
+
+  it.each(["claimed","external only","mixed pool","profile moved","profile missing","unsupported lock",
+    ...(asset==="native"?["short pool","unexpected token"]:["wrong token","short escrow","stale escrow","missing escrow","short storage"])])(
+    "keeps the rankings and closes all routes for %s",async issue=>{
+      const results=await fixture(issue,asset).read();
+      const winner=results!.groups[0].winners[0];
+      expect(winner.payoutClaim).toBeUndefined();
+      expect(winner.pointsClaim).toBeUndefined();
+      expect(results!.rankings[0].points).toBe(7n);
+    });
 });
 
 it("preserves the independent declaration without hiding the verified Points claim or changing rank",async()=>{

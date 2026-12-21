@@ -25,6 +25,13 @@ export interface QaTelegramBadgeProof {
   lockHash: ccc.Hex;
 }
 
+/** Display only. A later profile edit can spend the verified output without
+ * changing the historic event. Never use this date to authorize a claim. */
+export function reviewedTelegramDate(user: ccc.Cell, block: Pick<ccc.ClientBlockHeader, "number" | "hash" | "timestamp">) {
+  if (!qaTelegramEnabled() || block.number !== HEIGHT || block.hash !== BLOCK || block.timestamp !== BigInt(VERIFIED_AT)) return null;
+  try { return reviewedProfile(user).earnedAt; } catch { return null; }
+}
+
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }

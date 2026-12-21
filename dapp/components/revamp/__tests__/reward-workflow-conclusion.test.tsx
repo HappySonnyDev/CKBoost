@@ -27,7 +27,34 @@ test("editing a reviewed bonus clears both the signing action and final acknowle
 test("no-winner mode is an explicit selection and still requires conclusion acknowledgement",async()=>{
   jest.mocked(prepareWorkflowConclusion).mockResolvedValue({...prepared,mode:"no-winners",winners:[],reservedShannons:"0",unusedShannons:"100000000",addedStorageShannons:"0"}as never);mount();await screen.findByRole("button",{name:"Review final results"});fireEvent.change(screen.getByLabelText("Conclusion mode"),{target:{value:"no-winners"}});await preview();expect(prepareWorkflowConclusion).toHaveBeenCalledWith(mockSigner,id,"no-winners",[],expect.any(Function));expect(screen.getByText("Conclude this QA reward pool without winners.")).toBeInTheDocument();expect(screen.getByRole("button",{name:"Sign & publish results"})).toBeDisabled();
 });
-test("View and concluded wallets see results but no publication form",async()=>{jest.mocked(readWorkflowConclusion).mockResolvedValue({...data,canPublish:false}as never);const view=mount();await screen.findByText(/current permission is read only/);expect(screen.queryByRole("button",{name:"Review final results"})).not.toBeInTheDocument();view.unmount();jest.mocked(readWorkflowConclusion).mockResolvedValue({...data,canPublish:false,state:{...data.state,concluded:true}}as never);mount();await screen.findByText("This QA reward pool was concluded without winners.");expect(screen.queryByRole("button",{name:"Review final results"})).not.toBeInTheDocument();});
+test("the heading distinguishes editors, viewers and published results without changing claim or refund routes",async()=>{
+  const editor=mount();
+  await screen.findByRole("heading",{level:1,name:"Publish reward results"});
+  editor.unmount();
+  jest.mocked(readWorkflowConclusion).mockResolvedValue({...data,canPublish:false}as never);
+  const view=mount();
+  await screen.findByText(/current permission is read only/);
+  expect(screen.getByRole("heading",{level:1,name:"Reward results"})).toBeVisible();
+  expect(screen.queryByRole("button",{name:"Review final results"})).not.toBeInTheDocument();
+  view.unmount();
+  jest.mocked(readWorkflowConclusion).mockResolvedValue({...data,canPublish:false,state:{...data.state,concluded:true}}as never);
+  mount();
+  await screen.findByText("This QA reward pool was concluded without winners.");
+  expect(screen.getByRole("heading",{level:1,name:"Published reward results"})).toBeVisible();
+  expect(screen.getByText("These results are read only.")).toBeVisible();
+  expect(screen.getByRole("link",{name:/Check reward eligibility/})).toHaveAttribute("href",`/revamp/rewards/qa/${id}/claims`);
+  expect(screen.getByRole("link",{name:/View unused rewards/})).toHaveAttribute("href",`/revamp/rewards/qa/${id}/refunds`);
+  expect(screen.queryByRole("button",{name:"Review final results"})).not.toBeInTheDocument();
+  expect(signWorkflowConclusion).not.toHaveBeenCalled();
+});
+test("a claimed Testnet bonus does not confirm the separate organizer declaration",async()=>{
+  jest.mocked(readWorkflowConclusion).mockResolvedValue({...data,canPublish:false,state:{...data.state,concluded:true,
+    awards:[{quest:1,user,rank:1,amounts:[100000000n,0n],claimed:true,mainnetCkb:25000000n}]}}as never);
+  mount();
+  await screen.findByText("1 tCKB · Claimed");
+  expect(screen.getByText(/0\.25 CKB on Mainnet/)).toHaveTextContent("not verified by CKBoost");
+  expect(signWorkflowConclusion).not.toHaveBeenCalled();
+});
 test("saved uncertain results survive a current-pool read failure without another signature",async()=>{mockReceipt=receipt;jest.mocked(readWorkflowConclusion).mockRejectedValue(Error("Latest pool needs six confirmations"));mount();await screen.findByRole("alert");expect(screen.getByRole("button",{name:"Check results confirmation"})).toBeInTheDocument();expect(prepareWorkflowConclusion).not.toHaveBeenCalled();expect(signWorkflowConclusion).not.toHaveBeenCalled();});
 test("a saved signature appearing after preview must be reviewed before submission",async()=>{mount();await preview();fireEvent.click(screen.getByRole("checkbox"));mockReceipt={...receipt,phase:"signed"};fireEvent.click(screen.getByRole("button",{name:"Sign & publish results"}));expect(await screen.findByRole("alert")).toHaveTextContent("saved result transaction appeared");expect(broadcastWorkflowConclusion).not.toHaveBeenCalled();});
 test("confirmation refreshes the concluded state and frozen winners",async()=>{

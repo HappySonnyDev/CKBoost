@@ -10,8 +10,9 @@ import styles from "./contributor.module.css";
 
 const topicTones:Record<string,TagTone>={development:"blue",education:"teal",fiber:"cyan",ai:"violet",agents:"magenta",hackathon:"amber"};
 
-export function CampaignHero({ campaign, now, platformApproved, actions, banner, deadline, editHref, reopened, timeZone, concluded }: {
+export function CampaignHero({ campaign, now, platformApproved, actions, banner, deadline, editHref, reopened, timeZone, concluded, showSubmissionDeadline }: {
   concluded?: boolean;
+  showSubmissionDeadline?: boolean;
   campaign: Pick<CampaignDisplay, "title" | "shortDescription" | "categories" | "difficulty" | "startDate" | "endDate" | "endorserName">;
   now: number;
   platformApproved: boolean;
@@ -27,7 +28,7 @@ export function CampaignHero({ campaign, now, platformApproved, actions, banner,
   const difficulty=campaign.difficulty.toLowerCase();
   const difficultyTone:TagTone=difficulty==="hard"?"rose":difficulty==="medium" || difficulty==="intermediate"?"amber":difficulty==="easy"?"green":"neutral";
   const difficultyLabel=difficulty==="medium" || difficulty==="intermediate"?"Intermediate":difficulty==="easy"?"Easy":difficulty==="hard"?"Hard":campaign.difficulty;
-  const closed = platformApproved && status === "completed" && Boolean(editHref);
+  const closed = platformApproved && status === "completed" && Boolean(editHref || showSubmissionDeadline);
   const label = concluded ? "Concluded" : !platformApproved ? "Under review" : closed ? "Submissions closed" : {active:"Active", "ending-soon":"Ending soon", upcoming:"Upcoming", completed:"Completed"}[status];
   const upcoming = platformApproved && status === "upcoming";
   const bannerTone = banner ? styles.bannerCustom : open ? styles.bannerOpen : upcoming ? styles.bannerUpcoming : styles.bannerClosed;

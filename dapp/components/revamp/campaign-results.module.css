@@ -49,7 +49,7 @@
 .place img,.person img { width:24px; height:24px; flex:none; }
 .person > div { min-width:0; }
 .award .person { padding-right:8px; }
-.person strong { font-size:16px; line-height:24px; }
+.person strong { font-size:16px; line-height:24px; font-weight:700; }
 .person small { line-height:20px; }
 .avatar,.you,.bonus { display:inline-flex; align-items:center; justify-content:center; font-size:12px; line-height:16px; padding:2px 8px; border-radius:24px; }
 .avatar,.bonus { color:var(--ckb-accent-text); background:var(--ckb-accent-subtle); }
@@ -61,7 +61,15 @@
 .you { margin-left:8px; color:var(--ckb-brand-text); background:var(--ckb-brand-subtle); }
 .award .view { justify-self:start; padding:9px 16px; border:1px solid var(--ckb-action-secondary-border); border-radius:8px; font-weight:700; }
 .view:hover,.group summary:hover { background:var(--ckb-background-hover); }
-.rankings header { padding:16px 24px; }
+.rankings header { padding:16px 24px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px 24px; }
+.rankings header > div { min-width:0; }
+.standing { display:grid; gap:4px; text-align:right; }
+.standing small,.rankings .avatar { font-weight:500; }
+.standing strong,.rankings td:last-child { font-size:16px; line-height:24px; }
+.rankings tr[aria-current="true"] { background:var(--ckb-brand-subtle); }
+.rankings td:first-child { color:var(--ckb-text-secondary); }
+.rankings .person small { font:400 14px/20px 'CKBoost Mono', monospace; }
+.rankings .you { font-weight:400; }
 .rankings table { width:100%; table-layout:fixed; border-collapse:separate; border-spacing:0; text-align:left; }
 .rankings th,.rankings td { padding:8px 16px; text-align:left; }
 .rankings th { height:40px; color:var(--ckb-text-muted); background:var(--ckb-background-subtle); font-weight:400; }
@@ -79,6 +87,8 @@
   .celebration h2 { font-size:24px; line-height:32px; }
   .prize strong { font-size:20px; line-height:28px; }
   .panel,.rankings header { padding:16px; }
+  .rankings header { align-items:flex-start; flex-direction:column; }
+  .standing { text-align:left; }
   .legend { display:none; }
   .award { grid-template-columns:minmax(0,1fr); gap:8px; padding-block:16px; }
   .winners[data-ranked="false"] .award > :first-child { grid-column:1; }

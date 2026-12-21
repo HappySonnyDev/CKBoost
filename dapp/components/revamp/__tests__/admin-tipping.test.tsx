@@ -145,6 +145,26 @@ test("the first rule can be cancelled without leaving an empty table or a pendin
   expect(screen.queryByRole("button",{name:"Save changes"})).not.toBeInTheDocument();
   expect(saveSettings).not.toHaveBeenCalled();
 });
+test("removing the first new rule returns an empty policy to its unchanged state without a signature",()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:[],approverLockHashes:[hash(3)]};
+  const saveSettings=jest.fn();
+  mount(<TipSettingsForm state={state({settingsAvailable:true,settings,saveSettings})}/>);
+  expect(screen.getByRole("heading",{name:"No approval rules yet"})).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"Add rule"}));
+  fireEvent.change(screen.getByLabelText("Rule 1 threshold"),{target:{value:"200"}});
+  fireEvent.click(screen.getByRole("button",{name:"Save rule"}));
+  const table=within(screen.getByRole("table",{name:"Approval rules"}));
+  expect(table.getByText("200")).toBeVisible();
+  expect(table.getByText("2 approvals")).toBeVisible();
+  expect(screen.getByRole("button",{name:"Save changes"})).toBeEnabled();
+  fireEvent.click(table.getByRole("button",{name:"Remove rule 1"}));
+  expect(screen.getByRole("heading",{name:"No approval rules yet"})).toBeVisible();
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"Save changes"})).not.toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"Cancel changes"})).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(saveSettings).not.toHaveBeenCalled();
+});
 test("cancelling an invalid threshold restores it and keeps earlier policy edits for review",async()=>{
   const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000","500000000000"],approverLockHashes:[hash(3)]};
   const saveSettings=jest.fn();
@@ -482,6 +502,28 @@ test("proposal history renders a stable server placeholder and hydrates with loc
   expect(container).not.toHaveTextContent("Loading local time…");
 });
 
+test("proposal details abbreviate the ID and wallet addresses but copy each original value", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(navigator,"clipboard");
+  const writeText = jest.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText}});
+  try {
+    const selected = detailRow();
+    const address = "ckt15638qqqqqqqqqqqqqqqqq3owe39x4k";
+    selected.recipient = {...selected.recipient, name:"Fiber Builder", address};
+    mount(<TipProposalDetail state={state({detailMode:true,selected})}/>);
+    expect(screen.getByText("0x0000…0003")).toHaveAttribute("title",selected.id);
+    expect(screen.getByText("ckt15638…3owe39x4k")).toHaveAttribute("title",address);
+    for (const [label,value] of [["Proposal type ID",selected.id],["Recipient identity",address]]) {
+      fireEvent.click(screen.getByRole("button",{name:"Copy "+label}));
+      expect(await screen.findByText(label+" copied.")).toBeInTheDocument();
+      expect(writeText).toHaveBeenLastCalledWith(value);
+    }
+  } finally {
+    if(descriptor) Object.defineProperty(navigator,"clipboard",descriptor);
+    else Reflect.deleteProperty(navigator,"clipboard");
+  }
+});
+
 test("the pending review queue uses the short address while searching the full recipient", () => {
   const address = "ckt1abcdef1234567890uvwxyz4567890dxn0";
   const selected: AdminTipRow = {
@@ -565,16 +607,19 @@ describe("community pool funding and reward menus", () => {
   const submitButton = () => screen.getByRole("button", {name: "Add funds"});
   const menu = (name:string) => fireEvent.keyDown(screen.getByRole("combobox",{name}),{key:"ArrowDown"});
 
-  test("the admin list counts endorsements after publication, leaving the full approval count in the detail",async()=>{
-    const row=detailRow();
+  test.each([
+    {supporters:[hash(1)], required:2, progress:"0 / 1"},
+    {supporters:[hash(1),hash(8)], required:3, progress:"1 / 2"},
+  ])("the admin list counts $progress endorsements after publication without altering the full approval requirement",async({supporters,required,progress})=>{
+    const row={...detailRow(),supporters,requiredApprovals:required};
     mount(<AdminTippingWorkspace state={state({rows:[row],viewerLockHash:hash(1)})}/>);
     menu("Proposal view");
     fireEvent.click(await screen.findByRole("option",{name:"Endorsing"}));
     const table=within(screen.getByRole("table",{name:"Tip proposals"}));
-    expect(table.getByText("Endorsing 0 / 1")).toBeVisible();
-    expect(table.queryByText("Endorsing 1 / 2")).toBeNull();
-    expect(row.supporters).toHaveLength(1);
-    expect(row.requiredApprovals).toBe(2);
+    expect(table.getByText("Endorsing "+progress)).toBeVisible();
+    expect(table.queryByText(`Endorsing ${supporters.length} / ${required}`)).toBeNull();
+    expect(row.supporters).toHaveLength(required-1);
+    expect(row.requiredApprovals).toBe(required);
   });
 
   test("admins can find another author's expired proposal without adding it to Needs my review",async()=>{

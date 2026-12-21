@@ -1,23 +1,54 @@
 "use client";
-import {type ReactNode,useState,useRef,useEffect} from "react";
+import {type ReactNode,type RefObject,useState,useRef,useEffect} from "react";
 import Link from "next/link";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import {ContributorPopover} from "./contributor-popover";
+import {ProfileAvatar} from "./profile-avatar";
 import {useRevampTheme} from "./theme";
 import type {LeaderboardRow,PublicContributor} from "@/lib/revamp/public-leaderboard-model";
 import styles from "./public-community.module.css";
 
 export const shortWallet=(s:string)=>s.length>18?`${s.slice(0,4)}…${s.slice(-4)}`:s;
-export function CopyWallet({value}:{value:string}){const [copied,setCopied]=useState(false);return <button type="button" className={styles.copy} aria-label={copied?"Copied wallet address":"Copy wallet address"} title={copied?"Copied":value} onClick={()=>void navigator.clipboard.writeText(value).then(()=>{setCopied(true);setTimeout(()=>setCopied(false),1500);})}><img src="/assets/revamp/contributor-copy.svg" width="14" height="14" alt=""/></button>;}
+export function CopyWallet({value}:{value:string}) {
+  const [result,setResult]=useState<{address:string;copied:boolean}|null>(null);
+  const copied=result?.address===value && result.copied;
+  useEffect(()=>{
+    if(!result?.copied)return;
+    const timer=setTimeout(()=>setResult(null),1500);
+    return ()=>clearTimeout(timer);
+  },[result]);
+  async function copy(){
+    try {
+      await navigator.clipboard.writeText(value);
+      setResult({address:value,copied:true});
+    } catch {
+      setResult({address:value,copied:false});
+    }
+  }
+  return <>
+    <button type="button" className={styles.copy} data-copied={copied}
+      aria-label={copied?"Copied wallet address":"Copy wallet address"} title={copied?"Copied":value} onClick={copy}>
+      <img src="/assets/revamp/contributor-copy.svg" width="14" height="14" alt=""/>
+    </button>
+    {result?.address===value && !result.copied && <span className={styles.copyFallback} role="alert">
+      Copy unavailable. Select the address to copy it manually. <code>{value}</code>
+    </span>}
+  </>;
+}
 export function CommunityHero({kind}:{kind:"leaderboard"|"tipping"}){return <header className={styles.hero}><div className={styles.heroInner} data-kind={kind}><img className={styles.stars} src="/assets/revamp/leaderboard-stars.svg" alt=""/><h1>{kind==="leaderboard"?"Leaderboard":"Tipping"}</h1><p>{kind==="leaderboard"?"See where you rank overall and in each reward period.":"Explore approved contributions and send a personal CKB or UDT tip from your wallet."}</p>{kind==="leaderboard"?<div className={styles.crowns} aria-hidden="true"><img src="/assets/revamp/leaderboard-silver.svg" alt=""/><img src="/assets/revamp/leaderboard-gold.svg" alt=""/><img src="/assets/revamp/leaderboard-bronze.svg" alt=""/></div>:<img className={styles.tipArt} src="/assets/revamp/tipping-art.svg" alt=""/>}</div></header>;}
-export function CommunityModal({title,description,hideHeader=false,children,onClose,busy=false}:{
+export function CommunityModal({title,description,hideHeader=false,children,onClose,busy=false,opener}:{
   title:string; description?:string; hideHeader?:boolean; children:ReactNode; onClose:()=>void; busy?:boolean;
+  opener?:RefObject<HTMLElement|null>;
 }){const {portalContainer}=useRevampTheme();
   // These controlled dialogs have no Radix Trigger. Retain the actual invoker.
-  const invoker=useRef<HTMLElement|null>(null);
+  const localOpener=useRef<HTMLElement|null>(null);
+  const invoker=opener??localOpener;
   return <Dialog.Root open onOpenChange={open=>{if(!open&&!busy)onClose();}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.modalOverlay}/><Dialog.Content className={styles.modal} {...(description ? {} : {"aria-describedby": undefined})}
-    onOpenAutoFocus={()=>{invoker.current=document.activeElement instanceof HTMLElement ? document.activeElement : null;}}
+    onOpenAutoFocus={()=>{
+      if(!invoker.current?.isConnected && document.activeElement instanceof HTMLElement && document.activeElement!==document.body)
+        invoker.current=document.activeElement;
+    }}
     onCloseAutoFocus={event=>{
       event.preventDefault();
       if(invoker.current?.isConnected && document.activeElement===document.body)invoker.current.focus({preventScroll:true});
@@ -72,7 +103,7 @@ export function ContributorIdentity({person,metrics,onTip,own=false}:{person:Pub
           cancelTimer();
           preview.current=false;
           content.current?.focus();
-        }}>{letters}</Popover.Trigger>
+        }}><ProfileAvatar value={person.avatar} fallback={letters}/></Popover.Trigger>
       <Popover.Portal container={portalContainer??undefined}>
         <Popover.Content ref={content} aria-label={`${name} profile`} side="top" align="start"
           sideOffset={8} collisionPadding={16} className={styles.popover}

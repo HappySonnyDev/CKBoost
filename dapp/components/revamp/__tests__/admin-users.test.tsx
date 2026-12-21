@@ -7,6 +7,34 @@ import {adminUsersPresentationFixture} from "./admin-users.fixture";
 jest.mock("next/link", () => ({__esModule: true, default: ({children, href, prefetch: _prefetch, ...props}: {children: ReactNode; href: string; prefetch?: boolean}) => <a href={href} {...props}>{children}</a>}));
 const mount = (node: ReactNode) => render(<RevampThemeProvider>{node}</RevampThemeProvider>);
 describe("Admin Users working presentation", () => {
+  it("shows the member's saved portrait in the directory, profile and identity check, with an initials fallback", () => {
+    const workspace = adminUsersPresentationFixture();
+    workspace.target!.avatar = "sam";
+    const portrait = 'img[src="/assets/revamp/onboarding/sam-knit-cap.svg"]';
+    const directory = mount(<AdminUsersWorkspace workspace={workspace} />);
+    const row = screen.getByRole("row", {name: /Fiber Builder/});
+    expect(row.querySelector(portrait)).toBeVisible();
+    expect(screen.getByText("CE")).toBeVisible();
+    directory.unmount();
+    const profile = mount(<AdminUserProfile workspace={workspace} />);
+    const photo = profile.container.querySelector(portrait);
+    expect(photo).toBeVisible();
+    fireEvent.error(photo!);
+    expect(screen.getByText("FB")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", {name: "Verify identity"}));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector(portrait)).toBeVisible();
+    expect(dialog).toHaveTextContent(workspace.target!.address);
+  });
+  it("does not fetch untrusted portraits or local photo digests on another host", () => {
+    const workspace = adminUsersPresentationFixture();
+    workspace.visible[0].avatar = "https://example.org/avatar.png";
+    workspace.visible[1].avatar = "sha256:" + "fa".repeat(32);
+    mount(<AdminUsersWorkspace workspace={workspace} />);
+    expect(screen.getByText("FB")).toBeVisible();
+    expect(screen.getByText("CE")).toBeVisible();
+    expect(screen.getByRole("table", {name: "Users"}).querySelector('img[src*="avatar"]')).toBeNull();
+  });
   it("keeps a wrapped wallet address intact in both search and access fields", () => {
     const workspace = adminUsersPresentationFixture();
     workspace.onSearch = jest.fn();
@@ -29,14 +57,14 @@ describe("Admin Users working presentation", () => {
     const table = screen.getByRole("table", {name: "Users"}); expect(within(table).getAllByRole("row")).toHaveLength(5);
     expect(screen.getByRole("link", {name: "Fiber Builder"})).toHaveAttribute("href", `/revamp/admin/users/${workspace.visible[0].id}`);
     const route = within(table).getAllByRole("row")[4]; expect(within(route).getByText("Telegram")).toBeInTheDocument(); expect(within(route).getByText("Manual")).toBeInTheDocument();
-    expect(screen.getByText("Unavailable")).toHaveAttribute("title", "Creation time unavailable"); expect(screen.getByText(/Points are the recorded earned total/)).toBeInTheDocument();
+    expect(screen.getByText("Unavailable")).toHaveAttribute("title", "Creation time unavailable"); expect(screen.getByText(/Open user details to see the spendable balance/)).toBeInTheDocument();
   });
   it("exposes four focusable sort buttons and announces just the active column", () => {
     const workspace = adminUsersPresentationFixture(); workspace.onSort = jest.fn();
     const view = mount(<AdminUsersWorkspace workspace={workspace} />);
     const table = screen.getByRole("table", {name: "Users"});
     expect(within(table).getByRole("columnheader", {name: "Last active"})).toHaveAttribute("aria-sort", "descending");
-    for (const [name, field] of [["User", "user"], ["Points", "points"], ["Last active", "lastActive"], ["Time joined", "joined"]]) {
+    for (const [name, field] of [["User", "user"], ["Recorded points", "points"], ["Last active", "lastActive"], ["Time joined", "joined"]]) {
       const button = within(table).getByRole("button", {name});
       expect(button).toHaveAttribute("type", "button");
       button.focus(); expect(button).toHaveFocus();

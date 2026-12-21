@@ -30,3 +30,7 @@
 .main[data-deposit] .actions button { white-space: normal; height: auto; min-height: 40px; }
 .main[data-deposit] .actions p { flex: 0 0 100%; min-width: 0; }
 .main[data-deposit] :is(.details,.panel p) + p { margin-top: 12px; }
+
+.main[data-reviewers] { overflow-wrap: anywhere; }
+.main[data-reviewers] .error { color: var(--ckb-status-error-text); }
+.main[data-reviewers] .panel p + p { margin-top: 12px; }

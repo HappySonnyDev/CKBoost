@@ -1,6 +1,6 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import { CampaignData, ConnectedTypeID, ProtocolData, UserData } from "ssri-ckboost/types";
-import { getLatestDisplayName } from "@/lib/profile/profile-data";
+import { getLatestDisplayName, getLatestProfileAvatar } from "@/lib/profile/profile-data";
 import { extractIdentityDisplayName } from "@/lib/utils/identity";
 import { verifyCampaignOwnership } from "./campaign-permissions";
 import { decodeCampaignReviewers, REVIEWER_ACCESS_MARKER, REVIEWER_QA_PROTOCOL } from "./reviewer-access";
@@ -12,6 +12,7 @@ export interface ProfileCampaignRow { id: string; title: string; questsSubmitted
 export interface ProfileActivityRow { id: string; campaignId: string; campaignTitle: string; questId: number; questTitle?: string; submittedAt: number | null; status: "pending" | "approved" }
 export interface ProfileRewardRow { id: string; campaignId: string | null; campaignTitle: string; amount: bigint; amountLabel?: string; assetLabel?: string; rewardLabel?: string; transactionHash: string | null; explorerUrl: string | null; occurredAt: number | null }
 export interface ProfileIdentity {
+  avatar?: string | null;
   address: string; lockHash: string; userTypeId: string | null; displayName: string | null;
   lastActiveAt: number | null; verifiedTelegram: boolean;
   userCell: ccc.Cell | null; user: ReturnType<typeof UserData.decode> | null;
@@ -117,6 +118,8 @@ export async function readProfileIdentity(scope: ProfileReadScope, signal?: Abor
   }
   const user = userCell ? UserData.decode(userCell.outputData) : null;
   return { address: scope.address, lockHash: scope.lockHash, userCell, user,
+    ...(scope.network === "testnet" && process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1"
+      ? {avatar: getLatestProfileAvatar(user?.profile_data)} : {}),
     userTypeId: userCell ? connected(userCell, code, scope.protocolHash)!.type_id : null,
     displayName: user ? getLatestDisplayName(user.profile_data) ?? extractIdentityDisplayName(user.verification_data.identity_verification_data) : null,
     lastActiveAt: user ? profileTimestamp(user.last_activity_timestamp) : null,

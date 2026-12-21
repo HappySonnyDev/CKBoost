@@ -192,14 +192,17 @@ function Summary({item, state}: {item: Activity; state: State}) {
       </>
     );
   if (kind === "endorsed") {
-    // The first signature publishes the proposal. Historical records contain
-    // the approvals, but do not snapshot the threshold in force at that time.
-    const count = data?.supporter_lock_hashes.length;
+    // Publication is not an endorsement. Only the event's verified registry
+    // can supply the historical target. Rules can change between votes.
+    const votes = (data?.supporter_lock_hashes.length ?? 0) - 1;
+    const required = item.event.requiredEndorsements;
+    const known = required !== undefined && Number.isSafeInteger(required) && required >= 0;
+    const progress = known && votes <= required
+      ? `${votes} of ${required} endorsement${required === 1 ? "" : "s"}`
+      : `${votes} endorsement${votes === 1 ? "" : "s"}${known ? ` · ${required} required` : ""}`;
     return (
       <>
-        <strong>
-          {count && count > 1 ? count - 1 + (count === 2 ? " endorsement" : " endorsements") : "Endorsement recorded"}
-        </strong>
+        <strong>{votes > 0 ? progress : "Endorsement recorded"}</strong>
         <span className={styles.inline}>
           Endorsed by <Identity hash={actorLockHash} people={state.people} />
         </span>

@@ -6,6 +6,7 @@ import { readCampaignPublicationTime } from "./campaign-publication-time";
 
 type Identity = { name: string; address?: string };
 type Participant = Identity & { id: string; points: bigint };
+type ClaimTarget = { campaignId: string; lockHash: string };
 export interface CampaignResults {
   /** Canonical block time of the first publication, in milliseconds. */
   publishedAt?: number;
@@ -15,7 +16,8 @@ export interface CampaignResults {
     title: string;
     winners: (Identity & {
       id:string; rank: number; claimed: boolean; awards: string[]; outside?: string;
-      pointsClaim?: {campaignId:string; lockHash:string; mixed?:true};
+      pointsClaim?: ClaimTarget & {mixed?:true};
+      payoutClaim?: ClaimTarget & {asset:"native"|"qaudt"};
     })[];
   }[];
 }
@@ -118,35 +120,69 @@ async function readResultDetails(
     }));
   }
   if (!current()) return null;
-  const {data}=workflowCampaignFacts(protocol,campaign.cell,campaign.typeId);
+  const {data,campaignData}=workflowCampaignFacts(protocol,campaign.cell,campaign.typeId);
   const points=ccc.Script.from({codeHash:data.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash,hashType:"type",args:REWARD_QA_PROTOCOL});
   const pointsScript=ccc.hexFrom(points.toBytes());
-  const results=buildCampaignResults(campaign.quests,state,names,ccc.hexFrom(ccc.Script.from(QA_UDT_TYPE_SCRIPT).toBytes()),pointsScript);
-  const slot=state.assets.indexOf(pointsScript);
-  if (slot<=0) return results;
-  // Only the pinned V2 pool pays native rewards via the Points route. Even
-  // after its last Point has been collected the zero-balance escrow survives.
+  const tokenScript=ccc.hexFrom(ccc.Script.from(QA_UDT_TYPE_SCRIPT).toBytes());
+  const results=buildCampaignResults(campaign.quests,state,names,tokenScript,pointsScript);
+  const pending=state.awards.filter(a=>!a.claimed && a.amounts.some(n=>n>0n));
+  if (!pending.length) return results;
   try {
-    const {workflowTokenSlot}=await import("./reward-workflow-token");
-    const {index,mixed}=workflowTokenSlot(state,protocol,"points",campaign.cell);
-    const pending=state.awards.filter(a=>{
-      const lock=profileLocks.get(a.user);
-      return !a.claimed && (a.amounts[index]>0n || (mixed && a.amounts[0]>0n)) &&
-        lock && ccc.hexFrom(lock.toBytes())===a.lock;
-    });
-    if (!pending.length) return results;
-    const {workflowTotals}=await import("./reward-workflow-codec");
-    const {readWorkflowQaudtEscrow}=await import("./reward-workflow-qaudt");
-    const total=workflowTotals(state)[index];
-    if ((!mixed && total<=0n) || !await readWorkflowQaudtEscrow(client,pool,total,current,"points")) return current() ? results : null;
+    const route=await verifiedClaimRoute(client,protocol,campaign.cell,pool,state,tokenScript,current);
     if (!current()) return null;
+    if (!route) return results;
+    const {workflowRewardActor}=await import("./reward-workflow-funding");
     for (const award of pending) {
+      const lock=profileLocks.get(award.user);
+      if (!lock || ccc.hexFrom(lock.toBytes())!==award.lock) continue;
+      // Claims collect a wallet's awards in batches. Never advertise a batch
+      // that also contains a different user ID under the same lock.
+      if (pending.some(other=>other.lock===award.lock && other.user!==award.user)) continue;
+      const quest=campaignData.quests.find(q=>Number(q.quest_id)===award.quest);
+      if (!quest?.accepted_submission_user_type_ids.some(id=>ccc.hexFrom(id)===award.user)) continue;
+      try { workflowRewardActor(award.lock); } catch { continue; }
       const winner=results.groups.find(g=>g.id===award.quest)?.winners.find(w=>w.id===award.user);
-      if (winner) winner.pointsClaim={campaignId:campaign.typeId,lockHash:profileLocks.get(award.user)!.hash(),...(mixed?{mixed:true}:{})};
+      if (!winner) continue;
+      const target={campaignId:campaign.typeId,lockHash:lock.hash()};
+      if (route.asset==="points") winner.pointsClaim={...target,...(route.mixed?{mixed:true}:{})};
+      else winner.payoutClaim={...target,asset:route.asset};
     }
   } catch {
     // Display confirmed results even if the live escrow is unavailable.
     return current() ? results : null;
   }
   return results;
+}
+
+function coversStorage(cell:ccc.Cell, reserved=0n) {
+  const {lock,type,capacity}=cell.cellOutput;
+  return capacity-reserved>=ccc.CellOutput.from({lock,type},cell.outputData).capacity;
+}
+
+// Use the confirmed pool's entire liability, never the displayed award label
+// or the organizer's separate Mainnet declaration, to select a claim builder.
+async function verifiedClaimRoute(
+  client:ccc.Client, protocol:ccc.Cell, campaign:ccc.Cell, pool:ccc.Cell,
+  state:WorkflowState, tokenScript:ccc.Hex, current:()=>boolean,
+) {
+  const {isMixedV2Campaign,isReviewerV2Campaign}=await import("./reward-workflow-code");
+  if (!campaign.cellOutput.type || isReviewerV2Campaign(campaign.cellOutput.type)) return null;
+  const mixed=isMixedV2Campaign(campaign.cellOutput.type);
+  const {workflowTotals}=await import("./reward-workflow-codec");
+  const totals=workflowTotals(state);
+  if (!coversStorage(pool,totals[0])) return null;
+  const {readEmptyWorkflowTokenKind,readWorkflowQaudtEscrow}=await import("./reward-workflow-qaudt");
+  if (!mixed && totals[0]>0n) {
+    if (totals.slice(1).some(n=>n!==0n) || state.awards.some(a=>a.amounts.slice(1).some(n=>n!==0n))) return null;
+    if (await readEmptyWorkflowTokenKind(client,pool,current)) return null;
+    return {asset:"native"} as const;
+  }
+  // Even after the last Point is collected, V2 must preserve the empty
+  // Points escrow. Its native-only recipient cannot use the V1 builder.
+  const {workflowTokenSlot}=await import("./reward-workflow-token");
+  const asset=!mixed && totals[state.assets.indexOf(tokenScript)]>0n ? "qaudt" : "points";
+  const {index}=workflowTokenSlot(state,protocol,asset,campaign);
+  if (!mixed && totals[index]<=0n) return null;
+  const escrow=await readWorkflowQaudtEscrow(client,pool,totals[index],current,asset);
+  return escrow && coversStorage(escrow) ? {asset,mixed} as const : null;
 }

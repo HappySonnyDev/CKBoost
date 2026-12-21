@@ -86,12 +86,17 @@ describe("Settlement asset selection",()=>{
     expect(screen.getByRole("heading",{name:"Points settlement"})).toBeVisible();
     busy=false;
     view.rerender(container());
+    action().focus();
     fireEvent.click(action());
     expect(screen.getByRole("heading",{name:/Token.*#3.*settlement/})).toBeVisible();
+    expect(screen.getByRole("region",{name:/Token.*#3.*settlement/})).toHaveFocus();
     expect(screen.getByText(h(0x1000001))).toBeVisible();
     expect(screen.queryByRole("button",{name:/View Token.*#3/})).toBeNull();
     expect(screen.getByRole("button",{name:/View Token.*#2/})).toBeVisible();
     expect(screen.getByRole("button",{name:"Check confirmation"})).toBeEnabled();
+    screen.getByRole("button",{name:"Check confirmation"}).focus();
+    view.rerender(container());
+    expect(screen.getByRole("button",{name:"Check confirmation"})).toHaveFocus();
     expect(p.onPrepare).not.toHaveBeenCalled();
     expect(p.onConfirm).not.toHaveBeenCalled();
     expect(p.onCheckConfirmation).not.toHaveBeenCalled();

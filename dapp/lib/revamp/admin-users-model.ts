@@ -1,6 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID, ProtocolData, UserData, type ProtocolDataLike} from "ssri-ckboost/types";
-import {getLatestDisplayName} from "@/lib/profile/profile-data";
+import {getLatestDisplayName, getLatestProfileAvatar} from "@/lib/profile/profile-data";
 import {extractIdentityDisplayName} from "@/lib/utils/identity";
 import {isOverviewAdmin, readAdminUserBirth} from "./admin-overview-model";
 import {profileTimestamp, readProfilePages, type ProfileIdentity, type ProfileReadScope} from "./profile-model";
@@ -8,6 +8,7 @@ import {profileTimestamp, readProfilePages, type ProfileIdentity, type ProfileRe
 export type AdminUserRole = "member" | "organizer" | "platform-admin";
 export type AdminUserVerification = "all" | "telegram" | "manual" | "unverified";
 export interface AdminUserRecord {
+  avatar?: string | null;
   id: ccc.Hex; typeHash: ccc.Hex; cell: ccc.Cell; user: ReturnType<typeof UserData.decode>;
   address: string; lockHash: ccc.Hex; displayName: string | null; role: AdminUserRole;
   telegram: boolean; manual: boolean | null; lastActiveAt: number | null;
@@ -44,6 +45,8 @@ export function adminUserFromCell(scope: ProfileReadScope, cell: ccc.Cell): Admi
   const submissions = new Set(user.submission_records.map(record => `${hash(record.campaign_type_id)}:${record.quest_id}`));
   return {id, typeHash: cell.cellOutput.type!.hash(), cell, user, lockHash, address: ccc.Address.fromScript(cell.cellOutput.lock, scope.client).toString(),
     displayName: getLatestDisplayName(user.profile_data) ?? extractIdentityDisplayName(user.verification_data.identity_verification_data),
+    ...(scope.network === "testnet" && process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1"
+      ? {avatar: getLatestProfileAvatar(user.profile_data)} : {}),
     role: adminUserRole(scope, lockHash), telegram: BigInt(user.verification_data.telegram_personal_chat_id) > 0n, manual: null,
     lastActiveAt: profileTimestamp(user.last_activity_timestamp), recordedPoints: BigInt(user.total_points_earned), questsSubmitted: submissions.size,
     campaignsParticipated: new Set(user.submission_records.map(record => hash(record.campaign_type_id))).size};
@@ -93,7 +96,7 @@ export function applyAdminManualVerifications(scope: ProfileReadScope, records: 
 export function adminTargetProfile(scope: ProfileReadScope, record: AdminUserRecord): {scope: ProfileReadScope; identity: ProfileIdentity} {
   assertUsersAdmin(scope); if (adminUserId(scope, record.cell) !== record.id || record.cell.cellOutput.type!.hash() !== record.typeHash) throw new Error("The user detail identity changed.");
   return {scope: {...scope, walletLock: record.cell.cellOutput.lock, lockHash: record.lockHash, address: record.address}, identity: {address: record.address, lockHash: record.lockHash,
-    userTypeId: record.id, userCell: record.cell, user: record.user, displayName: record.displayName, lastActiveAt: record.lastActiveAt, verifiedTelegram: record.telegram}};
+    userTypeId: record.id, userCell: record.cell, user: record.user, displayName: record.displayName, avatar: record.avatar, lastActiveAt: record.lastActiveAt, verifiedTelegram: record.telegram}};
 }
 /** A Telegram identifier has no timestamp of its own. Follow the exact User
  * outputs backwards from the live one to the start of the current connection.

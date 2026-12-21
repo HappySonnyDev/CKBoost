@@ -132,12 +132,15 @@
 .prerequisite { display:flex; flex-direction:column; align-items:flex-start; gap:8px; }
 .questFooter { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:16px; margin-top:16px; }
 .questFooter[data-submitted='true'] { border-top:1px solid var(--ckb-border-subtle); padding-top:16px; justify-content:space-between; }
+/* The pending card separates the evidence from the responses and closes below
+   the actions. Keep the same total spacing as the confirmation state. */
+.quest [data-pending-evidence] .fields,
+.quest [data-pending-evidence] .questFooter { border-top:0; padding-top:0; }
+.quest [data-pending-evidence] .responsesHeading { border-top:1px solid var(--ckb-border-subtle); padding-top:16px; }
+.quest [data-pending-evidence] .questFooter { border-bottom:1px solid var(--ckb-border-subtle); padding-bottom:16px; }
 .questActions { align-items:center; gap:16px; min-width:0; margin-top:0; }
 .questFooter .submissionTime { margin-top:0; }.approvedNote { color:var(--ckb-status-success-text); font-size:12px; line-height:16px; }
-.submitWrap { position:relative; display:inline-flex; max-width:100%; }
-.submitWrap .submitButton[aria-disabled='true']:not([aria-busy='true']) { color:var(--ckb-action-on-disabled); background:var(--ckb-action-disabled); border-color:transparent; }
-.requiredTooltip { display:none; position:absolute; z-index:10; right:0; bottom:calc(100% + 8px); width:max-content; max-width:260px; padding:4px 8px; border:1px solid var(--ckb-border-subtle); border-radius:4px; color:var(--ckb-text-secondary); background:var(--ckb-background-raised); font-size:12px; line-height:16px; }
-.requiredTooltip[data-visible='true'],.submitWrap:hover .requiredTooltip,.submitWrap:focus-within .requiredTooltip { display:block; }
+.questActions .submitButton[aria-disabled='true']:not([aria-busy='true']) { color:var(--ckb-action-on-disabled); background:var(--ckb-action-disabled); border-color:transparent; }
 .evidencePanel { display:flex; flex-direction:column; gap:16px; padding:16px; margin-top:16px; border:1px solid var(--ckb-border-subtle); border-radius:8px; background:var(--ckb-background-canvas); min-width:0; }
 .evidenceHeading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:16px; line-height:24px; color:var(--ckb-text-primary); }.evidenceHeading strong { font-weight:700; }
 .evidenceReference { display:flex; flex-direction:column; gap:8px; }.evidenceRow { display:flex; align-items:center; gap:8px; min-width:0; }

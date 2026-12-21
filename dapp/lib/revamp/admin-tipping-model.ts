@@ -11,6 +11,7 @@ import {coalesceDiscoveryRead,runDiscoveryRequest} from "./discovery-loader";
 import {communityDeploymentError,declaredAdminTipCapability,ADMIN_TIP_PAIRING_REQUIRED} from "./admin-tipping-capability";
 import type {AdminTipCapability} from "./admin-tipping-capability";
 import type {AdminRegistrySnapshot} from "./admin-registry-service";
+import {readEndorsementThresholds,type EndorsementSource} from "./endorsement-history";
 
 export interface AdminTipReward {asset:AdminRewardsAsset;amount:bigint;precisionKnown:boolean}
 export interface AdminTipPerson {lockHash:ccc.Hex;name:string|null;address:string|null}
@@ -20,7 +21,7 @@ export interface AdminTipRow extends AdminTippingRecord {
   status:"pending"|"endorsing"|"granted"|"expired"|"rejected";expiresAt:number|null;rejectionReason:string|null;
 }
 export interface AdminTipPool {ckb:bigint;udts:Array<{asset:AdminRewardsAsset;amount:bigint;precisionKnown:boolean}>;cells:ccc.Cell[]}
-export interface AdminTipHistory {id:string;kind:"created"|"approved"|"endorsed"|"granted"|"rejected"|"resubmitted";data?:ReturnType<typeof TippingData.decode>;actorLockHash:ccc.Hex|null;at:number;transactionHash:ccc.Hex}
+export interface AdminTipHistory {id:string;kind:"created"|"approved"|"endorsed"|"granted"|"rejected"|"resubmitted";data?:ReturnType<typeof TippingData.decode>;requiredEndorsements?:number;actorLockHash:ccc.Hex|null;at:number;transactionHash:ccc.Hex}
 export interface AdminTipDraft {title:string;recipient:string;summary:string;rewards:Array<{assetId:string;amount:string}>;expirationSeconds?:string}
 export interface AdminTipAuthorization {registry:AdminRegistrySnapshot;capability:AdminTipCapability}
 export interface AdminTipSettingsDraft {expirationDays:string;approverLockHashes:string[];thresholdsCkb:string[]}
@@ -252,6 +253,7 @@ export async function readAdminTipHistory(scope:ProfileReadScope,record:AdminTip
 export async function readProtocolTipHistory(scope:ProfileReadScope,record:AdminTippingRecord,signal?:AbortSignal):Promise<AdminTipHistory[]> {
   assertTippingProtocolScope(scope);if(adminTipId(scope,record.cell)!==record.id)throw new Error("Invalid proposal history scope.");
   const type=record.cell.cellOutput.type!;let cursor:ccc.Cell|null=record.cell;const seen=new Set<string>(),history:AdminTipHistory[]=[];
+  const endorsements:EndorsementSource[]=[];
   for(let depth=0;cursor&&depth<64;depth++) {
     const current:ccc.Cell=cursor;if(seen.has(current.outPoint.txHash))throw new Error("A proposal history cycle was detected.");seen.add(current.outPoint.txHash);
     const response:Awaited<ReturnType<ccc.Client["getTransaction"]>>=await withProfileDeadline(()=>scope.client.getTransaction(current.outPoint.txHash),signal);
@@ -275,9 +277,15 @@ export async function readProtocolTipHistory(scope:ProfileReadScope,record:Admin
     if(added.length!==1||data.supporter_lock_hashes.length!==inputData.supporter_lock_hashes.length+1||inputData.supporter_lock_hashes.some((value,i)=>ccc.hexFrom(value)!==ccc.hexFrom(data.supporter_lock_hashes[i])))throw new Error("The historical endorsement change is ambiguous.");
     const actor=added[0],spent=parents.filter(cell=>cell.cellOutput.lock.hash()===actor).reduce((sum,cell)=>sum+cell.cellOutput.capacity,0n),returned=tx.outputs.filter(output=>output.lock.hash()===actor).reduce((sum,output)=>sum+output.capacity,0n);
     if(spent<=returned)throw new Error("The approval actor's signed capacity spend could not be proven.");
-    history.push({id:`${tx.hash()}:support`,kind:old.size?"endorsed":"approved",data,actorLockHash:actor,at,transactionHash:tx.hash()});
+    const event:AdminTipHistory={id:`${tx.hash()}:support`,kind:old.size?"endorsed":"approved",data,actorLockHash:actor,at,transactionHash:tx.hash()};
+    history.push(event);
+    if(event.kind==="endorsed"&&old.size===inputData.supporter_lock_hashes.length&&response.blockHash){
+      endorsements.push({event,blockNumber:response.blockNumber,deps:tx.cellDeps});
+    }
     if(data.status==="granted"&&inputData.status!=="granted")history.push({id:`${tx.hash()}:granted`,kind:"granted",data,actorLockHash:actor,at,transactionHash:tx.hash()});
     cursor=previous[0];
   }
-  if(cursor)throw new Error("Proposal history exceeds the 64-update proof budget.");return history.sort((a,b)=>a.at-b.at||(a.kind==="granted"?1:b.kind==="granted"?-1:0));
+  if(cursor)throw new Error("Proposal history exceeds the 64-update proof budget.");
+  await readEndorsementThresholds(scope,type,endorsements,signal);
+  return history.sort((a,b)=>a.at-b.at||(a.kind==="granted"?1:b.kind==="granted"?-1:0));
 }

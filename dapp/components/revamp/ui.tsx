@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useState, type CSSProperties, type ComponentProps, type ElementType } from "react";
+import { forwardRef, useId, useState, type CSSProperties, type ComponentProps, type ElementType } from "react";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -25,6 +25,28 @@ export const RevampButton = forwardRef<HTMLButtonElement, RevampButtonProps>(fun
     {loading ? <><span aria-hidden="true" className={styles.spinner} />{children}</> : children}
   </Button>;
 });
+
+/** Keep incomplete forms keyboard reachable. The form handles validation on submit. */
+export function RequiredFieldsSubmit({ incomplete, pinned, align = "end", ...props }: {
+  incomplete: boolean;
+  pinned?: boolean;
+  align?: "start" | "end";
+} & Pick<RevampButtonProps, "children" | "className" | "disabled" | "loading" | "aria-disabled">) {
+  const hintId = useId();
+  const [dismissed, setDismissed] = useState(false);
+  const reset = () => setDismissed(false);
+  return <span className={styles.hintAnchor} onMouseEnter={reset} onFocus={reset} onClick={reset}
+    onKeyDown={event => {
+      if (event.key === "Escape" && incomplete && !dismissed) {
+        event.stopPropagation();
+        setDismissed(true);
+      }
+    }}>
+    <RevampButton {...props} type="submit" aria-describedby={incomplete ? hintId : undefined} />
+    {incomplete && <span id={hintId} role="tooltip" className={styles.requiredHint}
+      data-align={align} data-pinned={pinned || undefined} hidden={dismissed}>Complete all required fields.</span>}
+  </span>;
+}
 
 export const RevampInput = forwardRef<HTMLInputElement, ComponentProps<typeof Input> & {fieldSize?: "small" | "default" | "large"}>(function RevampInput({ className, fieldSize = "default", ...props }, ref) {
   return <Input ref={ref} className={cn(styles.input, className)} data-size={fieldSize} {...props} />;

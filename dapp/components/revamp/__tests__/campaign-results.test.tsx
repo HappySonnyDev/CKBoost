@@ -34,6 +34,24 @@ it("keeps rankings when no winners are selected, counts an approved quest once a
   expect(ranking.getAllByRole("row")[1]).toHaveTextContent("#1AAliceYouckt1…aaaa30");
   expect(ranking.getAllByRole("row")[2]).toHaveTextContent(/#2BBob.*10/);
 });
+it("follows the active user's actual quest ranking and clears the highlight when not ranked",()=>{
+  const results=build([{...first,amounts:[0n,250n,0n]}]);
+  const {rerender}=render(<CampaignResultsPanel results={results} me={a}/>);
+  const rows=()=>within(screen.getByRole("table")).getAllByRole("row");
+  expect(screen.getByText("Your standing")).toBeVisible();
+  expect(screen.getByText("#1 · 30 Points")).toBeVisible();
+  expect(rows()[1]).toHaveAttribute("aria-current","true");
+  rerender(<CampaignResultsPanel results={results} me={b}/>);
+  expect(screen.getByText("#2 · 10 Points")).toBeVisible();
+  expect(rows()[1]).not.toHaveAttribute("aria-current");
+  expect(rows()[2]).toHaveAttribute("aria-current","true");
+  for (const me of ["0x33",null]) {
+    rerender(<CampaignResultsPanel results={results} me={me}/>);
+    expect(screen.queryByText("Your standing")).toBeNull();
+    expect(screen.queryByText("You")).toBeNull();
+    expect(rows().some(row=>row.hasAttribute("aria-current"))).toBe(false);
+  }
+});
 it("does not imply there are rewards to claim when no submissions were approved",()=>{
   render(<CampaignResultsPanel results={{...build([]),rankings:[]}}/>);
   expect(screen.getByText("No winners selected.")).toBeVisible();
@@ -118,6 +136,36 @@ it("offers the verified Points claim only to the matching active profile and wal
   expect(link()).toBeNull();
   expect(within(screen.getByRole("region",{name:"Winner list"})).getByText("Claimed")).toBeVisible();
   expect(within(screen.getByRole("region",{name:/Your award/})).getByText("Claimed")).toBeVisible();
+});
+it.each([
+  ["native","tCKB","claims",[100000000n,0n,0n]],
+  ["qaudt","QAUDT","token-claims?asset=qaudt",[0n,0n,10n]],
+] as const)("limits %s links to the verified recipient without granting submission access", (asset,label,path,amounts)=>{
+  const campaignId="0x"+"cd".repeat(32),lockHash="0x"+"ab".repeat(32);
+  const results=build([{...first,claimed:false,amounts:[...amounts],mainnetCkb:100000000n}]);
+  const winner=results.groups[0].winners[0];
+  const props={results,me:b,meLock:lockHash};
+  const {rerender}=render(<CampaignResultsPanel {...props}/>);
+  const link=()=>screen.queryByRole("link",{name:"Claim "+label});
+  expect(link()).toBeNull();
+  winner.payoutClaim={campaignId,lockHash,asset};
+  rerender(<CampaignResultsPanel {...props}/>);
+  expect(link()).toHaveAttribute("href",`/revamp/rewards/qa/${campaignId}/${path}`);
+  expect(screen.getByRole("region",{name:/Your award/})).toContainElement(link());
+  expect(screen.queryByRole("link",{name:"View submission"})).toBeNull();
+  rerender(<CampaignResultsPanel {...props} reviewPath="/review"/>);
+  expect(screen.getByRole("region",{name:"Winner list"})).toContainElement(link());
+  expect(screen.getByRole("link",{name:"View submission"})).toHaveAttribute("href","/review?quest=0&winner="+b);
+  for (const active of [{me:a},{meLock:"0x11"},{meLock:null},{me:null}]) {
+    rerender(<CampaignResultsPanel {...props} {...active}/>);
+    expect(screen.queryByRole("link")).toBeNull();
+  }
+  winner.claimed=true;
+  rerender(<CampaignResultsPanel {...props}/>);
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(screen.getAllByText(label+" claimed")).toHaveLength(2);
+  expect(screen.getAllByText(/Payment unverified/)).toHaveLength(2);
+  expect(screen.queryByText("Claimed")).toBeNull();
 });
 it.each([
   [0,"violet","You’re a quest winner!"],

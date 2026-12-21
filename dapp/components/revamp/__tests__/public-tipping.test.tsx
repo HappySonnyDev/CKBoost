@@ -78,6 +78,25 @@ const link = (name:string)=>screen.queryByRole("link",{name});
 const chooseMine = async()=>fireEvent.click(await screen.findByRole("button",{name:"My proposals"}));
 beforeEach(()=>{jest.clearAllMocks();mockVerificationHref="/identity";account("one");people.mockResolvedValue(profiles("one","two"));});
 
+test("search and sort use the displayed fallback labels without exposing expired proposals", async () => {
+  const anonymous = {...mockRows[0], id:"anonymous", title:"", recipient:{lockHash:"missing",name:""}};
+  mockRows.push(anonymous, {...anonymous, id:"past", title:"Private result", status:"expired"});
+  try {
+    mount();
+    const untitled = await screen.findByRole("link",{name:"Untitled proposal"});
+    expect(screen.getByText("Anonymous")).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"Recipient"}));
+    expect(screen.getAllByRole("row")[1]).toContainElement(untitled);
+    const search = screen.getByRole("textbox",{name:"Search proposals"});
+    for (const value of [" anonymous ", "UNTITLED"]) {
+      fireEvent.change(search,{target:{value}});
+      expect(untitled).toBeVisible();
+      expect(link("Public builder")).toBeNull();
+      expect(link("Private result")).toBeNull();
+    }
+  } finally { mockRows.splice(-2); }
+});
+
 test("public rows stay browsable while checking and on failure; retry checks identity only", async()=>{
   account("no-history");
   let fail!:(reason:Error)=>void;
@@ -133,10 +152,13 @@ test("an unsupported QA wallet cannot enrol or create proposals by clicking chec
 test.each(["two","unverified",null])("a switch to %s removes private filters, including after switching back", async id=>{
   const {change}=mount();
   await chooseMine();
+  const search=screen.getByRole("textbox",{name:"Search proposals"});
+  fireEvent.change(search,{target:{value:"Awaiting review"}});
   const status=screen.getByRole("combobox",{name:"Proposal status"});
   fireEvent.change(status,{target:{value:"pending"}});
   expect(link("Awaiting review")).toBeVisible();
   change(id);
+  expect(search).toHaveValue("");
   expect(link("Public builder")).toBeVisible();
   expect(link("Awaiting review")).toBeNull();
   expect(status).toHaveValue("all");
@@ -149,6 +171,21 @@ test.each(["two","unverified",null])("a switch to %s removes private filters, in
   change("one");
   expect(screen.getByRole("button",{name:"Public proposals"})).toHaveAttribute("aria-pressed","true");
   expect(link("Awaiting review")).toBeNull();
+});
+
+test("returning from My proposals clears private search terms without clearing a public search in place", async()=>{
+  mount();
+  await chooseMine();
+  const search=screen.getByRole("textbox",{name:"Search proposals"});
+  fireEvent.change(search,{target:{value:"Rejected draft"}});
+  expect(link("Rejected draft")).toBeVisible();
+  const showPublic=screen.getByRole("button",{name:"Public proposals"});
+  fireEvent.click(showPublic);
+  expect(search).toHaveValue("");
+  expect(link("Public builder")).toBeVisible();
+  fireEvent.change(search,{target:{value:"builder"}});
+  fireEvent.click(showPublic);
+  expect(search).toHaveValue("builder");
 });
 
 test("cached verification cannot expose creation or private filters after a read failure", async()=>{

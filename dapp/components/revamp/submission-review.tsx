@@ -13,6 +13,10 @@ import { resolveSubmissionContent, type ResolvedSubmissionContent } from "@/lib/
 import { buildReviewExport, buildReviewQueue, getScopedReviewCounts, normalizeReviewId, reconcileReviewSelection, resolveReviewQuestContent, reviewContributorName, unsupportedReviewRewardReason, type ReviewRow, type ReviewStatus } from "@/lib/revamp/submission-review";
 import { buildCampaignRewards, type CampaignRewardDisplay } from "@/lib/revamp/campaign-rewards";
 import { cellToCampaignDisplay } from "@/lib/utils/campaign-utils";
+import { getLatestProfileAvatar } from "@/lib/profile/profile-data";
+import { decodeCreationDescription } from "@/lib/revamp/creation-content";
+import { assertCreationEditDeployment } from "@/lib/revamp/creation-deployment";
+import { REVIEWER_QA_PROTOCOL } from "@/lib/revamp/reviewer-access";
 import { useSubmissionReview, type ReviewApprovalState, type ReviewDataset } from "@/lib/revamp/use-submission-review";
 import { readReviewApprovalTime } from "@/lib/revamp/contributor-approval-time";
 import { startReviewFunding, takeReviewFundingSelection } from "@/lib/revamp/submission-review-feedback";
@@ -25,10 +29,25 @@ import { useRevampTheme } from "./theme";
 import { RevampSiteShell } from "./site-shell";
 import { FigmaIcon } from "./figma-icon";
 import { CampaignHero } from "./contributor-header";
+import { ProfileAvatar } from "./profile-avatar";
 import { SubmissionNostrEvidence, SubmissionResponseFields } from "./submission-evidence";
 import styles from "./submission-review.module.css";
 
 const CampaignConclusionActions=lazy(()=>import("./reward-conclusion-actions"));
+const CampaignReopen = lazy(() => import("./campaign-reopen"));
+
+function supportsDeadlineChange(data: ReviewDataset) {
+  const {capabilities, protocolCell, campaignCell} = data.context;
+  if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA !== "1" || !reviewerPermissionsEnabled() ||
+      data.signer?.client?.addressPrefix !== "ckt" || protocolCell?.cellOutput.type?.hash() !== REVIEWER_QA_PROTOCOL ||
+      !capabilities.canEditCampaign || !capabilities.canReviewSubmissions) return false;
+  try {
+    assertCreationEditDeployment(capabilities.roles.admin, campaignCell.cellOutput.lock.codeHash);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // The header and the footer describe different chain events. Each uses the
 // viewer's local time zone at that instant, including any daylight saving.
@@ -114,6 +133,29 @@ function ApprovalTime({dataset, questId, userTypeId, approvedAt}: {
   return <>{approved ? `${approved.date} at ${approved.clock} ${approved.offset}` : "Approval time unavailable"}</>;
 }
 
+function SubmissionWalletAddress({address}: {address: string}) {
+  const [copied, setCopied] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(address);
+      setCopied(true);
+    } catch { setCopied(false); }
+  }
+  return <div className={styles.wallet}>
+    <button type="button" onClick={copy} title={address} aria-label="Copy contributor wallet address">
+      {address.length > 12 ? `${address.slice(0, 4)}…${address.slice(-4)}` : address}
+      <span aria-hidden="true" className={styles.copyIcon}/>
+    </button>
+    {copied && <span role="status">Copied</span>}
+    {copied === false && <span role="alert">Copy unavailable. Select the full address. <code>{address}</code></span>}
+  </div>;
+}
+
 function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, approvedAt, historyDataset, onApprove, canApprove=true, rewardDisplay}: {
   row: ReviewRow; quest: QuestDataLike; index: number; user?: UserDataLike;
   historyDataset?: ReviewDataset;
@@ -124,6 +166,8 @@ function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, 
 }) {
   const {fetchSubmission} = useNostrFetch();
   const submitted = reviewTime(row.submission_timestamp);
+  const name = reviewContributorName(row.userTypeId, user, row.walletAddress, "detail");
+  const initials = name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join("").toUpperCase();
   // Use the on-chain quest for amounts. Resolved content supplies only the prompts and title.
   const assets = useMemo(() => buildCampaignRewards({quests:[quest]}, rewardDisplay)
     .filter(reward => reward.kind !== "points"), [quest, rewardDisplay]);
@@ -153,11 +197,17 @@ function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, 
   return <div className={styles.evidence} aria-label="Selected submission details">
     <div className={styles.detailHeading}>
       <div className={styles.detailTitle}>
-        <h3 title={row.walletAddress ?? row.userTypeId}>{reviewContributorName(row.userTypeId, user, row.walletAddress, "detail")}</h3>
+        <span className={styles.avatar} aria-hidden="true"><ProfileAvatar value={getLatestProfileAvatar(user?.profile_data)} fallback={initials}/></span>
+        <div>
+          <h3 title={row.walletAddress ?? row.userTypeId}>{name}</h3>
+          {row.walletAddress && <SubmissionWalletAddress key={row.walletAddress} address={row.walletAddress}/>}
+        </div>
+      </div>
+      <div className={styles.detailMeta}>
         {row.status === "pending" ? <RevampTag className={styles.pendingTag} pill tone="amber">Pending review</RevampTag>
           : <RevampTag pill tone="green">Approved</RevampTag>}
+        <p>Quest {index + 1} · {submitted ? `Submitted ${submitted.date} · ${submitted.clock} ${submitted.offset}` : "Submission time unavailable"}</p>
       </div>
-      <p>Quest {index + 1} · {submitted ? `Submitted ${submitted.date} · ${submitted.clock} ${submitted.offset}` : "Submission time unavailable"}</p>
     </div>
     {loading ? <div className={styles.evidenceLoading} role="status">Loading submitted evidence…</div> : <>
       {resolvedQuest && <SubmissionResponseFields quest={resolvedQuest} content={resolved?.resolvedContent ?? ""} heading={
@@ -370,7 +420,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   // The reviewer-only campaign has no approval or funding actions. Publication
   // is independently gated by the confirmed pool and verified Edit permission.
   const mutationBlock = useCampaignMutationBlock(reviewerCase || mixedCase ? null : snapshot);
-  const canApprove = !reviewerCase && (!mixedCase || campaign.quests[0]?.accepted_submission_user_type_ids.length === 0) &&
+  const canApprove = !concluded && !reviewerCase && (!mixedCase || campaign.quests[0]?.accepted_submission_user_type_ids.length === 0) &&
     data.context.capabilities.canReviewSubmissions && !mutationBlock;
   const readyToConclude = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" &&
     (!reviewerCase || data.context.capabilities.roles.reviewerEdit) &&
@@ -378,9 +428,21 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
     isApproved && data.context.capabilities.canEditCampaign && data.context.capabilities.canReviewSubmissions &&
     Number(campaign.ending_time) > 0 && now >= Number(campaign.ending_time) * 1000 &&
     queue.totals.pending === 0 && !busy && !review.error && !review.refreshing;
+  const closed = isApproved && !concluded && Number(campaign.ending_time) > 0 && now >= Number(campaign.ending_time) * 1000;
+  const zone = closed ? decodeCreationDescription(campaign.metadata.long_description ?? "").timeZone : undefined;
+  const canReopen = closed && !reviewerCase && !mixedCase && !mutationBlock && !busy && !review.error &&
+    !review.refreshing && supportsDeadlineChange(data);
+  const refresh = () => void review.refresh();
   return <>
     {snackbar}
-    <CampaignHero campaign={heroCampaign} now={now} platformApproved={isApproved} concluded={concluded} banner={<><strong>Campaign results</strong><span>{countLabel(queue.totals.participants, "participant")} · {countLabel(queue.totals.submissions, "submission")}</span></>} />
+    <CampaignHero campaign={heroCampaign} now={now} platformApproved={isApproved} concluded={concluded}
+      showSubmissionDeadline={closed} timeZone={zone}
+      deadline={canReopen && <Suspense fallback={null}>
+        <CampaignReopen key={`${data.context.campaignCell.outPoint.txHash}:${data.context.campaignCell.outPoint.index}`}
+          id={campaignTypeId} signer={data.signer} actor={data.context.lockHash} cell={data.context.campaignCell}
+          expired timeZone={zone} onRefresh={refresh} onResolved={refresh}/>
+      </Suspense>}
+      banner={closed ? undefined : <><strong>Campaign results</strong><span>{countLabel(queue.totals.participants, "participant")} · {countLabel(queue.totals.submissions, "submission")}</span></>} />
     <section className={styles.workspace} aria-label="Campaign submission review">
       <nav className={styles.tabs} aria-label="Campaign pages"><Link href={`/revamp/campaign/${campaignTypeId}`}>Overview</Link><Link href={`/revamp/campaign/${campaignTypeId}?tab=quests`}>Quests ({campaign.quests.length})</Link><Link href={`/revamp/campaign/${campaignTypeId}/review`} aria-current="page">Submissions</Link></nav>
       <div className={styles.toolbar}>

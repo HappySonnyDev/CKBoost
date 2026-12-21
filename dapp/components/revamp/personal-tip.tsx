@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useRef,useState,useSyncExternalStore} from "react";
+import {type RefObject,useEffect,useRef,useState,useSyncExternalStore} from "react";
 import {useQuery,useQueryClient} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import type {ProfileReadScope} from "@/lib/revamp/profile-model";
@@ -24,14 +24,30 @@ interface DirectTipProps {
  proposalUnavailable?:boolean;
  onClose:()=>void;
  onConfirmed?:()=>void;
+ onDirectTipSent?:(message:string)=>void;
  poolDeposit?:boolean;
+}
+
+// Keep the notice in the member page so closing the dialog preserves the
+// current tab, scroll position and access to the refreshed activity receipt.
+export function ProfileTipButton({scope,recipient,onConnect}:Pick<DirectTipProps,"scope"|"recipient">&{onConnect?:()=>void}){
+ const [open,setOpen]=useState(false);
+ const {show,clear,snackbar}=useRevampSnackbar();
+ return <>
+  <RevampButton onClick={()=>{clear();if(onConnect)onConnect();else setOpen(true);}}>Send tip</RevampButton>
+  {snackbar}
+  {open&&<DirectTipModal scope={scope} recipient={recipient} onClose={()=>setOpen(false)}
+   onDirectTipSent={message=>{setOpen(false);show("success",message);}}/>}
+ </>;
 }
 
 export function DirectTipModal(props:DirectTipProps){
  const {scope,recipient,proposalId,poolDeposit}=props;
  const account=useHeaderAccount({protocolCell:scope.protocolCell});
  const key=[scope.network,scope.protocolHash,account.lockHash,recipient.lock.hash(),proposalId,poolDeposit].join(":");
- return <TipDialog key={key} {...props} account={account}/>;
+ // Wallet resolution resets transaction state. The original opener must survive that remount.
+ const opener=useRef<HTMLElement|null>(null);
+ return <TipDialog key={key} {...props} account={account} opener={opener}/>;
 }
 
 function recipientAddress(address:string,proposal=false){
@@ -71,7 +87,7 @@ function ProposalReceipt({scope,recipient,sender,receipt,amount,onClose}:Pick<Di
  />;
 }
 
-function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onConfirmed,poolDeposit=false,account}:DirectTipProps&{account:ReturnType<typeof useHeaderAccount>}){
+function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onConfirmed,onDirectTipSent,poolDeposit=false,account,opener}:DirectTipProps&{account:ReturnType<typeof useHeaderAccount>;opener:RefObject<HTMLElement|null>}){
  const {show,snackbar}=useRevampSnackbar();
  const signer=ccc.useSigner(),{open,wallet:connectedWallet}=ccc.useCcc(),queries=useQueryClient();
  const [assetId,setAssetId]=useState("ckb"),[amount,setAmount]=useState(""),[message,setMessage]=useState(""),[prepared,setPrepared]=useState<PersonalTipPrepared|null>(null);
@@ -131,7 +147,11 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
   if(!active.current)return;
   if(sameTarget&&saved){
    setConfirmed(receipt);
-   if(!poolDeposit&&!proposal&&savedAmount)show("success",`Tip sent! ${savedAmount} transferred to ${recipient.name?.trim()||recipientAddress(saved.address)}.`);
+   if(!poolDeposit&&!proposal&&savedAmount){
+    const message=`Tip sent! ${savedAmount} transferred to ${recipient.name?.trim()||recipientAddress(saved.address)}.`;
+    if(onDirectTipSent)onDirectTipSent(message);
+    else show("success",message);
+   }
    onConfirmed?.();
   }
   else{setPrepared(null);setNotice("Previous transaction confirmed. You can now review a new payment.");}
@@ -163,10 +183,10 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
    setWalletOutcome(!signed&&walletRequestCanceled(cause)?"declined":"unknown");
   }
  }
- if(pending.error)return <CommunityModal title="Previous transaction" onClose={onClose}><p role="alert" className={styles.error}>{pending.error}</p></CommunityModal>;
+ if(pending.error)return <CommunityModal opener={opener} title="Previous transaction" onClose={onClose}><p role="alert" className={styles.error}>{pending.error}</p></CommunityModal>;
  if(saved&&receipt&&!confirmed){
   const destination=saved.poolDeposit?"Community tip pool":receipt.memo.proposalId?"Proposal recipient":"Direct tip recipient";
-  return <CommunityModal title={sameTarget?poolDeposit?"Add funds":proposalId?"Send personal tip":"Send direct tip":"Previous transaction"} busy={busy} onClose={onClose}>
+  return <CommunityModal opener={opener} title={sameTarget?poolDeposit?"Add funds":proposalId?"Send personal tip":"Send direct tip":"Previous transaction"} busy={busy} onClose={onClose}>
    {!sameTarget&&<p className={styles.note}>This wallet has a different pending payment. Check it before starting a new one.</p>}
    <div className={styles.recipient}><small>{destination}</small>
     {sameTarget&&<strong>{recipient.name||"Anonymous"}</strong>}
@@ -189,24 +209,24 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
    </div>
   </CommunityModal>;
  }
- if(proposal&&confirmed&&account.address)return <CommunityModal title={receiptTitle} hideHeader onClose={onClose}>
+ if(proposal&&confirmed&&account.address)return <CommunityModal opener={opener} title={receiptTitle} hideHeader onClose={onClose}>
   <ProposalReceipt scope={scope} recipient={recipient} sender={account.address} receipt={confirmed}
    amount={savedAmount??`${confirmed.memo.amount} base units · ${shortWallet(confirmed.memo.assetId)}`} onClose={onClose}/>
  </CommunityModal>;
- if(walletOutcome==="unknown")return <CommunityModal title="Send personal tip" onClose={onClose}>
+ if(walletOutcome==="unknown")return <CommunityModal opener={opener} title="Send personal tip" onClose={onClose}>
   <p role="alert" className={styles.error}>The wallet response could not be verified. Check your wallet activity before starting another tip.</p>
   {prepared&&<a className={styles.textLink} href={`https://pudge.explorer.nervos.org/transaction/${prepared.transaction.hash()}`} target="_blank" rel="noopener noreferrer">View transaction</a>}
  </CommunityModal>;
- if(blocked)return <CommunityModal title="Send personal tip" busy={busy} onClose={onClose}>
+ if(blocked)return <CommunityModal opener={opener} title="Send personal tip" busy={busy} onClose={onClose}>
   <p role="alert" className={styles.error}>{error||"This proposal is unavailable for new payments. Refresh the proposal to check its status and recipient."}</p>
  </CommunityModal>;
  const reserve=wallet.data?ccc.CellOutput.from({lock:wallet.data.walletLock},"0x").capacity+100_000000n:0n;
  const rawMax=balance.data==null?null:asset.kind==="ckb"?balance.data>reserve?balance.data-reserve:0n:balance.data;
  const canSpend=rawMax!==null&&rawMax>0n&&!balance.error;
  const hasAmount=amount.trim()!==""&&!/^0+(?:\.0*)?$/.test(amount.trim());
- return <CommunityModal title={confirmed?poolDeposit?"Funds added":"Tip sent":poolDeposit?"Add funds":proposalId?"Send personal tip":"Send direct tip"} busy={busy} onClose={onClose}
+ return <CommunityModal opener={opener} title={confirmed?poolDeposit?"Funds added":"Tip sent":poolDeposit?"Add funds":proposalId?"Send personal tip":"Send direct tip"} busy={busy} onClose={onClose}
   description={poolDeposit&&!prepared&&!confirmed?"Funds are added to the shared community tip pool.":undefined}>
-  {(!poolDeposit || prepared || confirmed) && <div className={styles.recipient}><small>{poolDeposit?"Pool":"Recipient"}</small><strong>{recipient.name||"Anonymous"}</strong><span className={styles.address}>{recipientAddress(recipient.address,proposal)}<CopyWallet value={recipient.address}/></span></div>}
+  {(!poolDeposit || prepared || confirmed) && <div className={styles.recipient}><small>{poolDeposit?"Pool":"Recipient"}</small><strong>{recipient.name||"Anonymous"}</strong><span className={proposal ? styles.address+" "+tipStyles.proposalAddress : styles.address}>{recipientAddress(recipient.address,proposal)}<CopyWallet value={recipient.address}/></span></div>}
   {!account.isConnected?<><p className={styles.note}>Connect your wallet to {poolDeposit?"add funds":"send a tip"}.</p><RevampButton onClick={open}>Connect wallet</RevampButton></>:!account.lockHash?<p className={styles.note}>{account.error||"Checking wallet…"}</p>:confirmed?<>{snackbar&&<div className={styles.tipFeedback}>{snackbar}</div>}<p className={styles.success}>{poolDeposit?"Your funds are available in the community tip pool.":"Your tip has been sent to the recipient’s wallet."}</p><p className={styles.note}>{savedAmount??`${confirmed.memo.amount} base units · ${shortWallet(confirmed.memo.assetId)}`} · {shortWallet(confirmed.transactionHash)}</p><a className={styles.textLink} href={`https://pudge.explorer.nervos.org/transaction/${confirmed.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a><div className={styles.modalActions}><RevampButton onClick={onClose}>Done</RevampButton></div></>:<>
   <div className={styles.walletIdentity}>
    <span className={styles.tipWalletIcon} aria-hidden="true">
@@ -217,11 +237,11 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
     <strong>{balance.data!=null?`${formatRewardAmount(balance.data,asset.decimals).replace(/^\d+/, n=>BigInt(n).toLocaleString("en-US"))} ${asset.symbol}`:balance.isPending?"Loading balance…":"Balance unavailable"}</strong>
    </div>
   </div>
-  <div className={`${styles.assetAmount} ${proposal?tipStyles.fields:""}`}>
+  <div className={`${styles.assetAmount} ${!poolDeposit?tipStyles.fields:""}`}>
    {!declined&&<label className={styles.formField}>Asset
     <span className={styles.tipAsset}>
      <FigmaIcon name={asset.kind==="ckb"?"ckb":"udt"} size={16}/>
-     <RevampSelect triggerClassName={styles.tipAssetTrigger} contentClassName={styles.modalSelect} label="Tip asset" value={asset.id} disabled={busy}
+     <RevampSelect triggerClassName={styles.tipAssetTrigger} contentClassName={styles.modalSelect+" "+tipStyles.assetOptions} label="Tip asset" value={asset.id} disabled={busy}
        onValueChange={value=>update(()=>{setAssetId(value);setAmount("");})} options={assets.map(a=>({value:a.id,label:a.symbol}))}/>
     </span>
    </label>}
@@ -233,7 +253,7 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
    </label>
    {rawMax===0n&&!balance.error?<p role="status" className={styles.note}>
      {asset.kind==="ckb" ? `No CKB is available after reserving ${formatRewardAmount(reserve,8)} CKB for change and fees.` : `No ${asset.symbol} is available in this wallet.`}
-   </p>:proposal&&!declined&&<p>Tip with CKB or any supported UDT in your connected wallet.</p>}
+   </p>:proposal&&!declined&&<p>{assets.length===1 ? `Tip with ${asset.symbol} from your connected wallet.` : "Tip with CKB or any supported UDT in your connected wallet."}</p>}
   </div>
   {declined&&<div role="alert" className={tipStyles.declined}>
    <strong>Wallet request declined</strong>

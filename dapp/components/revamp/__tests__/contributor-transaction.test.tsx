@@ -26,6 +26,17 @@ it("links to the complete confirmed submission even when abbreviating its IDs", 
   expect(screen.getByTitle(txHash)).toBeVisible();
 });
 
+it("distinguishes sending a quest transaction from waiting for its confirmation", () => {
+  const view = render(<ContributorTransactionDock submission={dock({stage:"broadcasting",txHash:undefined})}/>);
+  expect(screen.getByText("Sending transaction to CKB…")).toBeVisible();
+  expect(screen.getByText("2 / 4")).toBeVisible();
+  expect(screen.queryByRole("link",{name:"View on Explorer"})).not.toBeInTheDocument();
+  view.rerender(<ContributorTransactionDock submission={dock({stage:"submitted"})}/>);
+  expect(screen.getByText("Waiting for CKB confirmation")).toBeVisible();
+  expect(screen.getByText("3 / 4")).toBeVisible();
+  expect(screen.queryByText("Sending transaction to CKB…")).not.toBeInTheDocument();
+});
+
 it("allows a minimized confirmation to reopen without repeating the transaction", () => {
   const submission = dock({operation: "delete", minimized: true});
   render(<ContributorTransactionDock submission={submission}/>);

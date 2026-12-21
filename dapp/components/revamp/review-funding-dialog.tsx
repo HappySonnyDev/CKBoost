@@ -64,17 +64,15 @@ function review(plan: ApprovalFundingPlan, native: string, token: string, wallet
   }
 }
 
-export function ReviewFundingDialog({plan, signer, actor, campaignTypeId, onTopUp}: Props) {
+/** Read-only wallet presentation shared by the funding review and QA.
+ * The caller alone owns the deposit plan and any navigation to a top-up. */
+export function useReviewFundingWallet(signer: ccc.Signer, actor: string, open: boolean, hasToken: boolean) {
   const {wallet: connector, signerInfo} = ccc.useCcc();
   const connectedSigner = signerInfo?.signer;
   const walletChanged = !!connectedSigner && connectedSigner !== signer;
   // CCC labels the passkey connector "JoyID Passkey". Its signer name alone
   // identifies a chain (CKB, BTC, …), not the wallet providing the account.
   const joyId = connectedSigner === signer && /^joyid(?: passkey)?$/i.test(connector?.name?.trim() ?? "");
-  const [open, setOpen] = useState(true);
-  const [expanded, setExpanded] = useState(false);
-  const [native, setNative] = useState(plainCkb(plan.suggested.native));
-  const [token, setToken] = useState(plan.suggested.token.toString());
   const [attempt, setAttempt] = useState(0);
   // Never render a previous account's address, copy result or deposit link
   // while a replacement balance request is pending.
@@ -84,11 +82,6 @@ export function ReviewFundingDialog({plan, signer, actor, campaignTypeId, onTopU
   const current = balance?.request === request ? balance : undefined;
   const wallet = current?.wallet;
   const error = walletChanged ? "The reviewing wallet changed." : current?.error;
-  const triggerId = useId();
-  const calculationId = useId();
-  const hasToken = plan.required.token > 0n;
-  const multi = hasToken && plan.required.native > 0n;
-  const label = "Fund & approve " + plan.selectedCount;
   useEffect(() => {
     if (!request.open || walletChanged) return;
     let active = true;
@@ -105,7 +98,6 @@ export function ReviewFundingDialog({plan, signer, actor, campaignTypeId, onTopU
     catch {copy = "Copy failed";}
     setBalance(previous => previous?.request === request ? {...previous, copy} : previous);
   }
-  const result = review(plan, native, token, wallet);
   const walletRow = wallet ? <div className={styles.fundingWallet + " " + layout.walletRow}>
     {joyId ? <span className={styles.joyId} role="img" aria-label="JoyID"/> :
       <span className={layout.walletIcon}><FigmaIcon name="wallet" size={24}/></span>}
@@ -120,6 +112,21 @@ export function ReviewFundingDialog({plan, signer, actor, campaignTypeId, onTopU
   </div> : error ? <div role="alert">{error} {!walletChanged && <RevampButton variant="secondary" size="small"
     onClick={() => setAttempt(n => n+1)}>Retry balance check</RevampButton>}</div> :
     <p role="status">Checking wallet balances…</p>;
+  return {wallet, walletRow};
+}
+
+export function ReviewFundingDialog({plan, signer, actor, campaignTypeId, onTopUp}: Props) {
+  const [open, setOpen] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const [native, setNative] = useState(plainCkb(plan.suggested.native));
+  const [token, setToken] = useState(plan.suggested.token.toString());
+  const triggerId = useId();
+  const calculationId = useId();
+  const hasToken = plan.required.token > 0n;
+  const multi = hasToken && plan.required.native > 0n;
+  const label = "Fund & approve " + plan.selectedCount;
+  const {wallet, walletRow} = useReviewFundingWallet(signer, actor, open, hasToken);
+  const result = review(plan, native, token, wallet);
   return <>
     <RevampButton id={triggerId} variant="secondary" onClick={() => setOpen(true)}>{label}</RevampButton>
     <CreationModal open={open} title="Fund & approve" kind="funding" returnFocusId={triggerId}

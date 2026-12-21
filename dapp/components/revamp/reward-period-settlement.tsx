@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useId, useRef, useState} from "react";
+import {useEffect, useId, useRef, useState, type Ref} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {formatRewardAmount, type AdminRewardPeriod} from "@/lib/revamp/admin-rewards-model";
 import {rewardSettlementConfigDigest, type RewardSettlementPreview, type RewardSettlementRank} from "@/lib/revamp/reward-settlement-model";
@@ -9,6 +9,7 @@ import styles from "./reward-period-settlement.module.css";
 
 export type RewardPeriodSettlementPhase = "idle"|"preparing"|"review"|"validating"|"signing"|"signed"|"broadcasting"|"confirming"|"awaiting"|"confirmed"|"error";
 export interface RewardPeriodSettlementProps {
+  panelRef?: Ref<HTMLElement>;
   period: AdminRewardPeriod|null;
   settlementAssetLabel?: string;
   network?: "mainnet"|"testnet";
@@ -106,7 +107,7 @@ export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
   }
   function reset(){if(busy||hash||completed)return;attempted.current=false;setConfirmAttempted(false);setLocalError(null);props.onReset();}
 
-  return <section className={styles.panel} aria-labelledby={`${id}-heading`} aria-busy={busy||undefined}>
+  return <section ref={props.panelRef} tabIndex={props.panelRef?-1:undefined} className={styles.panel} aria-labelledby={`${id}-heading`} aria-busy={busy||undefined}>
     <div className={styles.heading}>
       <div>
         <h3 id={`${id}-heading`} style={{overflowWrap:"anywhere"}}>{settlementAssetLabel?`${settlementAssetLabel} settlement`:"Settle reward period"}</h3>

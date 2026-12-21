@@ -57,8 +57,8 @@ export function usePublicLeaderboard(periodId:string){
     const lock = ccc.Script.from(r.lockScript);
     const person = (evidence.data?.people ?? people.data)?.get(r.lockHash);
     return {
-      // Only a display name may come from a later contributor lookup.
-      name:person?.name ?? null, lockHash:r.lockHash, lock, address:ccc.Address.fromScript(lock,scope!.client).toString(),
+      // Only presentation fields come from the current public profile.
+      name:person?.name ?? null, avatar:person?.avatar, lockHash:r.lockHash, lock, address:ccc.Address.fromScript(lock,scope!.client).toString(),
       userTypeId:r.userTypeId, userTypeHash:r.userTypeHash ?? undefined, telegram:r.telegram, submissions:[],
       snapshot:{...r,periodId:finalPreview.period.id},
       rank:r.rank, eligible:r.eligible, points:BigInt(r.points),

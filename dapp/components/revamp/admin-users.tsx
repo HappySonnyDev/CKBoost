@@ -6,6 +6,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {RevampButton, RevampTextarea, RevampSelect, RevampTag} from "./ui";
 import {useRevampTheme} from "./theme";
+import {ProfileAvatar} from "./profile-avatar";
+import {isPhoto} from "@/lib/profile/avatar";
 import {ProfileBadgeHistory} from "./profile-badge-history";
 import {claimedDate} from "./profile-badges";
 import type {ProfileBadge} from "@/lib/revamp/profile-badges";
@@ -20,6 +22,14 @@ const labels: Record<AdminUserRole, string> = {member: "Member", organizer: "Org
 const number = (value: number | bigint | null | undefined) => value == null ? "—" : value.toLocaleString("en-US");
 const short = (value: string) => `${value.slice(0, 8)}…${value.slice(-6)}`;
 const initials = (value: string | null) => value?.trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase() || "?";
+function UserAvatar({record, large = false}: {record: AdminUserRecord; large?: boolean}) {
+  const {avatar, displayName} = record;
+  // Cropped photos belong to the local QA server only. Never send their digests to another origin.
+  const hidePhoto = avatar && isPhoto(avatar) && (typeof window === "undefined" || window.location.origin !== "http://localhost:9014");
+  return <span className={large ? styles.largeAvatar : styles.avatar} aria-hidden="true">
+    <ProfileAvatar value={hidePhoto ? null : avatar} fallback={initials(displayName)} />
+  </span>;
+}
 const message = (error: unknown) => error instanceof Error ? error.message : "Unable to complete this action. Try again.";
 function date(value: number | null, full = false) {if (value == null) return "Unavailable"; return new Intl.DateTimeFormat("en-US", {month: "short", day: "numeric", ...(full ? {year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false} as const : {})}).format(value);}
 function Icon({name}: {name: "caret" | "close" | "search" | "check" | "copy"}) {
@@ -112,12 +122,11 @@ function AccessModal({workspace, wallet, preview, onClose}: {workspace: AdminUse
 function VerifyModal({workspace, record, onClose}: {workspace: AdminUsersState; record: AdminUserRecord; onClose: () => void}) {
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null); const inFlight = useRef(false);
   const joined = workspace.joined.data?.[record.id];
-  return <Modal open title="Verify identity" description="Review the account details before marking this user as manually verified." onClose={onClose} busy={busy}>
-    <div className={styles.verifyAccount}><div className={styles.accountLine}><span className={styles.avatar}>{initials(record.displayName)}</span><div><strong>{record.displayName || "Unnamed member"}</strong><div className={styles.fullValue}><span>{record.address}</span><Copy value={record.address} label="wallet address" /></div></div></div><dl className={styles.accountDates}><div><dt>Joined</dt><dd title={joined?.error ?? undefined}>{workspace.joined.loading && !joined ? "Loading…" : date(joined?.at ?? null, true)}</dd></div><div><dt>Last active</dt><dd>{date(record.lastActiveAt, true)}</dd></div></dl></div>
-    <div className={styles.verifyStats}><h3>Account activity</h3><dl><div><dt>Recorded Points earned</dt><dd>{number(record.recordedPoints)}</dd></div><div><dt>Campaigns participated</dt><dd>{number(record.campaignsParticipated)}</dd></div><div><dt>Quests submitted</dt><dd>{number(record.questsSubmitted)}</dd></div></dl></div>
+  return <Modal open title="Verify identity" description="Review saved activity. Manual verification is separate from Telegram." onClose={onClose} busy={busy}>
+    <div className={styles.verifyAccount}><div className={styles.accountLine}><UserAvatar record={record} /><div><strong>{record.displayName || "Unnamed member"}</strong><div className={styles.fullValue}><span>{record.address}</span><Copy value={record.address} label="wallet address" /></div></div></div><dl className={styles.accountDates}><div><dt>Joined</dt><dd title={joined?.error ?? undefined}>{workspace.joined.loading && !joined ? "Loading…" : date(joined?.at ?? null, true)}</dd></div><div><dt>Last active</dt><dd>{date(record.lastActiveAt, true)}</dd></div></dl></div>
+    <div className={styles.verifyStats}><h3>Account activity</h3><dl><div><dt>Recorded points</dt><dd>{number(record.recordedPoints)}</dd></div><div><dt>Campaigns participated</dt><dd>{number(record.campaignsParticipated)}</dd></div><div><dt>Quests submitted</dt><dd>{number(record.questsSubmitted)}</dd></div></dl></div>
     <div className={styles.identifier}><label>User type ID</label><div className={styles.fullValue}><span>{record.id}</span><Copy value={record.id} label="user type ID" /></div></div>
-    <p className={styles.note}>Activity counts use current retained submission records. Recorded Points earned is a User-cell field, not spendable wallet balance. Manual verification is separate from Telegram.</p>
-    {!workspace.manualAvailable && <p role="status" className={styles.capability}>{workspace.manualLoading ? "Checking the scoped Admin registry…" : workspace.manualUnavailableReason}</p>}<ErrorNotice error={error} />
+    {record.manual !== true && !workspace.manualAvailable && <p role="status" className={styles.capability}>{workspace.manualLoading ? "Checking the scoped Admin registry…" : workspace.manualUnavailableReason}</p>}<ErrorNotice error={error} />
     <div className={styles.dialogActions}><RevampButton disabled={!workspace.manualAvailable || record.manual === true} loading={busy} onClick={async () => {if (inFlight.current) return; inFlight.current = true; setBusy(true); setError(null); try {await workspace.verifyIdentity(record); onClose();} catch (error) {setError(message(error));} finally {setBusy(false); inFlight.current = false;}}}>{record.manual ? "Already manually verified" : "Verify identity"}</RevampButton></div>
   </Modal>;
 }
@@ -148,14 +157,14 @@ function ScopedDirectory({workspace, identity}: {workspace: AdminUsersState; ide
     {workspace.users.data && <div className={styles.tableScroll}><table className={styles.usersTable} aria-label="Users"><colgroup>{[344, 176, 236, 152, 152, 148, 56].map((width, i) => <col key={i} style={{width: `${width / 1264 * 100}%`}} />)}</colgroup><thead><tr>
       <SortHeader workspace={workspace} field="user">User</SortHeader>
       <th>Role</th><th>Verification</th>
-      <SortHeader workspace={workspace} field="points" title="Recorded User-cell total_points_earned, not wallet balance">Points</SortHeader>
+      <SortHeader workspace={workspace} field="points" title="Points recorded in the user profile. Open user details for the spendable balance.">Recorded points</SortHeader>
       <SortHeader workspace={workspace} field="lastActive">Last active</SortHeader>
       <SortHeader workspace={workspace} field="joined">Time joined</SortHeader>
       <th><span className={styles.srOnly}>Actions</span></th>
-    </tr></thead><tbody>{workspace.visible.map(record => <tr key={record.id}><td><div className={styles.user}><span className={styles.avatar}>{initials(record.displayName)}</span><div><div className={styles.userTitle}><Link prefetch={false} href={`/revamp/admin/users/${record.id}`}>{record.displayName || "Unnamed member"}</Link>{workspace.viewerLockHash === record.lockHash && <span className={styles.you}>You</span>}</div><span className={styles.wallet} title={record.address}>{short(record.address)}</span></div></div></td><td data-label="Role"><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} /></td><td data-label="Verification"><Verification record={record} /></td><td data-label="Points">{number(record.recordedPoints)}</td><td data-label="Last active"><time dateTime={record.lastActiveAt ? new Date(record.lastActiveAt).toISOString() : undefined}>{date(record.lastActiveAt)}</time></td><td data-label="Time joined" title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading && !workspace.joined.data?.[record.id] ? "Loading…" : date(workspace.joined.data?.[record.id]?.at ?? null)}</td><td><UserActions record={record} onVerify={() => setVerify(record)} /></td></tr>)}</tbody></table></div>}
+    </tr></thead><tbody>{workspace.visible.map(record => <tr key={record.id}><td><div className={styles.user}><UserAvatar record={record} /><div><div className={styles.userTitle}><Link prefetch={false} href={`/revamp/admin/users/${record.id}`}>{record.displayName || "Unnamed member"}</Link>{workspace.viewerLockHash === record.lockHash && <span className={styles.you}>You</span>}</div><span className={styles.wallet} title={record.address}>{short(record.address)}</span></div></div></td><td data-label="Role"><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} /></td><td data-label="Verification"><Verification record={record} /></td><td data-label="Recorded points">{number(record.recordedPoints)}</td><td data-label="Last active"><time dateTime={record.lastActiveAt ? new Date(record.lastActiveAt).toISOString() : undefined}>{date(record.lastActiveAt)}</time></td><td data-label="Time joined" title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading && !workspace.joined.data?.[record.id] ? "Loading…" : date(workspace.joined.data?.[record.id]?.at ?? null)}</td><td><UserActions record={record} onVerify={() => setVerify(record)} /></td></tr>)}</tbody></table></div>}
     {workspace.users.data && !waitingForDates && !workspace.visible.length && <p className={styles.empty}>{workspace.users.data.length ? "No users match these filters." : "No registered users in this protocol yet."}</p>}
     {!waitingForDates && workspace.filteredCount !== null && workspace.filteredCount > workspace.pageSize && <nav aria-label="User pages" className={styles.pagination}><RevampButton size="small" variant="secondary" disabled={workspace.page === 0} onClick={() => workspace.onPage(workspace.page - 1)}>Previous</RevampButton><span>Page {workspace.page + 1} of {Math.ceil(workspace.filteredCount / workspace.pageSize)}</span><RevampButton size="small" variant="secondary" disabled={(workspace.page + 1) * workspace.pageSize >= workspace.filteredCount} onClick={() => workspace.onPage(workspace.page + 1)}>Next</RevampButton></nav>}
-    <p className={styles.note}>Current protocol User cells. Points are the recorded earned total, not spendable wallet balance. Joined dates use independently verified creation transactions; unavailable dates stay unknown. Manual and Telegram verification can coexist.</p>
+    <p className={styles.note}>Recorded points come from the user profile. Open user details to see the spendable balance. Join dates come from verified creation transactions. A user can have both manual and Telegram verification.</p>
   </section>{accessWallet !== null && <AccessModal key={`${identity}:${accessWallet}`} workspace={workspace} wallet={accessWallet} onClose={() => setAccessWallet(null)} />}{verify && <VerifyModal key={`${identity}:${verify.id}`} workspace={workspace} record={verify} onClose={() => setVerify(null)} />}</Access>;
 }
 
@@ -189,7 +198,7 @@ function ClaimedBadges({claimed}: {claimed: readonly ProfileBadge[]}) {
       earnedIcon="/assets/revamp/admin-users-badge-earned.svg"
       description={badge.description || artwork.description}
       claimedLabel={claimedDate(badge.claimedAt) ?? "Unavailable"}
-      earnedLabel={claimedDate(badge.earnedAt ?? null) ?? "Unavailable"}
+      earnedLabel={badge.historyPending ? "Checking history…" : claimedDate(badge.earnedAt ?? null) ?? "Unavailable"}
       openOnHover open={active === badge.id}
       onOpenChange={open => setActive(current => open ? badge.id : current === badge.id ? null : current)}
     />;
@@ -257,7 +266,7 @@ function ScopedUserProfile({workspace, scope}: {workspace: AdminUsersState; scop
   const record = workspace.target;
   const campaignRows = workspace.campaigns.data?.[campaignTab], activities = workspace.campaigns.data?.activities;
   return <Access workspace={workspace}><nav className={styles.breadcrumb} aria-label="Breadcrumb"><Link prefetch={false} href="/revamp/admin">Platform admin</Link><span aria-hidden="true">›</span><Link prefetch={false} href="/revamp/admin/users">Users</Link><span aria-hidden="true">›</span><span>{record?.displayName || "User profile"}</span></nav><ResourceNotice resource={workspace.users} label="profile" retry={workspace.onRetry} />{workspace.users.data && !record && <p className={styles.empty}>This exact User type is not live in the current protocol.</p>}
-    {record && <div className={styles.profile}><aside className={styles.sidebar}><div className={styles.cover} data-role={record.role}><img alt="" src={`/assets/revamp/admin-users-cover-${record.role === "platform-admin" ? "admin" : record.role}.svg`} /></div><span className={styles.largeAvatar}>{initials(record.displayName)}</span><div className={styles.identity}><h2>{record.displayName || "Unnamed member"}</h2><p>Last active · {claimedDate(record.lastActiveAt) ?? "Unavailable"}</p><Verification record={record} /><div className={styles.profileRole}><span>Role</span><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} label="Change this user's access" /></div></div>
+    {record && <div className={styles.profile}><aside className={styles.sidebar}><div className={styles.cover} data-role={record.role}><img alt="" src={`/assets/revamp/admin-users-cover-${record.role === "platform-admin" ? "admin" : record.role}.svg`} /></div><UserAvatar record={record} large /><div className={styles.identity}><h2>{record.displayName || "Unnamed member"}</h2><p>Last active · {claimedDate(record.lastActiveAt) ?? "Unavailable"}</p><Verification record={record} /><div className={styles.profileRole}><span>Role</span><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} label="Change this user's access" /></div></div>
       <div className={styles.profileTotals}><span>Spendable Points</span><strong>{number(workspace.points.data)}</strong><ResourceNotice resource={workspace.points} label="Points" retry={workspace.onRetryPoints} /><dl><div><dt>Participated</dt><dd>{number(workspace.campaigns.data?.participated.length)}</dd></div><div><dt>Created</dt><dd>{number(workspace.campaigns.data?.created.length)}</dd></div><div><dt>Quests</dt><dd>{number(activities?.length)}</dd></div></dl></div>
       <div className={styles.identifiers}><div><label>Wallet address <Copy value={record.address} label="wallet address" /></label><p>{record.address}</p></div><div><label>User type ID <Copy value={record.id} label="user type ID" /></label><p>{record.id}</p></div></div>
       <AdminBadges workspace={workspace} />

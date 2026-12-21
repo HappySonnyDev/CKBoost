@@ -315,7 +315,17 @@ test("campaign and profile claims agree for both places, even with no Points lef
       const rows=results!.groups[0].winners;
       expect(rows[i]).toMatchObject({rank:i+1,awards:i===0?["1 tCKB","1 Point"]:["1 tCKB"],
         pointsClaim:{campaignId:id,lockHash:lock.hash(),mixed:true}});
-      if(i) expect(rows[0].pointsClaim).toBeUndefined();
+      expect(rows[i].payoutClaim).toBeUndefined();
+      if(i) {
+        expect(rows[0].pointsClaim).toBeUndefined();
+        const escrow=[...f.lives.values()].find(c=>c.cellOutput.lock.eq(f.script) && c.cellOutput.type?.eq(f.token))!;
+        f.lives.delete(f.point(escrow.outPoint));
+        const unavailable=await readCampaignResults(f.client,f.protocolCell,campaign,active);
+        const winner=unavailable!.groups[0].winners[i];
+        expect(winner.pointsClaim).toBeUndefined();
+        expect(winner.payoutClaim).toBeUndefined();
+        f.lives.set(f.point(escrow.outPoint),escrow);
+      }
       const read=()=>readProfileMixedWinner(f.signer,scope,users[i],active);
       expect(await read()).toMatchObject({id,rank:i+1,native:CKB,points:i===0?1n:0n,pending:false});
       expect(await readProfileMixedWinner(f.signer,scope,users[1-i],active)).toBeNull();

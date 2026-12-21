@@ -85,8 +85,8 @@ function Expiration({at, now, exact = false}: {at: number; now: number; exact?: 
   const when = `${date} at ${time} UTC`;
   const label = days > 0 ? `Expires in ${days} ${days === 1 ? "day" : "days"}` : "Expired";
   return (
-    <time dateTime={iso} className={remaining < 3 * day ? detail.urgent : undefined}>
-      {underOneDay ? `Expires ${when}` : `${label} (${when})`}
+    <time dateTime={iso} className={remaining <= 3 * day ? detail.urgent : undefined}>
+      {underOneDay || remaining > 3 * day ? `Expires ${when}` : `${label} (${when})`}
     </time>
   );
 }
@@ -137,19 +137,10 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
     }
     if (row?.status === "rejected") {
       if (own) return "You can update this proposal and submit it for review again.";
-      return row.recipient.lockHash === state.account.lockHash
-        ? "Your proposal has been reviewed."
-        : "This proposal was rejected after review.";
+      return "This proposal was rejected after review.";
     }
     return "Contribution, community reward and endorsement progress";
   }
-  const canTip =
-    !!recipient &&
-    !!state.scope &&
-    !state.peopleError &&
-    !state.error &&
-    row?.status === "endorsing" &&
-    recipient.lockHash !== state.account.lockHash;
   const {scope, account: {lockHash}} = state;
   const reviewKey = scope && row && state.account.isConnected && lockHash
     ? [scope.network, scope.protocolHash, lockHash, row.id, row.cell.outPoint.txHash, row.cell.outPoint.index].join(":") : null;
@@ -174,6 +165,14 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
   // The write guard can detect expiry before a background tab's timer fires.
   const stopped = error?.includes("This proposal expired before submission.");
   const expired = row?.status === "expired" || (row?.expiresAt != null && state.now >= row.expiresAt) || !!stopped;
+  const canTip =
+    !!recipient &&
+    !!state.scope &&
+    !state.peopleError &&
+    !state.error &&
+    !expired &&
+    row?.status === "endorsing" &&
+    recipient.lockHash !== lockHash;
   const canReview = sameWallet && review.canApprove && !expired && !review.pendingReceipt && !review.pendingReceiptError &&
     !state.error && (row?.status === "pending" || row?.status === "endorsing") && !row.supporters.includes(lockHash as ccc.Hex);
   const approvalOpen = canReview && active?.terms === terms;
@@ -268,8 +267,8 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
   return (
     <RevampSiteShell>
       <main id="revamp-main" className={common.main}>
-        <div className={common.body}>
-          <nav className={styles.breadcrumb} aria-label="Breadcrumb">
+        <div className={common.body + " " + detail.body}>
+          <nav className={styles.breadcrumb + " " + detail.breadcrumb} aria-label="Breadcrumb">
             <Link prefetch={false} href="/revamp/tipping">
               Tipping
             </Link>
@@ -313,8 +312,8 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
             <div className={styles.detailColumns + " " + detail.detailPage}>
               <article className={styles.proposal}>
                 <div className={styles.statusBar}>
-                  <CommunityTipStatus row={row} />
-                  {!underReview && row.status !== "granted" && row.expiresAt != null && (
+                  <CommunityTipStatus row={expired && row.status === "endorsing" ? {...row, status: "expired"} : row} />
+                  {!underReview && row.status !== "granted" && !stopped && row.expiresAt != null && (
                     <Expiration at={row.expiresAt} now={state.now} />
                   )}
                 </div>
@@ -439,7 +438,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                     <div>
                       <h2>Personal tip</h2>
                       <p>
-                        {row.status === "expired"
+                        {expired
                           ? "This proposal has expired."
                           : state.peopleError
                           ? "The recipient address is unavailable."

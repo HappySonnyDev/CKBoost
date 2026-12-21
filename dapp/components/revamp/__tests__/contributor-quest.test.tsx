@@ -2,7 +2,7 @@ import { fireEvent,render,screen } from "@testing-library/react";
 import { RevampThemeProvider } from "../theme";
 import { contributorDraftKey } from "@/lib/revamp/contributor-model";
 import { ContributorQuest } from "../contributor-quest";
-const mockRecord={submission_timestamp:Date.parse("2026-11-03T10:00:00Z")};
+const mockRecord={submission_timestamp:Date.parse("2026-11-03T10:00:00Z"),submission_content:""};
 let mockAccepted=false,mockPending=false;
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{useCcc:()=>({open:jest.fn()}),numFrom:(value:number)=>BigInt(value)}}));
 jest.mock("@/lib/revamp/contributor-data",()=>({contributorQuestState:()=>({accepted:mockAccepted,submission:mockPending?mockRecord:null}),contributorCapabilities:()=>({submissionsOpen:true,canSubmitQuest:!mockPending&&!mockAccepted,canDeleteSubmission:mockPending&&!mockAccepted,canEditSubmission:mockPending&&!mockAccepted})}));
@@ -11,7 +11,7 @@ jest.mock("../submission-evidence",()=>({SafeEvidenceValue:({value}:{value:strin
 const hash=(letter:string)=>`0x${letter.repeat(64)}`;
 const quest={quest_id:1,points:5,metadata:{title:"Do this",short_description:"Steps"},sub_tasks:[{title:"Required proof",type:"Text",required_response:true}]};
 function props(){return{quest,index:0,expanded:true,onToggle:jest.fn(),data:{campaign:{typeId:hash("c")},protocol:{},signer:{},identity:{lockHash:hash("a"),protocolHash:hash("b"),userTypeId:hash("d")},eligible:true,evidence:{1:JSON.stringify({format:"json",version:"1.0",timestamp:1,subtasks:[{title:"Required proof",response:"Original saved response"}]})},evidenceErrors:{},contentErrors:{},reload:jest.fn()},submission:{busy:false,submit:jest.fn()}} as unknown as Parameters<typeof ContributorQuest>[0];}
-beforeEach(()=>{mockAccepted=false;mockPending=false;localStorage.clear();});
+beforeEach(()=>{mockAccepted=false;mockPending=false;mockRecord.submission_content="";localStorage.clear();});
 it.each([[0n,"0 points"],[1n,"1 point"],[2n,"2 points"],[9007199254740993n,"9007199254740993 points"]] as const)(
   "shows the exact amount and unit for %s quest points", (points, label) => {
     const setup = props();
@@ -20,6 +20,29 @@ it.each([[0n,"0 points"],[1n,"1 point"],[2n,"2 points"],[9007199254740993n,"9007
   }
 );
 describe("quest response editing",()=>{
+  it("uses the pending evidence layout only outside this quest's confirmation, edit and approved states",()=>{
+    mockPending=true;
+    const setup=props();
+    const card=(questId?:number)=><ContributorQuest {...setup} submission={{...setup.submission,
+      transaction:questId ? {stage:"confirmed",questId,minimized:false,walletStarted:true} : null}}/>;
+    const {rerender}=render(card());
+    const form=()=>screen.getByRole("heading",{name:"Subtask responses"}).closest("form");
+    expect(form()).not.toHaveAttribute("data-pending-evidence");
+    mockRecord.submission_content="nevent1example";
+    rerender(card(1));
+    expect(screen.getByLabelText("Nostr evidence")).toBeVisible();
+    expect(form()).not.toHaveAttribute("data-pending-evidence");
+    rerender(card(2));
+    expect(form()).toHaveAttribute("data-pending-evidence","true");
+    rerender(card());
+    fireEvent.click(screen.getByRole("button",{name:"Edit submission"}));
+    expect(form()).not.toHaveAttribute("data-pending-evidence");
+    fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
+    expect(form()).toHaveAttribute("data-pending-evidence","true");
+    mockAccepted=true;
+    rerender(card());
+    expect(form()).not.toHaveAttribute("data-pending-evidence");
+  });
   it("shows a single response section for default, submitted and approved responses",()=>{
     const setup=props();
     const renderQuest=()=> <ContributorQuest {...setup} quest={{...setup.quest,sub_tasks:[]}}/>;
@@ -46,7 +69,13 @@ describe("quest response editing",()=>{
     fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
     const submit=screen.getByRole("button",{name:"Submit quest"});
     expect(submit).not.toBeDisabled();expect(submit).toHaveAttribute("aria-disabled","true");
-    submit.focus();expect(submit).toHaveFocus();fireEvent.click(submit);
+    submit.focus();expect(submit).toHaveFocus();
+    expect(submit).toHaveAccessibleDescription("Complete all required fields.");
+    fireEvent.keyDown(submit,{key:"Escape"});
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(submit).toHaveFocus();
+    fireEvent.click(submit);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Complete all required fields.");
     expect(screen.getByPlaceholderText("Write your response…")).toHaveAccessibleDescription("This field is required.");
     expect(setup.submission.submit).not.toHaveBeenCalled();
     fireEvent.change(screen.getByRole("textbox",{name:/Required proof/}),{target:{value:"My evidence"}});

@@ -36,30 +36,35 @@ export function LeaderboardPage({selectedPeriod, onSelectPeriod}: {
   selectedPeriod?: string;
   onSelectPeriod?: (period: string) => void;
 } = {}){
-  const [claimFor,setClaimFor]=useState<string | null>(null),[localPeriod,setPeriodId]=useState("all"),[info,setInfo]=useState(false),[tip,setTip]=useState<PublicContributor|null>(null),[pinnedRow,setPinnedRow]=useState<LeaderboardRow|null>(null),[now,setNow]=useState(Date.now);
+  const [claimFor,setClaimFor]=useState<string | null>(null),[localPeriod,setPeriodId]=useState("all"),[info,setInfo]=useState(false),[tip,setTip]=useState<PublicContributor|null>(null),[now,setNow]=useState(Date.now);
+  const [pinnedRow,setPinnedRow]=useState<string|null>(null);
   const periodId = selectedPeriod ?? localPeriod;
   const state=usePublicLeaderboard(periodId),account=useHeaderAccount({protocolCell:state.scope?.protocolCell??null}),{open,wallet,signerInfo}=ccc.useCcc();
   const viewport=useRef<HTMLDivElement>(null),ownElement=useRef<HTMLDivElement>(null);
   useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),30_000);return()=>clearInterval(timer);},[]);
   const own=account.isConnected ? state.rows?.find(r=>r.lockHash===account.lockHash)??null : null,period=state.period,concluded=Boolean(period&&state.settlement),alltime=periodId==="all";
-  const pinned=own!==null && own===pinnedRow;
+  const missingPeriod = state.missingPeriod;
+  const standingReady = !missingPeriod && !state.loading && !state.error && (alltime || !state.periodError) && (!account.isConnected || Boolean(account.lockHash));
+  // Published rows are rebuilt from the snapshot on every render. Observe the
+  // same keyed DOM row even when a refresh changes its data or display name.
+  const ownKey = standingReady && own && !state.finalRankingUnavailable ? periodId + ":" + own.lockHash : null;
+  const pinned = ownKey !== null && ownKey === pinnedRow;
   useEffect(()=>{
-    if(!own||!viewport.current||!ownElement.current)return;
+    if(!ownKey||!viewport.current||!ownElement.current)return;
+    let active = true;
     const observer=new IntersectionObserver(entries=>{
       // A resize can cross the threshold twice before one callback runs.
       const latest=entries.at(-1);
-      if(latest)setPinnedRow(latest.intersectionRatio < .99 ? own : null);
+      if(active && latest)setPinnedRow(latest.intersectionRatio < .99 ? ownKey : null);
     },{root:viewport.current,threshold:.99});
     observer.observe(ownElement.current);
-    return()=>observer.disconnect();
-  },[own,periodId,state.rows]);
+    return()=>{active=false;observer.disconnect();};
+  },[ownKey]);
   const allMetrics=useMemo(()=>new Map(state.allRows?.map(r=>[r.lockHash,r])??[]),[state.allRows]);
   function sendTip(person:PublicContributor){if(!account.isConnected){open();return;}setTip(person);}
   const manual = Boolean(own && state.registry?.data?.attestations.some(a =>
     a.verified && a.walletLockHash === own.lockHash && a.userTypeId === own.userTypeId &&
     a.userTypeHash === own.userTypeHash && a.verifiedAt <= (state.evidence?.at ?? now)));
-  const missingPeriod = state.missingPeriod;
-  const standingReady = !missingPeriod && !state.loading && !state.error && (alltime || !state.periodError) && (!account.isConnected || Boolean(account.lockHash));
   const ongoing = Boolean(period && !concluded && now >= period.startAtMs && now < period.endAtMs);
   const pools=state.poolResults??[];
   const multiple=pools.length>1;
@@ -133,8 +138,9 @@ export function LeaderboardPage({selectedPeriod, onSelectPeriod}: {
       <CommunityHero kind="leaderboard"/>
       <div className={styles.body}>
         <div className={`${styles.filters} ${styles.leaderboardFilters}`}>
-          <RevampSelect triggerClassName={styles.timeSelect} label="Leaderboard timeframe" value={periodId} onValueChange={selectTimeframe}
-            options={[{value:"all",label:"All time"},{value:"period-group",label:"Reward periods",disabled:true},
+          <RevampSelect triggerClassName={styles.timeSelect} contentClassName={styles.timeOptions} label="Leaderboard timeframe" value={periodId} onValueChange={selectTimeframe}
+            options={[{value:"all",label:"All time"},
+              ...(state.periods.length ? [{value:"#period-group",label:"Reward period",disabled:true}] : []),
               ...orderedRewardPeriods(state.periods,now).map(p=>({value:p.id,label:p.name}))]} />
           {period && <span className={styles.periodDates} title={periodTitle ?? undefined} aria-label={periodTitle ?? undefined}>{periodRange(period)}</span>}
         </div>
@@ -163,7 +169,7 @@ export function LeaderboardPage({selectedPeriod, onSelectPeriod}: {
                 state.loading ? <p role="status" className={styles.notice}>{period && state.checkingClaim ? "Checking published results…" : "Loading verified Points history…"}</p> :
                 state.finalRankingUnavailable ? <p role="status" className={styles.notice}>Final standings are unavailable for this period.</p> :
                 state.rows?.length ? <>
-                  <div key={periodId} className={styles.rankViewport} ref={viewport}>
+                  <div key={periodId} className={styles.rankViewport} data-guest={!account.isConnected} ref={viewport}>
                     {state.rows.map(r => row(r))}
                   </div>
                   {pinned && own && row(own, true)}

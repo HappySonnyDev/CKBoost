@@ -7,13 +7,14 @@ jest.mock("@ckb-ccc/connector-react", () => ({ ccc: { useCcc: () => ({}) } }));
 const mockRefreshPoints=jest.fn();
 jest.mock("@/lib/revamp/use-header-account", () => ({ useHeaderAccount: () => ({ isConnected: true, lockHash: mockOwner, refreshPoints:mockRefreshPoints }) }));
 jest.mock("@/lib/revamp/public-leaderboard-model", () => ({
-  orderedRewardPeriods: () => [], leaderboardEligibility: () => ({ eligible: null }),
+  orderedRewardPeriods: (periods: unknown[]) => periods, leaderboardEligibility: () => ({ eligible: null }),
 }));
 jest.mock("@/lib/revamp/admin-rewards-model", () => ({ formatRewardAmount: String }));
 jest.mock("../site-shell", () => ({ RevampSiteShell: ({ children }: { children: ReactNode }) => children }));
 jest.mock("../ui", () => ({
   RevampButton: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => <button onClick={onClick}>{children}</button>,
-  RevampSelect: () => null,
+  RevampSelect: ({ options }: { options: { value: string; label: string; disabled?: boolean }[] }) =>
+    <select>{options.map(o => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}</select>,
 }));
 jest.mock("../community-shared", () => ({
   CommunityHero: () => null, ContributorIdentity: () => null,
@@ -197,6 +198,18 @@ test("the first claimed asset alone never marks a partially-published period cla
   expect(mockBoard.refreshClaim).toHaveBeenCalledTimes(1);
 });
 
+test("the timeframe menu omits an empty group and never reserves a valid period id as its heading", () => {
+  mockBoard.periods = [];
+  const { rerender } = render(<LeaderboardPage />);
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  mockBoard.periods = [{ id: "period-group", name: "December" }];
+  rerender(<LeaderboardPage />);
+  expect(screen.getByRole("option", {name: "December"})).toHaveValue("period-group");
+  const heading = screen.getByRole("option", { name: "Reward period" });
+  expect(heading).toBeDisabled();
+  expect(heading).not.toHaveValue("period-group");
+});
+
 test("the last visibility change in a resize batch decides whether to pin my row", () => {
   const original = window.IntersectionObserver;
   let dispatch: (ratios: number[]) => void;
@@ -217,6 +230,40 @@ test("the last visibility change in a resize batch decides whether to pin my row
     act(() => dispatch([0.6, 0.7, 1]));
     expect(ownRows()).toHaveLength(1);
     expect(ownRows()[0]).toHaveAttribute("data-placeholder", "false");
+  } finally {
+    window.IntersectionObserver = original;
+  }
+});
+
+test("rebuilding a published snapshot keeps one observer and updates the pinned score only for its owner", () => {
+  const original = window.IntersectionObserver;
+  const callbacks: IntersectionObserverCallback[] = [];
+  window.IntersectionObserver = jest.fn((callback: IntersectionObserverCallback) => {
+    callbacks.push(callback);
+    return { observe: jest.fn(), disconnect: jest.fn() };
+  }) as unknown as typeof IntersectionObserver;
+  const observe = (index: number, intersectionRatio: number) => act(() =>
+    callbacks[index]([{ intersectionRatio } as IntersectionObserverEntry], {} as IntersectionObserver));
+  try {
+    const row = { lockHash: mockOwner, rank: 12, points: 240n, campaignsJoined: 2, questWins: 3 };
+    const other = { ...row, lockHash: "0x22", rank: 13, points: 230n };
+    mockBoard.rows = [row, other];
+    const page = () => <LeaderboardPage selectedPeriod="one" />;
+    const { container, rerender } = render(page());
+    const ownRows = () => container.querySelectorAll('[data-own="true"]');
+    observe(0, 0);
+    mockBoard.rows = [{ ...row, points: 241n }, { ...other }];
+    rerender(page());
+    expect(ownRows()).toHaveLength(2);
+    expect(ownRows()[1]).toHaveTextContent("241");
+    expect(callbacks).toHaveLength(1);
+    mockOwner = "0x22";
+    rerender(page());
+    expect(ownRows()).toHaveLength(1);
+    observe(1, 0);
+    observe(0, 1); // queued before the previous wallet's observer disconnected
+    expect(ownRows()).toHaveLength(2);
+    expect(ownRows()[1]).toHaveTextContent("230");
   } finally {
     window.IntersectionObserver = original;
   }

@@ -1,6 +1,6 @@
 "use client";
 
-import {useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {periodAssetLabel,rewardPeriodPools} from "@/lib/revamp/reward-period-pools";
 import {RevampButton,RevampSelect} from "./ui";
 import styles from "./admin-rewards.module.css";
@@ -11,7 +11,12 @@ import {RewardPeriodSettlement} from "./reward-period-settlement";
 
 export function RewardPeriodSettlementContainer({period,enabled,sessionKey}:{period:AdminRewardPeriod|null;enabled:boolean;sessionKey:string}) {
   const pools=period ? rewardPeriodPools(period) : [];
-  const [selected,setSelected]=useState<{scope:string;pool:string}>();
+  const [selected,setSelected]=useState<{scope:string;pool:string;fromReceipt?:boolean}>();
+  const panel=useRef<HTMLElement>(null);
+  useEffect(()=>{
+    // The chosen receipt button disappears. Continue from its labelled panel.
+    if(selected?.fromReceipt)panel.current?.focus();
+  },[selected]);
   const pool=(selected?.scope===sessionKey && pools.find(p=>p.id===selected.pool)) || period;
   const {pendingPoolIds,...settlement}=useRewardPeriodSettlement({period:pool,enabled,sessionKey});
   if(!enabled||!period||!pool)return null;
@@ -33,9 +38,9 @@ export function RewardPeriodSettlementContainer({period,enabled,sessionKey}:{per
         <p>Saved transactions need confirmation. No new signature is needed.</p>
         {pending.map(option=><RevampButton key={option.value} variant="secondary" size="small" disabled={busy}
           style={{alignSelf:"flex-start",maxWidth:"100%",height:"auto",minHeight:32,whiteSpace:"normal"}}
-          onClick={()=>selectPool(option.value)}>View {option.label} transaction</RevampButton>)}
+          onClick={()=>setSelected({scope:sessionKey,pool:option.value,fromReceipt:true})}>View {option.label} transaction</RevampButton>)}
       </>}
       <p>Each asset settles in a separate transaction. The {options[0].label} settlement sets the rankings for all assets.</p>
     </div>}
-    <RewardPeriodSettlement key={pool.id} {...settlement} settlementAssetLabel={pools.length>1?currentLabel:undefined}/>{!settlement.setupReady&&<p style={{fontSize:14,lineHeight:"20px",margin:"16px 0 0"}}><Link href="/revamp/admin/rewards/setup" prefetch={false} style={{color:"var(--ckb-brand-text)",textDecoration:"underline"}}>Review settlement setup</Link></p>}</div>;
+    <RewardPeriodSettlement key={pool.id} {...settlement} panelRef={panel} settlementAssetLabel={pools.length>1?currentLabel:undefined}/>{!settlement.setupReady&&<p style={{fontSize:14,lineHeight:"20px",margin:"16px 0 0"}}><Link href="/revamp/admin/rewards/setup" prefetch={false} style={{color:"var(--ckb-brand-text)",textDecoration:"underline"}}>Review settlement setup</Link></p>}</div>;
 }

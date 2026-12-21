@@ -84,16 +84,35 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
   const preview=receipt??prepared;
   let summaries:ReturnType<typeof describeWorkflowConclusion>=[],previewError:string|null=null;
   try{if(preview)summaries=describeWorkflowConclusion(preview);}catch(e){previewError=message(e);}
+  const heading=view?.state.concluded?"Published reward results"
+    :!reviewerCase&&allowed&&!receipt?"Publish reward results":"Reward results";
   const quests=view?.snapshot.campaignData?.quests.filter(q=>view.state.quotas.some(value=>value.quest===Number(q.quest_id))).map(q=>({value:String(q.quest_id),label:q.metadata.title}))??[];
   return <RevampSiteShell><main id="revamp-main" className={styles.main}>
     <Link className={styles.back} href={`/revamp/rewards/qa/${campaignTypeId}`}>← QA campaign workspace</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
-    <div className={styles.heading}><div><h1>{reviewerCase?"Reward results":"Publish reward results"}</h1><p>{view?.snapshot.campaignData?.metadata.title??(reviewerCase?"Check the campaign’s final results.":"Select accepted contributors and reserve funded quest bonuses.")}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reward results</RevampButton></div>
+    <div className={styles.heading}>
+      <div>
+        <h1>{heading}</h1>
+        <p>{view?.snapshot.campaignData?.metadata.title??"Check this campaign’s reward results."}</p>
+        {view?.state.concluded&&<p>These results are read only.</p>}
+      </div>
+      <RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reward results</RevampButton>
+    </div>
     {!signer&&<section className={styles.panel}><h2>Connect your Testnet wallet</h2><p>Connect an authorized wallet to publish results. View reviewers can inspect current results.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
     {loading&&<p role="status">Loading the confirmed pool, accepted submissions and winner profiles…</p>}
     {(error||previewError)&&<p role="alert" className={styles.error}>{error??previewError}</p>}
     {view&&<><div className={styles.grid}><div className={styles.stat}><span>Reward pool</span><strong>{view.state.concluded?"Concluded":"Open"}</strong></div><div className={styles.stat}><span>Native reward balance</span><strong>{amount(view.nativeTotal)} tCKB</strong></div><div className={styles.stat}><span>Protected storage</span><strong>{amount(view.storage)} tCKB</strong></div></div>
       {view.state.concluded&&reviewerCase&&<section className={styles.panel}><h2>Published results</h2><p>This QA reward pool was concluded without winners.</p></section>}
-      {view.state.concluded&&!reviewerCase&&<section className={styles.panel}><h2>Published winners</h2><RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/claims`}>Claim your rewards →</Link></RevampButton><RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/refunds`}>Return unused rewards →</Link></RevampButton>{view.state.awards.length?<ul className={styles.list}>{view.state.awards.map(w=><li key={`${w.quest}:${w.user}`}><strong>Quest {w.quest} · {w.rank?`Place ${w.rank}`:"Bonus"}</strong><p><code>{w.user}</code></p><p>{w.amounts[0]>0n&&<>{amount(w.amounts[0])} tCKB · {w.claimed?"Claimed":"Unclaimed"}</>}{w.mainnetCkb>0n&&<> {amount(w.mainnetCkb)} CKB (Mainnet) · Paid separately by the organizer</>}</p></li>)}</ul>:<p>This QA reward pool was concluded without winners.</p>}</section>}
+      {view.state.concluded&&!reviewerCase&&<section className={styles.panel}>
+        <h2>{view.state.awards.length?"Published winners":"No winners"}</h2>
+        <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/claims`}>Check reward eligibility →</Link></RevampButton>
+        <RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${campaignTypeId}/refunds`}>View unused rewards →</Link></RevampButton>
+        {view.state.awards.length?<ul className={styles.list}>{view.state.awards.map(w=><li key={`${w.quest}:${w.user}`}>
+          <strong>Quest {w.quest} · {w.rank?`Place ${w.rank}`:"Bonus"}</strong>
+          <p><code>{w.user}</code></p>
+          {w.amounts[0]>0n&&<p>{amount(w.amounts[0])} tCKB · {w.claimed?"Claimed":"Unclaimed"}</p>}
+          {w.mainnetCkb>0n&&<p>Organizer declaration · {amount(w.mainnetCkb)} CKB on Mainnet. Payment is separate and not verified by CKBoost.</p>}
+        </li>)}</ul>:<p>This QA reward pool was concluded without winners.</p>}
+      </section>}
       {!view.canPublish&&!view.state.concluded&&<p>Your current permission is read only. {reviewerCase?"Only the accepted Edit reviewer can close this campaign without winners.":"An authorized organizer, administrator or accepted Edit reviewer can publish results."}</p>}
     </>}
     {allowed&&!receipt&&reviewerCase&&<section className={styles.panel}>
