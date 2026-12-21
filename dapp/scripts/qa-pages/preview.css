@@ -1,0 +1,10 @@
+@import "tailwindcss/preflight.css";
+body {background: #10101c; color:#f6f5ff; font-family:"Cabinet Grotesk",sans-serif}
+button:not(:disabled){cursor:pointer}
+#guest-info {margin:auto; padding:24px; width:min(440px,92vw); border-radius:12px; background:#191928; color:#f6f5ff; border:1px solid #44435e;}
+#guest-info h2 {font-size:22px; font-weight:700}
+#guest-info p {color:#b4b3ce; margin:16px 0}
+#guest-info::backdrop {background:#080814bd}
+#guest-info button {background:#3325fd; color:white; padding:10px 24px; border-radius:8px; float:right; font-weight:700}
+.qa-missing {padding: 48px; text-align:center}
+.qa-missing h1 {font-size:24px;margin-bottom:16px}
