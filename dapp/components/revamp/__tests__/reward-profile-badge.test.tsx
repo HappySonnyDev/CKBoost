@@ -15,8 +15,8 @@ describe("Reward profile badge preview", () => {
     const popover = await screen.findByRole("dialog", {name: "First Quest Win"});
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     expect(trigger).toHaveAttribute("aria-controls", popover.id);
-    expect(trigger.querySelector("img")).toHaveAttribute("src", "/assets/revamp/reward-profile-first-win.png");
-    expect(popover.querySelector("img")).toHaveAttribute("src", "/assets/revamp/reward-profile-first-win.png");
+    expect(trigger.querySelector("img")).toHaveAttribute("src", "/assets/revamp/reward-profile-first-win.svg");
+    expect(popover.querySelector("img")).toHaveAttribute("src", "/assets/revamp/reward-profile-first-win.svg");
     const content = within(popover);
     expect(content.getByText("Awarded when you win your first quest.")).toBeInTheDocument();
     expect(content.getByText("History")).toBeInTheDocument();

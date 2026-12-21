@@ -46,7 +46,7 @@ it("shows QA completion rewards from the reviewed cell even when the quest copy 
     token:{scriptHash:udt_script.hash(),symbol:"QAUDT",decimals:0}}}/>);
   expect(screen.getAllByText("200 tCKB")).toHaveLength(2);
   expect(screen.getAllByText("7 QAUDT")).toHaveLength(2);
-  expect(screen.getByText("Rewards for completing all quests")).toBeVisible();
+  expect(screen.getByText("Reward per participant")).toBeVisible();
   rerender(<AdminCampaignDetail {...props}/>);
   expect(screen.queryByText("200 tCKB")).not.toBeInTheDocument();
   expect(screen.queryByText("7 QAUDT")).not.toBeInTheDocument();

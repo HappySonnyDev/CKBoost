@@ -1,5 +1,8 @@
 "use client";
 
+import {getLatestDisplayName} from "@/lib/profile/profile-data";
+import {validOnboardingName} from "@/lib/revamp/onboarding-name";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import Link from "next/link";
 import {useCallback, useState} from "react";
 import dynamic from "next/dynamic";
@@ -23,7 +26,7 @@ const QaOnboarding = dynamic(() => import("./qa-onboarding").then(m => m.QaOnboa
 // Keep the panel stylesheet in the route even on a cold load of the wallet chunk.
 const TaskClaims = dynamic(() => import("./profile-task-claims").then(m => m.ProfileTaskClaims), {
   ssr: false,
-  loading: () => <div className={claimStyles.panel} role="status">Loading task rewards…</div>,
+  loading: () => <div className={claimStyles.panel}><LoadingSkeleton label="Loading task rewards…"/></div>,
 });
 
 export function ProfilePage() {
@@ -32,7 +35,7 @@ export function ProfilePage() {
   const qaClaims = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && scope?.network === "testnet";
   const [claims, setClaims] = useState<{actor: string; count: number; history: ProfileRewardRow[]}>();
   const actor = scope?.lockHash;
-  const [editing, setEditing] = useState<string>();
+  const [editing, setEditing] = useState<{actor:string; avatarOnly:boolean}>();
   const onboarding = process.env.NODE_ENV === "development" && qaClaims && typeof window !== "undefined" && qaNameEnabled(location.host);
   const updateCount = useCallback((count: number) => {
     if (actor) setClaims(old => ({actor, count, history: old?.actor === actor ? old.history : []}));
@@ -68,13 +71,15 @@ export function ProfilePage() {
   }
   return <RevampSiteShell>
     {onboarding && actor && workspace.identity?.lockHash === actor &&
-      <QaOnboarding key={actor} identity={workspace.identity} editing={editing === actor} dismiss={() => setEditing(undefined)} />}
+      <QaOnboarding key={actor} identity={workspace.identity} editing={Boolean(actor && editing?.actor === actor)} avatarOnly={editing?.avatarOnly} dismiss={() => setEditing(undefined)} />}
     <ProfileWorkspace {...workspace}
     tipHistory={tips.history}
     onTabChange={tab => {workspace.onTabChange(tab); tips.onTabChange(tab);}}
     activitiesContent={workspace.scope?<ProfileActivity key={workspace.scope.lockHash} scope={workspace.scope} tipHistory={tips.history} submissions={workspace.activities.data??[]} badges={badges.badges}/>:undefined}
     onSaveName={saveName}
-    onEditProfile={onboarding ? () => setEditing(actor) : undefined}
+    onEditProfile={onboarding && actor ? () => setEditing({actor,avatarOnly:false}) : undefined}
+    onEditAvatar={onboarding && actor && validOnboardingName(getLatestDisplayName(workspace.identity?.user?.profile_data) ?? "")
+      ? () => setEditing({actor,avatarOnly:true}) : undefined}
     nameSaveUnavailable={missingQaVerifier && !onboarding}
     rewardsDescription={workspace.rewardsLabel}
     claimsPanel={qaClaims && scope && <TaskClaims key={scope.lockHash} scope={scope} userId={workspace.identity?.userTypeId ?? null}

@@ -3,119 +3,105 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { ccc } from "@ckb-ccc/connector-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import type { HeaderAccountScope, useHeaderAccount } from "@/lib/revamp/use-header-account";
+import { useState } from "react";
+import type { useHeaderAccount } from "@/lib/revamp/use-header-account";
 import packageInfo from "@/package.json";
+import { WalletAvatar } from "./wallet-avatar";
 import { FigmaIcon } from "./figma-icon";
 import styles from "./site-shell.module.css";
 
 type Account = ReturnType<typeof useHeaderAccount>;
 type WalletProps = {
   account: Account;
-  scope: HeaderAccountScope;
   admin: boolean;
   points: string;
-  copyAddress: () => void;
+  copyAddress?: () => void;
+  mobile?: boolean;
 };
 
-type Identity = { status: "Checking…" | "Verified" | "Unverified" | "Unavailable"; href?: string | null };
-
-// Only mount this reader inside the open menu. Never scan all contributors
-// or trigger a wallet request to display the current profile's status.
-function IdentityPanel({account, scope, client}: Pick<WalletProps, "account" | "scope"> & {client: ccc.Client}) {
-  const {protocolCell, protocolLoading, protocolError} = scope;
-  const {address, lockHash} = account;
-  const [identity, setIdentity] = useState<Identity>({status: "Checking…"});
-  const loading = protocolLoading || (account.isLoading && !address);
-  const [revision, retry] = useState(0);
-  useEffect(() => {
-    if (loading) {
-      setIdentity({status: "Checking…"});
-      return;
-    }
-    const prefix = client?.addressPrefix;
-    if (!address || !lockHash || !protocolCell || protocolError || (prefix !== "ckt" && prefix !== "ckb")) {
-      setIdentity({status: "Unavailable"});
-      return;
-    }
-    const controller = new AbortController();
-    const {signal} = controller;
-    setIdentity({status: "Checking…"});
-    async function read(currentAddress: string, cell: ccc.Cell): Promise<Identity> {
-      const [profile, verification] = await Promise.all([
-        import("@/lib/revamp/profile-model"), import("@/lib/revamp/qa-telegram"),
-      ]);
-      return profile.withProfileDeadline(async active => {
-        const owner = await ccc.Address.fromString(currentAddress, client);
-        const current = profile.makeProfileReadScope(client, cell, owner, prefix === "ckt" ? "testnet" : "mainnet");
-        if (current.lockHash !== lockHash || active.aborted) throw Error("Wallet changed");
-        const result = await profile.readProfileIdentity(current, active);
-        if (result.verifiedTelegram) return {status: "Verified"};
-        return {status: "Unverified", href: verification.tippingVerificationHref(window.location.origin, lockHash, current)};
-      }, signal);
-    }
-    read(address, protocolCell).then(result => {
-      if (!signal.aborted) setIdentity(result);
-    }, () => {
-      if (!signal.aborted) setIdentity({status: "Unavailable"});
-    });
-    return () => controller.abort();
-  }, [address, lockHash, client, protocolCell, loading, protocolError, revision]);
-
-  const {status, href} = identity;
+function IdentityPanel({account, mobile}: Pick<WalletProps, "account" | "mobile">) {
+  const {verified, verificationHref:href, identityLoading} = account;
+  const status = identityLoading ? "Checking…" : verified == null ? "Unavailable" : verified ? "Verified" : "Unverified";
+  const [retried, setRetried] = useState(false);
+  const Label = mobile ? "div" : Menu.Label;
+  const verify = href && <Link className={styles.verify} href={href} prefetch={false}
+    {...(href.startsWith("http") ? {target: "_blank", rel: "noopener noreferrer", referrerPolicy: "no-referrer" as const} : {})}>
+    Verify identity
+  </Link>;
+  const check = <button type="button" className={styles.verify} disabled={status === "Checking…"} onClick={() => {
+    setRetried(true);
+    void (account.refreshVerification ?? account.refresh)();
+  }} title={status === "Unverified" ? "Verification is not available for this wallet in this environment." : undefined}>
+    {status === "Unavailable" ? "Retry verification" : "Check verification"}
+  </button>;
   return <div className={styles.identity}>
-    <Menu.Label className={styles.identityRow}>
+    <Label className={styles.identityRow}>
       <strong>Identity</strong><span data-state={status} role="status">{status}</span>
-    </Menu.Label>
-    {status === "Unverified" && href ? (
-      <Menu.Item asChild><Link className={styles.verify} href={href} prefetch={false}
-        {...(href.startsWith("http") ? {target: "_blank", rel: "noopener noreferrer", referrerPolicy: "no-referrer" as const} : {})}>
-        Verify identity
-      </Link></Menu.Item>
-    ) : status !== "Verified" && (
-      <Menu.Item className={styles.verify} disabled={status === "Checking…"} onSelect={event => {
-        event.preventDefault();
-        if (!address || !lockHash) account.refresh();
-        else retry(previous => previous + 1);
-      }} title={status === "Unverified" ? "Verification is not available for this wallet in this environment." : undefined}>
-        {status === "Unavailable" ? "Retry verification" : "Check verification"}
-      </Menu.Item>
-    )}
-    {revision > 0 && status === "Unverified" && !href && (
-      <p className={styles.verificationHelp} role="status">Verification is unavailable for this wallet here. Switch to a verified wallet to continue.</p>
+    </Label>
+    {status === "Unverified" && verify ? (mobile ? verify : <Menu.Item asChild>{verify}</Menu.Item>) :
+      status !== "Verified" && (mobile ? check : <Menu.Item asChild disabled={status === "Checking…"} onSelect={event=>event.preventDefault()}>{check}</Menu.Item>)}
+    {retried && status === "Unverified" && !href && (
+      <p className={styles.verificationHelp} role="status">Verification is unavailable for this wallet.</p>
     )}
   </div>;
 }
 
-export function WalletMenu({account, scope, admin, points, copyAddress}: WalletProps) {
-  const {client, open, disconnect, wallet} = ccc.useCcc();
+export function ProfileMenuLabel({claimCount}: Pick<Account,"claimCount">) {
+  return <>
+    <span className={styles.userGlyph} aria-hidden />My profile
+    {claimCount != null && claimCount > 0 &&
+      <span className={styles.claimBadge} aria-label={`${claimCount} claimable rewards`}>{claimCount}</span>}
+  </>;
+}
+
+export function WalletFooter({admin,mobile}: Pick<WalletProps,"admin"|"mobile">) {
+  const {client} = ccc.useCcc();
   const network = client?.addressPrefix === "ckt" ? "CKB Testnet" : client?.addressPrefix === "ckb" ? "CKB Mainnet" : "Unavailable";
+  const settings = <Link href="/platform-admin?tab=protocol" prefetch={false} title="Protocol settings" aria-label="Protocol settings">{network}</Link>;
+  return <div className={mobile ? styles.walletFooter : styles.walletInfo} role="group" aria-label="Network and app version">
+    {admin ? (mobile ? settings : <Menu.Item asChild>{settings}</Menu.Item>) : <span>{network}</span>}
+    <span>CKBoost <span>v{packageInfo.version}</span></span>
+  </div>;
+}
+
+export function WalletMenu({account, admin, points, copyAddress, mobile}: WalletProps) {
+  const {open, disconnect, wallet} = ccc.useCcc();
+  const [copy,setCopy] = useState<string>();
+  const [failed,setFailed] = useState(false);
   const {address} = account;
   const label = address && address.length > 18 ? address.slice(0, 8) + "…" + address.slice(-8) : address;
+  const manage = <button type="button" className={styles.manage} aria-label="Manage wallet" title={address ?? "Manage wallet"} onClick={() => open()}>
+    <span className={styles.walletAvatar} aria-hidden><WalletAvatar lockHash={account.lockHash ?? ""} value={account.profileAvatar} fallback={wallet?.icon && !failed ?
+      <img src={wallet.icon} alt="" onError={()=>setFailed(true)} /> : account.profileName?.slice(0,2).toUpperCase() || <FigmaIcon name="wallet" size={18}/>}/></span>
+    <span>{label ?? "Manage wallet"}</span>
+  </button>;
+  const copyButton = <button type="button" className={styles.copyMenu} aria-label="Copy wallet address" title="Copy wallet address"
+    onClick={copyAddress ?? (async () => {
+      if (!address) return;
+      try {await navigator.clipboard.writeText(address);setCopy("Copied");} catch {setCopy("Copy failed");}
+    })}>
+    <span className={styles.copyIcon} aria-hidden />
+  </button>;
+  const refresh = <button type="button" className={styles.pointsSummary} aria-label="Refresh points" title={account.error ?? "Refresh points"}
+    onClick={()=>account.refreshPoints()}>
+    <FigmaIcon name="trophy" size={24} /><span>{points} points</span>
+  </button>;
   return <>
     <div className={styles.walletSummary}>
-      <Menu.Item className={styles.manage} aria-label="Manage wallet" title={address ?? "Manage wallet"} onSelect={() => open()}>
-        <span className={styles.avatar} data-joyid={/^joyid(?: passkey)?$/i.test(wallet?.name ?? "")} aria-hidden />
-        <span>{label ?? "Manage wallet"}</span>
-      </Menu.Item>
-      {address && <Menu.Item className={styles.copyMenu} aria-label="Copy wallet address" title="Copy wallet address" onSelect={copyAddress}>
-        <span className={styles.copyIcon} aria-hidden />
-      </Menu.Item>}
+      {mobile ? manage : <Menu.Item asChild>{manage}</Menu.Item>}
+      {address && (mobile ? copyButton : <Menu.Item asChild>{copyButton}</Menu.Item>)}
+      {copy && <small role="status">{copy}</small>}
     </div>
-    <Menu.Item className={styles.pointsSummary} aria-label="Refresh points" title={account.error ?? "Refresh points"}
-      onSelect={event => {event.preventDefault(); account.refreshPoints();}}>
-      <FigmaIcon name="trophy" size={24} /><span>{points} points</span>
-    </Menu.Item>
-    <IdentityPanel account={account} scope={scope} client={client} />
+    {mobile ? refresh : <Menu.Item asChild onSelect={event=>event.preventDefault()}>{refresh}</Menu.Item>}
+    <IdentityPanel account={account} mobile={mobile} />
+    {!mobile && <>
     <Menu.Separator className={styles.walletDivider} />
     <Menu.Group>
       {admin && <Menu.Item asChild><Link href="/revamp/admin" prefetch={false} className={styles.walletMenuItem}><span className={styles.navAdmin} aria-hidden />Admin console</Link></Menu.Item>}
-      <Menu.Item asChild><Link href="/revamp/profile" prefetch={false} className={styles.walletMenuItem}><span className={styles.profileIcon} aria-hidden />My profile</Link></Menu.Item>
+      <Menu.Item asChild><Link href="/revamp/profile" prefetch={false} className={styles.walletMenuItem}><ProfileMenuLabel claimCount={account.claimCount}/></Link></Menu.Item>
       <Menu.Item className={styles.walletMenuItem} data-exit="" onSelect={() => disconnect()}><span className={styles.exitIcon} aria-hidden />Disconnect wallet</Menu.Item>
     </Menu.Group>
-    <div className={styles.walletInfo} role="group" aria-label="Network and app version">
-      {admin ? <Menu.Item asChild><Link href="/platform-admin?tab=protocol" prefetch={false} title="Protocol settings" aria-label="Protocol settings">{network}</Link></Menu.Item> : <span>{network}</span>}
-      <span>CKBoost <span>v{packageInfo.version}</span></span>
-    </div>
+    <WalletFooter admin={admin}/>
+    </>}
   </>;
 }

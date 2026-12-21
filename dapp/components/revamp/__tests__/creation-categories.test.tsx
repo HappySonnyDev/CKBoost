@@ -31,7 +31,7 @@ describe("Organizer category selector", () => {
     const topics=["AI","Development","Education","Fiber","Hackathon"];
     expect(labels()).toEqual(topics);
     expect(option("Fiber")).toHaveAttribute("aria-selected","true");
-    searchFor(search," eDu ");
+    searchFor(search,"eDu");
     expect(labels()).toEqual(["Education"]);
     expect(option("Education")).toHaveAttribute("aria-selected","false");
     fireEvent.click(screen.getByRole("button",{name:"Clear category search"}));
@@ -90,8 +90,9 @@ describe("Organizer category selector", () => {
     expect(change).toHaveBeenCalledWith(["Fiber","Privacy","学习"]);
     fireEvent.click(trigger());
     searchFor(await query(),"Privacy, fiber,");
-    expect(screen.getByRole("status")).toHaveTextContent("No new categories");
-    expect(screen.queryByRole("option")).toBeNull();
+    expect(await query()).toHaveValue("");
+    expect(option("Privacy")).toHaveAttribute("aria-selected","true");
+    expect(change).toHaveBeenCalledTimes(1);
   });
 
   it("closes on an outside click without committing the search",async()=>{
@@ -116,4 +117,23 @@ describe("Organizer category selector", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(change).not.toHaveBeenCalled();
   });
+});
+
+it("creates custom tags with space or comma and keeps focus for the next tag", async () => {
+  const change = jest.fn();
+  render(<Example change={change}/>);
+  fireEvent.click(trigger());
+  const search = await query();
+  searchFor(search,"Dev");
+  fireEvent.keyDown(search,{key:" "});
+  expect(change).toHaveBeenLastCalledWith(["Dev"]);
+  expect(search).toHaveFocus();
+  searchFor(search,"学习");
+  fireEvent.keyDown(search,{key:",",isComposing:true});
+  expect(change).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(search,{key:","});
+  expect(change).toHaveBeenLastCalledWith(["Dev","学习"]);
+  searchFor(search,"dev AI ai ");
+  expect(change).toHaveBeenLastCalledWith(["Dev","学习","AI"]);
+  expect(search).toHaveValue("");
 });

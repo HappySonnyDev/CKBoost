@@ -223,7 +223,8 @@ async function reopenAfterSigning() {
   await screen.findByText(/Claim submitted/);
   app.unmount();
   mount();
-  await screen.findByText(/After confirmation/);
+  expect(await screen.findByRole("button", {name:"Check confirmation"})).toBeEnabled();
+  expect(screen.queryByRole("button", {name:"Continue to wallet"})).toBeNull();
 }
 async function finishClaim(rows: TaskReward[]) {
   jest.mocked(readTaskRewards).mockResolvedValue(rows);

@@ -5,7 +5,7 @@ import { Marked } from "marked";
 import { safeEvidenceUrl } from "./submission-evidence";
 import styles from "./contributor.module.css";
 
-const tags=new Set(["p","div","span","br","strong","b","em","i","u","s","h1","h2","h3","h4","h5","h6","ul","ol","li","blockquote","pre","code","hr","a","img","table","thead","tbody","tr","th","td","details","summary"]);
+const tags=new Set(["p","div","span","br","strong","b","em","i","u","s","del","h1","h2","h3","h4","h5","h6","ul","ol","li","blockquote","pre","code","hr","a","img","table","thead","tbody","tr","th","td","details","summary"]);
 const forbidden=new Set(["script","style","iframe","object","embed","form","input","button","svg","math","template"]);
 // Raw block HTML would otherwise leave **bold** and links as literal text.
 // Only the editor's one-line paragraph format opts in. Keep fenced code literal

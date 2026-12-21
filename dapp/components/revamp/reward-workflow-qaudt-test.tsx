@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -44,7 +45,7 @@ export function RewardWorkflowQaudtTest(){
     <div className={styles.heading}><div><h1>Test unused QAUDT refunds</h1><p>Step 1 of 4 · Initialize a separate empty reward pool.</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh test pool</RevampButton></div>
     <section className={styles.panel}><h2>Acceptance steps</h2><ol><li>Initialize the empty test pool using the already deployed QA code.</li><li>Fund 10 QAUDT in a separate transaction.</li><li>Conclude without winners, leaving that 10 QAUDT unused.</li><li>Return the unused 10 QAUDT to the original Account 1 owner.</li></ol><p>Each step is reviewed and signed separately. The existing completion claim pools remain unchanged.</p></section>
     {!signer&&<section className={styles.panel}><h2>Connect Account 1</h2><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
-    {loading&&<p role="status">Verifying the QA code, campaign owner and test pool…</p>}
+    {loading&&<LoadingSkeleton label="Verifying the QA code, campaign owner and test pool…" lines={3} />}
     {view?.error&&<p role="alert" className={styles.error}>{view.error}</p>}
     {data&&<section className={styles.panel}><h2>{data.title}</h2><p>Owner and fee payer: Account 1</p><p>Test pool: {data.pool?"Initialized":"Not initialized"}</p><p>QA state identity <code>{data.stateTypeHash}</code></p>{!data.canInitialize&&!data.pool&&<p>Switch to Account 1, the original campaign owner and current QA admin.</p>}{data.canInitialize&&!preview&&<RevampButton disabled={busy||loading} onClick={review}>Review empty test pool</RevampButton>}{data.pool&&<div className={styles.actions}><RevampButton asChild variant="secondary"><Link href={`/revamp/rewards/qa/${id}/tokens`}>Open QAUDT reward actions</Link></RevampButton><Link href={`/revamp/rewards/qa/${id}/tokens`}>View unused test rewards</Link></div>}</section>}
     {preview&&<section className={styles.panel}><h2>{receipt?"Saved test-pool initialization":"Review empty test pool"}</h2><dl className={styles.details}><dt>Network</dt><dd>CKB Testnet</dd><dt>Campaign</dt><dd>{preview.campaignTitle}</dd><dt>New pool storage</dt><dd>{amount(preview.storageShannons)} tCKB</dd><dt>Network fee</dt><dd>{amount(preview.feeShannons)} tCKB</dd><dt>Total wallet cost</dt><dd>{amount((BigInt(preview.storageShannons)+BigInt(preview.feeShannons)).toString())} tCKB</dd><dt>Rewards funded now</dt><dd>0 QAUDT</dd><dt>Paid by</dt><dd>Account 1</dd></dl><p>This creates only the empty test pool. It uses the existing QA code deployment.</p>

@@ -55,27 +55,6 @@ function Snackbar({ notice, dismiss }: { notice: Notice; dismiss: () => void }) 
     dismiss();
   };
 
-  useLayoutEffect(() => {
-    const node = viewport.current;
-    const footer = node?.closest("main")?.parentElement?.querySelector(":scope > footer");
-    if (!node || !footer) return;
-    // Keep 32px clear of the footer, including when it wraps on a narrow screen.
-    const update = () => {
-      const overlap = Math.max(0, window.innerHeight - footer.getBoundingClientRect().top);
-      node.style.setProperty("--footer-overlap", `${overlap}px`);
-    };
-    update();
-    window.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    observer?.observe(footer.parentElement!);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
-    };
-  }, []);
-
   return <Toast.Provider duration={5000}>
     <Toast.Root open onOpenChange={open => { if (!open) dismiss(); }} onEscapeKeyDown={restoreFocus} onKeyDown={handleEnter}
       type={notice.tone === "error" ? "foreground" : "background"} tabIndex={-1} className={styles.toast}>

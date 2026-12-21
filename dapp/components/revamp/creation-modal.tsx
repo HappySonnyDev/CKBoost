@@ -1,5 +1,6 @@
 "use client";
 
+import { FigmaIcon } from "./figma-icon";
 import { useRef, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import type { CreationQuest } from "@/lib/revamp/creation-model";
@@ -11,7 +12,7 @@ import editor from "./creation-quest-editor.module.css";
 type ModalProps = {
   open: boolean;
   title: string;
-  description: string;
+  description?: string;
   onClose: () => void;
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
   /** For async dialogs whose opener is disabled while preparing the review. */
@@ -26,7 +27,7 @@ export function CreationModal({open, title, description, onClose, onEscapeKeyDow
   return <Dialog.Root open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Dialog.Portal container={portalContainer ?? undefined}>
       <Dialog.Overlay className={styles.overlay} />
-      <Dialog.Content className={styles.modal} data-kind={kind} onEscapeKeyDown={onEscapeKeyDown}
+      <Dialog.Content {...(!description && {"aria-describedby":undefined})} className={styles.modal} data-kind={kind} onEscapeKeyDown={onEscapeKeyDown}
         onOpenAutoFocus={() => {
           // Controlled dialogs have no Radix trigger. Menu items disappear on selection.
           const active = document.activeElement;
@@ -44,7 +45,7 @@ export function CreationModal({open, title, description, onClose, onEscapeKeyDow
         <div className={styles.modalHeader}>
           <Dialog.Title className={styles.modalTitle}>{title}</Dialog.Title>
           <Dialog.Close className={styles.closeModal} aria-label={kind === "delete" ? "Keep quest" : "Close dialog"} />
-          <Dialog.Description className={styles.modalDescription}>{description}</Dialog.Description>
+          {description && <Dialog.Description className={styles.modalDescription}>{description}</Dialog.Description>}
         </div>
         {children}
       </Dialog.Content>
@@ -70,7 +71,7 @@ export function QuestDeleteDialog({quest, number, disabled, onClose, onDelete}: 
     description={quest.deletionBlockedReason || message} onClose={onClose}>
     <div className={styles.modalActions}>
       <RevampButton className={editor.confirmDelete} intent="danger" disabled={disabled || Boolean(quest.deletionBlockedReason)} onClick={onDelete}>
-        <span aria-hidden className={styles.trashIcon}/>Delete quest
+        <FigmaIcon name="trash" size={18}/>Delete quest
       </RevampButton>
     </div>
   </CreationModal>;

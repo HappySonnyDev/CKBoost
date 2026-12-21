@@ -90,7 +90,7 @@ const click = async (name: string) => {
 };
 const button = (name: string) => screen.queryByRole("button", { name });
 const dismiss = jest.fn();
-function page(actor: Plan["lockHash"], mode: "profile" | "home" | "edit" = "edit", complete = false) {
+function page(actor: Plan["lockHash"], mode: "profile" | "home" | "edit" | "avatar" = "edit", complete = false) {
   mockSigner = wallet(actor);
   return (
     <RevampThemeProvider>
@@ -98,7 +98,8 @@ function page(actor: Plan["lockHash"], mode: "profile" | "home" | "edit" = "edit
         key={actor}
         identity={identity(actor, complete)}
         home={mode === "home"}
-        editing={mode === "edit"}
+        editing={mode === "edit" || mode === "avatar"}
+        avatarOnly={mode === "avatar"}
         dismiss={dismiss}
       />
     </RevampThemeProvider>
@@ -159,6 +160,17 @@ it("limits the automatic welcome to missing details, remembers dismissal per wal
   expect(button("Continue to wallet")).toBeEnabled();
   expect(prepare).not.toHaveBeenCalled();
 });
+it("reviews an avatar change without editing the existing profile name", async () => {
+  render(page(member,"avatar",true));
+  expect(await screen.findByRole("dialog",{name:"Edit avatar"})).toBeVisible();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  await click("Ren");
+  await click("Continue to wallet");
+  expect(prepare).toHaveBeenCalledWith(mockSigner,"Old name","ren",expect.any(Function));
+  expect(sign).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
 it("never opens the QA editor outside its host scope", () => {
   jest.mocked(qaNameEnabled).mockReturnValue(false);
   render(page(member));

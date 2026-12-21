@@ -26,9 +26,7 @@ export function creationBlocker(model: CreationModel, errors: CreationErrors, ed
   for (const [index, quest] of model.quests.entries()) {
     const key = keys.find(name => name.startsWith(`quest.${quest.id}.`));
     if (key) {
-      const blank = model.quests.length === 1 && !quest.title.trim() && !quest.subtasks.length && !quest.original;
-      return {tab: "quests", key, message: blank ? "Add at least 1 quest to " + action :
-        `Complete the required fields in Quest #${index + 1} to ${action}.`};
+      return {tab: "quests", key, message: `Complete the required fields in Quest #${index + 1} to ${action}.`};
     }
   }
   if (errors.staff) return {tab: "permission", key: "staff", message: errors.staff};

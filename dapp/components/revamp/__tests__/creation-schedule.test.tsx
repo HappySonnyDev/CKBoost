@@ -107,3 +107,22 @@ test("disabled date and zone fields cannot open",()=>{
   expect(button("Campaign time zone")).toBeDisabled();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test("enforces the earliest minute in the selected zone for clicks, keys and typed times",()=>{
+  const change=jest.fn();
+  render(<RevampThemeProvider><CreationDateTimeField label="Start time" value=""
+    minimum={Date.parse("2030-04-10T18:15Z")/1000} timeZone="Asia/Shanghai"
+    disabled={false} onChange={change}/></RevampThemeProvider>);
+  open();
+  expect(button("2030-04-10")).toBeDisabled();
+  expect(button("Previous month")).toBeDisabled();
+  fireEvent.keyDown(button("2030-04-11"),{key:"ArrowLeft"});
+  expect(button("2030-04-11")).toHaveAttribute("aria-pressed","true");
+  expect(button("Decrease hour")).toBeDisabled();
+  expect(button("Decrease minute")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Minute"),{target:{value:"14"}});
+  expect(button("Apply")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Minute"),{target:{value:"15"}});
+  fireEvent.click(button("Apply"));
+  expect(change).toHaveBeenCalledWith("2030-04-11T02:15");
+});

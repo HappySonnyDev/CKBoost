@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { radii, spacing, themeTokens, type RevampTheme } from "./tokens";
+import { radii, spacing, themeColors, type RevampTheme } from "./tokens";
 import styles from "./revamp.module.css";
 
 const STORAGE_KEY = "ckboost-revamp-theme";
@@ -28,12 +28,14 @@ export function RevampThemeProvider({ children }: { children: ReactNode }) {
     try { localStorage.setItem(STORAGE_KEY, next); } catch { /* Optional persistence. */ }
   }
 
-  const variables = Object.fromEntries([
-    ...Object.entries(themeTokens[theme]).map(([name, value]) => [`--ckb-${name}`, value]),
-    ...spacing.map(value => [`--ckb-space-${value}`, `${value}px`]),
-    ...radii.map(value => [`--ckb-radius-${value}`, `${value}px`]),
-    ["colorScheme", theme],
-  ]) as CSSProperties;
+  const variables = {
+    ...themeColors(theme),
+    ...Object.fromEntries([
+      ...spacing.map(value => [`--ckb-space-${value}`, `${value}px`]),
+      ...radii.map(value => [`--ckb-radius-${value}`, `${value}px`]),
+    ]),
+    colorScheme: theme,
+  } as CSSProperties;
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, portalContainer }}>

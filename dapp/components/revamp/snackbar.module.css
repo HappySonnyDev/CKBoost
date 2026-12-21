@@ -18,10 +18,10 @@
 
 .icon {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   background: currentColor;
-  mask: var(--snackbar-icon) center no-repeat;
+  mask: var(--snackbar-icon) center / contain no-repeat;
 }
 
 .snackbar[data-tone="success"] { --snackbar-icon: url("/assets/revamp/snackbar-success.svg"); }
@@ -31,8 +31,8 @@
 
 .viewport {
   position: fixed;
-  z-index: 70;
-  bottom: calc(var(--ckb-space-32) + max(var(--footer-overlap, 0px), env(safe-area-inset-bottom, 0px)));
+  z-index: 1050;
+  bottom: var(--ckb-space-32);
   left: 50%;
   transform: translateX(-50%);
   width: max-content;

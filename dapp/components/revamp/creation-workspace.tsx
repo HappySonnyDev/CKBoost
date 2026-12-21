@@ -1,8 +1,14 @@
 "use client";
+import { moveItem } from "./reorder-handle";
+import { ThemeIcon } from "./theme-icon";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
+import {DescriptionEditor} from "./description-editor";
 import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { memo, type ComponentProps, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
+import {Breadcrumb} from "./breadcrumb";
+import {useIsMobile} from "@/hooks/use-mobile";
 import { useRouter } from "next/navigation";
 import { CreationModal, QuestDeleteDialog } from "./creation-modal";
 import {CreationDeadlineReview, type DeadlineAction} from "./creation-deadline-review";
@@ -28,9 +34,9 @@ import { creationStorageKey, discardCreationChanges, readCreationStore, removeCr
 import { LaunchDock, type Launch } from "./creation-launch-dock";
 import { publishCreation } from "@/lib/revamp/creation-publish";
 import { RevampSiteShell } from "./site-shell";
-import { RevampAlert, RevampButton, RevampInput, RevampSelect, RevampTextarea } from "./ui";
+import { useRevampSnackbar } from "./snackbar";
+import { RevampAlert, RevampButton, RevampInput, RevampSelect } from "./ui";
 
-import { CreationDescription } from "./creation-description";
 import { CreationAsset, CreationField, CreationQuestEditor, creationDifficulties } from "./creation-quest-editor";
 import { CreationCategories } from "./creation-categories";
 import { CreationPreview } from "./creation-preview";
@@ -45,9 +51,8 @@ import {sectionOneRewardDraft,sectionThreeDeadlineDraft,sectionFourFundingDraft}
 import styles from "./creation-workspace.module.css";
 
 type Tab="overview"|"quests"|"permission";
-type Modal="drafts"|"templates"|"save-template"|"leave"|"delete"|"replace"|"review-launch"|null;
+type Modal="save-draft"|"drafts"|"templates"|"save-template"|"leave"|"delete"|"replace"|"review-launch"|null;
 const launchNotice="Launching requires a wallet signature. Public listing depends on platform approval.";
-const newTemplateNotice="Campaign details, rules and eligibility, and quests were copied. Set the dates and reviewers for this campaign.";
 function CampaignRules({rules, onChange}: {rules: string[]; onChange: (rules: string[]) => void}) {
   // The initial empty input is already a row, even before the user types.
   const rows = rules.length ? rules : [""];
@@ -101,7 +106,39 @@ function eventReferences(value: unknown): NonNullable<Launch["references"]> {
     && typeof row.id==="string" && /^nevent1[a-z0-9]+$/i.test(row.id));
 }
 
-export function CreationWorkspace({campaignTypeId, manage = false}:{campaignTypeId?:string; manage?:boolean}) {
+type WorkspaceProps = {campaignTypeId?: string; manage?: boolean};
+
+export function CreationWorkspace(props: WorkspaceProps) {
+  // QA feature checks validate the deployment manifest. Keep them and the
+  // navigation outside the component that updates on each field change.
+  return <RevampSiteShell>
+    <CampaignEditor {...props} rewardCreation={!props.campaignTypeId && creationRewardsEnabled()}
+      granularReviewers={reviewerPermissionsEnabled()} />
+  </RevampSiteShell>;
+}
+
+const noErrors: CreationErrors = {};
+const CampaignDescription = memo(DescriptionEditor);
+
+type QuestRowProps = Omit<ComponentProps<typeof CreationQuestEditor>, "onMove" | "onDelete"> & {
+  move: (index: number, to: number) => void;
+  remove: (id: number, confirm: boolean) => void;
+};
+
+const QuestRow = memo(function QuestRow({move, remove, savedQuest, ...props}: QuestRowProps) {
+  return <CreationQuestEditor {...props}
+    savedQuest={savedQuest?.title.trim() ? savedQuest : undefined}
+    onMove={to=>move(props.index,to)} onDelete={confirm=>remove(props.quest.id,confirm)} />;
+});
+
+function nextScheduleMinute() {
+  return (Math.floor(Date.now()/60000)+1)*60;
+}
+
+function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularReviewers}: WorkspaceProps & {
+  rewardCreation: boolean;
+  granularReviewers: boolean;
+}) {
   const {client,open}=ccc.useCcc();
   const signer=ccc.useSigner();
   const {fetchSubmission}=useNostrFetch();
@@ -120,8 +157,6 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
   const [loadAttempt,setLoadAttempt]=useState(0);
   const authorization=useCreationAuthorization(campaignTypeId,loadAttempt);
   const protocol={protocolCell:authorization.snapshot?.protocolCell??null,protocolData:authorization.snapshot?.protocolData??null,error:authorization.error??null};
-  const rewardCreation=!campaignTypeId&&creationRewardsEnabled();
-  const granularReviewers=reviewerPermissionsEnabled();
   const [publishedEdit,setPublishedEdit]=useState<string|null>(null);
   const unchangedEdit=useMemo(()=>Boolean(campaignTypeId && granularReviewers &&
     publishedEdit !== null && editSignature(model) === publishedEdit),
@@ -134,9 +169,10 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
   // A local draft can differ from the live version even after it was saved.
   const promptOnLeave=dirty && (!campaignTypeId || !granularReviewers || signature(model)!==signature(base));
   const [autosaved,setAutosaved]=useState(false);
-  const [notice,setNotice]=useState<string|{template:string}|null>(null);
+  const [notice,setNotice]=useState<string|null>(null);
+  const {show,clear,snackbar}=useRevampSnackbar();
   const [error,setError]=useState<string|null>(null);
-  const [errors,setErrors]=useState<CreationErrors>({});
+  const [inspected,setInspected]=useState<string[]>([]);
   const [modal,setModal]=useState<Modal>(null);
   const [drafts,setDrafts]=useState<CreationDraftRecord[]>([]);
   const [templates,setTemplates]=useState<CreationTemplateRecord[]>([]);
@@ -147,7 +183,7 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
   ],[base.categories,drafts,templates]);
   const [selection,setSelection]=useState("");
 
-  const [replacement,setReplacement]=useState<{kind:"template";item:CreationTemplateRecord}|{kind:"draft";item:CreationDraftRecord}|null>(null);
+  const [replacement,setReplacement]=useState<CreationTemplateRecord|null>(null);
   const [deleting,setDeleting]=useState<number|null>(null);
   const [leaveHref,setLeaveHref]=useState<string | null>("/revamp");
   const [staffMethod,setStaffMethod]=useState("address");
@@ -169,26 +205,55 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
   const modelRef=useRef(model);modelRef.current=model;
   const identityHash=authorization.snapshot?.lockHash??null;
   accountRef.current={signer,hash:identityHash??""};
-  const protocolHash=protocol.protocolCell?.cellOutput.type?.hash();
+  const protocolType=protocol.protocolCell?.cellOutput.type;
+  const protocolHash=useMemo(()=>protocolType?.hash(),[protocolType]);
   const scope=useMemo(()=>identityHash&&protocolHash?creationStorageKey({network:deploymentManager.getCurrentNetwork(),protocol:protocolHash,wallet:identityHash}):null,[identityHash,protocolHash]);
   scopeRef.current=scope;
   const capabilities=authorization.snapshot?.capabilities??getCampaignCapabilities({signerLockHash:null,protocol:null});
   const allowed=campaignTypeId?capabilities.canEditCampaign:capabilities.canCreateCampaign;
   const mutationBlock=useCampaignMutationBlock(campaignTypeId&&allowed?authorization.snapshot:null);
-  const busy=Boolean(launch&&launch.stage!=="confirmed"&&(!launch.error||launch.txHash));
+  const busy=Boolean(launch&&launch.stage!=="confirmed"&&
+    (!launch.error||launch.txHash||launch.stage==="broadcast"||launch.stage==="confirming"));
   const readOnly=Boolean(campaignTypeId && (manage && (!scope || scope!==editScope) || !allowed || mutationBlock));
   const canResumeDraft=allowed&&!mutationBlock&&!loading&&!loadError&&!busy&&launch?.stage!=="confirmed"&&Boolean(scope&&loadedScope===scope);
   const editable=canResumeDraft&&!readOnly;
   const canEditStaff=editable&&(!campaignTypeId||capabilities.canManageStaff);
   editableRef.current=editable;
   if(scope&&loadedScope===scope&&allowed)draftSnapshotRef.current={scope,draftId,model,dirty:promptOnLeave||(dirty&&wroteAutosave.current)};
-  const validation=useMemo(()=>validateCreation(model,rewardCreation?rewardAssets:[]),[model,rewardCreation,rewardAssets]);
+  const [nextMinute,setNextMinute]=useState(nextScheduleMinute);
+  useEffect(()=>{
+    const refresh=()=>setNextMinute(nextScheduleMinute());
+    const timer=setTimeout(refresh,Math.max(1,nextMinute*1000-Date.now()));
+    window.addEventListener("focus",refresh);
+    return ()=>{clearTimeout(timer);window.removeEventListener("focus",refresh);};
+  },[nextMinute]);
+  const startUnix=useMemo(()=>{
+    try { return creationScheduleUnix(model,"start"); } catch { return undefined; }
+  },[model.start,model.timeZone,model.scheduleInstants]);
+  const earliestEnd=Math.max(nextMinute, startUnix===undefined ? 0 : (Math.floor(startUnix/60)+1)*60);
+  // Preserve published start times and the intentionally expired QA deadline fixture.
+  const retainedStart = startUnix === Number(model.original?.starting_time) ||
+    (rewardCreation && draftId==="acceptance:reward-section3" && model.start===base.start && model.timeZone===base.timeZone);
+  const validation=useMemo(()=>{
+    const result=validateCreation(model,rewardCreation?rewardAssets:[]);
+    if(startUnix!==undefined && startUnix<nextMinute && !retainedStart)
+      result.start="Choose a start time in the future.";
+    return result;
+  },[model,rewardCreation,rewardAssets,nextMinute,startUnix,retainedStart]);
   const blocker=creationBlocker(model,validation,Boolean(campaignTypeId));
   const blocked=Boolean(blocker);
+  const errors=useMemo(()=>inspected.length
+    ? Object.fromEntries(inspected.filter(key=>validation[key]).map(key=>[key,validation[key]]))
+    : noErrors,[inspected,validation]);
+  // Once fixed, a field stays unhighlighted until the next inspection.
+  useEffect(()=>{
+    if(inspected.some(key=>!validation[key]))setInspected(inspected.filter(key=>validation[key]));
+  },[inspected,validation]);
   const [localEdit, setLocalEdit] = useState(false);
   const [display, setDisplay] = useState<CampaignRewardDisplay>();
   const localContent=campaignTypeId ? localEdit : rewardCreation&&draftId.startsWith("acceptance:reward-section");
   const needsFunding=rewardCreation&&model.quests.some(quest=>quest.rewards?.length);
+  const mobile = useIsMobile(800);
   const compactActions=!campaignTypeId && !launch;
   const qaEdit=Boolean(campaignTypeId && granularReviewers && !readOnly);
   const qaCampaign=granularReviewers && protocolHash===REWARD_QA_PROTOCOL ? campaignTypeId : undefined;
@@ -213,23 +278,20 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
   const questErrors=useMemo(()=>{
     if(!rewardCreation)return errors;
     const fundingErrors=Object.entries(validation).filter(([key])=>/^quest\.\d+\.reward(s$|\.)/.test(key));
-    return {...errors,...Object.fromEntries(fundingErrors)};
+    return fundingErrors.length ? {...errors,...Object.fromEntries(fundingErrors)} : errors;
   },[rewardCreation,validation,errors]);
-  const appliedTemplate=notice!==null && typeof notice==="object";
   const title=readOnly?"Manage campaign":campaignTypeId?"Edit campaign":"Create campaign";
-  useEffect(()=>{setErrors(previous=>Object.keys(previous).length?validation:previous);},[validation]);
 
   useEffect(()=>{
     wroteAutosave.current=false;
     setLocalEdit(false);
     setDisplay(undefined);
-    let cancelled=false;operationRef.current++;editorRef.current++;autosaveEnabled.current=false;setDirty(false);setAutosaved(false);setLoadedScope(null);setLaunch(null);setModal(null);setLoadError(null);setErrors({});setStaffAdding(false);setStaffInput("");
-    setNotice(null);setError(null);setReplacement(null);setEditScope(null);setFocusError(undefined);setTab("overview");setSelection("");
+    let cancelled=false;operationRef.current++;editorRef.current++;autosaveEnabled.current=false;setDirty(false);setAutosaved(false);setLoadedScope(null);setLaunch(null);setModal(null);setLoadError(null);setInspected([]);setStaffAdding(false);setStaffInput("");
+    clear();setNotice(null);setError(null);setReplacement(null);setEditScope(null);setFocusError(undefined);setTab("overview");setSelection("");
     const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
     const requestedAcceptance=scope&&allowed&&rewardCreation?new URLSearchParams(window.location.search).get("acceptance"):null;
     const acceptance=requestedAcceptance==="section1"||requestedAcceptance==="section3"||requestedAcceptance==="section4",acceptanceDraftId=requestedAcceptance==="section4"?"acceptance:reward-section4":requestedAcceptance==="section3"?"acceptance:reward-section3":"acceptance:reward-section1";
     const blank=requestedAcceptance==="section1"?sectionOneRewardDraft(zone):requestedAcceptance==="section3"?sectionThreeDeadlineDraft(zone):newCreationModel(zone);
-    if(!campaignTypeId&&!acceptance)blank.difficulty=0;
     setModel(blank);setBase(cloneCreation(blank));setDraftId(campaignTypeId?`edit:${campaignTypeId}`:acceptance?acceptanceDraftId:crypto.randomUUID());
     if(!scope){setLoading(false);return()=>{cancelled=true;};}
     const store=readCreationStore(scope);setTemplates(store.templates);setDrafts(store.drafts.filter(record=>campaignTypeId?record.id===`edit:${campaignTypeId}`:!record.id.startsWith("edit:")));
@@ -245,7 +307,7 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
         const template = store.templates.find(item => item?.id === requested);
         if (template) {
           initial = applyCreationTemplate(blank, template.model);
-          setNotice({template:newTemplateNotice});
+          show("success","Template applied");
         } else {
           setNotice("This template is unavailable for this account. A blank campaign was opened.");
         }
@@ -288,16 +350,16 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
       setModel(initial);setBase(cloneCreation(initial));setLoadedScope(scope);setLoading(false);autosaveEnabled.current=true;
       const candidates=readCreationStore(scope).drafts.filter(record=>campaignTypeId?record.id===`edit:${campaignTypeId}`:acceptance?record.id===acceptanceDraftId:!record.id.startsWith("edit:"));setDrafts(candidates);
       if (fresh) {
-        // Consume once so reloading can offer recovery of any subsequent edits.
+        // Consume once so reloading does not reapply the template.
         window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
-      }else if(allowed&&!manage&&candidates.length){setModal("drafts");}
+      }
     };
     initialize().catch(failure=>{if(!cancelled){setLoading(false);setLoadError(message(failure));}});
     return()=>{cancelled=true;operationRef.current++;editorRef.current++;};
   // The scope identifies the account/protocol. Public provider refreshes must
   // not reset an in-progress editor; explicit retry reloads failed content.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[scope,campaignTypeId,loadAttempt,manage]);
+  },[scope,campaignTypeId,loadAttempt,manage,clear,show]);
 
   // The scan uses the successful fresh authority snapshot directly. A separate
   // ProtocolProvider read must not leave these controls permanently checking.
@@ -375,40 +437,67 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
     if(!editable)return;setModel(current=>typeof update==="function"?update(current):{...current,...update});setDirty(true);setAutosaved(false);setError(null);setNotice(null);autosaveEnabled.current=true;
   },[editable]);
   const refreshLocal=()=>{if(scope){const store=readCreationStore(scope);setDrafts(store.drafts.filter(record=>campaignTypeId?record.id===`edit:${campaignTypeId}`:!record.id.startsWith("edit:")));setTemplates(store.templates);}};
-  const save=()=>{if(!scope||!editable||scopeRef.current!==scope||accountRef.current.hash!==identityHash)return false;try{saveCreationDraft(scope,draftId,model,true);wroteAutosave.current=false;setBase(cloneCreation(model));setDirty(false);setAutosaved(true);setNotice("Draft saved on this device for this account.");refreshLocal();return true;}catch(failure){setError(message(failure));return false;}};
-  const replace=()=>{
-    if(!replacement||!canResumeDraft||scopeRef.current!==scope)return;
-    if(replacement.kind==="template"&&(!editable||campaignTypeId))return;
-    if(replacement.kind==="draft"&&campaignTypeId&&replacement.item.id!==`edit:${campaignTypeId}`)return;
+  const [draftName,setDraftName]=useState("");
+  const save=(silent=false,name="")=>{if(!scope||!editable||scopeRef.current!==scope||accountRef.current.hash!==identityHash)return false;try{
+    const snapshot=name.trim()&&!model.title.trim()?{...model,title:name.trim()}:model;
+    saveCreationDraft(scope,draftId,snapshot,true);
+    if(snapshot!==model)setModel(snapshot);
+    wroteAutosave.current=false;setBase(cloneCreation(snapshot));setDirty(false);setAutosaved(true);if(!silent)show("success","Draft saved on this device.");refreshLocal();return true;}catch(failure){setError(message(failure));return false;}};
+  const requestSave=()=>{
+    if(model.title.trim())save();
+    else {setDraftName("");setModal("save-draft");}
+  };
+  const resetEditor=()=>{
     setFormVersion(version=>version+1);
     setFocusError(undefined);
     editorRef.current++;
-    if(replacement.kind==="template"){
-      const next=applyCreationTemplate(model,replacement.item.model);change(next);setNotice({template:`Applied template “${replacement.item.name}”. Dates and reviewers are unchanged.`});
-    }else{
-      const record=replacement.item;const restored=record.autosaved??record.saved;if(!restored)return;
-      if(campaignTypeId)setEditScope(scope);
-      const resumed=cloneCreation(restored);resumed.quests=resumed.quests.map(quest=>quest.original?{...quest,requiredLocked:true,deletionBlockedReason:getCreationQuestDeletionReason(quest.original,undefined)}:quest);
-      autosaveEnabled.current=false;wroteAutosave.current=false;setModel(resumed);setBase(cloneCreation(record.saved??resumed));setDraftId(record.id);setSubmissionAttempt(value=>value+1);setDirty(Boolean(record.saved&&signature(record.saved)!==signature(restored)));setAutosaved(true);setErrors({});setNotice("Draft resumed. Review its schedule before launch.");queueMicrotask(()=>{autosaveEnabled.current=true;});
-    }
+  };
+  const replace=()=>{
+    if(!replacement||!editable||campaignTypeId||scopeRef.current!==scope)return;
+    resetEditor();
+    change(applyCreationTemplate(model,replacement.model));
+    show("success","Template applied");
     setReplacement(null);setModal(null);
   };
-  const selectReplacement=(value:typeof replacement)=>{setReplacement(value);setModal("replace");};
-  const upload=async(event:ChangeEvent<HTMLInputElement>)=>{
+  const resumeDraft=(record:CreationDraftRecord)=>{
+    if(!scope||!canResumeDraft||scopeRef.current!==scope||accountRef.current.hash!==identityHash)return;
+    if(campaignTypeId&&record.id!==`edit:${campaignTypeId}`)return;
+    // The picker may predate an autosave. Never replace live edits with its snapshot.
+    if(record.id===draftId && dirty){setModal(null);return;}
+    const latest=readCreationStore(scope).drafts.find(item=>item.id===record.id);
+    if(!latest){setModal(null);setError("This draft is no longer available.");return;}
+    const restored=latest.autosaved??latest.saved;
+    if(!restored)return;
+    if(editable && draftId && (promptOnLeave || (dirty && wroteAutosave.current))){
+      try{saveCreationDraft(scope,draftId,model);}
+      catch(failure){setModal(null);setError(`Autosave failed: ${message(failure)}`);return;}
+    }
+    resetEditor();
+    if(campaignTypeId)setEditScope(scope);
+    const resumed=cloneCreation(restored);resumed.quests=resumed.quests.map(quest=>quest.original?{...quest,requiredLocked:true,deletionBlockedReason:getCreationQuestDeletionReason(quest.original,undefined)}:quest);
+    autosaveEnabled.current=false;wroteAutosave.current=false;setModel(resumed);setBase(cloneCreation(latest.saved??resumed));setDraftId(latest.id);setSubmissionAttempt(value=>value+1);setDirty(Boolean(latest.saved&&signature(latest.saved)!==signature(restored)));setAutosaved(true);setInspected([]);show("success","Draft resumed.");queueMicrotask(()=>{autosaveEnabled.current=true;});
+    setModal(null);
+  };
+  const upload=useCallback((event:ChangeEvent<HTMLInputElement>)=>{
     const file=event.target.files?.[0];event.target.value="";if(!file)return;
     if(!["image/png","image/jpeg","image/webp","image/gif"].includes(file.type)||file.size>2*1024*1024){setError("Choose a PNG, JPEG, WebP or GIF image up to 2 MB.");return;}
     const originalScope=scope,generation=editorRef.current;const reader=new FileReader();reader.onload=()=>{if(originalScope===scopeRef.current&&generation===editorRef.current&&editableRef.current&&typeof reader.result==="string")change({cover:reader.result,coverDirty:true});};reader.readAsDataURL(file);
-  };
-  const changeZone=(timeZone:string)=>{
+  },[scope,change]);
+  const changeZone=useCallback((timeZone:string)=>{
+    const model=modelRef.current;
     try{const start=model.start?creationScheduleUnix(model,"start"):undefined,end=model.end?creationScheduleUnix(model,"end"):undefined;const startValue=start===undefined?"":creationDateInput(start,timeZone),endValue=end===undefined?"":creationDateInput(end,timeZone);change({timeZone,start:startValue,end:endValue,scheduleInstants:{start:start===undefined?undefined:{value:startValue,timeZone,unix:start},end:end===undefined?undefined:{value:endValue,timeZone,unix:end}}});}catch(failure){setError(message(failure));}
-  };
+  },[change]);
   const addStaff=async()=>{
     if(!client||!canEditStaff)return;setStaffAdding(true);setError(null);const originalHash=identityHash,originalScope=scope,generation=editorRef.current;
     try{const hash=staffMethod==="hash"?staffInput.trim():(await ccc.Address.fromString(staffInput.trim(),client)).script.hash();if(!/^0x[0-9a-f]{64}$/i.test(hash))throw new Error("Enter a complete CKB address or 32-byte lock hash.");if(model.staff.some(value=>value.toLowerCase()===hash.toLowerCase()))throw new Error("This reviewer is already assigned.");if(accountRef.current.hash!==originalHash||scopeRef.current!==originalScope||editorRef.current!==generation||!editableRef.current)throw new Error("The account or campaign draft changed.");change(current=>({...current,staff:[...current.staff,hash.toLowerCase()]}));setStaffInput("");}catch(failure){if(scopeRef.current===originalScope&&editorRef.current===generation)setError(message(failure));}finally{if(scopeRef.current===originalScope&&editorRef.current===generation)setStaffAdding(false);}
   };
   const startLaunch=async(reviewed=false)=>{
     if(unchangedEdit)return;
-    const nextErrors=validation;setErrors(nextErrors);if(Object.keys(nextErrors).length){setTab(Object.keys(nextErrors).some(key=>key.startsWith("quest"))?"quests":"overview");setError("Complete the highlighted fields before publishing.");return;}
+    if(startUnix!==undefined && startUnix*1000<=Date.now() && !retainedStart){
+      setNextMinute(nextScheduleMinute());
+      setInspected(["start"]);setTab("overview");setModal(null);return;
+    }
+    const nextErrors=validation;setInspected(Object.keys(nextErrors));if(Object.keys(nextErrors).length){setTab(Object.keys(nextErrors).some(key=>key.startsWith("quest"))?"quests":"overview");setError("Complete the highlighted fields before publishing.");return;}
     if(!editable||!signer||!identityHash||!protocolHash||!scope||cancellableUpload.current===operationRef.current)return;
     if(qaCampaign){
       setConfirmedDeadline(undefined);
@@ -422,7 +511,7 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
           const review=reviewRewardQaDeadline(snapshot,String(extension.next));
           if(review.campaignOutPoint!==model.sourceOutPoint||review.oldEndSeconds!==String(extension.prior))
             throw Error("This campaign changed on-chain. Reload before extending the deadline.");
-          if(!save())return;
+          if(!save(true))return;
           setDeadline(review);setDeadlineOpen(true);
           return;
         }
@@ -431,9 +520,8 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
     if(needsFunding&&!reviewed){setModal("review-launch");return;}
     setModal(null);
     // An explicit snapshot survives a rejected signature, reload or minimized dock.
-    if(!save())return;
-    // The automatic snapshot should not push the editor down with a second
-    // success banner while the launch progress is visible.
+    if(!save(true))return;
+    clear();
     setNotice(null);
     setAutosaved(false);
     const originalSigner=signer,originalHash=identityHash,operation=++operationRef.current;editorRef.current++;
@@ -470,7 +558,13 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
         onSubmissionAttempt:txHash=>{
           saveReceipt(txHash);
           if(currentOperation())setLaunch(value=>value?{...value,txHash,references,stage:"broadcast",detail:"Sending transaction to CKB…"}:value);
-          registerPendingTransaction(txHash,{label:"Fund & Launch campaign",context:"revamp-creation"});
+          registerPendingTransaction(txHash,{label:campaignTypeId?"Update campaign":needsFunding?"Fund & Launch campaign":"Launch campaign",context:"revamp-creation"});
+        },
+        onSubmissionRejected:txHash=>{
+          const key=`${scope}:receipt`;
+          if(JSON.parse(localStorage.getItem(key)??"null")?.txHash===txHash)localStorage.removeItem(key);
+          pending.remove(txHash);
+          if(currentOperation())setLaunch(value=>value?.txHash===txHash?{...value,txHash:undefined,stage:"wallet",detail:"Transaction rejected."}:value);
         },
       });
       if(currentOperation())setLaunch(value=>value?{...value,txHash,references,stage:"confirming",detail:"Waiting for CKB confirmation"}:value);
@@ -500,8 +594,19 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[scope,campaignTypeId,allowed,rewardCreation]);
 
-  const questUpdate=(quest:CreationQuest)=>change(current=>({...current,quests:current.quests.map(item=>item.id===quest.id?quest:item)}));
-  const moveQuest=(index:number,delta:number)=>change(current=>{const quests=[...current.quests];[quests[index],quests[index+delta]]=[quests[index+delta],quests[index]];return{...current,quests};});
+  const questUpdate=useCallback((quest:CreationQuest)=>change(current=>({...current,quests:current.quests.map(item=>item.id===quest.id?quest:item)})),[change]);
+  const moveQuest=useCallback((from:number,to:number)=>change(current=>({
+    ...current, quests:moveItem(current.quests,from,to)
+  })),[change]);
+  const removeQuest=useCallback((id:number,confirm:boolean)=>{
+    if (!confirm) {
+      change(current=>({...current,quests:current.quests.filter(q=>q.id!==id || q.original || q.deletionBlockedReason)}));
+      return;
+    }
+    setDeleting(id);setModal("delete");
+  },[change]);
+  const savedQuests=useMemo(()=>new Map(base.quests.map(quest=>[quest.id,quest])),[base.quests]);
+  const changeDescription=useCallback((description:string)=>change({description}),[change]);
   const template=templates.find(item=>item.id===selection);
   const deleteIndex = model.quests.findIndex(quest => quest.id === deleting);
   const targetQuest = model.quests[deleteIndex];
@@ -515,7 +620,7 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
 
   function visitBlocker() {
     if (!editable || !blocker) return;
-    setErrors(validation);
+    setInspected(Object.keys(validation));
     setTab(blocker.tab);
     setFocusError({key:blocker.key, label:blocker.label});
   }
@@ -548,65 +653,82 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
     setError(null);setLeaveHref(href);setModal("leave");
   }
   const creatingOverview=compactActions&&tab==="overview";
-  const issue=accessMessage?<p className={styles.warning}>{accessMessage}</p>:
-    editable&&blocker?<button type="button" className={styles.warning} onClick={visitBlocker}>
-      {creatingOverview && blocker.message==="Add at least 1 quest to launch"
+  const count=Object.keys(validation).length;
+  const issue=busy?null:accessMessage?<p className={styles.warning}>{accessMessage}</p>:
+    editable&&blocker?<button type="button" className={styles.warning} onClick={visitBlocker} title={blocker.message}>
+      {!campaignTypeId && blocker.key==="quests"
         ? <><u>Add at least 1 quest</u> to launch</>
-        : <u>{blocker.message}</u>}
+        : campaignTypeId ? <u>{blocker.message}</u>
+        : <><u>{count} required field{count===1?"":"s"}</u> to complete before launch.</>}
     </button>:null;
   const storageNotice=localEdit && editable && <p className={styles.caption}>Independent QA. The full description and quest content stay in this browser. Metadata and rewards remain public on Testnet.</p>;
+  const showDrafts=()=>{refreshLocal();setModal("drafts");};
   const draftTools=<>
-        <RevampButton variant="secondary" disabled={!canResumeDraft}
+        {!mobile&&<RevampButton variant="secondary" disabled={!canResumeDraft}
           aria-label={compactActions?"Draft history":"Drafts"} title={compactActions?"Draft history":undefined}
-          onClick={()=>{refreshLocal();setModal("drafts");}}>
-          {compactActions?<img alt="" src="/assets/revamp/creation-history.svg"/>:"Drafts"}
-        </RevampButton>
-        <CreationTemplatesMenu compact={compactActions} disabled={!canResumeDraft} canApply={!campaignTypeId}
+          onClick={showDrafts}>
+          {compactActions?<ThemeIcon name="creation-history" size={16}/>:"Drafts"}
+        </RevampButton>}
+        <CreationTemplatesMenu compact={mobile||compactActions}
+          onDrafts={mobile?showDrafts:undefined}
+          onSaveDraft={mobile&&!campaignTypeId&&editable?requestSave:undefined}
+          onCancel={mobile&&campaignTypeId&&!readOnly&&!busy?cancelEdit:undefined} disabled={!canResumeDraft} canApply={!campaignTypeId}
           onUse={()=>{refreshLocal();setSelection(templates[0]?.id??"");setModal("templates");}}
           onSave={()=>setModal("save-template")}/>
   </>;
+  const configuration=useMemo(()=>(
+    <section key="configuration" className={`${styles.panel} ${styles.configPanel}`}><h2>Campaign Configurations</h2><fieldset className={styles.fields} disabled={!editable}>
+          <div className={styles.upload}><div><strong>Campaign cover</strong><p>{model.cover?"Custom campaign cover":"Orbit · Default cover"}</p></div>{!readOnly&&<div className={styles.uploadActions}>{model.cover&&<button type="button" className={styles.textButton} onClick={()=>change({cover:"",coverDirty:true})}>Remove</button>}<label className={styles.uploadButton} aria-disabled={!editable}>Upload image<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Upload campaign cover" onChange={upload} disabled={!editable}/></label></div>}</div>
+          <div className={styles.threeColumns}>
+            <CreationField label={readOnly&&model.timeZone===Intl.DateTimeFormat().resolvedOptions().timeZone?"Device time zone":"Campaign time zone *"}><CreationTimeZoneSelect compact={qaEdit||creatingOverview} value={model.timeZone} onChange={changeZone} disabled={!editable} dateValue={model.start} instant={model.scheduleInstants?.start?.value===model.start&&model.scheduleInstants.start.timeZone===model.timeZone?model.scheduleInstants.start.unix:undefined}/></CreationField>
+            <CreationField label="Start time *" error={errors.start}><CreationDateTimeField compact={qaEdit} minimum={nextMinute} label="Start time" value={model.start} timeZone={model.timeZone} onChange={value=>change(model.end && model.end<=value ? {start:value,end:""} : {start:value})} disabled={!editable||(qaEdit&&started)} instant={model.scheduleInstants?.start?.value===model.start&&model.scheduleInstants.start.timeZone===model.timeZone?model.scheduleInstants.start.unix:undefined}/></CreationField>
+            <CreationField label="End time *" error={errors.end}><CreationDateTimeField compact={qaEdit} minimum={earliestEnd} label="End time" value={model.end} timeZone={model.timeZone} onChange={value=>change({end:value})} disabled={!editable} instant={model.scheduleInstants?.end?.value===model.end&&model.scheduleInstants.end.timeZone===model.timeZone?model.scheduleInstants.end.unix:undefined}/></CreationField>
+          </div>
+          <div className={styles.metadataColumns}><CreationField label="Difficulty level *" error={errors.difficulty}><RevampSelect label="Campaign difficulty" placeholder="Select difficulty" value={model.difficulty?String(model.difficulty):""} options={creationDifficulties} onValueChange={value=>change({difficulty:Number(value)})} disabled={!editable}/></CreationField><CreationField label="Categories"><CreationCategories key={`${scope}:${draftId}`} values={model.categories} suggestions={categorySuggestions} disabled={!editable} onChange={categories=>change({categories})}/></CreationField></div>
+        </fieldset></section>
+  ),[editable,readOnly,upload,change,changeZone,qaEdit,creatingOverview,started,scope,draftId,categorySuggestions,
+    model.cover,model.timeZone,model.start,model.end,model.scheduleInstants,model.difficulty,model.categories,
+    errors.start,errors.end,errors.difficulty,nextMinute,earliestEnd]);
   const detailsPanel=<section key="details" className={styles.panel}><h2>Campaign details</h2><fieldset className={styles.fields} disabled={!editable}>
           <CreationField label="Campaign title *" error={errors.title}><RevampInput aria-label="Campaign title" value={model.title} onChange={event=>change({title:event.target.value})} placeholder={campaignTypeId?"Enter campaign title":undefined}/></CreationField>
           <CreationField label="One-sentence summary *" error={errors.summary}><RevampInput aria-label="Campaign summary" value={model.summary} onChange={event=>change({summary:event.target.value})} placeholder={campaignTypeId?"A short introduction to your campaign":undefined}/></CreationField>
-          <CreationField label="Full description" error={errors.description} hint="Markdown supported">
-            {campaignTypeId&&!qaEdit?<RevampTextarea aria-label="Full description" value={model.description} onChange={event=>change({description:event.target.value})} placeholder="Tell contributors about this campaign" className={styles.description}/>:
-              <CreationDescription key={`${scope}:${draftId}:${formVersion}`} value={model.description} onChange={description=>change({description})} disabled={!editable}/>}
+          <CreationField label="Full description *" error={errors.description}>
+            <CampaignDescription key={`${scope}:${draftId}:${formVersion}`} aria-label="Full description" rows={6}
+              value={model.description} onValueChange={changeDescription} disabled={!editable}
+              placeholder="Tell contributors about this campaign"/>
           </CreationField>
         </fieldset></section>;
   const cancelButton=<RevampButton variant="secondary" disabled={busy} onClick={cancelEdit}>Cancel</RevampButton>;
   const actions=readOnly ? <>
     {!signer?<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>:
       allowed&&!mutationBlock&&<RevampButton variant="secondary" disabled={!canResumeDraft} onClick={()=>setEditScope(scope)}>
-        <span className={styles.editIcon} aria-hidden="true">{Array.from({length:16},(_,i)=><i key={i}/>)}</span>Edit campaign
+        <ThemeIcon name="icon-edit" size={16}/>Edit campaign
       </RevampButton>}
   </> : campaignTypeId ? <>
-    {qaEdit&&cancelButton}
+    {!mobile&&qaEdit&&cancelButton}
     <RevampButton disabled={!editable||blocked||unchangedEdit} loading={busy} onClick={()=>void startLaunch()}
       aria-haspopup={extension?"dialog":undefined} title={extension?"Review the new campaign deadline":undefined}>Save changes</RevampButton>
-    {!qaEdit&&cancelButton}
+    {!mobile&&!qaEdit&&cancelButton}
   </> : <>
-    <RevampButton variant="secondary" aria-label="Save draft" disabled={!editable} onClick={save}>{(!compactActions||tab==="overview")&&<CreationAsset name="save"/>}Save as draft</RevampButton>
+    {!mobile&&<RevampButton variant="secondary" aria-label="Save draft" disabled={!editable} onClick={requestSave}><CreationAsset name="save"/>Save as draft</RevampButton>}
     {!signer?<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>:<RevampButton disabled={!editable||blocked} loading={busy} title={launchNotice} onClick={()=>void startLaunch()}>{needsFunding?"Fund & Launch":"Launch campaign"}</RevampButton>}
   </>;
 
-  return <RevampSiteShell><main id="revamp-main" className={styles.main} data-qa-edit={qaEdit} data-new-overview={creatingOverview} data-quest-setup={compactActions&&tab!=="overview"}>
-    <nav className={styles.breadcrumb} aria-label="Breadcrumb">
-      <Link aria-label={campaignTypeId?"Campaign":"Campaigns"} href={campaignTypeId?`/revamp/campaign/${campaignTypeId}`:"/revamp"}>{!campaignTypeId&&tab!=="overview"?"Campaigns":"Campaign"}</Link>
-      <span>/</span><span>{title}</span>
-    </nav>
+  return <main id="revamp-main" className={styles.main} data-qa-edit={qaEdit} data-new-overview={creatingOverview} data-quest-setup={compactActions&&tab!=="overview"}>
+    <Breadcrumb className={styles.breadcrumb} parents={[campaignTypeId
+      ? {label:"Campaign",href:`/revamp/campaign/${campaignTypeId}`}
+      : {label:"Campaigns",href:"/revamp"}]} current={title}/>
     <div className={styles.heading}>
       <div>
         <div className={styles.titleRow}><h1>{title}</h1>{autosaved&&<span role="status">Autosaved</span>}</div>
-        <p>{readOnly?"Review the existing campaign details.":campaignTypeId?"Update the existing campaign details.":tab!=="overview"?"Set up your campaign and quests before launch.":"Set up your campaign, then add a quest before launch."}</p>
       </div>
       <div className={styles.headingActions} data-compact={compactActions}>
-        {qaEdit?actions:draftTools}
-        {compactActions&&actions}
+        {mobile ? <>{actions}{draftTools}</> : <>{qaEdit?actions:draftTools}{compactActions&&actions}</>}
       </div>
     </div>
-    {(compactActions||qaEdit)&&(!appliedTemplate||accessMessage)&&issue}
+    {(compactActions||qaEdit)&&issue}
     {mutationBlock&&<RevampAlert tone="info">{mutationBlock}</RevampAlert>}
-    {launch&&<LaunchDock key={launch.scope ?? 'publish'} launch={launch} onCancel={cancelUpload} onMinimize={()=>setLaunch(value=>value?{...value,minimized:!value.minimized}:null)} onCheck={()=>void pending.refresh()} explorer={pending.explorerBaseUrl} editing={Boolean(campaignTypeId)} onContinue={()=>{if(scope){try{localStorage.removeItem(`${scope}:receipt`);}catch{}}setLaunch(null);setLoadAttempt(value=>value+1);}}/>}
+    {launch&&<LaunchDock key={launch.scope ?? 'publish'} launch={launch} onCancel={cancelUpload} onMinimize={()=>setLaunch(value=>value?{...value,minimized:!value.minimized}:null)} onRetry={editable&&!blocked?()=>void startLaunch():undefined} onCheck={()=>void pending.refresh()} explorer={pending.explorerBaseUrl} editing={Boolean(campaignTypeId)} onContinue={()=>{if(scope){try{localStorage.removeItem(`${scope}:receipt`);}catch{}}setLaunch(null);setLoadAttempt(value=>value+1);}}/>}
     {pendingReviewerInvitation&&<RevampAlert tone="info">
       This campaign is read-only. Accept your reviewer invitation with this wallet to view or export submissions.{" "}
       <Link className={styles.textButton} href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View invitation</Link>
@@ -618,11 +740,8 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
       A deadline update is saved. Check it before making other changes.{" "}
       <button type="button" className={styles.textButton} onClick={()=>setDeadlineOpen(true)}>Check confirmation</button>
     </RevampAlert>}
-    {notice&&(appliedTemplate?<div className={styles.templateApplied} role="status">
-      <strong>Template applied</strong>
-      <p>{notice.template}</p>
-      <button type="button" aria-label="Dismiss template notice" onClick={()=>setNotice(null)}><CreationAsset name="close"/></button>
-    </div>:<RevampAlert tone="info">{notice}</RevampAlert>)}
+    {snackbar}
+    {notice&&<RevampAlert tone="info">{notice}</RevampAlert>}
     {submissionCheck.error&&<RevampAlert tone="error">{submissionCheck.error}<RevampButton variant="secondary" size="small" onClick={()=>setSubmissionAttempt(value=>value+1)}>Retry submission check</RevampButton></RevampAlert>}
     {!qaEdit&&storageNotice}
     {authorization.error&&<RevampAlert tone="error">{authorization.error}<RevampButton variant="secondary" size="small" onClick={()=>setLoadAttempt(value=>value+1)}>Retry access check</RevampButton></RevampAlert>}
@@ -635,18 +754,10 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
           const next=event.key==="ArrowRight"?options[(index+1)%3]:event.key==="ArrowLeft"?options[(index+2)%3]:event.key==="Home"?options[0]:event.key==="End"?options[2]:null;
           if(next){event.preventDefault();setFocusError(undefined);setTab(next);document.getElementById("creation-tab-"+next)?.focus();}
         }} tabIndex={tab===value?0:-1}>{value[0].toUpperCase()+value.slice(1)}</button>)}</div>
-      {loading?<div className={styles.panel} role="status">Loading campaign content…</div>:<div role="tabpanel" id={`creation-panel-${tab}`} aria-labelledby={`creation-tab-${tab}`} className={styles.form}>
+      {loading?<div className={styles.panel}><LoadingSkeleton label="Loading campaign content…"/></div>:<div role="tabpanel" id={`creation-panel-${tab}`} aria-labelledby={`creation-tab-${tab}`} className={styles.form}>
       {tab==="overview"&&<>
         {!qaEdit&&detailsPanel}
-        <section key="configuration" className={`${styles.panel} ${styles.configPanel}`}><h2>Campaign Configurations</h2><fieldset className={styles.fields} disabled={!editable}>
-          <div className={styles.upload}><div><strong>Campaign cover</strong><p>{model.cover?"Custom campaign cover":"Orbit · Default cover"}</p></div>{!readOnly&&<div className={styles.uploadActions}>{model.cover&&<RevampButton variant="secondary" size="small" onClick={()=>change({cover:"",coverDirty:true})}>Remove</RevampButton>}<label className={styles.uploadButton} aria-disabled={!editable}>Upload image<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Upload campaign cover" onChange={upload} disabled={!editable}/></label></div>}</div>
-          <div className={styles.threeColumns}>
-            <CreationField label={readOnly&&model.timeZone===Intl.DateTimeFormat().resolvedOptions().timeZone?"Device time zone":"Campaign time zone *"}><CreationTimeZoneSelect compact={qaEdit||creatingOverview} value={model.timeZone} onChange={changeZone} disabled={!editable} dateValue={model.start} instant={model.scheduleInstants?.start?.value===model.start&&model.scheduleInstants.start.timeZone===model.timeZone?model.scheduleInstants.start.unix:undefined}/></CreationField>
-            <CreationField label="Start time *" error={errors.start}><CreationDateTimeField compact={qaEdit} label="Start time" value={model.start} timeZone={model.timeZone} onChange={value=>change({start:value})} disabled={!editable||(qaEdit&&started)} instant={model.scheduleInstants?.start?.value===model.start&&model.scheduleInstants.start.timeZone===model.timeZone?model.scheduleInstants.start.unix:undefined}/></CreationField>
-            <CreationField label="End time *" error={errors.end}><CreationDateTimeField compact={qaEdit} label="End time" value={model.end} timeZone={model.timeZone} onChange={value=>change({end:value})} disabled={!editable} instant={model.scheduleInstants?.end?.value===model.end&&model.scheduleInstants.end.timeZone===model.timeZone?model.scheduleInstants.end.unix:undefined}/></CreationField>
-          </div>
-          <div className={styles.metadataColumns}><CreationField label="Difficulty level *" error={errors.difficulty}><RevampSelect label="Campaign difficulty" placeholder="Select difficulty" value={model.difficulty?String(model.difficulty):""} options={creationDifficulties} onValueChange={value=>change({difficulty:Number(value)})} disabled={!editable}/></CreationField><CreationField label="Categories"><CreationCategories key={`${scope}:${draftId}`} values={model.categories} suggestions={categorySuggestions} disabled={!editable} onChange={categories=>change({categories})}/></CreationField></div>
-        </fieldset></section>
+        {configuration}
         {qaEdit&&detailsPanel}
         <section className={styles.panel}><h2>Rules and eligibility</h2><fieldset className={styles.fields} disabled={!editable}>
           <div className={styles.half}><CreationField label="Verification requirement"><RevampSelect label="Verification requirement" value={String(model.verification)} options={[{value:"0",label:"No verification needed"},{value:"1",label:"Telegram verified"},{value:"2",label:"KYC verified"},{value:"4",label:"DID verified"},{value:"8",label:"Manual verification"},{value:"16",label:"Twitter verified"},{value:"32",label:"Discord verified"},{value:"64",label:"Reddit verified"},...(![0,1,2,4,8,16,32,64].includes(model.verification)?[{value:String(model.verification),label:`Existing combined requirements (${model.verification})`}]:[])]} onValueChange={value=>change({verification:Number(value)})} disabled={!editable}/></CreationField></div>
@@ -655,15 +766,17 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
             <CampaignRules rules={model.rules} onChange={rules=>change({rules})}/>}</CreationField>
         </fieldset></section>
       </>}
-      {tab==="quests"&&<>{model.quests.map((quest,index)=><CreationQuestEditor display={display} key={`${scope}:${draftId}:${formVersion}:${quest.id}`} quest={quest}
+      {tab==="quests"&&<>{model.quests.map((quest,index)=><QuestRow display={display} key={`${scope}:${draftId}:${formVersion}:${quest.id}`} quest={quest}
         readOnly={readOnly} focusError={focusError}
-        savedQuest={base.quests.find(item=>item.id===quest.id&&item.title.trim())} index={index} total={model.quests.length} errors={questErrors} dirty={signature(quest)!==signature(base.quests.find(value=>value.id===quest.id))} rewardAssets={rewardCreation?rewardAssets:undefined} disabled={!editable} onChange={questUpdate} onMove={delta=>moveQuest(index,delta)} onDelete={()=>{setDeleting(quest.id);setModal("delete");}}/>)}{errors.quests&&<p role="alert" className={styles.fieldError}>{errors.quests}</p>}{!readOnly&&<RevampButton data-add-quest variant="secondary" className={styles.addQuest} disabled={!editable} onClick={()=>change(current=>({...current,quests:[...current.quests,newCreationQuest(current.nextQuestId)],nextQuestId:current.nextQuestId+1}))}><CreationAsset name="plus"/>Add quest</RevampButton>}</>}
+        savedQuest={savedQuests.get(quest.id)} index={index} total={model.quests.length} errors={questErrors}
+        rewardAssets={rewardCreation?rewardAssets:undefined} disabled={!editable} onChange={questUpdate}
+        move={moveQuest} remove={removeQuest}/>)}{errors.quests&&<p role="alert" className={styles.fieldError}>{errors.quests}</p>}{!readOnly&&<button type="button" data-add-quest className={styles.addQuest} disabled={!editable} onClick={()=>change(current=>({...current,quests:[...current.quests,newCreationQuest(current.nextQuestId)],nextQuestId:current.nextQuestId+1}))}>Add quest</button>}</>}
       {tab==="permission"&&granularReviewers&&client&&<CampaignReviewersEditor snapshot={authorization.snapshot} client={client} words={model.staff} original={protocol.protocolData&&campaignTypeId?authorization.snapshot?.campaignData?.staff_lock_hash_vec.map(v=>ccc.hexFrom(v))??[]:[]} disabled={!canEditStaff} onChange={staff=>change({staff})}/>}
-      {tab==="permission"&&!granularReviewers&&<section className={styles.panel}><h2>Campaign permission</h2><p className={styles.panelSubtitle}>Add reviewers who can review this campaign’s submissions.</p><h3>Current reviewers</h3><div className={styles.reviewers}>{model.staff.length?model.staff.map(hash=><div className={styles.reviewer} key={hash}><div className={styles.reviewerIdentity}><code title={hash}>{hash.slice(0,14)}…{hash.slice(-8)}</code><button type="button" className={styles.iconButton} aria-label={`Copy reviewer ${hash}`} onClick={()=>{void (async()=>{try{if(!navigator.clipboard)throw new Error("Clipboard unavailable");await navigator.clipboard.writeText(hash);setNotice("Reviewer lock hash copied.");}catch{setError("Unable to copy the reviewer lock hash.");}})();}}><CreationAsset name="copy"/></button></div><button type="button" className={styles.iconButton} disabled={!canEditStaff} aria-label={`Remove reviewer ${hash}`} onClick={()=>change({staff:model.staff.filter(value=>value!==hash)})}><CreationAsset name="remove"/></button></div>):<p className={styles.caption}>No reviewers assigned. Platform admins retain review access.</p>}</div><fieldset className={styles.staffEntry} disabled={!canEditStaff}><CreationField label="Input method"><RevampSelect label="Reviewer input method" value={staffMethod} options={[{value:"address",label:"CKB address"},{value:"hash",label:"Lock hash"}]} onValueChange={setStaffMethod} disabled={!canEditStaff}/></CreationField><CreationField label={staffMethod==="address"?"CKB address":"Lock hash"} error={errors.staff}><RevampInput aria-label="Reviewer address or lock hash" value={staffInput} onChange={event=>setStaffInput(event.target.value)} placeholder={staffMethod==="address"?"Enter CKB address":"0x…"}/></CreationField><RevampButton variant="secondary" onClick={()=>void addStaff()} loading={staffAdding} disabled={!staffInput.trim()||!canEditStaff}>Invite as reviewer</RevampButton></fieldset></section>}
+      {tab==="permission"&&!granularReviewers&&<section className={styles.panel}><h2>Campaign permission</h2>{model.staff.length>0&&<><h3>Current reviewers</h3><div className={styles.reviewers}>{model.staff.map(hash=><div className={styles.reviewer} key={hash}><div className={styles.reviewerIdentity}><code title={hash}>{hash.slice(0,14)}…{hash.slice(-8)}</code><button type="button" className={styles.iconButton} aria-label={`Copy reviewer ${hash}`} onClick={()=>{void (async()=>{try{if(!navigator.clipboard)throw new Error("Clipboard unavailable");await navigator.clipboard.writeText(hash);show("success","Reviewer lock hash copied.");}catch{setError("Unable to copy the reviewer lock hash.");}})();}}><CreationAsset name="copy"/></button></div><button type="button" className={styles.iconButton} disabled={!canEditStaff} aria-label={`Remove reviewer ${hash}`} onClick={()=>change({staff:model.staff.filter(value=>value!==hash)})}><CreationAsset name="remove"/></button></div>)}</div></>}<fieldset className={styles.staffEntry} disabled={!canEditStaff}><CreationField label="Input method"><RevampSelect label="Reviewer input method" value={staffMethod} options={[{value:"address",label:"CKB address"},{value:"hash",label:"Lock hash"}]} onValueChange={setStaffMethod} disabled={!canEditStaff}/></CreationField><CreationField label={staffMethod==="address"?"CKB address":"Lock hash"} error={errors.staff}><RevampInput aria-label="Reviewer address or lock hash" value={staffInput} onChange={event=>setStaffInput(event.target.value)} placeholder={staffMethod==="address"?"Enter CKB address":"0x…"}/></CreationField><RevampButton variant="secondary" onClick={()=>void addStaff()} loading={staffAdding} disabled={!staffInput.trim()||!canEditStaff}>Invite as reviewer</RevampButton></fieldset></section>}
       </div>}
     </div><aside className={styles.preview}><h2>Campaign preview</h2><CreationPreview display={display} model={model} fundingAssets={rewardCreation?rewardAssets:undefined} underReview={Boolean((campaignTypeId||launch?.campaignId)&&!protocol.protocolData?.campaigns_approved.some(value=>ccc.hexFrom(value).toLowerCase()===(campaignTypeId||launch?.campaignId)?.toLowerCase()))}/>{needsFunding&&<><div className={styles.previewDivider}/><CreationFundingSummary model={model} assets={rewardAssets}/></>}{qaEdit&&<>
       {storageNotice}
-      <div className={styles.draftTools}>{draftTools}</div>
+      {!mobile&&<div className={styles.draftTools}>{draftTools}</div>}
     </>}
     {creatingOverview&&editable&&model.start&&model.end&&!validation.start&&!validation.end&&<>
       <div className={styles.previewDivider}/>
@@ -671,20 +784,27 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
     </>}
     {!compactActions&&!qaEdit&&<><div className={styles.previewDivider}/><div className={styles.launchActions}>
       {issue}
-      {rewardCreation&&launch?.minimized&&launch.txHash&&busy&&<div className={styles.warning}><p>This draft has a publishing transaction in progress. Check it before launching again.</p><RevampButton variant="secondary" size="small" onClick={()=>setLaunch(value=>value?{...value,minimized:false}:null)}>Show publishing progress</RevampButton></div>}
-      <div className={styles.draftLaunchButtons}>{actions}</div>
+      {!mobile&&<div className={styles.draftLaunchButtons}>{actions}</div>}
       {!campaignTypeId&&<p className={styles.caption}>{launchNotice}</p>}
     </div></>}</aside></div>
+    {modal==="save-draft"&&<CreationModal open kind="save-template" title="Name this draft?" description="A draft name becomes the campaign title." onClose={()=>setModal(null)}>
+      <CreationField label="Draft name"><RevampInput aria-label="Draft name" value={draftName} onChange={event=>setDraftName(event.target.value)}/></CreationField>
+      {error&&<RevampAlert tone="error">{error}</RevampAlert>}
+      <div className={styles.modalActions}>
+        <RevampButton variant="secondary" disabled={!editable} onClick={()=>{if(save())setModal(null);}}>Save as untitled</RevampButton>
+        <RevampButton disabled={!editable||!draftName.trim()} onClick={()=>{if(save(false,draftName))setModal(null);}}>Save draft</RevampButton>
+      </div>
+    </CreationModal>}
     {modal==="drafts"&&<CreationDraftDialog drafts={drafts} disabled={!canResumeDraft}
-      onClose={()=>setModal(null)} onResume={item=>selectReplacement({kind:"draft",item})}/>}
-    <CreationModal open={modal==="templates"} title="Use campaign templates" description="A template replaces campaign details, rules, eligibility and quests. Set the schedule and reviewers separately." onClose={()=>setModal(null)}><div className={styles.savedTemplates}><h3>Saved templates</h3><div className={styles.choiceList}>{templates.length?templates.map(item=><label key={item.id}><input type="radio" name="template" checked={selection===item.id} onChange={()=>setSelection(item.id)}/><span><strong>{item.name}</strong><small>{item.model.quests.length} quest{item.model.quests.length===1?"":"s"} · {item.model.rules.length} rule{item.model.rules.length===1?"":"s"}</small></span></label>):<p className={styles.caption}>Save a campaign as a template to reuse it here.</p>}</div></div>{template&&<details className={styles.templateSummary}><summary>Preview preset values</summary><strong>{template.model.title||template.name}</strong><p>{template.model.summary}</p><small>{template.model.verification?`Verification requirements: ${template.model.verification}`:"No verification needed"}</small><strong className={styles.templateRulesHeading}>Campaign rules</strong>{template.model.rules.length?<ol>{template.model.rules.map((rule,index)=><li key={index}>{rule}</li>)}</ol>:<p>No campaign rules</p>}<strong className={styles.templateRulesHeading}>Quests</strong><ol>{template.model.quests.map(quest=><li key={quest.id}>{quest.title||"Untitled quest"}</li>)}</ol></details>}<div className={styles.modalActions}><RevampButton disabled={!template||!editable||Boolean(campaignTypeId)} onClick={()=>{if(template)selectReplacement({kind:"template",item:template});}}>Apply template</RevampButton></div></CreationModal>
+      onClose={()=>setModal(null)} onResume={resumeDraft}/>}
+    <CreationModal open={modal==="templates"} title="Use campaign templates" description="Set dates and reviewers separately." onClose={()=>setModal(null)}><div className={styles.savedTemplates}><h3>Saved templates</h3><div className={styles.choiceList}>{templates.length?templates.map(item=><label key={item.id}><input type="radio" name="template" checked={selection===item.id} onChange={()=>setSelection(item.id)}/><span><strong>{item.name}</strong><small>{item.model.quests.length} quest{item.model.quests.length===1?"":"s"} · {item.model.rules.length} rule{item.model.rules.length===1?"":"s"}</small></span></label>):<p className={styles.caption}>0 saved templates found. Use “Save as template” to reuse this campaign setup later.</p>}</div></div>{template&&<details className={styles.templateSummary}><summary>Preview preset values</summary><strong>{template.model.title||template.name}</strong><p>{template.model.summary}</p><small>{template.model.verification?`Verification requirements: ${template.model.verification}`:"No verification needed"}</small><strong className={styles.templateRulesHeading}>Campaign rules</strong>{template.model.rules.length?<ol>{template.model.rules.map((rule,index)=><li key={index}>{rule}</li>)}</ol>:<p>No campaign rules</p>}<strong className={styles.templateRulesHeading}>Quests</strong><ol>{template.model.quests.map(quest=><li key={quest.id}>{quest.title||"Untitled quest"}</li>)}</ol></details>}<div className={styles.modalActions}>{!templates.length?<RevampButton disabled={!editable} onClick={()=>setModal("save-template")}>Save as template</RevampButton>:<RevampButton disabled={!template||!editable||Boolean(campaignTypeId)} onClick={()=>{if(template){setReplacement(template);setModal("replace");}}}>Apply template</RevampButton>}</div></CreationModal>
     {modal==="save-template"&&<SaveTemplateDialog initialName={model.title} disabled={!canResumeDraft}
       onClose={()=>setModal(null)} onSave={name=>{
         if(!scope||!canResumeDraft||scopeRef.current!==scope||accountRef.current.hash!==identityHash)return;
         saveCreationTemplate(scope,name,model);
-        refreshLocal();setModal(null);setNotice("Template saved on this device for this account.");
+        refreshLocal();setModal(null);show("success","Template saved on this device.");
       }}/>}
-    <CreationModal open={modal==="replace"} title={replacement?.kind==="template"?"Replace campaign with template?":"Resume this draft?"} description="The current form will be replaced. Your saved drafts remain available. Review the replacement before publishing." onClose={()=>{setModal(null);setReplacement(null);}}><div className={styles.modalActions}><RevampButton variant="secondary" onClick={()=>{setModal(null);setReplacement(null);}}>Cancel</RevampButton><RevampButton onClick={replace}>Confirm replacement</RevampButton></div></CreationModal>
+    <CreationModal open={modal==="replace"} kind="compact" title="Replace campaign with template?" description="Unsaved changes will be lost. Saved drafts are kept." onClose={()=>{setModal(null);setReplacement(null);}}><div className={styles.modalActions}><RevampButton variant="secondary" onClick={()=>{setModal(null);setReplacement(null);}}>Cancel</RevampButton><RevampButton onClick={replace}>Confirm replacement</RevampButton></div></CreationModal>
     {modal === "delete" && targetQuest && <QuestDeleteDialog quest={targetQuest} number={deleteIndex + 1}
       disabled={!editable} onClose={closeDelete} onDelete={() => {
         if (!editable || targetQuest.deletionBlockedReason) return;
@@ -698,7 +818,7 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
         try{discardCreationChanges(scope,draftId);setDirty(false);setModal(null);finishLeaving(leaveHref);}
         catch(failure){autosaveEnabled.current=true;setError(message(failure));}
       }}
-      onSave={()=>{if(save()){autosaveEnabled.current=false;setModal(null);finishLeaving(leaveHref);}}}/>}
+      onSave={()=>{if(save(true)){autosaveEnabled.current=false;setModal(null);finishLeaving(leaveHref);}}}/>}
     {deadline && deadlineOpen && authorization.snapshot && qaCampaign===deadline.campaignTypeId &&
       identityHash===("actor" in deadline ? deadline.actor : deadline.signerLockHash) &&
       <CreationDeadlineReview snapshot={authorization.snapshot} action={deadline} zone={model.timeZone}
@@ -720,8 +840,8 @@ export function CreationWorkspace({campaignTypeId, manage = false}:{campaignType
           setConfirmedDeadline(`${scope}:${qaCampaign}`);
           setLoadAttempt(value=>value+1);
         }}/>}
-    <CreationModal open={modal==="review-launch"} title="Review campaign funding" description="Your wallet will create the campaign and deposit the amounts below in the same Testnet transaction. Public listing still requires platform approval." onClose={()=>setModal(null)}>
+    <CreationModal open={modal==="review-launch"} kind="funding" title="Review campaign funding" description="Testnet · Storage and network fees are extra." onClose={()=>setModal(null)}>
       {localContent&&<p className={styles.caption}>Independent QA. The full description and quest content are saved in this browser without publishing to public relays. Campaign metadata, event IDs and rewards are public on Testnet.</p>}
-      <CreationFundingSummary review model={model} assets={rewardAssets}/><p className={styles.caption}>Points are awarded through the existing approval flow. No Points are purchased or transferred during this launch.</p><div className={styles.modalActions}><RevampButton variant="secondary" onClick={()=>setModal(null)}>Back to editing</RevampButton><RevampButton disabled={!editable||blocked} onClick={()=>void startLaunch(true)}>Continue to wallet</RevampButton></div></CreationModal>
-  </main></RevampSiteShell>;
+      <CreationFundingSummary review model={model} assets={rewardAssets}/><div className={styles.modalActions}><RevampButton variant="secondary" onClick={()=>setModal(null)}>Back to editing</RevampButton><RevampButton disabled={!editable||blocked} onClick={()=>void startLaunch(true)}>Continue to wallet</RevampButton></div></CreationModal>
+  </main>;
 }

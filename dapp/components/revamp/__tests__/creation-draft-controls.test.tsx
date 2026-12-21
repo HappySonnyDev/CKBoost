@@ -103,8 +103,8 @@ describe("Campaign draft controls", () => {
 
   it.each([
     ["Close dialog", "onClose"],
-    ["Do not save", "onDiscard"],
-    ["Save draft and exit", "onSave"],
+    ["Discard changes", "onDiscard"],
+    ["Save as draft", "onSave"],
   ])("invokes only the intended action for %s", (label, action) => {
     const props = {onClose:jest.fn(), onDiscard:jest.fn(), onSave:jest.fn()};
     render(<LeaveCampaignDialog {...props} disabled={false}/>);

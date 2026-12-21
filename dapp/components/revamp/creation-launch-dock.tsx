@@ -29,6 +29,7 @@ type Props = {
   explorer: string;
   onMinimize: () => void;
   onCheck: () => void;
+  onRetry?: () => void;
   onContinue: () => void;
   onCancel?: () => void;
 };
@@ -88,7 +89,7 @@ function ReferenceRow({label, id, explorer, local, compact = true}: Reference & 
   </div>;
 }
 
-export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onContinue, onCancel}: Props) {
+export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onRetry, onContinue, onCancel}: Props) {
   const {stage, minimized, txHash, campaignId, references} = launch;
   const steps = launch.localContent
     ? ["Verify local QA content", defaultSteps[1], defaultSteps[2], defaultSteps[3]] as const
@@ -129,6 +130,12 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onCo
     {!minimized && <div className={styles.body} data-confirmed={confirmed}>
       {!confirmed && <LaunchSteps steps={steps} count={count} failed={Boolean(launch.error)}/>}
       {!confirmed && launch.error && <p role="alert" className={styles.error}>{launch.error}</p>}
+      {!confirmed && txHash && <div className={styles.transaction}>
+        <ReferenceRow key={txHash} label="CKB transaction ID" id={txHash} explorer={explorer} compact={false}/>
+        <button type="button" className={styles.cancel} onClick={onCheck}>{launch.error ? "Retry confirmation" : "Check confirmation"}</button>
+      </div>}
+      {(launch.stage==="storage" || launch.stage==="wallet") && launch.error && !txHash && onRetry &&
+        <button type="button" className={styles.cancel} onClick={onRetry}>Retry</button>}
       {confirmed && references && references.length > 0 && <div className={styles.events}>
         <strong>{launch.localContent?"Local QA event IDs":"Nostr event IDs"}</strong>
         {references.map(({label, id}) => <ReferenceRow key={`${label}:${id}`} label={label} id={id} local={launch.localContent}/>)}
@@ -138,10 +145,6 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onCo
       </div>}
     </div>}
     </section>}
-    {txHash && !confirmed && !minimized && <div className={styles.pendingReceipt}>
-      <ReferenceRow key={txHash} label="CKB transaction ID" id={txHash} explorer={explorer} compact={false}/>
-      <RevampButton variant="secondary" size="small" onClick={onCheck}>Check confirmation</RevampButton>
-    </div>}
     {confirmed && <div className={styles.footer}>
         {!editing && <p className={styles.note}>Public listing depends on platform approval.</p>}
         <div className={styles.actions}>

@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ccc } from "@ckb-ccc/connector-react";
@@ -335,7 +336,7 @@ export function RewardWorkflowQaudtResults({
             <RevampButton onClick={() => open()}>Connect wallet</RevampButton>
           </section>
         )}
-        {loading && <p role="status">Loading the confirmed pool, accepted submissions and winner profiles…</p>}
+        {loading && <p><LoadingSkeleton label="Loading the confirmed pool, accepted submissions and winner profiles…" lines={3}/></p>}
         {recovery || (feedbackError && <TokenFeedback error>{feedbackError}</TokenFeedback>)}
         {view && (
           <>

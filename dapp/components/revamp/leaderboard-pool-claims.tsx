@@ -33,7 +33,7 @@ export function LeaderboardPoolClaims({allocations,publishing,...props}:Props){
       onNext={next.length?()=>setQueue({queue:next,position:position+1}):undefined}/>;
   }
   const select=(id:string)=>setQueue({queue:[id],position:1});
-  return <CommunityModal title="Available to claim" onClose={props.onClose}>
+  return <CommunityModal interactive title="Available to claim" onClose={props.onClose}>
     {pending.length>1 && <div className={styles.poolHeading}>
       <span className={styles.note}>Review and sign each reward separately.</span>
       <RevampButton size="small" onClick={()=>setQueue({queue:pending,position:1})}>Claim all</RevampButton>

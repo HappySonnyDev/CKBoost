@@ -1,4 +1,6 @@
 "use client";
+import {useCopyValue} from "./copy-feedback";
+import { ThemeIcon } from "./theme-icon";
 import {type ReactNode,type RefObject,useState,useRef,useEffect} from "react";
 import Link from "next/link";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -11,40 +13,26 @@ import styles from "./public-community.module.css";
 
 export const shortWallet=(s:string)=>s.length>18?`${s.slice(0,4)}…${s.slice(-4)}`:s;
 export function CopyWallet({value}:{value:string}) {
-  const [result,setResult]=useState<{address:string;copied:boolean}|null>(null);
-  const copied=result?.address===value && result.copied;
-  useEffect(()=>{
-    if(!result?.copied)return;
-    const timer=setTimeout(()=>setResult(null),1500);
-    return ()=>clearTimeout(timer);
-  },[result]);
-  async function copy(){
-    try {
-      await navigator.clipboard.writeText(value);
-      setResult({address:value,copied:true});
-    } catch {
-      setResult({address:value,copied:false});
-    }
-  }
+  const {copied,copy}=useCopyValue(value);
   return <>
     <button type="button" className={styles.copy} data-copied={copied}
       aria-label={copied?"Copied wallet address":"Copy wallet address"} title={copied?"Copied":value} onClick={copy}>
-      <img src="/assets/revamp/contributor-copy.svg" width="14" height="14" alt=""/>
+      <ThemeIcon name="contributor-copy" size={14}/>
     </button>
-    {result?.address===value && !result.copied && <span className={styles.copyFallback} role="alert">
+    {copied === false && <span className={styles.copyFallback} role="alert">
       Copy unavailable. Select the address to copy it manually. <code>{value}</code>
     </span>}
   </>;
 }
 export function CommunityHero({kind}:{kind:"leaderboard"|"tipping"}){return <header className={styles.hero}><div className={styles.heroInner} data-kind={kind}><img className={styles.stars} src="/assets/revamp/leaderboard-stars.svg" alt=""/><h1>{kind==="leaderboard"?"Leaderboard":"Tipping"}</h1><p>{kind==="leaderboard"?"See where you rank overall and in each reward period.":"Explore approved contributions and send a personal CKB or UDT tip from your wallet."}</p>{kind==="leaderboard"?<div className={styles.crowns} aria-hidden="true"><img src="/assets/revamp/leaderboard-silver.svg" alt=""/><img src="/assets/revamp/leaderboard-gold.svg" alt=""/><img src="/assets/revamp/leaderboard-bronze.svg" alt=""/></div>:<img className={styles.tipArt} src="/assets/revamp/tipping-art.svg" alt=""/>}</div></header>;}
-export function CommunityModal({title,description,hideHeader=false,children,onClose,busy=false,opener}:{
-  title:string; description?:string; hideHeader?:boolean; children:ReactNode; onClose:()=>void; busy?:boolean;
+export function CommunityModal({interactive=false,title,description,hideHeader=false,children,onClose,busy=false,opener}:{
+  interactive?:boolean; title:string; description?:string; hideHeader?:boolean; children:ReactNode; onClose:()=>void; busy?:boolean;
   opener?:RefObject<HTMLElement|null>;
 }){const {portalContainer}=useRevampTheme();
   // These controlled dialogs have no Radix Trigger. Retain the actual invoker.
   const localOpener=useRef<HTMLElement|null>(null);
   const invoker=opener??localOpener;
-  return <Dialog.Root open onOpenChange={open=>{if(!open&&!busy)onClose();}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.modalOverlay}/><Dialog.Content className={styles.modal} {...(description ? {} : {"aria-describedby": undefined})}
+  return <Dialog.Root open onOpenChange={open=>{if(!open&&!busy)onClose();}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.modalOverlay}/><Dialog.Content className={styles.modal} data-interactive={interactive || undefined} {...(description ? {} : {"aria-describedby": undefined})}
     onOpenAutoFocus={()=>{
       if(!invoker.current?.isConnected && document.activeElement instanceof HTMLElement && document.activeElement!==document.body)
         invoker.current=document.activeElement;
@@ -59,7 +47,7 @@ export function CommunityModal({title,description,hideHeader=false,children,onCl
           <Dialog.Title>{title}</Dialog.Title>
           <Dialog.Close asChild>
             <button type="button" className={styles.iconButton} disabled={busy} aria-label="Close dialog">
-              <img src="/assets/revamp/creation-close.svg" width="24" height="24" alt="" />
+              <ThemeIcon name="creation-close" size={24}/>
             </button>
           </Dialog.Close>
         </div>}
@@ -126,7 +114,7 @@ export function ContributorIdentity({person,metrics,onTip,own=false}:{person:Pub
     </Popover.Root>
     <div className={styles.personCopy}>
       <span><Link prefetch={false} href={`/revamp/contributors/${person.lockHash}`} className={styles.personName}
-        onPointerEnter={showPreview} onPointerLeave={hidePreview} data-person-name data-anonymous={!displayName||undefined}>{name}</Link>
+        onPointerEnter={showPreview} onPointerLeave={hidePreview} data-person-name data-anonymous={!displayName||undefined} title={name}>{name}</Link>
         {own&&<small className={styles.you}>You</small>}</span>
       <span className={styles.address}>{shortWallet(person.address)}<CopyWallet value={person.address}/></span>
     </div>

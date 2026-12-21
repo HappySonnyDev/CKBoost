@@ -1,4 +1,6 @@
 "use client";
+import {useCopyValue} from "./copy-feedback";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 import {usePublishedCampaign} from "@/lib/revamp/use-campaign-results";
 import {isMixedCloseCase, isReviewerCloseCase} from "@/lib/revamp/campaign-mutation";
@@ -106,18 +108,7 @@ function ApprovalTime({dataset, questId, userTypeId, approvedAt}: {
 }
 
 function SubmissionWalletAddress({address}: {address: string}) {
-  const [copied, setCopied] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(null), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(address);
-      setCopied(true);
-    } catch { setCopied(false); }
-  }
+  const {copied,copy}=useCopyValue(address);
   return <div className={styles.wallet}>
     <button type="button" onClick={copy} title={address} aria-label="Copy contributor wallet address">
       {address.length > 12 ? `${address.slice(0, 4)}…${address.slice(-4)}` : address}
@@ -171,7 +162,7 @@ function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, 
       <div className={styles.detailTitle}>
         <span className={styles.avatar} aria-hidden="true"><ProfileAvatar value={getLatestProfileAvatar(user?.profile_data)} fallback={initials}/></span>
         <div>
-          <h3 title={row.walletAddress ?? row.userTypeId}>{name}</h3>
+          <h3 data-person-name title={row.walletAddress ?? row.userTypeId}>{name}</h3>
           {row.walletAddress && <SubmissionWalletAddress key={row.walletAddress} address={row.walletAddress}/>}
         </div>
       </div>
@@ -181,7 +172,7 @@ function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, 
         <p>Quest {index + 1} · {submitted ? `Submitted ${submitted.date} · ${submitted.clock} ${submitted.offset}` : "Submission time unavailable"}</p>
       </div>
     </div>
-    {loading ? <div className={styles.evidenceLoading} role="status">Loading submitted evidence…</div> : <>
+    {loading ? <div className={styles.evidenceLoading}><LoadingSkeleton label="Loading submitted evidence…"/></div> : <>
       {resolvedQuest && <SubmissionResponseFields quest={resolvedQuest} content={resolved?.resolvedContent ?? ""} heading={
         <div className={styles.responseHeading}>
           <span>Quest {index + 1}</span>

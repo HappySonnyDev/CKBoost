@@ -59,7 +59,7 @@ it("shows errors beside the affected amount or count and updates without a launc
   expect(screen.getAllByText("145.99999998 tCKB")).toHaveLength(2);
 });
 
-it("groups the funding lines by quest, shows one combined total and discloses extra costs for review", () => {
+it("groups the funding lines by quest, shows one combined total without repeating the fee disclosure", () => {
   const model = {...newCreationModel(), quests: [quest(8, native, udt), quest(2, udt)]};
   const {rerender} = render(<CreationFundingSummary model={model} assets={assets}/>);
   const summary = screen.getByRole("region", {name: "Upfront funding"});
@@ -72,7 +72,7 @@ it("groups the funding lines by quest, shows one combined total and discloses ex
   expect(within(screen.getByText("Quest 2").parentElement!).getByText("100 QAUDT")).toBeVisible();
   expect(screen.queryByText(/Token-cell storage/)).toBeNull();
   rerender(<CreationFundingSummary review model={model} assets={assets}/>);
-  expect(screen.getByText(/Token-cell storage and the network fee/)).toBeVisible();
+  expect(screen.queryByText(/Token-cell storage and the network fee/)).toBeNull();
 });
 
 it("accepts a combined native deposit, with exact large token amounts and original quest numbering", () => {

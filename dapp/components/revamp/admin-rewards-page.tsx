@@ -10,7 +10,7 @@ import { RewardPeriodSettlementContainer } from "./reward-period-settlement-cont
 export function AdminRewardsPage(){
   const query=useSearchParams(),tab=query.get("tab")==="leaderboard"?"leaderboard":"achievements";
   const workspace=useAdminRewards({tab,achievementId:query.get("achievement"),periodId:query.get("period")});
-  return <AdminSectionShell title="Rewards & Recognition" description="View published achievements, recorded claims, and leaderboard rewards." activeTab="rewards"><AdminRewards {...workspace} settlementPanel={tab==="leaderboard"?<RewardPeriodSettlementContainer period={workspace.period} enabled={workspace.access==="allowed"} sessionKey={workspace.scopeKey}/>:undefined}/></AdminSectionShell>;
+  return <AdminSectionShell activeTab="rewards"><AdminRewards {...workspace} settlementPanel={tab==="leaderboard"?<RewardPeriodSettlementContainer period={workspace.period} enabled={workspace.access==="allowed"} sessionKey={workspace.scopeKey}/>:undefined}/></AdminSectionShell>;
 }
 export function AdminNewRewardPeriodPage(){
   const workspace=useAdminRewards({tab:"leaderboard",formOnly:true});

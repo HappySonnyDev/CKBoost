@@ -112,7 +112,7 @@ describe("pure profile workspace", () => {
     const edit = screen.getByRole("button", {name: "Edit display name"});
     fireEvent.click(edit);
     expect(screen.getByText(/needs a profile verification service/)).toBeVisible();
-    expect(screen.getByText(/submit your first quest/)).toBeVisible();
+    expect(screen.queryByText(/submit your first quest/)).toBeNull();
     expect(screen.queryByRole("button", {name: "Save name"})).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", {name: "Close"}));
     expect(edit).toHaveFocus();
@@ -168,7 +168,7 @@ describe("pure profile workspace", () => {
     fireEvent.click(screen.getByRole("button", {name: "Connect wallet"})); expect(connect).toHaveBeenCalledTimes(1); expect(screen.queryByRole("table")).not.toBeInTheDocument();
     rerender(<ProfileWorkspace {...props} status="loading" identity={null} />); expect(screen.getByRole("heading", {name: "Loading your profile…"})).toBeInTheDocument();
     rerender(<ProfileWorkspace {...props} status="error" identity={null} error="Unable to load profile" onRetry={retry} />); fireEvent.click(screen.getByRole("button", {name: "Retry profile"})); expect(retry).toHaveBeenCalledTimes(1);
-    rerender(<ProfileWorkspace {...props} status="no-user" identity={{...props.identity!, userTypeId: null, displayName: null, lastActiveAt: null}} />); expect(screen.getByText(/No on-chain profile yet/)).toBeInTheDocument(); expect(screen.getByText("Not created yet")).toBeInTheDocument(); expect(screen.queryByRole("button", {name: "Copy user type ID"})).not.toBeInTheDocument();
+    rerender(<ProfileWorkspace {...props} status="no-user" identity={{...props.identity!, userTypeId: null, displayName: null, lastActiveAt: null}} />); expect(screen.queryByText(/No on-chain profile yet/)).not.toBeInTheDocument(); expect(screen.getByText("Not created yet")).toBeInTheDocument(); expect(screen.queryByRole("button", {name: "Copy user type ID"})).not.toBeInTheDocument();
   });
 
   it("merges verified task claims with Points and session receipts once per transaction, including after reload", () => {
@@ -346,10 +346,10 @@ describe("confirmed badge history", () => {
       achievements={resource(profileClaimedBadges([first, {...win, earnedAt}]))}/></RevampThemeProvider>;
     const {rerender} = render(view());
     const button = screen.getByRole("button",{name:"View First Quest Win badge"});
-    expect(button.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.png");
+    expect(button.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.svg");
     fireEvent.click(button);
     const dialog = screen.getByRole("dialog",{name:win.title});
-    expect(dialog.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.png");
+    expect(dialog.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.svg");
     expect(dialog).toHaveTextContent("Awarded when you win your first quest.");
     expect(within(dialog).queryByText("Earned")).not.toBeInTheDocument();
     rerender(view(Date.UTC(2026,10,19)));
@@ -391,4 +391,29 @@ describe("confirmed badge history", () => {
     fireEvent.keyDown(dialog,{key:"Escape"});
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
+});
+
+it("edits only the current wallet avatar and offers verification only to the owner", async () => {
+  const props = fixture();
+  const identity = {...props.identity!,verifiedTelegram:false};
+  const key = "ckboost:profile-avatar:"+identity.lockHash;
+  const profile = (item:typeof identity,publicView=false) => <RevampThemeProvider>
+    <ProfileWorkspace {...props} identity={item} publicView={publicView}/>
+  </RevampThemeProvider>;
+  const view=render(profile(identity));
+  try {
+    expect(screen.getByRole("link",{name:"Verify identity"})).toHaveAttribute("href","/identity");
+    fireEvent.click(screen.getByRole("button",{name:"Edit avatar"}));
+    const dialog=within(await screen.findByRole("dialog",{name:"Edit avatar"}));
+    expect(dialog.queryByRole("textbox")).toBeNull();
+    expect(dialog.getByRole("button",{name:"Upload image"})).toBeEnabled();
+    fireEvent.click(dialog.getByRole("button",{name:"Ren"}));
+    fireEvent.click(dialog.getByRole("button",{name:"Save avatar"}));
+    expect(screen.getByRole("button",{name:"Edit avatar"}).querySelector("img")).toHaveAttribute("src","/assets/revamp/onboarding/ren-bob-cut.svg");
+    view.rerender(profile({...identity,lockHash:"0x"+"bc".repeat(32)}));
+    expect(screen.getByRole("button",{name:"Edit avatar"}).querySelector("img")).toBeNull();
+    view.rerender(profile(identity,true));
+    expect(screen.queryByRole("button",{name:"Edit avatar"})).toBeNull();
+    expect(screen.queryByRole("link",{name:"Verify identity"})).toBeNull();
+  } finally {localStorage.removeItem(key);}
 });

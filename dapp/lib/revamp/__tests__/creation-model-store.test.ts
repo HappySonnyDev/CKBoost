@@ -53,6 +53,17 @@ describe("organizer drafts, templates and setup validation",()=>{
     expect(template.model.quests[0].original).toBeUndefined();
     expect(applyCreationTemplate(valid(),template.model).quests[0].longDescription).toBe("<p>Full instructions</p>");
   });
+  it("retains edited quest Markdown in a reopened draft and a reused template",()=>{
+    const model=valid();
+    const details="**Send** a payment.";
+    model.quests[0].original={metadata:{long_description:"Old content"}} as NonNullable<typeof model.quests[0]["original"]>;
+    model.quests[0].longDescription=details;
+    saveCreationDraft(key,"edited",model,true);
+    const saved=readCreationStore(key).drafts[0].saved!;
+    expect(saved.quests[0].longDescription).toBe(details);
+    const template=saveCreationTemplate(key,"Edited",saved);
+    expect(applyCreationTemplate(valid(),template.model).quests[0].longDescription).toBe(details);
+  });
   it("does not silently export or launch token reward definitions without a funding path",()=>{
     const model=valid();model.quests[0].rewardAssets=[{points_amount:0,ckb_amount:100000001n,nft_assets:[],udt_assets:[]}];
     expect(()=>saveCreationTemplate(key,"Funded campaign",model)).toThrow("token or NFT rewards");
@@ -68,10 +79,10 @@ describe("organizer drafts, templates and setup validation",()=>{
     expect(validateCreation(restored).start).toBeUndefined();
     restored.start="2026-11-01T01:31";expect(()=>creationScheduleUnix(restored,"start")).toThrow("occurs twice");
   });
-  it("requires setup fields even when the contributor response is optional",()=>{
+  it("requires subtask titles but allows empty instructions and estimated time",()=>{
     const model=valid();model.quests[0].subtasks=[{id:1,title:"",type:"text",description:"",evidence:"",required:false}];
-    expect(validateCreation(model)).toMatchObject({"quest.1.subtask.1.title":expect.any(String),"quest.1.subtask.1.description":expect.any(String)});
-    model.quests[0].subtasks[0].title="Share findings";model.quests[0].subtasks[0].description="Write what you learned";
+    expect(validateCreation(model)).toMatchObject({"quest.1.subtask.1.title":expect.any(String)});
+    model.quests[0].subtasks[0].title="Share findings";model.quests[0].minutes="";
     expect(validateCreation(model)).toEqual({});
   });
   it("validates end after start and stable unique Quest IDs without renumbering",()=>{
@@ -92,4 +103,18 @@ describe("organizer drafts, templates and setup validation",()=>{
     expect(getCreationQuestDeletionReason({...quest,completion_count:1},0)).toMatch(/reward history/);
     expect(getCreationQuestDeletionReason({...quest,accepted_submission_user_type_ids:[hash("d")]},0)).toMatch(/accepted submissions/);
   });
+});
+
+it("requires positive whole points on new quests and preserves legacy zero payouts",()=>{
+  const model=valid();
+  const quest=newCreationQuest(1);
+  model.quests=[quest];
+  expect(quest.points).toBe("100");
+  for (const value of ["","00","0","-1","1.5"]) {
+    quest.points=value;
+    expect(validateCreation(model)["quest.1.points"]).toMatch(/greater than 0/);
+  }
+  quest.points="0";
+  quest.original={points:0n} as NonNullable<typeof quest.original>;
+  expect(validateCreation(model)["quest.1.points"]).toBeUndefined();
 });

@@ -135,21 +135,13 @@ describe("Revamp snackbar", () => {
     expect(dismiss()).toBeNull();
   });
 
-  it("tracks the visible portion of a wrapping footer without stacking notifications", () => {
+  it("replaces the current notification and keeps a single viewport when scrolling", () => {
     render(<Fixture />);
-    const footer = screen.getByRole("contentinfo");
-    const geometry = jest.spyOn(footer, "getBoundingClientRect");
-    geometry.mockReturnValue({ top: window.innerHeight - 64 } as DOMRect);
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     fireEvent.click(screen.getByRole("button", { name: "Fail" }));
-    expect(dismiss()).toHaveTextContent("Clipboard blocked");
-    const viewport = dismiss()!.closest("ol")!;
-    expect(viewport.style.getPropertyValue("--footer-overlap")).toBe("64px");
-    geometry.mockReturnValue({ top: window.innerHeight - 96 } as DOMRect);
-    fireEvent.resize(window);
-    expect(viewport.style.getPropertyValue("--footer-overlap")).toBe("96px");
-    geometry.mockReturnValue({ top: window.innerHeight + 50 } as DOMRect);
     fireEvent.scroll(window);
-    expect(viewport.style.getPropertyValue("--footer-overlap")).toBe("0px");
+    expect(screen.getAllByRole("button", { name: /Dismiss notification/ })).toHaveLength(1);
+    expect(dismiss()).toHaveTextContent("Clipboard blocked");
+    expect(screen.getAllByRole("list")).toHaveLength(1);
   });
 });

@@ -35,7 +35,7 @@ describe("Admin Users working presentation", () => {
     expect(screen.getByText("CE")).toBeVisible();
     expect(screen.getByRole("table", {name: "Users"}).querySelector('img[src*="avatar"]')).toBeNull();
   });
-  it("keeps a wrapped wallet address intact in both search and access fields", () => {
+  it("keeps a wrapped wallet address intact in both search and access fields", async () => {
     const workspace = adminUsersPresentationFixture();
     workspace.onSearch = jest.fn();
     workspace.previewAccess = jest.fn();
@@ -49,6 +49,7 @@ describe("Admin Users working presentation", () => {
     const field = dialog.getByRole("textbox", {name: /Wallet address/});
     fireEvent.change(field, {target: {value: pasted}});
     expect(field).toHaveValue(address);
+    await within(screen.getByRole("dialog")).findByRole("alert");
     expect(dialog.getByRole("button", {name: "Change access"})).toBeDisabled();
     expect(workspace.previewAccess).not.toHaveBeenCalled();
   });
@@ -57,7 +58,7 @@ describe("Admin Users working presentation", () => {
     const table = screen.getByRole("table", {name: "Users"}); expect(within(table).getAllByRole("row")).toHaveLength(5);
     expect(screen.getByRole("link", {name: "Fiber Builder"})).toHaveAttribute("href", `/revamp/admin/users/${workspace.visible[0].id}`);
     const route = within(table).getAllByRole("row")[4]; expect(within(route).getByText("Telegram")).toBeInTheDocument(); expect(within(route).getByText("Manual")).toBeInTheDocument();
-    expect(screen.getByText("Unavailable")).toHaveAttribute("title", "Creation time unavailable"); expect(screen.getByText(/Open user details to see the spendable balance/)).toBeInTheDocument();
+    expect(screen.getByText("Unavailable")).toHaveAttribute("title", "Creation time unavailable"); expect(screen.getByRole("columnheader",{name:"Recorded points"})).toHaveAttribute("title",expect.stringContaining("spendable balance"));
   });
   it("exposes four focusable sort buttons and announces just the active column", () => {
     const workspace = adminUsersPresentationFixture(); workspace.onSort = jest.fn();
@@ -83,15 +84,49 @@ describe("Admin Users working presentation", () => {
     fireEvent.change(screen.getByRole("textbox", {name: "Search users by name or wallet"}), {target: {value: "ckt1fullwallet"}}); expect(workspace.onSearch).toHaveBeenCalledWith("ckt1fullwallet");
     expect(screen.getByRole("combobox", {name: "Filter users by role"})).toBeInTheDocument(); expect(screen.getByRole("combobox", {name: "Filter users by verification"})).toBeInTheDocument();
   });
-  it("requires wallet plus explicit role, previews every revoke, then waits for confirmed save", async () => {
+  it("validates the address, defaults to Member and performs one preflight and save", async () => {
     const workspace = adminUsersPresentationFixture(); workspace.previewAccess = jest.fn(workspace.previewAccess); let resolve!: () => void; workspace.changeAccess = jest.fn(() => new Promise<void>(yes => {resolve = yes;})); mount(<AdminUsersWorkspace workspace={workspace} />);
     fireEvent.click(screen.getByRole("button", {name: "Change access"})); const dialog = screen.getByRole("dialog"); const submit = within(dialog).getByRole("button", {name: "Change access"}); expect(submit).toBeDisabled();
-    fireEvent.change(within(dialog).getByRole("textbox", {name: /Wallet address/}), {target: {value: workspace.visible[0].address}}); expect(submit).toBeDisabled();
-    fireEvent.click(within(dialog).getByRole("radio", {name: /Member/})); fireEvent.click(submit);
-    const confirm = await within(dialog).findByRole("button", {name: "Confirm & sign"}); expect(workspace.changeAccess).not.toHaveBeenCalled(); expect(within(dialog).getByText("Revoke Platform admin access")).toBeInTheDocument(); expect(within(dialog).getByText("Revoke Organizer access")).toBeInTheDocument(); expect(within(dialog).getByText(workspace.visible[0].address)).toBeInTheDocument();
-    fireEvent.click(confirm); expect(workspace.changeAccess).toHaveBeenCalledTimes(1); expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const field = within(dialog).getByRole("textbox", {name: /Wallet address/});
+    expect(within(dialog).getByRole("radio",{name:/Member/})).toBeChecked();
+    fireEvent.change(field,{target:{value:"ckt1invalid"}});
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("valid CKB Testnet address");
+    expect(submit).toBeDisabled();
+    const address = "ckt1qqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zqfzyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs75ef99";
+    fireEvent.change(field,{target:{value:address}});
+    await waitFor(()=>expect(submit).toBeEnabled());
+    expect(within(dialog).getByText("Revoke Platform admin access")).toBeVisible();
+    expect(within(dialog).getByText("Revoke Organizer access")).toBeVisible();
+    expect(workspace.changeAccess).not.toHaveBeenCalled();
+    expect(workspace.previewAccess).toHaveBeenCalledTimes(1);
+    fireEvent.click(submit);
+    await waitFor(()=>expect(workspace.changeAccess).toHaveBeenCalledTimes(1));
+    expect(workspace.previewAccess).toHaveBeenCalledWith(address,"member");
+    expect(screen.queryByText("Confirm access changes")).toBeNull();
     expect(within(dialog).getByRole("button",{name:"Close modal"})).toBeDisabled();
     await act(async () => resolve()); await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+  it("ignores an obsolete role preview and submits only the visible permissions", async()=>{
+    const workspace=adminUsersPresentationFixture();
+    const address="ckt1qqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zqfzyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs75ef99";
+    const member=await workspace.previewAccess(address,"member");
+    const organizer={...member,role:"organizer" as const,changes:["Grant Organizer access"]};
+    let finish!: (plan:typeof member)=>void;
+    workspace.previewAccess=jest.fn().mockReturnValueOnce(new Promise(resolve=>{finish=resolve;})).mockResolvedValueOnce(organizer);
+    workspace.changeAccess=jest.fn();
+    mount(<AdminUsersWorkspace workspace={workspace}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Change access"}));
+    const dialog=within(screen.getByRole("dialog"));
+    const submit=dialog.getByRole("button",{name:"Change access"});
+    fireEvent.change(dialog.getByRole("textbox",{name:/Wallet address/}),{target:{value:address}});
+    await waitFor(()=>expect(workspace.previewAccess).toHaveBeenCalledWith(address,"member"));
+    expect(submit).toBeDisabled();
+    fireEvent.click(dialog.getByRole("radio",{name:/Organizer/}));
+    expect(await dialog.findByText("Grant Organizer access")).toBeVisible();
+    await act(async()=>finish(member));
+    expect(dialog.queryByText("Revoke Organizer access")).toBeNull();
+    fireEvent.click(submit);
+    await waitFor(()=>expect(workspace.changeAccess).toHaveBeenCalledWith(organizer));
   });
   it("allows dismissal during a slow role check and ignores its late result", async () => {
     const workspace = adminUsersPresentationFixture();
@@ -135,7 +170,7 @@ describe("Admin Users working presentation", () => {
     const menu = within(screen.getByRole("menu",{name:"Change access for "+record.displayName}));
     expect(menu.getAllByRole("menuitemradio")).toHaveLength(3);
     expect(menu.getByRole("menuitemradio", {checked:true})).toHaveAccessibleName(current);
-    expect(menu.getByText("Join campaigns and submit responses.")).toBeVisible();
+    expect(menu.getByText("Participate in campaigns and submit quests.")).toBeVisible();
     expect(menu.getByText("Create campaigns and review quest submissions.")).toBeVisible();
     expect(menu.getByText("Approve campaigns and manage platform access.")).toBeVisible();
     fireEvent.click(menu.getByRole("menuitemradio", {name:next}));
@@ -221,10 +256,10 @@ describe("Admin Users working presentation", () => {
       classification:"first-quest-win", claimedAt:Date.UTC(2026,11,16), earnedAt:Date.UTC(2026,10,19)}];
     mount(<AdminUserProfile workspace={workspace} />);
     const trigger = screen.getByRole("button",{name:"View First Quest Win badge"});
-    expect(trigger.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.png");
+    expect(trigger.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.svg");
     fireEvent.click(trigger);
     const dialog = screen.getByRole("dialog",{name:"First Quest Win"});
-    expect(dialog.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.png");
+    expect(dialog.querySelector("img")).toHaveAttribute("src","/assets/revamp/reward-profile-first-win.svg");
     expect(dialog).toHaveTextContent("Awarded when you win your first quest.");
     expect(within(dialog).getByText("Earned").nextElementSibling).toHaveTextContent(/Nov.*2026/);
     expect(within(dialog).getByText("Claimed").nextElementSibling).toHaveTextContent(/Dec.*2026/);

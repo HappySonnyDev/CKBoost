@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -424,12 +425,12 @@ export function Tippings() {
       {/* Header Actions */}
       <div className="flex items-center justify-between">
         <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-500 dark:text-gray-400 w-4 h-4" />
+          <Search className="pointer-events-none absolute z-10 left-3 top-1/2 transform -translate-y-1/2 text-gray-500 dark:text-gray-400 w-4 h-4" />
           <Input
             placeholder="Search proposals..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10 bg-white dark:bg-[#1b1b1b] border-gray-300 dark:border-[#535353] text-gray-900 dark:text-white placeholder:text-gray-500 dark:placeholder:text-gray-400"
+            className="pl-10 text-sm bg-white dark:bg-[#1b1b1b] border-gray-300 dark:border-[#535353] text-gray-900 dark:text-white placeholder:text-gray-500 dark:placeholder:text-gray-400"
           />
         </div>
         <Link href="/tipping/propose-tipping">
@@ -444,7 +445,7 @@ export function Tippings() {
 
       {isLoading && (
         <div className="text-center text-gray-600 dark:text-gray-400 py-6">
-          Loading proposals…
+          <LoadingSkeleton label="Loading proposals…" lines={3} />
         </div>
       )}
 

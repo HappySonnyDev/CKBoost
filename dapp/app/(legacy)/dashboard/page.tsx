@@ -45,6 +45,7 @@ import type { UserSubmissionRecordLike } from "ssri-ckboost/types";
 import { udtRegistry } from "@/lib/services/udt-registry";
 import { extractIdentityDisplayName } from "@/lib/utils/identity";
 import { getLatestDisplayName } from "@/lib/profile/profile-data";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { PageLoading } from "@/components/ui/page-loading";
 
 const log = createScopedLogger("DashboardPage");
@@ -674,7 +675,7 @@ export default function Dashboard() {
       return "?";
     }
     if (pointsBalance === null) {
-      return tokenBalancesLoading ? "?" : "0";
+      return tokenBalancesLoading ? <LoadingSkeleton label="Loading points" /> : "0";
     }
     return pointsBalance.toLocaleString();
   }, [userAddress, pointsBalance, tokenBalancesLoading]);

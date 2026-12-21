@@ -1,4 +1,6 @@
 "use client";
+import { ThemeIcon } from "./theme-icon";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useMemo,useRef,useState,useSyncExternalStore} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {usePublicLeaderboard} from "@/lib/revamp/use-public-leaderboard";
@@ -148,14 +150,14 @@ export function LeaderboardPage({selectedPeriod, onSelectPeriod}: {
         {!alltime && state.periodError ? null : missingPeriod ? <p role="alert" className={styles.notice}>
           This reward period is unavailable. <button type="button" onClick={()=>selectTimeframe("all")}>View all time</button>
         </p> : !alltime && !period && state.loading && !state.error ?
-          <p role="status" className={styles.notice}>Loading reward period…</p> :
+          <p className={styles.notice}><LoadingSkeleton label="Loading reward period…"/></p> :
         <div className={styles.columns}>
           <section className={styles.card} aria-label="Leaderboard rankings">
             <div className={styles.cardHeader}>
               <h2>{concluded ? "Final results" : "Rankings"}</h2>
               {concluded ? <span className={styles.concluded}>Concluded</span> : ongoing && <span className={styles.ongoing}>Ongoing</span>}
               <button className={styles.iconButton} type="button" aria-label="How rankings work" onClick={()=>setInfo(true)} style={{marginLeft:"auto"}}>
-                <img src="/assets/revamp/leaderboard-info.svg" width="18" height="18" alt=""/>
+                <ThemeIcon name="leaderboard-info" size={18}/>
               </button>
             </div>
             <div role="table" aria-label={alltime ? "All-time rankings" : "Reward period rankings"}>

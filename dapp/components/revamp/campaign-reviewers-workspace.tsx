@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 import {hasFixedCampaignSettings} from "@/lib/revamp/campaign-mutation";
 import {useEffect,useRef,useState}from"react";
@@ -118,7 +119,7 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
  function exportReceipt(){if(!receipt)return;const url=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)],{type:"application/json"})),a=document.createElement("a");a.href=url;a.download="campaign-reviewer-receipt.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
  return <RevampSiteShell><main id="revamp-main" className={styles.main} data-reviewers>
   <Link className={styles.back} href={`/revamp/campaign/${campaignTypeId}`}>← Campaign</Link><RevampTag tone="green">Independent Testnet QA</RevampTag><div className={styles.heading}><div><h1>{heading}</h1>{currentSnapshot?.campaignData&&<p>{currentSnapshot.campaignData.metadata.title}</p>}</div><RevampButton variant="secondary" disabled={busy} onClick={()=>setAttempt(n=>n+1)}>Refresh permissions</RevampButton></div>
-  {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{signer&&!currentSnapshot&&!error&&<p role="status">Loading current campaign permissions…</p>}{!prepared&&!receipt&&alert}{notice&&!receipt&&<p role="status">{notice}</p>}
+  {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{signer&&!currentSnapshot&&!error&&<p><LoadingSkeleton label="Loading current campaign permissions…" lines={3}/></p>}{!prepared&&!receipt&&alert}{notice&&!receipt&&<p role="status">{notice}</p>}
   {currentSnapshot&&<>
    {mutationBlock&&<p role="status">{mutationBlock}</p>}
    {!activated&&<p>Permission updates are not available in this environment yet.</p>}

@@ -5,7 +5,6 @@
 .heroTitles { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 4px; min-width: 0; transform: translateY(.5px); }
 .adminLabel { padding: 4px 8px; border-radius: 24px; background: var(--ckb-accent-subtle); color: var(--ckb-identity-accent, #ca20d0); font-size: 12px; line-height: 16px; font-weight: 500; }
 .heroTitles h1 { margin: 0; font-size: 32px; line-height: 40px; font-weight: 700; }
-.heroTitles p { margin: 0; font-size: 14px; line-height: 20px; color: var(--ckb-text-muted); }
 .rabbit { display: block; flex: 0 0 151px; width: 151px; height: 83px; max-width: none; }
 .container { width: min(100%, 1440px); margin-inline: auto; padding: 0 72px 32px; display: flex; flex-direction: column; gap: 16px; }
 .tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--ckb-border-subtle); min-width: 0; }
@@ -38,7 +37,7 @@
 .trend { display: inline-flex; align-items: center; gap: 4px; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; font-weight: 700; }
 .trend[data-direction='up'] { color: var(--ckb-status-success-text); }
 .trend[data-direction='down'] { color: var(--ckb-status-error-text); }
-.trendArrow { display: block; width: 12px; height: 12px; background: currentColor; mask: url('/assets/revamp/admin-trend-up.svg') center / 12px 12px no-repeat; }
+.trendArrow { display: block; width: 14px; height: 14px; background: currentColor; mask: url('/assets/revamp/admin-trend-up.svg') center / 12px 12px no-repeat; }
 .trend[data-direction='down'] .trendArrow { mask-image: url('/assets/revamp/admin-trend-down.svg'); }
 .actionPanel { gap: 0; border: 0; box-shadow: inset 0 0 0 1px var(--ckb-border-subtle); }
 .actionHeading { display: flex; align-items: center; gap: 8px; min-height: 48px; }
@@ -73,9 +72,6 @@
 .assetsTable tbody tr:last-child td { border-bottom: 1px solid var(--ckb-border-subtle); }
 /* The primary column can become narrow again when the activity sidebar opens. */
 @container (width < 680px) {
-  .actionTable .typeColumn { width: 86px; }
-  .actionTable .timeColumn { width: 124px; }
-  .actionTable .actionColumn { width: 72px; }
   .panel th:not(:last-child), .panel td:not(:last-child) { padding-right: 8px; }
 }
 @container (width < 480px) {
@@ -94,9 +90,6 @@
     padding: 0;
     min-width: 0;
   }
-  .actionTable td:nth-child(2), .actionTable td:nth-child(3) { grid-column: 1 / -1; }
-  .actionTable td:nth-child(3) { font-size: 12px; color: var(--ckb-text-muted); }
-  .actionTable td:last-child { grid-column: 2; grid-row: 1; }
   .assetsTable td { grid-column: 1 / -1; }
   .assetsTable td:first-child { font-weight: 700; }
   .assetsTable td[data-label]::before {
@@ -106,7 +99,7 @@
     color: var(--ckb-text-muted);
   }
 }
-.activityPanel { gap: 0; min-height: 1104px; border: 0; box-shadow: inset 0 0 0 1px var(--ckb-border-subtle); }
+.activityPanel { gap: 0; border: 0; box-shadow: inset 0 0 0 1px var(--ckb-border-subtle); }
 .activityHeading { display: flex; align-items: center; min-height: 38px; }
 .activityList { list-style: none; margin: 0; padding: 0; min-width: 0; }
 .activityRow { display: flex; align-items: center; gap: 8px; min-height: 52px; padding-block: 8px; }
@@ -122,7 +115,7 @@ a.activityRow:hover .eventDetails strong, a.activityRow:focus-visible .eventDeta
 .eventDetails strong { font-size: 14px; line-height: 20px; font-weight: 700; overflow-wrap: anywhere; }
 .eventDetails > span { color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
 .activityRow time { flex-shrink: 0; color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; max-width: 120px; text-align: right; }
-.dataNote, .notice, .unavailable { color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; margin: 0; }
+.dataNote, .unavailable { color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; margin: 0; }
 .error { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 8px; color: var(--ckb-status-error-text); background: var(--ckb-status-error-surface); border-radius: 4px; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; margin: 0; }
 .error button { border: 0; padding: 0; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 32px 16px; color: var(--ckb-text-muted); font-size: 14px; line-height: 20px; text-align: center; }
@@ -132,10 +125,60 @@ a.activityRow:hover .eventDetails strong, a.activityRow:focus-visible .eventDeta
 .accessState p { color: var(--ckb-text-secondary); font-size: 16px; line-height: 24px; margin: 0; }
 @media (max-width: 1199px) { .heroContent, .container { padding-inline: 32px; } .healthHeading { align-items: flex-start; flex-wrap: wrap; } .metrics { gap: 8px; } .metrics > div { padding-inline: 12px; } .columns { grid-template-columns: minmax(0, 1fr) 320px; } .activityRow { flex-wrap: wrap; } .activityRow time { margin-left: 40px; text-align: left; flex-basis: calc(100% - 40px); max-width: calc(100% - 40px); } }
 @media (max-width: 959px) { .columns { grid-template-columns: minmax(0, 1fr); } .activityPanel { min-height: 0; } .activityRow { flex-wrap: nowrap; } .activityRow time { margin-left: 0; flex-basis: auto; max-width: 160px; } }
-@media (max-width: 599px) { .heroContent, .container { padding-inline: 16px; } .heroContent { gap: 12px; } .rabbit { display: none; } .heroTitles { position: relative; z-index: 1; max-width: 100%; } .heroTitles p { max-width: 260px; } .main .tabs a, .tabs > span { padding-inline: 12px; } .healthHeading { flex-direction: column; align-items: stretch; } .periods { width: 100%; flex-shrink: 1; } .periods button { flex: 1; padding-inline: 8px; } .metrics, .fundingCards { grid-template-columns: minmax(0, 1fr); } .metrics dd { justify-content: space-between; } .activityRow { flex-wrap: wrap; } .activityRow time { margin-left: 40px; text-align: left; flex-basis: calc(100% - 40px); max-width: calc(100% - 40px); } }
+@media (max-width: 599px) { .heroContent, .container { padding-inline: 16px; } .heroContent { gap: 12px; } .rabbit { display: none; } .heroTitles { position: relative; z-index: 1; max-width: 100%; } .main .tabs a, .tabs > span { padding-inline: 12px; } .healthHeading { flex-direction: column; align-items: stretch; } .periods { width: 100%; flex-shrink: 1; } .periods button { flex: 1; padding-inline: 8px; } .metrics, .fundingCards { grid-template-columns: minmax(0, 1fr); } .metrics dd { justify-content: space-between; } .activityRow { flex-wrap: wrap; } .activityRow time { margin-left: 40px; text-align: left; flex-basis: calc(100% - 40px); max-width: calc(100% - 40px); } }
 @media (max-width: 599px) {
   .periods button:nth-child(n) { min-width: 0; }
   .hero, .heroContent { height: auto; min-height: 147px; }
   .heroContent { padding-block: 16px; }
   .space { mask-image: linear-gradient(to bottom, #000, transparent 96px); }
 }
+.tabs {
+  position: relative;
+  --left-fade: 0px;
+  --right-fade: 0px;
+  mask-image: linear-gradient(to right, transparent, black var(--left-fade), black calc(100% - var(--right-fade)), transparent);
+}
+.actionTable { composes: mobileCards from "./admin-panel.module.css"; min-width: 680px; }
+@media (min-width: 960px) {
+  /* Let the three left panels determine the row height, even with a long feed. */
+  .activityPanel { align-self: stretch; contain: size; min-height: 0; }
+  .activityList { overflow-y: auto; }
+}
+@media (max-width: 767px) { .heroContent, .container { padding-inline: 16px; } }
+@media (max-width: 767px) {
+  .actionTable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .actionTable tbody tr { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .actionTable td:first-child, .actionTable td:nth-child(3) {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ckb-text-secondary);
+  }
+  .actionTable td:nth-child(2) { grid-column: 1 / -1; }
+  .actionTable td strong { margin-bottom: 4px; }
+  .actionTable td:last-child { grid-area: 1 / 2; }
+  .actionTable .actionLink { display: inline-flex; align-items: center; min-height: 36px; font-weight: 700; }
+  .actionTable td:nth-child(3) { grid-column: 1 / -1; }
+}
+@media (max-width: 767px) {
+  .hero, .heroContent { height: auto; min-height: 147px; }
+  .heroContent { padding-block: 12px; }
+  .space {
+    top: 8px;
+    left: 0;
+    width: 100%;
+    height: 40px;
+    transform: none;
+    object-fit: none;
+    object-position: 38% bottom;
+    mask-image: linear-gradient(to right, transparent 124px, black 172px);
+  }
+  .periods button { min-height: 40px; }
+}
+.tabs[data-left] { --left-fade: 16px; }
+.tabs[data-right] { --right-fade: 16px; }

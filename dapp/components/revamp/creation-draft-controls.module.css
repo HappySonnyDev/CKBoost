@@ -21,6 +21,7 @@
   line-height: 20px;
 }
 .menu [role="menuitem"] {
+  gap: 8px;
   display: flex;
   align-items: center;
   min-height: 40px;

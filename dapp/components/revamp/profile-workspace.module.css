@@ -11,12 +11,12 @@
 .identity { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .nameRow { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
 .nameRow h2 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
-.editButton { width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--ckb-text-primary); cursor: pointer; flex: 0 0 24px; }
+.editButton { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--ckb-text-primary); cursor: pointer; flex: 0 0 24px; }
 .editButton:disabled { opacity: .5; cursor: default; }
-.icon { display: block; flex: 0 0 auto; }
-.edit { width: 24px; height: 24px; }
-.copy { width: 16px; height: 16px; }
-.sort { width: 14px; height: 14px; }
+.icon { display: inline-block; vertical-align: middle; align-self: center; flex: 0 0 auto; background: currentColor; -webkit-mask-position: center; mask-position: center; -webkit-mask-size: contain; mask-size: contain; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
+.edit { mask-image: url("/assets/revamp/icon-edit.svg"); width: 18px; height: 18px; }
+.copy { mask-image: url("/assets/revamp/icon-copy.svg"); width: 14px; height: 14px; }
+.sort { mask-image: url("/assets/revamp/icon-sort.svg"); width: 14px; height: 14px; }
 .lastActive { margin: 0; color: var(--ckb-text-secondary); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
 .identity .role { margin: 4px 0 0; font-size: 14px; line-height: 20px; }
 .totals { display: flex; flex-direction: column; gap: 8px; }
@@ -30,7 +30,7 @@
 .identifiers { display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--ckb-border-subtle); padding-top: 24px; }
 .identifiers > div { display: flex; flex-direction: column; gap: 8px; }
 .identifierLabel { display: flex; align-items: center; gap: 4px; color: var(--ckb-text-secondary); font-size: 12px; line-height: 16px; }
-.identifierLabel button { border: 0; padding: 0; background: transparent; color: inherit; width: 16px; height: 16px; cursor: pointer; }
+.identifierLabel button { display: inline-grid; place-items: center; border: 0; padding: 0; background: transparent; color: inherit; width: 16px; height: 16px; cursor: pointer; }
 .identifiers code { font-family: 'CKBoost Mono', monospace; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; word-break: break-all; }
 .achievements { display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--ckb-border-subtle); padding-top: 16px; margin-top: -8px; }
 .achievements h3 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 700; }
@@ -158,8 +158,6 @@
 .resourceStatus { color: var(--ckb-text-muted); font-size: 14px; line-height: 20px; margin: 0; }
 .resourceError, .pageError { display: flex; flex-wrap: wrap; gap: 8px; color: var(--ckb-status-error-text); background: var(--ckb-status-error-surface); border-radius: 4px; padding: 8px; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
 .resourceError button, .pageError button { border: 0; background: none; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; }
-.pageError, .pageNotice { margin-bottom: 24px; }
-.pageNotice { padding: 12px 16px; border: 1px solid var(--ckb-border-subtle); border-radius: 8px; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; }
 .empty { display: flex; align-items: center; flex-direction: column; gap: 12px; padding: 32px 16px; text-align: center; color: var(--ckb-text-muted); font-size: 14px; line-height: 20px; }
 .empty p { margin: 0; }
 .connectionState { display: flex; align-items: flex-start; flex-direction: column; gap: 16px; min-height: 50vh; padding-block: 24px; }
@@ -190,9 +188,36 @@
 .activityEvent { min-height: 52px; align-items: center; padding: 0; gap: 8px; }
 
 .activityEvent [data-kind=community] { background: var(--ckb-accent-subtle); color: var(--ckb-text-primary); }
-.communityTipIcon { width: 18px; height: 18px; background: currentColor; mask: url("/assets/revamp/profile-event-tip.svg") center / contain no-repeat; }
+.communityTipIcon { width: 18px; height: 18px; background: currentColor; mask: url("/assets/revamp/profile-event-tip.svg") center / contain no-repeat; display: inline-block; -webkit-mask: url("/assets/revamp/profile-event-tip.svg") center / contain no-repeat; }
 
 .claimCount { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; margin-left: 4px; padding: 0 3px; min-width: 16px; height: 16px; font-size: 12px; font-weight: 500; line-height: 16px; border-radius: 8px; background: var(--ckb-brand-text); color: var(--ckb-background-canvas); }
 @media (max-width: 390px) { .tabs button { min-width: 0; padding-inline: 3px; } }
 
 @media (min-width: 1024px) { .container[data-claims] { padding-top: 32px; } }
+
+.pageError { margin-bottom: 24px; }
+
+.errorText, .nameForm p.errorText { color: var(--ckb-status-error-text); }
+
+.sidebarAction>:is(button,a){width:100%}
+
+button.avatar { padding: 0; border: none; overflow: hidden; cursor: pointer; }
+
+.avatarOverlay { position: absolute; inset: 0; display: grid; place-items: center; background: #0009; color: white; font-size: 14px; opacity: 0; transition: opacity 150ms; }
+
+.avatar:is(:hover,:focus-visible) .avatarOverlay { opacity: 1; }
+
+@media (max-width: 767px) {
+  .container { padding-inline: 16px; }
+}
+
+@media (max-width: 767px) {
+  .identifierLabel button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    margin: -10px -8px;
+  }
+}

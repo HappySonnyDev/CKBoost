@@ -135,7 +135,7 @@ it("discards unsaved edits only after confirmation and restores the published pr
   expect(preview().getByText("Local edit")).toBeVisible();
   expect(button("Save changes")).toBeEnabled();
   fireEvent.click(button("Cancel"));
-  fireEvent.click(within(screen.getByRole("dialog", {name: "Leave campaign editing?"})).getByRole("button", {name: "Do not save"}));
+  fireEvent.click(within(screen.getByRole("dialog", {name: "Leave campaign editing?"})).getByRole("button", {name: "Discard changes"}));
   expect(await screen.findByDisplayValue("Actual Campaign")).toBeDisabled();
   expect(preview().getByText("Actual Campaign")).toBeVisible();
 });
@@ -170,7 +170,7 @@ it("allows an accepted Edit reviewer to edit campaign details but keeps reviewer
   expect(permissions.queryByRole("button", {name: /Invite reviewer|Remove reviewer/})).toBeNull();
 
   fireEvent.click(button("Cancel"));
-  fireEvent.click(within(screen.getByRole("dialog", {name: "Leave campaign editing?"})).getByRole("button", {name: "Do not save"}));
+  fireEvent.click(within(screen.getByRole("dialog", {name: "Leave campaign editing?"})).getByRole("button", {name: "Discard changes"}));
   expect(await screen.findByDisplayValue("Actual Campaign")).toBeDisabled();
   expect(button("Edit campaign")).toBeEnabled();
   expect(screen.queryByRole("button", {name: "Save changes"})).toBeNull();

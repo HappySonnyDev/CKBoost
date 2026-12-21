@@ -2,7 +2,7 @@
 
 import {ProfileBadgeHistory} from "./profile-badge-history";
 
-const artwork = ["profile-telegram-64.svg", "profile-first-submission-64.svg", "reward-profile-first-win.png"];
+const artwork = ["profile-telegram-64.svg", "profile-first-submission-64.svg", "reward-profile-first-win.svg"];
 
 /** Read-only claimed badge history for Reward preview 5068:173246. */
 export function RewardProfileBadgePreview({index, name, description, open, onOpenChange}: {

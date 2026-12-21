@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {useRouter} from "next/navigation";
@@ -92,7 +93,7 @@ export function RewardQaWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
   <RevampTag tone="teal">Independent Testnet QA</RevampTag>
   <div className={styles.heading}><div><h1>{data?.metadata.title??"Reward workspace"}</h1><p>{campaignTypeId?"Manage the current QA campaign and review changes before signing.":"Open a QA campaign to edit settings, review submissions or extend its deadline."}</p></div><RevampButton variant="secondary" disabled={busy||authorization.loading} onClick={()=>setAttempt(value=>value+1)}>Refresh current data</RevampButton></div>
   {!signer&&<div className={styles.panel}><h2>Connect your Testnet wallet</h2><p>Your current on-chain role determines which campaign actions are available.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></div>}
-  {authorization.loading&&<p role="status">Loading current QA campaign and permissions…</p>}
+  {authorization.loading&&<LoadingSkeleton label="Loading current QA campaign and permissions…" lines={3} />}
   {(authorization.error||scopeError||view?.error)&&<p className={styles.error} role="alert">{scopeError??authorization.error??view?.error}</p>}
   {snapshot&&!scopeError&&!campaignTypeId&&<>
    <section className={styles.panel}><h2>Open a campaign</h2><label className={styles.label}>Campaign type ID<RevampInput value={id} onChange={event=>setId(event.target.value)} placeholder="0x…"/></label><RevampButton onClick={openCampaign}>Open campaign</RevampButton><div className={styles.actions}>{capabilities?.canCreateCampaign&&<RevampButton asChild variant="secondary"><Link href="/revamp/campaigns/new">Create campaign</Link></RevampButton>}<RevampButton asChild variant="secondary"><Link href="/revamp/profile">My rewards &amp; claims</Link></RevampButton></div></section>

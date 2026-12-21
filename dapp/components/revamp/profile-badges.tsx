@@ -1,10 +1,12 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
+import {Breadcrumb} from "./breadcrumb";
 import { useCallback, useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import type { ProfileBadge } from "@/lib/revamp/profile-badges";
 import { badgeArtwork, claimedMilestones } from "@/lib/revamp/badge-presentation";
-import { RevampButton } from "./ui";
+import { RevampButton, WalletPrompt } from "./ui";
 import styles from "./profile-badges.module.css";
 
 export interface ProfileBadgesProps {
@@ -29,13 +31,13 @@ export interface ProfileBadgesProps {
 }
 
 export function ClaimedIcon() {
-  const id = `badge-check-${useId().replaceAll(":", "")}`;
-  const background = [25, 25, 39], foreground = [74, 222, 128];
-  const transfer = (channel: number) => ({ type: "linear" as const, slope: 255 / (foreground[channel] - background[channel]), intercept: -background[channel] / (foreground[channel] - background[channel]) });
-  return <svg className={styles.check} aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><defs>
-    <filter id={`${id}-filter`} colorInterpolationFilters="sRGB"><feComponentTransfer><feFuncR {...transfer(0)} /><feFuncG {...transfer(1)} /><feFuncB {...transfer(2)} /></feComponentTransfer></filter>
-    <mask id={`${id}-mask`} x="0" y="0" width="16" height="16" maskUnits="userSpaceOnUse" style={{ maskType: "luminance" }}><image href="/assets/revamp/profile-check-circle.png" width="16" height="16" filter={`url(#${id}-filter)`} /></mask>
-  </defs><rect width="16" height="16" fill="currentColor" mask={`url(#${id}-mask)`} /></svg>;
+  return (
+    <svg className={styles.check} aria-hidden="true" viewBox="0 0 16 16"
+      fill="none" stroke="currentColor" strokeWidth="1.5">
+      <circle cx="8" cy="8" r="6.5" />
+      <path d="m5 8 2 2 4-4" />
+    </svg>
+  );
 }
 
 export function claimedDate(timestamp: number | null) {
@@ -74,9 +76,9 @@ function ScopedBadges(props: ProfileBadgesProps) {
   const claimableCount = unknown && !claimable.length ? "—" : claimable.length;
   return <main id="revamp-main" className={styles.main}>
     <div className={styles.container}>
-      <nav className={styles.breadcrumb} aria-label="Breadcrumb"><Link prefetch={false} href="/revamp/profile">My profile</Link><span className={styles.chevron} aria-hidden="true" /><span aria-current="page">Badges</span></nav>
-      <div className={styles.heading}><h1>Platform badges</h1><p>Claim badges for your platform milestones. Claimed badges appear on your profile.</p></div>
-      {!props.connected ? <section className={styles.empty}><h2>Connect your wallet</h2><p>View badges for your current account.</p><RevampButton onClick={props.onConnect}>Connect wallet</RevampButton></section> : <>
+      <Breadcrumb parents={[{label:"My profile", href:"/revamp/profile"}]} current={"Badges"} className={styles.breadcrumb} />
+      <div className={styles.heading}><h1>Platform badges</h1></div>
+      {!props.connected ? <WalletPrompt className={styles.empty} onConnect={props.onConnect}/> : <>
         <div role="tablist" aria-label="Badge status" className={styles.segmented}>
           {(["claimable", "claimed"] as const).map((value, index) => <button type="button" key={value} role="tab" id={`${uid}-${value}`} aria-controls={`${uid}-list`} aria-selected={tab === value} tabIndex={tab === value ? 0 : -1} onClick={() => setTab(value)} onKeyDown={event => {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -86,7 +88,7 @@ function ScopedBadges(props: ProfileBadgesProps) {
           }}>{value === "claimable" ? "Claimable" : "Claimed"} <span>({!ready ? "—" : value === "claimable" ? claimableCount : claimed.length})</span></button>)}
         </div>
         <div role="tabpanel" id={`${uid}-list`} aria-labelledby={`${uid}-${tab}`} aria-busy={props.loading} tabIndex={0} className={styles.list}>
-          {props.loading ? <p role="status" className={styles.notice}>Loading badges…</p> : props.error ? <div role="alert" className={styles.error}><p>{props.error}</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></div> : props.definitionsStatus === "not-configured" ? <section className={styles.empty}><h2>No badges are configured for this protocol yet.</h2><p>Published badge definitions will appear here.</p></section> : props.definitionsStatus !== "ready" ? <section className={styles.empty}><h2>Badge definitions unavailable</h2><p>Load this protocol’s badge definitions before viewing claims.</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></section> : !props.badges.length ? <section className={styles.empty}><h2>No badges published</h2><p>No published badge definitions are available for this protocol.</p></section> : <>
+          {props.loading ? <p className={styles.notice}><LoadingSkeleton label="Loading badges…" lines={3}/></p> : props.error ? <div role="alert" className={styles.error}><p>{props.error}</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></div> : props.definitionsStatus === "not-configured" ? <section className={styles.empty}><h2>No badges are configured for this protocol yet.</h2><p>Published badge definitions will appear here.</p></section> : props.definitionsStatus !== "ready" ? <section className={styles.empty}><h2>Badge definitions unavailable</h2><p>Load this protocol’s badge definitions before viewing claims.</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></section> : !props.badges.length ? <section className={styles.empty}><h2>No badges published</h2><p>No published badge definitions are available for this protocol.</p></section> : <>
             {rows.map(badge => {
               const date = badge.claimed && mounted ? claimedDate(badge.claimedAt) : null;
               const { classification } = badge;
@@ -118,7 +120,6 @@ function ScopedBadges(props: ProfileBadgesProps) {
                 pending.length === 1 ? <p>Eligibility for {pending[0].title} could not be verified.</p> :
                 claimable.length ? <p>Eligibility for other badges could not be verified.</p> :
                 <p>Badge eligibility is unavailable for this environment.</p>}
-              {!claimable.length && <p>Claimed records are available in the Claimed tab.</p>}
               <RevampButton variant="secondary" size="small" onClick={props.onRetry}>Retry badges</RevampButton>
             </div>)}
             {!rows.length && !(tab === "claimable" && unknown) && <section className={styles.empty}><h2>{tab === "claimable" ? "You’re all caught up" : "No claimed badges yet"}</h2><p>{tab === "claimable" ? "You’ve claimed every badge you’re currently eligible for." : "Your claimed platform badges will appear here."}</p>{tab === "claimable" && <button type="button" className={styles.textLink} onClick={() => {setTab("claimed"); document.getElementById(`${uid}-claimed`)?.focus();}}>View claimed badges</button>}</section>}

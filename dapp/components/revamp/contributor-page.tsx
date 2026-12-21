@@ -1,4 +1,5 @@
 "use client";
+import { ThemeIcon } from "./theme-icon";
 import { hasFixedCampaignSettings, isMixedCloseCase } from "@/lib/revamp/campaign-mutation";
 import { CampaignPointsSummary } from "./campaign-points-summary";
 import { UnusedQuestFunding } from "./unused-quest-funding";
@@ -17,17 +18,74 @@ import { campaignOrganizerName } from "@/lib/revamp/campaign-labels";
 import { buildCampaignRewards } from "@/lib/revamp/campaign-rewards";
 import { formatCampaignDeadline, formatCampaignSchedule, getCampaignProgress } from "@/lib/revamp/campaign-discovery";
 import { RevampSiteShell } from "./site-shell";
-import { RevampButton } from "./ui";
+import { RevampButton, RevampSkeleton } from "./ui";
 import { CampaignHero } from "./contributor-header";
 import { ContributorQuest } from "./contributor-quest";
 import { ContributorRichText } from "./contributor-rich-text";
 import { ContributorTransactionDock } from "./contributor-transaction";
-import { FigmaIcon } from "./figma-icon";
 import styles from "./contributor.module.css";
 
 const CampaignReopen = lazy(() => import("./campaign-reopen"));
 
+import {useIsMobile} from "@/hooks/use-mobile";
+import {CampaignCreator} from "./campaign-creator";
+import shared from "./revamp.module.css";
+
+function Placeholder({ width = "100%", height = 20 }: { width?: string; height?: number }) {
+  return <span className={shared.skeletonLine} style={{ width, height }} />;
+}
+
+export function CampaignDetailLoading() {
+  return <RevampSiteShell>
+    <main id="revamp-main" aria-busy="true">
+      <span role="status" className={shared.srOnly}>Loading campaign…</span>
+      <div className={styles.heroInner} aria-hidden="true">
+        <div className={styles.breadcrumbSkeleton}><Placeholder width="min(65%, 280px)" /></div>
+        <div className={styles.intro}>
+          <Placeholder width="76%" height={40} />
+          <Placeholder width="92%" />
+          <div className={styles.tags}>
+            <Placeholder width="64px" height={24} />
+            <Placeholder width="96px" height={24} />
+          </div>
+        </div>
+        <div className={styles.loadingBanner}><Placeholder height={48} /></div>
+      </div>
+      <div className={styles.layout} aria-hidden="true">
+        <div className={styles.main}>
+          <div className={styles.loadingTabs}>
+            <Placeholder width="80px" />
+            <Placeholder width="64px" />
+          </div>
+          <div className={styles.overview}>
+            {[0, 1].map(section => <div key={section} className={shared.skeletonLines}>
+              <Placeholder width={section === 0 ? "128px" : "72px"} height={28} />
+              <Placeholder />
+              <Placeholder width="70%" />
+            </div>)}
+          </div>
+        </div>
+        <div className={styles.sidebar}>
+          <Placeholder height={88} />
+          <div className={styles.stats}>
+            {[0, 1, 2].map(index => <Placeholder key={index} height={52} />)}
+          </div>
+          <Placeholder height={28} />
+          <div className={styles.campaignMetadata}>
+            <div className={styles.dates}>
+              <Placeholder height={60} />
+              <Placeholder height={60} />
+            </div>
+            <Placeholder width="45%" height={60} />
+          </div>
+        </div>
+      </div>
+    </main>
+  </RevampSiteShell>;
+}
+
 export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}) {
+  const mobile=useIsMobile();
   const data=useContributorCampaign(campaignTypeId);
   const submission=useContributorSubmit(data.reload, {campaign:data.campaign, identity:data.identity});
   const params=useSearchParams(), pathname=usePathname(), router=useRouter();
@@ -68,6 +126,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   },[campaign,identity]);
   function changeTab(next:string){const query=new URLSearchParams(params.toString());if(next==="overview")query.delete("tab");else query.set("tab",next);const suffix=query.toString();router.push(`${pathname}${suffix?`?${suffix}`:""}`,{scroll:false});}
   if(!/^0x[0-9a-f]{64}$/i.test(campaignTypeId)) return <RevampSiteShell><main id="revamp-main" className={styles.empty}><h1>Invalid campaign link</h1><Link href="/revamp">Return to campaigns</Link></main></RevampSiteShell>;
+  if(!data.error && (data.loading || !campaign || !data.protocol)) return <CampaignDetailLoading/>;
   if(data.loading || !campaign || !data.protocol) return <RevampSiteShell><main id="revamp-main" className={styles.empty}>{data.error?<><h1>Campaign unavailable</h1><p role="alert">{data.error}</p><RevampButton onClick={data.reload}>Retry</RevampButton><Link href="/revamp">Return to campaigns</Link></>:<p role="status">Loading campaign…</p>}</main></RevampSiteShell>;
   const capabilities=contributorCapabilities(campaign,data.protocol,data.identity,data.eligible,undefined,data.protocolCell);
   const accountReady=!data.accountLoading && !data.accountError && (!data.signer || identity!==null);
@@ -117,8 +176,22 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         data.reload();
       }}/>
   </Suspense>;
+  const collapseInfo=mobile && tab!=="results" && !results && !(expired && checking);
+  const summary=(tab!=="results" || showFunding) && <aside className={styles.summaryColumn} aria-label="Campaign details">{tab!=="results" && <div className={styles.sidebar}>
+        <CampaignPointsSummary amount={points?.amount} assets={assets}
+          pool={campaign.metadata?.total_rewards} display={data.rewardDisplay}/>
+        <div className={styles.stats}><div><strong>{campaign.quests.length}</strong><span className={styles.label}>Total Quests</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.submissions : "—"}</strong><span className={styles.label}>Submissions</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.participants : "—"}</strong><span className={styles.label}>Participants</span></div></div>
+        {data.stats?.error && <p className={styles.muted}>Statistics unavailable. <button onClick={data.reload}>Retry</button></p>}
+        <div><div className={`${styles.label} ${styles.progressLabels}`}><span>{results && progress < 100 ? "Time elapsed" : "Campaign progress"}</span><span>{progress}%</span></div><div className={styles.track} role="progressbar" aria-label="Elapsed campaign time" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span className={styles.fill} style={{width:`${progress}%`}}/></div></div>
+        <div className={styles.campaignMetadata}><div className={styles.dates}><div><span className={styles.label}>Start time</span><strong>{schedule(campaign.startDate)}</strong></div><div><span className={styles.label}>{results && progress < 100 ? "Scheduled end" : "End time"}</span><strong>{schedule(campaign.endDate)}</strong></div></div>
+        <CampaignCreator name={campaignOrganizerName(data.protocol,capabilities.ownerLockHash)} lockHash={capabilities.ownerLockHash ?? null} transactionHash={campaign.cell?.outPoint?.txHash} client={data.client} protocolCell={data.protocolCell}/>
+        </div></div>}
+        {showFunding && data.signer && identity && <UnusedQuestFunding
+          original={assets.length>0} id={campaignTypeId} signer={data.signer} actor={identity.lockHash} cell={campaign.cell}/>}
+        {tab==="overview" && <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>}
+      </aside>;
   return <RevampSiteShell><main id="revamp-main">
-    <CampaignHero campaign={campaign} now={now} platformApproved={capabilities.isApproved} concluded={!!results}
+    <CampaignHero key={campaignTypeId+tab} mobileDetails={collapseInfo ? summary : undefined} campaign={campaign} now={now} platformApproved={capabilities.isApproved} concluded={!!results}
       banner={results ? <><strong>Campaign results</strong><span>{capabilities.status==="completed"
         ? `Submissions closed on ${formatCampaignDeadline(campaign.endDate,data.timeZone)}.`
         : "Results are now available."}</span></>
@@ -154,32 +227,18 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
             meLock={accountReady ? identity?.lockHash : undefined}
             reviewPath={capabilities.canViewSubmissions ? `/revamp/campaign/${campaignTypeId}/review` : undefined}/>
         </> : tab==="overview" ? <section className={styles.overview} aria-label="Campaign overview">
-          <details className={styles.overviewSection} open><summary><img src="/assets/revamp/contributor-overview-caret.svg" alt="" width="24" height="24"/>Description</summary><div className={styles.overviewBody}>
-            {data.contentLoading?<p role="status">Loading campaign details…</p>:data.descriptionError?<><p role="alert">{data.descriptionError}</p><RevampButton variant="secondary" size="small" onClick={data.reload}>Retry content</RevampButton></>:<ContributorRichText content={data.description || campaign.shortDescription}/>}
+          <details className={styles.overviewSection} open><summary><ThemeIcon name="contributor-overview-caret" size={24}/>Description</summary><div className={styles.overviewBody}>
+            {data.contentLoading?<RevampSkeleton label="Loading campaign details…" lines={4}/>:data.descriptionError?<><p role="alert">{data.descriptionError}</p><RevampButton variant="secondary" size="small" onClick={data.reload}>Retry content</RevampButton></>:<ContributorRichText content={data.description || campaign.shortDescription}/>}
           </div></details>
-          <details className={styles.overviewSection} open><summary><img src="/assets/revamp/contributor-overview-caret.svg" alt="" width="24" height="24"/>Rules</summary><div className={styles.overviewBody}>
+          <details className={styles.overviewSection} open><summary><ThemeIcon name="contributor-overview-caret" size={24}/>Rules</summary><div className={styles.overviewBody}>
             {campaign.rules.length ? <ul className={styles.rules}>{campaign.rules.map((rule,index)=><li key={index}><CheckCircle size={24} aria-hidden="true"/><ContributorRichText content={rule}/></li>)}</ul> : <p className={styles.muted}>No additional rules.</p>}
           </div></details>
-        </section> : data.contentLoading ? <p role="status" className={styles.muted}>Loading quest requirements…</p> : <div className={styles.quests} ref={questList}>
+        </section> : data.contentLoading ? <RevampSkeleton label="Loading quest requirements…" lines={5}/> : <div className={styles.quests} ref={questList}>
           {data.quests.length ? data.quests.map((quest,index)=><ContributorQuest key={`${data.identity?.lockHash ?? "visitor"}:${Number(quest.quest_id)}`} quest={quest} index={index} expanded={expanded===Number(quest.quest_id)} onToggle={()=>toggleQuest(Number(quest.quest_id))} data={data} submission={submission} resultGuard={resultGuard}/>) : <p className={styles.muted}>No quests are available in this campaign.</p>}
           {Object.keys(data.contentErrors).length>0 && <div className={styles.prerequisite} role="alert">Some quest requirements are unavailable. Those quests cannot be submitted until their content loads.<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry requirements</RevampButton></div>}
         </div>}
       </div>
-      {(tab!=="results" || showFunding) && <aside className={styles.summaryColumn} aria-label="Campaign details">{tab!=="results" && <div className={styles.sidebar}>
-        {showFunding ? <CampaignPointsSummary amount={points?.amount} assets={assets}/> : <>
-          {points && <CampaignPointsSummary amount={points.amount} />}
-          {assets.map(reward=><div className={styles.points} key={reward.key}><FigmaIcon name={reward.kind==="ckb"?"ckb":"udt"} size={16}/>{reward.amount} {reward.label}</div>)}
-        </>}
-        <div className={styles.stats}><div><strong>{campaign.quests.length}</strong><span className={styles.label}>Total Quests</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.submissions : "—"}</strong><span className={styles.label}>Submissions</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.participants : "—"}</strong><span className={styles.label}>Participants</span></div></div>
-        {data.stats?.error && <p className={styles.muted}>Statistics unavailable. <button onClick={data.reload}>Retry</button></p>}
-        <div><div className={`${styles.label} ${styles.progressLabels}`}><span>{results && progress < 100 ? "Time elapsed" : "Campaign progress"}</span><span>{progress}%</span></div><div className={styles.track} role="progressbar" aria-label="Elapsed campaign time" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span className={styles.fill} style={{width:`${progress}%`}}/></div></div>
-        <div className={styles.campaignMetadata}><div className={styles.dates}><div><span className={styles.label}>Start time</span><strong>{schedule(campaign.startDate)}</strong></div><div><span className={styles.label}>{results && progress < 100 ? "Scheduled end" : "End time"}</span><strong>{schedule(campaign.endDate)}</strong></div></div>
-        <div className={styles.createdBy}><span className={styles.label}>Created by</span><strong title={capabilities.ownerLockHash ? `Organizer lock hash: ${capabilities.ownerLockHash}` : undefined}>{campaignOrganizerName(data.protocol, capabilities.ownerLockHash)}</strong></div>
-        </div></div>}
-        {showFunding && data.signer && identity && <UnusedQuestFunding
-          original={assets.length>0} id={campaignTypeId} signer={data.signer} actor={identity.lockHash} cell={campaign.cell}/>}
-        {tab==="overview" && <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>}
-      </aside>}
+      {!collapseInfo && summary}
     </div>
     {reopened && <div role="status" className={styles.reopened}><i aria-hidden className={styles.reopenedIcon}/>Deadline extended. Submissions are open again.</div>}
     <ContributorTransactionDock submission={submission}/>

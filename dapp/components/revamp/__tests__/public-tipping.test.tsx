@@ -47,6 +47,7 @@ jest.mock("../community-shared", () => ({CommunityHero:()=>null}));
 jest.mock("../personal-tip", () => ({}));
 jest.mock("../tipping-pool-chart", () => ({TippingPoolChart:()=>null}));
 jest.mock("../ui", () => ({
+  RevampIcon: jest.requireActual("../ui").RevampIcon,
   RevampButton:({asChild,children,...props}:ComponentProps<"button">&{asChild?:boolean})=>
     asChild ? children : <button {...props}>{children}</button>,
   RevampInput:(props:ComponentProps<"input">)=><input {...props}/>,
@@ -88,6 +89,7 @@ test("search and sort use the displayed fallback labels without exposing expired
     fireEvent.click(screen.getByRole("button",{name:"Recipient"}));
     expect(screen.getAllByRole("row")[1]).toContainElement(untitled);
     const search = screen.getByRole("textbox",{name:"Search proposals"});
+    expect(search.parentElement?.querySelector('[data-icon="search"]')).toBeVisible();
     for (const value of [" anonymous ", "UNTITLED"]) {
       fireEvent.change(search,{target:{value}});
       expect(untitled).toBeVisible();

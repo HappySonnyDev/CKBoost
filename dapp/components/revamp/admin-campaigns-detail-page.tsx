@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import Link from "next/link";
 import {useEffect,useState} from "react";
 import {AdminCampaignRejection} from "./admin-campaigns-rejection";
@@ -35,8 +36,8 @@ useEffect(()=>{
 },[deadline,deadlinePassed,now]);
 const concluded=usePublishedCampaign(data.scope?.client, data.scope?.protocolCell,
   publishedCandidate?.record.cell, campaignTypeId, deadlinePassed);
-if(data.access!=="allowed")return <AdminSectionShell title="Campaigns" description="Review and manage campaigns across the platform." activeTab="campaigns"><AdminCampaignAccessState access={data.access} error={data.error} onConnect={data.onConnect} onRetry={data.reload}/></AdminSectionShell>;
-if(!row)return <AdminSectionShell title="Campaigns" description="Review and manage campaigns across the platform." activeTab="campaigns"><section className={styles.access}><h2>{data.campaigns.loading?"Loading campaign…":data.campaigns.error?"Campaign unavailable":"Campaign not found"}</h2>{data.campaigns.error&&<p role="alert">{data.campaigns.error}</p>}<RevampButton variant="secondary" onClick={data.reload}>Retry campaign</RevampButton><Link prefetch={false} href={backHref}>Return to campaigns</Link></section></AdminSectionShell>;
+if(data.access!=="allowed")return <AdminSectionShell activeTab="campaigns"><AdminCampaignAccessState access={data.access} error={data.error} onConnect={data.onConnect} onRetry={data.reload}/></AdminSectionShell>;
+if(!row)return <AdminSectionShell activeTab="campaigns"><section className={styles.access}><h2>{data.campaigns.loading?<LoadingSkeleton label="Loading campaign…"/>:data.campaigns.error?"Campaign unavailable":"Campaign not found"}</h2>{data.campaigns.error&&<p role="alert">{data.campaigns.error}</p>}<RevampButton variant="secondary" onClick={data.reload}>Retry campaign</RevampButton><Link prefetch={false} href={backHref}>Return to campaigns</Link></section></AdminSectionShell>;
 const version = `${data.session}:${row.record.cell.outPoint.txHash}:${row.record.cell.outPoint.index}`;
 const rejectionControl = data.canReject && !approval.writeUnavailableReason && row.status==="under-review"
   ? <AdminCampaignRejection key={version} data={data} row={row} onPending={()=>setPendingReview(version)}

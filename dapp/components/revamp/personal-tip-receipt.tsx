@@ -48,7 +48,7 @@ export function PersonalTipReceiptView({
     return <div className={styles.party} role="group" aria-label={side}>
       <span aria-hidden="true" className={styles.avatar}>{initials}</span>
       <div>
-        <p>{name}</p>
+        <p data-person-name title={name}>{name}</p>
         <span className={common.address}>
           {shortWallet(address)}
           <button type="button" className={styles.copyParty} aria-label={`Copy ${label}`} title={address}

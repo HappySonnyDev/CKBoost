@@ -1,6 +1,5 @@
 .trigger { display: block; padding: 0; border: 0; background: none; cursor: pointer; }
 .trigger img { display: block; }
-.trigger:focus-visible { outline: 2px solid var(--ckb-focus-ring); outline-offset: 2px; }
 .popover {
   z-index: 60;
   width: min(384px, calc(100vw - 32px));

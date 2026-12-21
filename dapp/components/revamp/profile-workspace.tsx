@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect, useId, useMemo, useRef, useState, type ReactNode} from "react";
 import Link from "next/link";
 import type {ProfileBadge} from "@/lib/revamp/profile-badges";
@@ -7,10 +8,11 @@ import {badgeArtwork, claimedMilestones} from "@/lib/revamp/badge-presentation";
 import {claimedDate} from "./profile-badges";
 import {ProfileBadgeHistory} from "./profile-badge-history";
 import type {ProfileTipHistory} from "@/lib/revamp/use-profile-tip-grants";
-import {RevampButton, RevampInput, RevampTag} from "./ui";
+import {RevampButton, RevampInput, RevampTag, WalletPrompt} from "./ui";
 import {FigmaIcon} from "./figma-icon";
 import {useRevampSnackbar} from "./snackbar";
 import {ProfileAvatar} from "./profile-avatar";
+import {WalletAvatar} from "./wallet-avatar";
 import styles from "./profile-workspace.module.css";
 
 export type ProfileTab = "campaigns" | "activities" | "rewards";
@@ -67,6 +69,7 @@ export type ProfileWorkspaceProps = {
   /** Resolve only after the actual name transaction is confirmed. */
   onSaveName?: (name: string) => Promise<void>;
   onEditProfile?: () => void;
+  onEditAvatar?: () => void;
   nameSaveUnavailable?: boolean;
   onTabChange?: (tab: ProfileTab) => void;
   tipHistory?: ProfileTipHistory;
@@ -96,24 +99,11 @@ function shortHash(value: string) {return value.length > 24 ? `${value.slice(0, 
 
 function ResourceNotice({resource, label, retry}: {resource: {loading: boolean; error: string | null}; label: string; retry?: () => void}) {
   if (resource.error) return <div className={styles.resourceError} role="alert"><span>{resource.error}</span>{retry && <button type="button" onClick={retry}>Retry {label}</button>}</div>;
-  return resource.loading ? <p role="status" className={styles.resourceStatus}>Loading {label}…</p> : null;
+  return resource.loading ? <p className={styles.resourceStatus}><LoadingSkeleton label={`Loading ${label}…`}/></p> : null;
 }
 function Empty({children, retry}: {children: ReactNode; retry?: () => void}) {return <div className={styles.empty}><p>{children}</p>{retry && <RevampButton variant="secondary" size="small" onClick={retry}>Retry</RevampButton>}</div>;}
 function AssetIcon({kind}: {kind: "edit" | "copy" | "sort"}) {
-  const id = `profile-icon-${useId().replaceAll(":", "")}`;
-  // These exact Figma PNGs contain opaque theme-colored canvases. Normalize
-  // their foreground/background into a luminance mask without changing or
-  // tracing the source pixels; an alpha mask would paint a solid square.
-  const {size, background, foreground} = {
-    edit: {size: 24, background: [16, 16, 27], foreground: [247, 247, 252]},
-    copy: {size: 16, background: [16, 16, 27], foreground: [192, 192, 212]},
-    sort: {size: 14, background: [25, 25, 39], foreground: [165, 165, 192]},
-  }[kind];
-  const transfer = (channel: number) => ({type: "linear" as const, slope: 255 / (foreground[channel] - background[channel]), intercept: -background[channel] / (foreground[channel] - background[channel])});
-  return <svg aria-hidden="true" className={`${styles.icon} ${styles[kind]}`} width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-    <defs><filter id={`${id}-filter`} colorInterpolationFilters="sRGB"><feComponentTransfer><feFuncR {...transfer(0)} /><feFuncG {...transfer(1)} /><feFuncB {...transfer(2)} /></feComponentTransfer></filter><mask id={`${id}-mask`} x="0" y="0" width={size} height={size} maskUnits="userSpaceOnUse" style={{maskType: "luminance"}}><image href={`/assets/revamp/profile-${kind}.png`} width={size} height={size} filter={`url(#${id}-filter)`} /></mask></defs>
-    <rect width={size} height={size} fill="currentColor" mask={`url(#${id}-mask)`} />
-  </svg>;
+  return <span aria-hidden="true" className={`${styles.icon} ${styles[kind]}`} />;
 }
 
 function ClaimedBadges({badges, mounted}: {badges: ProfileClaimedBadge[]; mounted: boolean}) {
@@ -182,14 +172,12 @@ function RewardTransactions({props, mounted, copy}: {
     {rewardsActions && <section className={`${styles.panel} ${styles.claimSummary}`}>
       <div>
         <h2>Available to claim</h2>
-        <p className={styles.panelDescription}>Check the claims page for rewards you can collect.</p>
       </div>
       {rewardsActions}
     </section>}
     <section className={`${styles.panel} ${styles.history}`} aria-busy={pending}>
       <div>
         <h2>Reward history</h2>
-        <p className={styles.panelDescription}>Past rewards and their transaction records.</p>
       </div>
       {notices}
       {all.length > 0 && <div className={styles.tableScroll}>
@@ -356,15 +344,17 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
     <div className={styles.container} data-claims={props.claimsPanel ? true : undefined}>
       {props.publicView?props.breadcrumb:<h1>My profile</h1>}
       {snackbar}
-      {status === "disconnected" ? <div className={styles.connectionState}><h2>Connect your wallet</h2><p>View your profile, campaign activity and on-chain rewards.</p>{props.onConnect && <RevampButton onClick={props.onConnect}>Connect wallet</RevampButton>}</div> : !identity ? <div className={styles.connectionState} aria-busy={status === "loading"}><h2>{status === "loading" ? "Loading your profile…" : "Profile unavailable"}</h2>{props.error && <p role="alert">{props.error}</p>}{props.onRetry && status !== "loading" && <RevampButton variant="secondary" onClick={props.onRetry}>Retry profile</RevampButton>}</div> : <>
-        {(props.error || status === "no-user") && <div className={props.error ? styles.pageError : styles.pageNotice} role={props.error ? "alert" : "status"}>{props.error ?? (props.nameSaveUnavailable
-          ? "No on-chain profile yet. You can set your display name when you submit your first quest."
-          : "No on-chain profile yet. Saving your name or submitting your first quest creates your profile.")}{props.error && props.onRetry && <button type="button" onClick={props.onRetry}>Retry profile</button>}</div>}
+      {status === "disconnected" ? <WalletPrompt className={styles.connectionState} onConnect={props.onConnect}/> : !identity ? <div className={styles.connectionState} aria-busy={status === "loading"}><h2>{status === "loading" ? <LoadingSkeleton label="Loading your profile…"/> : "Profile unavailable"}</h2>{props.error && <p role="alert">{props.error}</p>}{props.onRetry && status !== "loading" && <RevampButton variant="secondary" onClick={props.onRetry}>Retry profile</RevampButton>}</div> : <>
+        {props.error && <div className={styles.pageError} role="alert">
+          {props.error}{props.onRetry && <button type="button" onClick={props.onRetry}>Retry profile</button>}
+        </div>}
         <div className={styles.layout}>
           <aside className={styles.sidebar} aria-label="Profile details">
             <div className={styles.portrait}>
               <div className={styles.cover}><img src="/assets/revamp/profile-cover.svg" width="1512" height="112" alt="" /></div>
-              <div className={styles.avatar} aria-hidden="true"><ProfileAvatar value={identity.avatar} fallback={initials(savedName ?? identity.displayName)} /></div>
+              {props.publicView ? <div className={styles.avatar} aria-hidden="true"><ProfileAvatar value={identity.avatar} fallback={initials(savedName ?? identity.displayName)} /></div> :
+                <WalletAvatar key={identity.lockHash} lockHash={identity.lockHash} value={identity.avatar}
+                  fallback={initials(savedName ?? identity.displayName)} editable onEdit={props.onEditAvatar}/>}
             </div>
             <div className={styles.identity}>
               <div className={styles.nameRow}><h2>{displayName}</h2>{(props.onEditProfile || props.onSaveName) &&
@@ -379,22 +369,24 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
               </div>}
               {editing && !props.nameSaveUnavailable && <form className={styles.nameForm} aria-label="Edit display name" onSubmit={event => {event.preventDefault(); void saveName();}}>
                 <label htmlFor={`${uid}-name`}>Display name</label><RevampInput id={`${uid}-name`} value={draftName} onChange={event => setDraftName(event.target.value)} disabled={saving} autoFocus aria-invalid={Boolean(nameError)} aria-describedby={`${uid}-name-note`} />
-                <p id={`${uid}-name-note`}>Changing your name is an on-chain transaction. Saving needs the profile verification service and wallet confirmation.</p>
+                <p id={`${uid}-name-note`}>Confirm the name change in your wallet to update it on-chain.</p>
                 {nameError && <p className={styles.errorText} role="alert">{nameError}</p>}
                 <div><RevampButton type="submit" size="small" loading={saving}>Save name</RevampButton><RevampButton type="button" variant="secondary" size="small" disabled={saving} onClick={() => {setEditing(false); editNameButton.current?.focus();}}>Cancel</RevampButton></div>
               </form>}
-              <p className={styles.lastActive}>Last active · {status === "loading" && identity.lastActiveAt == null ? "Loading…" : dateLabel(identity.lastActiveAt, mounted)}</p>
+              <p className={styles.lastActive}>Last active · {status === "loading" && identity.lastActiveAt == null ? <LoadingSkeleton label="Loading…"/> : dateLabel(identity.lastActiveAt, mounted)}</p>
               {identity.verifiedTelegram && <RevampTag tone="blue" pill>Telegram</RevampTag>}
-              {props.publicView&&<small className={styles.roleCaption}>Role</small>}<p className={styles.role}>{props.roleLabel ?? (status === "loading" ? "Checking role…" : "Role unavailable")}</p>
+              {props.publicView&&<small className={styles.roleCaption}>Role</small>}<p className={styles.role}>{props.roleLabel ?? (status === "loading" ? <LoadingSkeleton label="Checking role…"/> : "Role unavailable")}</p>
             </div>
-            {props.sidebarAction&&<div className={styles.sidebarAction}>{props.sidebarAction}</div>}
+            {!props.publicView && identity.verifiedTelegram===false
+              ? <div className={styles.sidebarAction}><RevampButton asChild><Link prefetch={false} href="/identity">Verify identity</Link></RevampButton></div>
+              : props.sidebarAction&&<div className={styles.sidebarAction}>{props.sidebarAction}</div>}
             <div className={styles.totals}>
               <div className={styles.totalPoints}><p title="Spendable Points currently held by this wallet.">Total points</p><strong aria-label={`Total points: ${number(points.data)}`}>{number(points.data)}</strong><ResourceNotice resource={points} label="points" retry={props.onRetryPoints} /></div>
               <dl className={styles.counts}><div><dt>Participated</dt><dd>{number(campaigns.data?.participated.length)}</dd></div><div><dt>Created</dt><dd>{number(campaigns.data?.created.length)}</dd></div><div><dt>Quests</dt><dd>{number(activities.data?.length)}</dd></div></dl>
             </div>
             <div className={styles.identifiers}>
               <div><div className={styles.identifierLabel}>Wallet address<button type="button" aria-label="Copy full wallet address" onClick={() => void copy(identity.address, "Wallet address")}><AssetIcon kind="copy" /></button></div><code>{identity.address}</code></div>
-              <div><div className={styles.identifierLabel}>User type ID{identity.userTypeId && <button type="button" aria-label="Copy user type ID" onClick={() => void copy(identity.userTypeId!, "User type ID")}><AssetIcon kind="copy" /></button>}</div>{identity.userTypeId ? <code>{identity.userTypeId}</code> : <p className={styles.unavailable}>{status === "loading" ? "Loading user type ID…" : status === "no-user" ? "Not created yet" : "Unavailable"}</p>}</div>
+              <div><div className={styles.identifierLabel}>User type ID{identity.userTypeId && <button type="button" aria-label="Copy user type ID" onClick={() => void copy(identity.userTypeId!, "User type ID")}><AssetIcon kind="copy" /></button>}</div>{identity.userTypeId ? <code>{identity.userTypeId}</code> : <p className={styles.unavailable}>{status === "loading" ? <LoadingSkeleton label="Loading user type ID…"/> : status === "no-user" ? "Not created yet" : "Unavailable"}</p>}</div>
             </div>
             <section className={styles.achievements} aria-labelledby={`${uid}-achievements`}><h3 id={`${uid}-achievements`}>Achievements</h3><ResourceNotice resource={achievements} label="achievements" retry={props.onRetryAchievements} />
               {!achievements.loading && !achievements.error && (
@@ -416,7 +408,7 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
                   {campaignRows.length > 0 ? <div className={styles.tableScroll}><table className={styles.campaignTable} aria-label={`${campaignTab === "participated" ? "Participated" : "Created"} campaigns`}><colgroup><col /><col className={styles.questColumn} /><col className={styles.pointsColumn} /></colgroup><thead><tr>{sortable("Campaign", "title")}{sortable("Quests submitted", "questsSubmitted")}{sortable("Points earned", "pointsEarned")}</tr></thead><tbody>{campaignRows.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(row.id)}`}>{row.title}</Link></td><td>{number(row.questsSubmitted)}</td><td className={styles.accent}>{number(row.pointsEarned)}</td></tr>)}</tbody></table></div> : campaigns.data && !campaigns.loading && !campaigns.error ? <Empty>{campaignTab === "participated" ? "No participated campaigns yet." : "No created campaigns yet."}</Empty> : !campaigns.loading && !campaigns.error && <Empty retry={props.onRetryCampaigns}>Campaign data unavailable.</Empty>}
                 </div>
               </>}
-              {tab === "activities" && (props.activitiesContent ?? <div className={styles.panel} aria-busy={activities.loading}><h2>Contribution activity</h2><p className={styles.panelDescription}>Submission history with the current review status.</p><ResourceNotice resource={activities} label="activities" retry={props.onRetryActivities} />
+              {tab === "activities" && (props.activitiesContent ?? <div className={styles.panel} aria-busy={activities.loading}><h2>Contribution activity</h2><ResourceNotice resource={activities} label="activities" retry={props.onRetryActivities} />
                 {activityRows.length > 0 ? <div className={styles.tableScroll}><table className={styles.activityTable} aria-label="Contribution activity"><colgroup><col /><col className={styles.dateColumn} /><col className={styles.statusColumn} /></colgroup><thead><tr><th scope="col">Campaign / Quest</th><th scope="col" aria-sort={activityDirection ?? "none"}><button type="button" onClick={() => setActivityDirection(previous => previous === "ascending" ? "descending" : "ascending")} aria-label="Sort by submitted time">Submitted (local time)<AssetIcon kind="sort" /></button></th><th scope="col">Current status</th></tr></thead><tbody>{activityRows.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(row.campaignId)}?tab=quests`}>{row.campaignTitle} · {row.questTitle || `Quest ${row.questId}`}</Link></td><td>{dateLabel(row.submittedAt, mounted)}</td><td><RevampTag pill tone={row.status === "approved" ? "green" : "amber"}>{row.status === "approved" ? "Approved" : "Under review"}</RevampTag></td></tr>)}</tbody></table></div> : activities.data && !activities.loading && !activities.error ? <Empty>No submissions yet.</Empty> : !activities.loading && !activities.error && <Empty retry={props.onRetryActivities}>Submission activity unavailable.</Empty>}
               </div>)}
               {tab === "rewards" && <RewardTransactions props={props} mounted={mounted} copy={copy} />}

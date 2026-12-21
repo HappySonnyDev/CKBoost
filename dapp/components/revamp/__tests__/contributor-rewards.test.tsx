@@ -69,7 +69,7 @@ it("shows aggregate funding and each quest's own assets even before approval and
 it("keeps a second script with different args separate and exact in base units",async()=>{
   const sidebar=await show([QA_UDT_TYPE_SCRIPT,foreign],true);
   expect(sidebar.getByText("3 QAUDT")).toBeVisible();
-  expect(sidebar.getByText("9007199254740993 UDT (base units)")).toBeVisible();
+  expect(sidebar.getByText("9,007,199,254,740,993 UDT (base units)")).toBeVisible();
 });
 it("does not recognize the QA token when the Protocol accepts only a different script",async()=>{
   const sidebar=await show([foreign]);

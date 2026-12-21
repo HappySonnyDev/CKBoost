@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useCallback,useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -185,7 +186,7 @@ export function CompletionClaims({ selfPoints = false }: { selfPoints?: boolean 
     <RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh task rewards</RevampButton>
   </div>
   <p>{selfPoints ? "This claim includes your available task points across all QA campaigns. Winner bonuses are separate." : "These are the original fixed completion rewards. Claim Points first, confirm it, then claim QAUDT. Already tested winner bonuses use their separate reward pool."}</p>
-  {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{loading&&<p role="status">Loading current original reward pools and recipient token cells…</p>}
+  {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{loading&&<p><LoadingSkeleton label="Loading current original reward pools and recipient token cells…" lines={3}/></p>}
   {(view?.error||previewError)&&<p role="alert" className={styles.error}>{view?.error??previewError}</p>}{view?.notice&&<p role="status">{view.notice}</p>}
   {data && selfPoints && !preview && <section className={styles.panel}>
     <h2>Available to claim</h2>

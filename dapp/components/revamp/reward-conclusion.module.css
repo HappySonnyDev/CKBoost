@@ -3,7 +3,7 @@
   font-size: 14px;
   line-height: 20px;
 }
-.dialog[data-wide] { width: min(1040px, calc(100% - 32px)); }
+
 .dialog > * { flex-shrink: 0; }
 .dialog a { color: var(--ckb-text-link); }
 .split { display: inline-flex; max-width: 100%; }
@@ -98,7 +98,7 @@
 .content button[aria-expanded] small { font-size: 14px; }
 .content button[aria-expanded] strong [data-icon] { width: 14px; height: 14px; }
 .content [aria-expanded=false] strong [data-icon] { transform: rotate(-90deg); }
-.content button[role=combobox] { width: 100%; padding-inline: 16px; font-size: 14px; font-weight: 700; }
+.content button[role=combobox] { width: 100%; padding-inline: 16px; font-size: 14px; font-weight: 400; }
 .placement button[role=combobox] { height: auto; min-height: 40px; line-height: 20px; }
 .content button[role=combobox] > span:first-child { overflow: hidden; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .content .add { align-self: flex-start; }
@@ -118,9 +118,6 @@
 .placement,.tokens { display: grid; gap: 8px; align-items: end; }
 .tokens { gap: 16px; grid-template-columns: 1fr 1fr 40px; }
 .placement .tokens { display: contents; }
-.placement {
-  grid-template-columns: minmax(0,148fr) minmax(0,128fr) repeat(2,minmax(0,155fr));
-}
 .content [data-mixed] .placement .tokens[data-extra] {
   display: grid;
   grid-column: 1 / -1;
@@ -151,12 +148,7 @@
 .review:is([data-points],[data-mixed]) tbody tr:last-child td { padding-bottom: 16px; }
 .review tfoot td { color: inherit; font-weight: bold; }
 .review:is([data-points],[data-mixed]) tfoot :is(th,td) { padding-bottom: 0; }
-@media(min-width: 1200px) {
-  .content > div:is([data-points],[data-mixed]) { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-}
-@media(min-width: 768px) and (max-width: 1040px) {
-  .placement { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
+.placement { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media(max-width: 559px) {
   .review[data-dense], .review[data-dense] :is(tbody,tfoot) { display: block; }
   .review[data-dense] thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }

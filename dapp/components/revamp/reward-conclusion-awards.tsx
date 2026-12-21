@@ -1,5 +1,6 @@
 "use client";
 
+import { FigmaIcon } from "./figma-icon";
 import { useRef, useState, type RefObject } from "react";
 import type { ccc } from "@ckb-ccc/connector-react";
 import { campaignPointUnit } from "@/lib/revamp/campaign-labels";
@@ -174,7 +175,7 @@ function AwardFields({
             aria-label={name + " remove token"}
             onClick={remove}
           >
-            <span className={ui.trash} />
+            <FigmaIcon name="trash" size={18}/>
           </RevampButton>
         )}
       </div>
@@ -226,7 +227,7 @@ function AwardFields({
               set(tokensEnabled ? { ...value, mainnetAmount: undefined } : { points: value.points, asset: "none", amount: "" });
             }}
           >
-            <span className={ui.trash} />
+            <FigmaIcon name="trash" size={18}/>
           </RevampButton>
         </div>
       )}

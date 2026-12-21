@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { Suspense, useState, useEffect, useMemo, JSX } from "react";import { ccc } from "@ckb-ccc/connector-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { legacyAdminHref, legacyAdminTab } from "@/lib/revamp/admin-navigation";
@@ -1365,9 +1366,9 @@ function PlatformAdminDashboardContent() {
       return status === "created" || status === "pending";
     }).length;
   }, [tippingProposals]);
-  const pendingTipsDisplay = tippingLoading ? "..." : totalPendingTips;
+  const pendingTipsDisplay = tippingLoading ? <LoadingSkeleton label="Loading proposals" /> : totalPendingTips;
   const pendingTipsBadgeLabel = tippingLoading
-    ? "Loading..."
+    ? <LoadingSkeleton label="Loading..." />
     : `${totalPendingTips} Pending Review`;
 
   const totalPointsIssued = useMemo(() => {
@@ -1791,11 +1792,11 @@ function PlatformAdminDashboardContent() {
                   <div>
                     <p className="text-sm text-muted-foreground">Total Users</p>
                     <p className="text-2xl font-bold">
-                      {usersLoading ? "…" : totalUsers.toLocaleString()}
+                      {usersLoading ? <LoadingSkeleton label="Loading users" /> : totalUsers.toLocaleString()}
                     </p>
                     <p className="text-xs text-muted-foreground">
                       {usersLoading
-                        ? "Loading user activity..."
+                        ? <LoadingSkeleton label="Loading user activity..." />
                         : `${totalActiveUsers} active`}
                     </p>
                   </div>
@@ -1919,7 +1920,7 @@ function PlatformAdminDashboardContent() {
 
                     {fundingLoading ? (
                       <p className="text-sm text-muted-foreground">
-                        Loading funding information...
+                        <LoadingSkeleton label="Loading funding information..." lines={3} />
                       </p>
                     ) : (
                       <div className="space-y-6">
@@ -2012,7 +2013,7 @@ function PlatformAdminDashboardContent() {
                 <CardContent>
                   {statsLoading ? (
                     <p className="text-sm text-muted-foreground">
-                      Loading statistics from the network...
+                      <LoadingSkeleton label="Loading statistics from the network..." lines={3} />
                     </p>
                   ) : !platformStats ? (
                     <p className="text-sm text-muted-foreground">
@@ -2081,9 +2082,8 @@ function PlatformAdminDashboardContent() {
               {protocolLoading || isLoadingCampaigns ? (
                 <div className="flex items-center justify-center py-12">
                   <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4"></div>
                     <p className="text-muted-foreground">
-                      Loading campaigns from blockchain...
+                      <LoadingSkeleton label="Loading campaigns from blockchain..." lines={3} />
                     </p>
                   </div>
                 </div>
@@ -2340,12 +2340,12 @@ function PlatformAdminDashboardContent() {
               {/* Search and Filters */}
               <div className="space-y-4">
                 <div className="relative">
-                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-4 h-4" />
+                  <Search className="pointer-events-none absolute z-10 left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-4 h-4" />
                   <Input
                     placeholder="Search users by name, pubkey, or email..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    className="pl-10 bg-white dark:bg-gray-800"
+                    className="pl-10 text-sm bg-white dark:bg-gray-800"
                   />
                 </div>
 
@@ -2416,7 +2416,7 @@ function PlatformAdminDashboardContent() {
 
                     {usersLoading && (
                       <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
-                        Loading users from the blockchain...
+                        <LoadingSkeleton label="Loading users from the blockchain..." lines={3} />
                       </div>
                     )}
 

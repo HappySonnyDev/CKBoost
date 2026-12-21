@@ -42,7 +42,11 @@ function Participant({person,me,avatar=false,unranked=false}:{person:Person;me?:
   return <div className={styles.person}>
     {unranked && <Crown rank={0}/>}
     {avatar && <span className={styles.avatar} aria-hidden>{initials}</span>}
-    <div><strong>{name}</strong>{id===me?.toLowerCase() && <span className={styles.you}>You</span>}
+    <div>
+      <div className={styles.nameRow}>
+        <strong data-person-name title={name}>{name}</strong>
+        {id===me?.toLowerCase() && <span className={styles.you}>You</span>}
+      </div>
       <small title={address || id}>{address ? address.slice(0,4)+"…"+address.slice(-4) : id.slice(0,6)+"…"+id.slice(-4)}</small>
     </div>
   </div>;

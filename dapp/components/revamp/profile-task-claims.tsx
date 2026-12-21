@@ -360,7 +360,6 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
     {review && details && <div className={styles.review} aria-label="Review reward claim" role="group">
       <strong data-claim-focus="review" tabIndex={-1}>{receipt ? "Claim transaction" : "Review claim"} · {rewardLabel(review.asset, BigInt(review.amountUnits))}</strong>
       {(plan?.length ?? 0) > 1 && <p>Each transaction needs a separate signature. Remaining after this one · {plan!.slice(1).map(s => rewardLabel(s.asset, s.amount)).join(", ")}</p>}
-      {receipt && !plan && <p>After confirmation, you can review any remaining rewards.</p>}
       <p>Recipient · <code>{details.address}</code></p>
       <p>Additional storage · {ccc.fixedPointToString(BigInt(review.newStorageShannons))} tCKB</p>
       <p>Network fee · {ccc.fixedPointToString(BigInt(review.feeShannons))} tCKB</p>

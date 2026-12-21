@@ -27,7 +27,7 @@ export function AdminCampaignApprovalStatus({approval, network, approvedCampaign
   );
   return <>
     {plan && network === "testnet" && !approval.writeUnavailableReason && !pending.length && !busy &&
-      <CreationModal open title="Approve campaign?" onClose={approval.cancel}
+      <CreationModal open kind="compact" title="Approve campaign?" onClose={approval.cancel}
         returnFocusId={approvalTriggerId(plan.campaignId)}
         description="This will list the campaign publicly on CKB Testnet. Review the campaign and administrator wallet before signing.">
         <dl className={styles.reviewFacts}>

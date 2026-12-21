@@ -1,5 +1,7 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
+import {Breadcrumb} from "./breadcrumb";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -205,16 +207,10 @@ function ScopedPeriodForm(props:AdminRewardPeriodFormProps){
     </section>;
   }
   return <main id="revamp-main" className={styles.formPage}>
-    <nav className={styles.breadcrumbs} aria-label="Breadcrumb">
-      <Link prefetch={false} href="/revamp/admin">Platform admin</Link>
-      <span aria-hidden="true" />
-      <Link prefetch={false} href="/revamp/admin/rewards?tab=leaderboard">Rewards & Recognition</Link>
-      <span aria-hidden="true" />
-      <span aria-current="page">New reward period</span>
-    </nav>
-    <h1>New reward period</h1><p className={styles.formDescription}>Set the schedule, reward pool and distribution for a leaderboard period.</p>
-    {props.access!=="allowed"?<section className={styles.notice} role="status"><p>{props.accessError??(props.access==="checking"?"Checking administrator access…":props.access==="disconnected"?"Connect your administrator wallet.":"Only current platform administrators can create reward periods.")}</p>{props.access==="disconnected"?<RevampButton onClick={props.onConnect}>Connect wallet</RevampButton>:props.access!=="checking"&&<button className={styles.retry} onClick={props.onRetry}>Retry access</button>}</section>:<form ref={form} className={styles.periodForm} onSubmit={event=>void submit(event)} noValidate>
-      {(configurationPending||props.assets.loading||configurationError)&&<div className={styles.notice} role="status"><p>{configurationError??(configurationPending?"Checking reward period storage…":"Loading reward assets…")}</p><p>Your entries are kept while configuration loads or is retried. Nothing is saved until its transaction confirms.</p>{configurationError&&<button className={styles.retry} type="button" onClick={props.onRetryConfiguration}>Retry configuration</button>}</div>}
+    <Breadcrumb parents={[{label:"Platform admin", href:"/revamp/admin"}, {label:"Rewards & Recognition", href:"/revamp/admin/rewards?tab=leaderboard"}]} current={"New reward period"} />
+    <h1>New reward period</h1>
+    {props.access!=="allowed"?<section className={styles.notice} role="status"><p>{props.accessError??(props.access==="checking"?<LoadingSkeleton label="Checking administrator access…"/>:props.access==="disconnected"?"Connect your administrator wallet.":"Only current platform administrators can create reward periods.")}</p>{props.access==="disconnected"?<RevampButton onClick={props.onConnect}>Connect wallet</RevampButton>:props.access!=="checking"&&<button className={styles.retry} onClick={props.onRetry}>Retry access</button>}</section>:<form ref={form} className={styles.periodForm} onSubmit={event=>void submit(event)} noValidate>
+      {(configurationPending||props.assets.loading||configurationError)&&<div className={styles.notice} role="status"><p>{configurationError??(configurationPending?<LoadingSkeleton label="Checking reward period storage…"/>:<LoadingSkeleton label="Loading reward assets…"/>)}</p><p>Your entries are kept while configuration loads or is retried. Nothing is saved until its transaction confirms.</p>{configurationError&&<button className={styles.retry} type="button" onClick={props.onRetryConfiguration}>Retry configuration</button>}</div>}
       <section className={styles.formBasics} aria-label="Period schedule and reward asset">{input("name","Period name",true)}
       <div className={styles.formRow}>{(["start","end"] as const).map(key=>{
         const label=key==="start"?"Start time":"End time", inputId=`${uid}-${key}`;
@@ -237,7 +233,7 @@ function ScopedPeriodForm(props:AdminRewardPeriodFormProps){
         {phase==="confirmed" ? "Reward period confirmed. Opening the period…" :
           canCheck ? "Check the saved transaction. No new signature is needed." :
           phase==="confirming" ? "Waiting for six confirmations. No further signature is needed." :
-          phase==="preparing" ? "Checking administrator access…" :
+          phase==="preparing" ? <LoadingSkeleton label="Checking administrator access…"/> :
           "Confirm the reward period in your wallet. Your form will be kept if it fails."}
       </p>}
       <div className={styles.actions}>

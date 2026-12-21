@@ -1,4 +1,5 @@
 "use client";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {prepareWorkflowAcceptance,readWorkflowAcceptanceReceipt,signWorkflowAcceptance,broadcastWorkflowAcceptance,checkWorkflowAcceptance,type WorkflowAcceptancePrepared,type WorkflowAcceptanceReceipt} from "@/lib/revamp/reward-workflow-acceptance";
@@ -51,7 +52,7 @@ export function RewardWorkflowAcceptance({campaignTypeId,actorLockHash,edit,onAc
   return <section className={styles.panel} aria-labelledby="accept-reviewer-title"><h2 id="accept-reviewer-title">Accept your reviewer invitation</h2>
     <p>You were invited with <strong>{edit?"Edit":"View"}</strong> permission. Only your connected wallet can accept this invitation.</p>
     <dl className={styles.details}><dt>Additional storage</dt><dd>0 tCKB</dd><dt>Network fee</dt><dd>{preview?ccc.fixedPointToString(BigInt(preview.feeShannons)):"0.001"} tCKB</dd><dt>Paid by</dt><dd>Your invited wallet</dd>{preview&&<><dt>Wallet address</dt><dd><code>{preview.address}</code></dd></>}</dl>
-    {loading&&<p role="status">Checking your pending invitation and preparing the unsigned acceptance…</p>}
+    {loading&&<LoadingSkeleton label="Checking your pending invitation and preparing the unsigned acceptance…" lines={3} />}
     {error&&<p role="alert" className={styles.error}>{error}</p>}
     {!receipt&&<div className={styles.actions}><RevampButton disabled={!prepared||loading||busy} onClick={accept}>Sign &amp; accept invitation</RevampButton><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh acceptance preview</RevampButton></div>}
     {receipt&&<><p>Transaction <code>{receipt.transactionHash}</code></p><div className={styles.actions}>{receipt.phase==="signed"&&<RevampButton disabled={busy} onClick={accept}>Submit saved acceptance</RevampButton>}<RevampButton variant="secondary" disabled={busy} onClick={checkConfirmation}>Check acceptance confirmation</RevampButton><a href={`https://testnet.explorer.nervos.org/transaction/${receipt.transactionHash}`} target="_blank" rel="noreferrer">View acceptance transaction</a><RevampButton variant="secondary" disabled={busy} onClick={exportReceipt}>Export public acceptance receipt</RevampButton></div></>}

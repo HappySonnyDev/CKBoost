@@ -1,8 +1,10 @@
 "use client";
+import { FigmaIcon } from "./figma-icon";
+import {DescriptionEditor} from "./description-editor";
 
 import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { RequiredFieldsSubmit, RevampAlert, RevampButton, RevampIcon, RevampInput, RevampSelect, RevampSwitch, RevampTag, RevampText, RevampTextarea } from "./ui";
+import { RequiredFieldsSubmit, RevampAlert, RevampButton, RevampIcon, RevampInput, RevampSelect, RevampSwitch, RevampTag, RevampText } from "./ui";
 import { useRevampTheme } from "./theme";
 import { radii, spacing, tagTones, themeTokens, typography, type TypographyVariant } from "./tokens";
 import { SnackbarButton, useRevampSnackbar } from "./snackbar";
@@ -32,6 +34,7 @@ function Section({ id, number, title, description, children }: {id: string; numb
 }
 
 export function DesignSystemPreview() {
+  const [description, setDescription] = useState("");
   const { theme, toggleTheme } = useRevampTheme();
   const { show, snackbar } = useRevampSnackbar();
   const [feedback, setFeedback] = useState("Choose a button to try its interaction.");
@@ -96,8 +99,8 @@ export function DesignSystemPreview() {
           <div className={styles.row}>{(['primary','secondary'] as const).map(variant => <RevampButton key={variant} variant={variant} onClick={() => setFeedback(`${variant[0].toUpperCase() + variant.slice(1)} action selected.`)}>{variant[0].toUpperCase() + variant.slice(1)}</RevampButton>)}</div>
           <div className={styles.row}>{(['small','default','large'] as const).map((size, index) => <RevampButton key={size} variant="secondary" size={size} onClick={() => setFeedback(`${[32,40,48][index]}px button selected.`)}>{[32,40,48][index]}px button</RevampButton>)}<RevampButton disabled>Disabled</RevampButton><RevampButton loading>Loading</RevampButton></div>
           <div className={styles.row}>
-            <RevampButton intent="danger" onClick={() => setFeedback("Delete preview selected.")}>Delete</RevampButton>
-            <RevampButton intent="danger" variant="secondary" onClick={() => setFeedback("Remove preview selected.")}>Remove</RevampButton>
+            <RevampButton intent="danger" onClick={() => setFeedback("Delete preview selected.")}><FigmaIcon name="trash" size={18}/>Delete</RevampButton>
+            <RevampButton intent="danger" variant="secondary" onClick={() => setFeedback("Remove preview selected.")}><FigmaIcon name="trash" size={18}/>Remove</RevampButton>
             <RevampButton intent="danger" variant="secondary" disabled>Disabled</RevampButton>
             <RevampButton intent="danger" variant="secondary" loading>Removing</RevampButton>
           </div>
@@ -121,7 +124,7 @@ export function DesignSystemPreview() {
                 {nameError ? 'Enter a campaign name.' : 'A short, clear title helps people find your campaign.'}
               </small>
             </div>
-            <label className={styles.field}><span>Description</span><RevampTextarea placeholder="What will contributors learn or build?" /></label>
+            <div className={styles.field}><label htmlFor="preview-description">Description</label><DescriptionEditor id="preview-description" value={description} onValueChange={setDescription} placeholder="What will contributors learn or build?" rows={3} /></div>
             <div className={styles.field}><span>Difficulty</span><RevampSelect label="Difficulty" value={difficulty} onValueChange={setDifficulty} options={[{value:'all',label:'All difficulties'},{value:'easy',label:'Easy'},{value:'intermediate',label:'Intermediate'},{value:'hard',label:'Hard'}]} /></div>
             <div className={styles.row}><RevampSwitch id="preview-updates" checked={enabled} onCheckedChange={setEnabled} /><label htmlFor="preview-updates">Campaign updates {enabled ? 'on' : 'off'}</label></div>
             <div className={styles.row}>

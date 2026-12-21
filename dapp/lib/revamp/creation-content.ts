@@ -28,8 +28,15 @@ export function decodeCreationDescription(raw: string): {description: string; ti
   } catch { return {description}; }
 }
 
+// Reuse the active zone across the six DST probes and repeated form validation.
+let wallClock: { zone: string; formatter: Intl.DateTimeFormat } | undefined;
 function wallTime(epoch: number, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {timeZone, year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).formatToParts(epoch);
+  if (wallClock?.zone !== timeZone) {
+    wallClock = { zone: timeZone, formatter: new Intl.DateTimeFormat("en-CA", {
+      timeZone, year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23",
+    }) };
+  }
+  const parts = wallClock.formatter.formatToParts(epoch);
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === type)?.value ?? "";
   return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}`;
 }

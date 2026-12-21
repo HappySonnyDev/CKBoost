@@ -40,8 +40,7 @@ export function CreationCategories({values, suggestions, disabled, onChange}: Pr
     return labels;
   }, [suggestions, values]);
   const matches = [...choices.values()].filter(label => keyOf(label).includes(keyOf(query)));
-  // Keep the previous comma-separated entry workflow. A partial search never
-  // changes the draft until the organizer explicitly selects or adds a value.
+  // Keep pasted comma-separated labels available as a single Add option.
   const additions = new Map<string, string>();
   if (!matches.length) {
     for (const value of query.split(",")) {
@@ -70,8 +69,26 @@ export function CreationCategories({values, suggestions, disabled, onChange}: Pr
     else toggle(options[index]);
     changeOpen(false);
   }
+  function commitTags(text: string) {
+    const next = [...values];
+    const seen = new Set(selected);
+    for (const token of text.split(/[,\s]+/)) {
+      const key = keyOf(token);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      next.push(choices.get(key) ?? token);
+    }
+    if (next.length !== values.length) onChange(next);
+    filter("");
+  }
   function navigate(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing || !options.length) return;
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "," || event.key === " ") {
+      event.preventDefault();
+      commitTags(query);
+      return;
+    }
+    if (!options.length) return;
     if (event.key === "Enter") {
       event.preventDefault();
       if (active >= 0 || query.trim()) choose(active < 0 ? 0 : active);
@@ -121,9 +138,13 @@ export function CreationCategories({values, suggestions, disabled, onChange}: Pr
         <div className={styles.search}>
           <RevampIcon name="search"/>
           <RevampInput ref={search} role="combobox" autoComplete="off" aria-autocomplete="list"
-            aria-expanded="true" aria-controls={id} aria-label="Search categories" placeholder="Search categories"
+            aria-expanded="true" aria-controls={id} aria-label="Search categories" placeholder="Search or add categories"
             aria-activedescendant={options[active] ? id + "-" + active : undefined}
-            value={query} onChange={event => filter(event.target.value)} onKeyDown={navigate}/>
+            value={query} onChange={event => {
+              const text = event.target.value;
+              if (!(event.nativeEvent as InputEvent).isComposing && /[, ]$/.test(text)) commitTags(text);
+              else filter(text);
+            }} onKeyDown={navigate}/>
           {query && <button type="button" aria-label="Clear category search" className={styles.clear}
             onClick={() => {filter(""); search.current?.focus();}}/>}
         </div>

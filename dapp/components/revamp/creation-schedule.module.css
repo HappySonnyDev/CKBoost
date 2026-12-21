@@ -2,9 +2,9 @@
   position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
   border: 1px solid var(--ckb-border-subtle); border-radius: 8px; padding: 0 16px;
   height: 40px; background: var(--ckb-background-surface); color: var(--ckb-text-primary);
-  font-size: 14px; line-height: 20px; cursor: pointer;
+  font-size: 14px; line-height: 20px; font-weight: 400; cursor: pointer;
 }
-.zoneTrigger { font-weight: 700; justify-content: space-between; padding-right: 8px; }
+.zoneTrigger { justify-content: space-between; padding-right: 8px; }
 .zoneTrigger > span, .zoneList span, .display { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .field[data-deadline=true] { min-height:40px; height:auto; padding-block:8px; }
 .field[data-deadline=true] .display { white-space:normal; overflow-wrap:anywhere; }
@@ -12,14 +12,14 @@
   background: var(--ckb-action-disabled); color: var(--ckb-action-on-disabled); cursor: default;
 }
 .field[data-empty=true]:not([data-disabled=true]) { color: var(--ckb-text-muted); }
-.zoneTrigger[data-state=open], .field[data-open=true], .field:focus-within {
-  border-color: var(--ckb-focus-ring); box-shadow: inset 0 0 0 1px var(--ckb-focus-ring);
+.zoneTrigger[data-state=open], button.zoneTrigger:focus-visible, .field[data-open=true], .field:focus-within {
+  border-color: var(--ckb-focus-ring); outline: none;
 }
 .field input { position: absolute; inset: 0; width: 100%; height: 100%; cursor: inherit; opacity: 0; }
 .field input::-webkit-calendar-picker-indicator { display: none; }
 .field[data-open=false] input:focus-visible {
   opacity: 1; background: var(--ckb-background-surface); color: var(--ckb-text-primary); padding: 0 12px;
-  border: 1px solid var(--ckb-focus-ring); border-radius: 7px; outline: none;
+  border: none; border-radius: 7px; outline: none;
 }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .hint, .error, .zones p { font-size: 12px; line-height: 16px; color: var(--ckb-text-secondary); overflow-wrap: anywhere; }
@@ -36,7 +36,8 @@
   border: none; padding: 0; margin: 0; min-width: 0; width: 100%; font-size: 16px; line-height: 24px;
   font-weight: 400; background: transparent; color: inherit;
 }
-.search.search input:focus-visible { outline: none; }
+.search input { font-size: 14px; line-height: 20px; }
+.search:focus-within { border-color: var(--ckb-focus-ring); }
 .search input::placeholder { color: var(--ckb-text-muted); }
 .zoneList { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: 32px; gap: 4px; overflow-y: auto; overscroll-behavior: contain; max-height: 320px; }
 .picker button:not(.actions button), .zoneList button, .search button {
@@ -78,12 +79,11 @@
 .part input { text-align: center; height: 20px; font-size: 14px; line-height: 20px; }
 .part button { height: 24px; width: 32px; }
 .actions { display: flex; gap: 8px; justify-content: flex-end; }
-.calendarIcon, .glass, .caret, .check, .clear::after, .previous, .next, .up, .down {
+.calendarIcon, .caret, .check, .clear::after, .previous, .next, .up, .down {
   background: currentColor; flex: none; mask: var(--symbol) center no-repeat; width: 16px; height: 16px;
 }
 .calendarIcon { --symbol: url("/assets/revamp/schedule-calendar.svg"); width: 18px; height: 18px; color: var(--ckb-text-secondary); }
 .caret { --symbol: url("/assets/revamp/contributor-caret.svg"); width: 24px; height: 24px; }
-.glass { --symbol: url("/assets/revamp/admin-campaign-search.svg"); width: 18px; height: 18px; }
 .check { --symbol: url("/assets/revamp/schedule-check.svg"); width: 24px; height: 24px; }
 .clear { width: 20px; height: 28px; flex: none; }
 .clear::after { content: ""; --symbol: url("/assets/revamp/home-clear-search.svg"); width: 14px; height: 14px; }
@@ -98,3 +98,4 @@
   .calendar { max-width: 100%; gap: 4px; }
   .days { row-gap: 0; }
 }
+.picker :is(.month, .days, .part) button:disabled { opacity: .35; cursor: not-allowed; background: transparent; }

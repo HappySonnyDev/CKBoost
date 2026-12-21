@@ -1,26 +1,20 @@
 "use client";
 
-import { useId, useState } from "react";
+import {useCopyValue} from "./copy-feedback";
+import { ThemeIcon } from "./theme-icon";
+import { useId } from "react";
 import { RevampTag } from "./ui";
 import styles from "./contributor.module.css";
 import responseStyles from "./contributor-response.module.css";
 
 export function ContributorCopyButton({value, label}: {value: string; label: string}) {
-  const [result, setResult] = useState<{value: string; text: string} | null>(null);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setResult({value, text: "Copied."});
-    } catch {
-      setResult({value, text: "Unable to copy. Select the identifier."});
-    }
-  }
+  const {copied,copy}=useCopyValue(value);
   return <span className={styles.copyControl}>
     <button type="button" className={styles.copyButton} aria-label={label} title={label}
       onClick={copy}>
-      <img src="/assets/revamp/admin-tip-copy.svg" alt="" width="16" height="16" />
+      <ThemeIcon name="admin-tip-copy" size={16}/>
     </button>
-    {result?.value === value && <span className={styles.srOnly} role="status">{result.text}</span>}
+    {copied !== null && <span className={styles.srOnly} role="status">{copied ? "Copied." : "Unable to copy. Select the identifier."}</span>}
   </span>;
 }
 
@@ -39,7 +33,7 @@ export function ContributorEvidencePanel({reference, verified}: {reference: stri
         <ContributorCopyButton value={reference} label="Copy event ID" />
         <a className={styles.copyButton} href={`https://njump.me/${encodeURIComponent(reference)}`}
           aria-label="Open on njump.me" title="Open on njump.me" target="_blank" rel="noopener noreferrer">
-          <img src="/assets/revamp/admin-rewards-external.svg" alt="" width="16" height="16" />
+          <ThemeIcon name="admin-rewards-external" size={16}/>
         </a>
       </div>
     </div>

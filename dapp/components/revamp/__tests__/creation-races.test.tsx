@@ -78,7 +78,7 @@ async function fillReadyCampaign(title: string) {
   await waitForEditor();
   fireEvent.keyDown(screen.getByLabelText("Campaign difficulty"), {key:"ArrowDown"});
   fireEvent.click(await screen.findByRole("option", {name:"Easy"}));
-  for (const [label, value] of [["Campaign title", title], ["Campaign summary", "Summary"], ["Full description", "Instructions"], ["Start time", "2026-11-18T09:00"], ["End time", "2026-12-18T09:00"]]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  for (const [label, value] of [["Campaign title", title], ["Campaign summary", "Summary"], ["Full description", "Instructions"], ["Start time", "2096-11-18T09:00"], ["End time", "2096-12-18T09:00"]]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
   fireEvent.click(screen.getByRole("tab", { name: "Quests" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Quest 1 title" }), { target: { value: "First quest" } });
 }
@@ -111,12 +111,10 @@ describe("organizer asynchronous account and receipt isolation", () => {
     const draft = newCreationModel(); draft.title = "Replacement draft";
     saveCreationDraft(scope(), "replacement-id", draft, true);
     render(<CreationWorkspace />);
-    await screen.findByRole("dialog", { name: "Campaign drafts" });
-    fireEvent.click(screen.getByRole("button", { name: "Close dialog" })); await waitForEditor();
+    await waitForEditor();
     const reader = beginImageRead();
     fireEvent.click(screen.getByRole("button", { name: "Draft history" }));
     fireEvent.click(screen.getByRole("button", { name: "Resume editing" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm replacement" }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Campaign title" })).toHaveValue("Replacement draft"));
     await act(async () => { reader.complete("data:image/png;base64,b2xkLWRyYWZ0"); });
     expect(screen.queryByText("Custom campaign cover")).not.toBeInTheDocument();
@@ -182,21 +180,17 @@ describe("organizer asynchronous account and receipt isolation", () => {
     fireEvent.click(button("Add quest"));
     fireEvent.change(screen.getByLabelText("Quest 2 title"), { target: { value: "Second quest" } });
     fireEvent.click(button("Add subtask"));
-    expect(button("Complete the required fields in Quest #2 to launch.")).toBeEnabled();
-    fireEvent.click(button("Move quest 2 up"));
+    expect(button("1 required field to complete before launch.")).toBeEnabled();
+    fireEvent.keyDown(button("Move quest 2"), {key:"ArrowUp"});
     fireEvent.click(button("Collapse quest 1"));
     fireEvent.click(screen.getByRole("tab", { name: "Permission" }));
-    const warning = "Complete the required fields in Quest #1 to launch.";
+    const warning = "1 required field to complete before launch.";
     expect(button("Launch campaign")).toBeDisabled();
     fireEvent.click(button(warning));
     const title = await screen.findByLabelText("Quest 1 subtask 1 title");
     await waitFor(() => expect(title).toHaveFocus());
     expect(screen.getByLabelText("Quest 1 title")).toHaveValue("Second quest");
     fireEvent.change(title, { target: { value: "Submit proof" } });
-    fireEvent.click(button(warning));
-    const instructions = screen.getByLabelText("Quest 1 subtask 1 instructions");
-    await waitFor(() => expect(instructions).toHaveFocus());
-    fireEvent.change(instructions, { target: { value: "Share a link" } });
     expect(button("Launch campaign")).toBeEnabled();
     expect(publishCreation).not.toHaveBeenCalled();
   });

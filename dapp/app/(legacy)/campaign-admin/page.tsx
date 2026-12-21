@@ -1,6 +1,7 @@
 /* eslint-disable react/no-unescaped-entities */
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useState, useEffect } from "react";import { ccc } from "@ckb-ccc/connector-react";
 import { useProtocol } from "@/lib/providers/protocol-provider";
 import {
@@ -926,13 +927,10 @@ export default function CampaignAdminDashboard() {
                 // Loading state
                 <div className="flex items-center justify-center py-16">
                   <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4"></div>
                     <p className="text-muted-foreground">
                       {!signer
                         ? "Waiting for wallet connection..."
-                        : !protocolCell || !protocolData
-                        ? "Loading protocol data..."
-                        : "Loading campaigns..."}
+                        : <LoadingSkeleton label="Loading campaigns" lines={4} />}
                     </p>
                   </div>
                 </div>
@@ -1323,13 +1321,10 @@ export default function CampaignAdminDashboard() {
                   {isLoading || !protocolCell || !protocolData ? (
                     <div className="flex items-center justify-center py-8">
                       <div className="text-center">
-                        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-2"></div>
                         <p className="text-sm text-muted-foreground">
                           {!signer
                             ? "Waiting for wallet connection..."
-                            : !protocolCell || !protocolData
-                            ? "Loading protocol data..."
-                            : "Loading campaigns..."}
+                            : <LoadingSkeleton label="Loading campaigns" lines={4} />}
                         </p>
                       </div>
                     </div>

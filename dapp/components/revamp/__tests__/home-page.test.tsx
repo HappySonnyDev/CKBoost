@@ -15,6 +15,7 @@ jest.mock("../campaign-card", () => ({RevampCampaignCard: ({campaign}: {campaign
 // Radix keyboard/portal behavior is exercised by select.test.tsx; here retain
 // native filter interaction to verify Home's URL and progressive-data boundary.
 jest.mock("../ui", () => ({
+  ClearFiltersButton: jest.requireActual("../ui").ClearFiltersButton,
   RevampIcon: () => null,
   RevampInput: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
   RevampButton: ({children, asChild, variant, size, ...props}: React.ButtonHTMLAttributes<HTMLButtonElement> &

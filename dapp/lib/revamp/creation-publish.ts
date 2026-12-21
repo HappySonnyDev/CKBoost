@@ -32,18 +32,22 @@ export interface CreationPublishOptions {
   storeContent:(input:CreationStorageInput)=>Promise<string>;
   fetchContent?:(reference:string)=>Promise<string|null>;
   onStage:(stage:CreationPublishStage,detail:string)=>void;
-  /** Called after a signed transaction is saved durably, before its one send. */
+  /** Persist the signed hash before sending. Throw to stop submission. */
   onSubmissionAttempt?:(txHash:ccc.Hex)=>void;
+  /** Only a definite node rejection can release an attempted submission. */
+  onSubmissionRejected?:(txHash:ccc.Hex)=>void;
 }
 
 /** Only editable content comes from the draft. Counters, assets and acceptance
  * state are always copied from the current chain cell. */
 export function buildCreationQuest(model:CreationModel, index:number, current?:QuestDataLike):QuestDataLike {
   const quest=model.quests[index];
+  const editedDetails=quest.longDescription!==undefined && quest.longDescription!==quest.original?.metadata.long_description;
+  const longDescription=editedDetails ? quest.longDescription : current?.metadata.long_description??quest.longDescription;
   return {
     quest_id:quest.id,
-    metadata:{...current?.metadata,title:quest.title.trim(),short_description:quest.description,long_description:current?.metadata.long_description??quest.longDescription??quest.description,
-      requirements:current?.metadata.requirements??quest.requirements??"",difficulty:quest.difficulty,time_estimate:BigInt(quest.minutes)},
+    metadata:{...current?.metadata,title:quest.title.trim(),short_description:quest.description,long_description:longDescription??quest.description,
+      requirements:current?.metadata.requirements??quest.requirements??"",difficulty:quest.difficulty,time_estimate:BigInt(quest.minutes || "0")},
     points:BigInt(quest.points),rewards_on_completion:current?.rewards_on_completion??quest.rewardAssets??[],
     accepted_submission_user_type_ids:current?.accepted_submission_user_type_ids??[],
     completion_deadline:current?.completion_deadline??BigInt(creationScheduleUnix(model,"end")),
@@ -223,6 +227,7 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
   };
   // A funded launch already records the signed hash at its own send boundary.
   let sending = false;
+  let attemptedHash: ccc.Hex | undefined;
   const guardedClient = new Proxy(signer.client, {
     get(target, key, receiver) {
       const fn = Reflect.get(target, key, target);
@@ -230,11 +235,32 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
         return async (...args: unknown[]) => {
           if (guardEdit) await verifyEdit();
           if (!options.isCurrentAccount()) throw new Error("Campaign preparation stopped.");
-          if (!sending) {
-            sending = true;
-            onStage("broadcast", "Sending transaction to CKB…");
+          // CCC checks fees in sendTransaction before delegating to the RPC.
+          // Keep the proxy as its receiver so we observe the final signed body.
+          if (key === "sendTransaction" && typeof target.sendTransactionNoCache === "function") {
+            return fn.apply(receiver, args);
           }
-          return fn.apply(key === "sendTransaction" ? receiver : target, args);
+          if (attemptedHash) throw Error("Check the previous transaction before sending again.");
+          if (!funding && options.onSubmissionAttempt) {
+            const hash = ccc.Transaction.from(args[0] as ccc.TransactionLike).hash();
+            options.onSubmissionAttempt(hash);
+            attemptedHash = hash;
+          }
+          sending = true;
+          onStage("broadcast", "Sending transaction to CKB…");
+          try {
+            return await fn.apply(target, args);
+          } catch (error) {
+            // Transport errors and duplicate responses can mean the node accepted
+            // the transaction. Keep its receipt and only check confirmation.
+            if (attemptedHash && (error instanceof ccc.ErrorClientResolveUnknown ||
+                error instanceof ccc.ErrorClientVerification || error instanceof ccc.ErrorClientRBFRejected ||
+                (error instanceof ccc.ErrorClientBase && error.message.includes("PoolRejectedTransactionByMinFeeRate")))) {
+              options.onSubmissionRejected?.(attemptedHash);
+              attemptedHash = undefined;
+            }
+            throw error;
+          }
         };
       }
       return typeof fn === "function" ? fn.bind(target) : fn;

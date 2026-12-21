@@ -100,3 +100,13 @@ it("clears a stale balance immediately and discards late results after a wallet 
   await act(async () => finish(balance()));
   expect(screen.queryByText("200 QAUDT")).toBeNull();
 });
+
+it("shows one fixed pool beside points without repeating per-participant rewards", () => {
+  render(<CampaignPointsSummary amount="100"
+    pool={{points_amount:0,ckb_amount:200000000000n,udt_assets:[],nft_assets:[]}}
+    assets={[{kind:"ckb",key:"ckb",amount:"20",label:"CKB"}]}/>);
+  expect(screen.getByText("100")).toBeVisible();
+  expect(screen.getByText("Fixed reward pool")).toBeVisible();
+  expect(screen.getByText("2,000 CKB")).toBeVisible();
+  expect(screen.queryByText("20 CKB")).toBeNull();
+});

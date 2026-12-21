@@ -1,7 +1,7 @@
 "use client";
+import {Breadcrumb} from "./breadcrumb";
 import {useMemo} from "react";
 import {useQuery} from "@tanstack/react-query";
-import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
 import {usePublicProtocol} from "@/lib/revamp/use-public-protocol";
 import {readPublicContributors, type PublicContributor} from "@/lib/revamp/public-leaderboard-model";
@@ -65,7 +65,7 @@ export function PublicContributorPage({lockHash}:{lockHash:string}){
   else if (scope) void identity.refetch();
  };
  const profileIdentity=(identity.data?{...identity.data,displayName:identity.data.displayName||"Anonymous"}:null)??(person?{address:person.address,lockHash:person.lockHash,displayName:person.name||"Anonymous",userTypeId:person.userTypeId,lastActiveAt:null,verifiedTelegram:person.telegram}:null);
- return <RevampSiteShell><ProfileWorkspace publicView breadcrumb={<nav className={tipping.breadcrumb} style={{padding:0,marginBottom:24}} aria-label="Breadcrumb"><Link href="/revamp/leaderboard" prefetch={false}>Leaderboard</Link><span>›</span><span>{person?.name??"Contributor"}</span></nav>}
+ return <RevampSiteShell><ProfileWorkspace publicView breadcrumb={<Breadcrumb parents={[{label:"Leaderboard", href:"/revamp/leaderboard"}]} current={person?.name??"Contributor"} />}
  status={error?"error":loading?"loading":person?"ready":"error"} identity={profileIdentity} error={error?.message??(!loading&&!person?"No public contributor profile was found for this wallet.":null)} roleLabel={scope?profileRoleLabel(scope,campaigns.data?.reviewerAssigned):null}
  points={resource(points.data,Boolean(scope&&points.isPending),points.error)} campaigns={resource(campaigns.data,Boolean(scope&&campaigns.isPending),campaigns.error)} activities={resource(campaigns.data?.activities,Boolean(scope&&campaigns.isPending),campaigns.error)} rewards={resource(rewards.data,Boolean(scope&&rewards.isPending),rewards.error)} achievements={resource(verifiedBadges ? profileClaimedBadges(verifiedBadges.badges) : undefined,Boolean(scope&&badges.isPending),badges.error)} achievementDefinitionsStatus={badges.data?.definitionsStatus}
  sidebarAction={person&&scope&&viewer.lockHash!==person.lockHash?<ProfileTipButton

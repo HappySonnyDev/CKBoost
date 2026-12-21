@@ -4,7 +4,7 @@ import {createContext, useContext, useEffect, useId, useRef, useState, type Reac
 
 type CopyResult = {field:string;value:string;copied:boolean};
 const CopyContext = createContext<{result:CopyResult|null;copy:(field:string,value:string)=>Promise<void>}|null>(null);
-export function CopyGroup({children}:{children:ReactNode}){
+function useCopyFeedback(){
   const [result,setResult]=useState<CopyResult|null>(null);
   const attempt=useRef(0);
   useEffect(()=>{
@@ -23,7 +23,16 @@ export function CopyGroup({children}:{children:ReactNode}){
       if(id===attempt.current)setResult({field,value,copied:false});
     }
   }
-  return <CopyContext.Provider value={{result,copy}}>{children}</CopyContext.Provider>;
+  return {result,copy};
+}
+
+export function CopyGroup({children}:{children:ReactNode}){
+  return <CopyContext.Provider value={useCopyFeedback()}>{children}</CopyContext.Provider>;
+}
+
+export function useCopyValue(value:string) {
+  const {result,copy} = useCopyFeedback();
+  return {copied:result?.value === value ? result.copied : null, copy:()=>copy("",value)};
 }
 
 export function useCopyField(value: string) {

@@ -3,15 +3,16 @@
 .metrics > div { padding:8px 16px; border-radius:8px; box-shadow:inset 0 0 0 1px var(--ckb-border-subtle); background:var(--ckb-background-surface); min-width:0; }
 .metrics dt { color:var(--ckb-text-secondary); font-size:14px; line-height:20px; }
 .metrics dd { font-size:24px; font-weight:700; line-height:32px; margin:4px 0 0; overflow-wrap:anywhere; }
-.queue { display:flex; flex-direction:column; gap:16px; padding:16px; border-radius:8px; box-shadow:inset 0 0 0 1px var(--ckb-border-subtle); background:var(--ckb-background-surface); min-width:0; }
+.queue { composes: panel from "./admin-panel.module.css"; }
 .filters { display:flex; align-items:center; gap:16px; min-width:0; }
 .search { display:flex; gap:8px; align-items:center; height:40px; width:525px; padding:0 12px; border:1px solid var(--ckb-border-subtle); border-radius:8px; min-width:0; }
 .searchIcon { display:block; flex:0 0 18px; width:18px; height:18px; color:var(--ckb-text-muted); background:currentColor; mask:url('/assets/revamp/admin-campaign-search.svg') center / 18px 18px no-repeat; }
-.search input { width:100%; min-width:0; background:transparent; border:0; color:var(--ckb-text-primary); font:inherit; font-size:16px; line-height:24px; outline-offset:4px; }
+.search input { width:100%; min-width:0; background:transparent; border:0; color:var(--ckb-text-primary); font:inherit; font-size:14px; line-height:20px; }
+.search:focus-within { border-color:var(--ckb-focus-ring); }
 .search input::placeholder { color:var(--ckb-text-muted); opacity:1; }
 .statusFilter { width:224px; flex:0 0 224px; }
-.results { width:100%; min-width:0; container:campaign-results / inline-size; }
-.table { border-collapse:collapse; table-layout:fixed; width:100%; min-width:0; text-align:left; }
+.results { width:100%; min-width:0; overflow-x:auto; }
+.table { composes: stickyActions from "./admin-panel.module.css"; table-layout:fixed; width:100%; min-width:1264px; text-align:left; }
 .table th { padding:8px 16px 8px 0; color:var(--ckb-text-muted); font-size:12px; line-height:16px; font-weight:500; }
 .table th button { display:inline-flex; gap:4px; align-items:center; color:inherit; padding:0; border:0; background:transparent; font:inherit; white-space:normal; text-align:left; cursor:pointer; }
 .sort { display:block; flex:0 0 14px; width:14px; height:14px; background:currentColor; mask:url('/assets/revamp/admin-campaign-sort-default.svg') center / 14px 14px no-repeat; }
@@ -28,7 +29,6 @@
 @media(max-width:1023px) { .search { flex:1; width:auto; } }
 @media(max-width:599px) { .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }.filters { flex-direction:column; align-items:stretch; }.search,.statusFilter { width:100%; flex:auto; }.queue { padding:16px; }.pagination > span { flex-basis:100%; }.pagination { justify-content:space-between; } }
 .transaction { display:flex; flex-direction:column; align-items:flex-start; gap:8px; padding:16px; border:1px solid var(--ckb-border-subtle); border-radius:8px; background:var(--ckb-background-surface); font-size:14px; line-height:20px; overflow-wrap:anywhere; }.transaction a,.error a { color:var(--ckb-text-link); overflow-wrap:anywhere; }.pendingReceipt { display:flex; gap:12px; align-items:center; flex-wrap:wrap; width:100%; }.pendingReceipt >span { margin-right:auto; }
-.detailStatus { max-width:1440px; padding:0 72px 32px; margin-inline:auto; }.detailStatus:empty { display:none; }@media(max-width:1199px){.detailStatus{padding-inline:32px;}}@media(max-width:599px){.detailStatus{padding-inline:16px;}}
 
 .table tbody tr { position:relative; }.workspace .nameLink { color:var(--ckb-text-primary); }.nameLink::after { content:""; position:absolute; inset:0 11.3924% 0 0; }.table tbody tr:hover { background:var(--ckb-background-hover); }.rowActions { position:relative; z-index:1; }
 
@@ -58,46 +58,9 @@
 
 /* The desktop columns retain their design proportions. When labels and
    values no longer fit, reflow each row and keep the live sort controls. */
-@container campaign-results (max-width: 1099px) {
-  .table, .table thead, .table tbody { display:block; }
-  .table colgroup { display:none; }
-  .table thead tr { display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px; padding-bottom:12px; }
-  .table th { display:block; padding:0; max-width:100%; }
-  .table th button { text-align:left; padding:6px 0; }
-  .table th:not([aria-sort]) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-  .table th[aria-sort="ascending"], .table th[aria-sort="descending"] { color:var(--ckb-text-primary); }
-  .table tbody tr {
-    display:grid;
-    grid-template-columns:repeat(4,minmax(0,1fr));
-    align-items:start;
-    gap:12px 16px;
-    padding:16px 0 12px;
-    border-top:1px solid var(--ckb-border-subtle);
-  }
-  .table td { display:block; min-width:0; padding:0; border:0; }
-  .table td[data-label]::before {
-    content:attr(data-label);
-    display:block;
-    color:var(--ckb-text-muted);
-    font-size:12px;
-    line-height:16px;
-    margin-bottom:4px;
-  }
-  .campaignName { grid-column:1 / -2; align-self:center; font-size:16px; }
-  .status { grid-row:1; grid-column:-2 / -1; justify-self:end; }
-  .actions { grid-column:1 / -1; }
-  .nameLink::after { inset:0; }
-  .rowActions { justify-content:flex-end; gap:24px; }
-  .workspace .rowActions a, .rowActions button { padding:8px 0; }
-}
-@container campaign-results (max-width: 659px) {
-  .table tbody tr { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .campaignName { grid-column:1 / -1; }
-  .status { grid-row:auto; grid-column:1; justify-self:start; align-self:center; }
-  .actions { grid-column:2; align-self:center; }
-  .rowActions { gap:4px 12px; }
-}
 
-@media (max-width: 359px) {
-  .search input::placeholder { font-size: 13px; }
+.table tbody tr:hover, .table tbody tr:hover td:last-child { background:var(--ckb-background-hover); }
+
+@media (max-width: 767px) {
+  .rowActions :is(a, button) { display: inline-flex; align-items: center; min-height: 40px; }
 }

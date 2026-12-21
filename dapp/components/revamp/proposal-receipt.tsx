@@ -1,4 +1,6 @@
 "use client";
+import {useCopyValue} from "./copy-feedback";
+import { ThemeIcon } from "./theme-icon";
 import {useRef, useState, type ReactNode} from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import type {AdminTipHistory, AdminTipReward, AdminTipRow} from "@/lib/revamp/admin-tipping-model";
@@ -104,24 +106,16 @@ function Badge({kind, large = false}: {kind: keyof typeof names; large?: boolean
 }
 
 function CopyValue({value, label}: {value: string; label: string}) {
-  const [result, setResult] = useState<"copied" | "failed" | null>(null);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setResult("copied");
-    } catch {
-      setResult("failed");
-    }
-  }
+  const {copied,copy}=useCopyValue(value);
   return (
     <button
       type="button"
       className={styles.copy}
       onClick={copy}
       title={value}
-      aria-label={result === "copied" ? "Copied " + label : "Copy " + label}
+      aria-label={copied ? "Copied " + label : "Copy " + label}
     >
-      {result === "failed" && <span role="alert">Copy unavailable. {value}</span>}
+      {copied === false && <span role="alert">Copy unavailable. {value}</span>}
     </button>
   );
 }
@@ -173,7 +167,7 @@ function Identity({
           .toUpperCase() || "?"}
       </span>
       <div>
-        {name}
+        <span data-person-name title={name}>{name}</span>
         {address}
       </div>
     </div>
@@ -349,7 +343,7 @@ function Receipt({item, state, row, close}: {item: Activity; state: State; row: 
                 </span>
                 <CopyValue value={transactionHash} label="transaction ID" />
                 {item.kind === "personal" &&
-                  transactionLink(<img src="/assets/revamp/tip-receipt-external.svg" width="14" height="14" alt="" />)}
+                  transactionLink(<ThemeIcon name="tip-receipt-external" size={14}/>)}
               </Detail>
             )}
             <Detail label="Timestamp">{item.kind === "proposal" ? transactionLink(time) : time}</Detail>

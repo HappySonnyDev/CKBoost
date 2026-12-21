@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useHeaderAccount } from "@/lib/revamp/use-header-account";
 import {version} from "@/package.json";
 import { ProtocolData } from "ssri-ckboost/types";
@@ -8,21 +8,12 @@ import type { ccc } from "@ckb-ccc/connector-react";
 
 const mockOpen=jest.fn();
 const mockDisconnect=jest.fn();
-const mockAddress=jest.fn();
-const mockReadIdentity=jest.fn();
-const mockVerifyLink=jest.fn();
 let mockPending=2;
 let mockNetworkPrefix = "ckt";
 const mockRefresh=jest.fn();
 jest.mock("next/navigation",()=>({usePathname:()=>"/revamp"}));
-jest.mock("@ckb-ccc/connector-react",()=>({ccc:{useCcc:()=>({open:mockOpen,disconnect:mockDisconnect,client:{addressPrefix:mockNetworkPrefix}}),hexFrom:(value:string)=>value,Address:{fromString:(value:string)=>mockAddress(value)}}}));
+jest.mock("@ckb-ccc/connector-react",()=>({ccc:{useCcc:()=>({open:mockOpen,disconnect:mockDisconnect,client:{addressPrefix:mockNetworkPrefix}}),hexFrom:(value:string)=>value}}));
 jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:()=>({activeCount:mockPending})}));
-jest.mock("@/lib/revamp/profile-model",()=>({
-  withProfileDeadline:(read:(signal:AbortSignal)=>unknown,signal:AbortSignal)=>read(signal),
-  makeProfileReadScope:(_client:unknown,_protocol:unknown,address:unknown)=>address,
-  readProfileIdentity:(scope:unknown,signal:AbortSignal)=>mockReadIdentity(scope,signal),
-}));
-jest.mock("@/lib/revamp/qa-telegram",()=>({tippingVerificationHref:()=>mockVerifyLink()}));
 jest.mock("@/lib/providers/protocol-provider",()=>({useProtocol:()=>({protocolCell:null})}));
 jest.mock("@/lib/revamp/discovery-provider",()=>({useDiscovery:()=>({protocolCell:null,protocolLoading:false,protocolError:null})}));
 jest.mock("@/lib/revamp/use-header-account",()=>({useHeaderAccount:jest.fn()}));
@@ -30,7 +21,7 @@ jest.mock("../theme",()=>({useRevampTheme:()=>({theme:"dark",toggleTheme:jest.fn
 
 beforeEach(() => {
   mockOpen.mockClear(); mockRefresh.mockClear(); mockNetworkPrefix="ckt"; mockPending=2;
-  mockDisconnect.mockClear(); mockReadIdentity.mockReset(); mockAddress.mockReset(); mockVerifyLink.mockReset();
+  mockDisconnect.mockClear();
 });
 
 it("reports the live client network and app release without relying on a stale wallet address",()=>{
@@ -50,7 +41,7 @@ it("reports the live client network and app release without relying on a stale w
 });
 
 it("shows the current address and exact spendable Points in the connected wallet trigger",()=>{
-  jest.mocked(useHeaderAccount).mockReturnValue({isConnected:true,address:"ckt1-current-wallet",displayAddress:"ckt1...llet",points:9007199254740993123n,error:null,isLoading:false,refresh:mockRefresh} as unknown as ReturnType<typeof useHeaderAccount>);
+  jest.mocked(useHeaderAccount).mockReturnValue({isConnected:true,address:"ckt1-current-wallet",displayAddress:"ckt1...llet",profileAvatar:"sam",points:9007199254740993123n,error:null,isLoading:false,refresh:mockRefresh} as unknown as ReturnType<typeof useHeaderAccount>);
   render(<RevampSiteHeader/>);
   expect(screen.getByText("ckt1...llet")).toBeInTheDocument();
   expect(screen.getByText("9,007,199,254,740,993,123")).toBeInTheDocument();
@@ -58,7 +49,9 @@ it("shows the current address and exact spendable Points in the connected wallet
   fireEvent.keyDown(wallet, {key:"ArrowDown"});
   expect(screen.getByRole("menuitem",{name:"My profile"})).toHaveAttribute("href","/revamp/profile");
   expect(mockOpen).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("menuitem",{name:"Manage wallet"}));
+  const manage=screen.getByRole("menuitem",{name:"Manage wallet"});
+  expect(manage.querySelector("img")).toHaveAttribute("src","/assets/revamp/onboarding/sam-knit-cap.svg");
+  fireEvent.click(manage);
   expect(mockOpen).toHaveBeenCalledTimes(1);
 });
 
@@ -75,12 +68,10 @@ it("keeps the guest connector a native button so Enter and Space can activate it
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 });
 
-it("keeps the notification placeholder visibly labelled and disabled",()=>{
+it("omits the notification bell and standalone address copy button",()=>{
   connected();
   render(<RevampSiteHeader/>);
-  const bell=screen.getByRole("button",{name:"Notifications (coming soon)"});
-  expect(bell).toBeDisabled();
-  expect(bell).toHaveAttribute("title","Notifications are coming soon");
+  expect(screen.queryByRole("button",{name:/notifications|copy connected wallet address/i})).toBeNull();
 });
 
 it("opens the wallet connector when disconnected and closes the menu after an account change",()=>{
@@ -133,14 +124,15 @@ function openMenu() {
   fireEvent.keyDown(screen.getByRole("button", {name:/^Open wallet/}), {key:"ArrowDown"});
 }
 
-it("copies the current full CKB address without opening the menu or signer, even after switching", async () => {
+it("copies the current full CKB address from the menu without opening the signer, even after switching", async () => {
   const writeText = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error("denied"));
   const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
   Object.defineProperty(navigator, "clipboard", {value: {writeText}, configurable: true});
   try {
     const first = connected();
     const {rerender} = render(<RevampSiteHeader/>);
-    fireEvent.click(screen.getByRole("button", {name: "Copy connected wallet address"}));
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", {name:"Copy wallet address"}));
     expect(await screen.findByText("Wallet address copied.")).toBeVisible();
     expect(writeText).toHaveBeenCalledWith(first.address);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -174,37 +166,25 @@ it("refreshes only points on completion without resetting the connected identity
   expect(mockDisconnect).toHaveBeenCalledTimes(1);
 });
 
-it("checks only the open wallet, distinguishes errors from unverified, and never opens a live identity link in QA", async () => {
+it("distinguishes verification errors, unavailable QA links and verified wallets", () => {
   const account = connected();
-  mockAddress.mockResolvedValue({lockHash: account.lockHash});
-  mockReadIdentity.mockRejectedValueOnce(Error("offline")).mockResolvedValueOnce({verifiedTelegram:false}).mockResolvedValueOnce({verifiedTelegram:true});
-  mockVerifyLink.mockReturnValue(null);
-  render(<RevampHeaderAccount protocolCell={{outputData:"0x"} as unknown as ccc.Cell}/>);
-  expect(mockReadIdentity).not.toHaveBeenCalled();
+  const cell = {outputData:"0x"} as unknown as ccc.Cell;
+  const view = render(<RevampHeaderAccount protocolCell={cell}/>);
   openMenu();
-  fireEvent.click(await screen.findByRole("menuitem", {name:"Retry verification"}));
-  expect(await screen.findByText("Unverified")).toBeVisible();
+  fireEvent.click(screen.getByRole("menuitem", {name:"Retry verification"}));
+  expect(mockRefresh).toHaveBeenCalledTimes(1);
+  jest.mocked(useHeaderAccount).mockReturnValue({...account,verified:false,verificationHref:null});
+  view.rerender(<RevampHeaderAccount protocolCell={cell}/>);
+  expect(screen.getByText("Unverified")).toBeVisible();
   expect(screen.queryByRole("menuitem", {name:"Verify identity"})).toBeNull();
   fireEvent.click(screen.getByRole("menuitem",{name:"Check verification"}));
-  expect(await screen.findByText("Verified")).toBeVisible();
+  expect(mockRefresh).toHaveBeenCalledTimes(2);
+  jest.mocked(useHeaderAccount).mockReturnValue({...account,verified:true});
+  view.rerender(<RevampHeaderAccount protocolCell={cell}/>);
+  expect(screen.getByText("Verified")).toBeVisible();
   expect(mockOpen).not.toHaveBeenCalled();
   expect(mockDisconnect).not.toHaveBeenCalled();
-});
-
-it("drops a prior wallet's pending verification even if it resolves after account replacement", async () => {
-  const first = connected();
-  mockAddress.mockResolvedValue({lockHash:first.lockHash});
-  let finish!: (value: {verifiedTelegram:boolean}) => void;
-  const pending = new Promise(resolve => {finish = resolve;});
-  mockReadIdentity.mockReturnValueOnce(pending);
-  const cell = {outputData:"0x"} as unknown as ccc.Cell;
-  const {rerender} = render(<RevampHeaderAccount protocolCell={cell} />);
-  await act(async () => openMenu());
-  expect(mockReadIdentity).toHaveBeenCalledTimes(1);
   connected("ckt1-replaced");
-  rerender(<RevampHeaderAccount protocolCell={cell}/>);
-  expect(mockReadIdentity.mock.calls[0][1].aborted).toBe(true);
-  await act(async () => finish({verifiedTelegram:true}));
-  expect(screen.queryByText("Verified")).toBeNull();
+  view.rerender(<RevampHeaderAccount protocolCell={cell}/>);
   expect(screen.queryByRole("menu")).toBeNull();
 });

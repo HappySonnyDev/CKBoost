@@ -58,7 +58,7 @@ describe("early publication takes priority over an open schedule", () => {
 });
 
 describe("quest response editing",()=>{
-  it("announces closure when a blank active editor expires and clears its transient state",()=>{
+  it("focuses the quest when a blank active editor expires and clears its transient state",()=>{
     const setup=props();
     const view=render(<ContributorQuest {...setup}/>);
     fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
@@ -66,7 +66,8 @@ describe("quest response editing",()=>{
     expect(screen.getByText("In progress")).toBeVisible();
     mockOpen=false;
     view.rerender(<ContributorQuest {...setup}/>);
-    expect(screen.getByText(/This campaign is read-only/)).toHaveFocus();
+    expect(screen.queryByText(/This campaign is read-only/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:/Do this/})).toHaveFocus();
     expect(screen.getByText("Not started")).toBeVisible();
     expect(screen.getByText("Answer")).toBeVisible();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
@@ -216,13 +217,14 @@ describe("review a pending submission deletion on isolated QA", () => {
     expect(remove).toHaveBeenCalledWith({campaign:setup.data.campaign,identity:setup.data.identity,quest:setup.quest});
     expect(setup.submission.submit).not.toHaveBeenCalled();
   });
-  it("returns focus to the read-only notice if the deadline closes the withdrawal dialog",()=>{
+  it("returns focus to the quest header if the deadline closes the withdrawal dialog",()=>{
     const {remove,refresh}=prepare();
     fireEvent.click(screen.getByRole("button",{name:"Delete submission"}));
     mockOpen=false;
     refresh();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByText(/This campaign is read-only/)).toHaveFocus();
+    expect(screen.queryByText(/This campaign is read-only/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:/Do this/})).toHaveFocus();
     expect(remove).not.toHaveBeenCalled();
   });
   it("closes a stale review and hides deletion outside QA or once approved",()=>{

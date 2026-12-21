@@ -67,7 +67,7 @@ interface AccountIdentity {
   error: string | null;
 }
 
-export function useHeaderAccount({protocolCell, protocolLoading = false, protocolError = null}: HeaderAccountScope) {
+export function useHeaderAccount({protocolCell, protocolLoading = false, protocolError = null}: HeaderAccountScope, menuOpen = false) {
   const signer = ccc.useSigner();
   const {client} = ccc.useCcc();
   const queryClient = useQueryClient();
@@ -139,6 +139,41 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
     },
   });
 
+  const menuScope = [scope, protocol.hash, identity?.lockHash, revision];
+  // Verification does not depend on the Points token being configured.
+  const profileEnabled = Boolean(menuOpen && identity?.lock && protocolCell && !protocolLoading && !protocolError);
+  const profile = useQuery({
+    queryKey: ["revamp-wallet-profile", ...menuScope, protocolCell?.outPoint?.txHash, protocolCell?.outPoint?.index?.toString()],
+    enabled: profileEnabled,
+    retry: false,
+    queryFn: async ({signal}) => {
+      const prefix = client.addressPrefix;
+      const lock = identity?.lock;
+      if (!protocolCell || !lock || (prefix !== "ckt" && prefix !== "ckb")) throw Error("Wallet unavailable");
+      const [model, {tippingVerificationHref}] = await Promise.all([import("./profile-model"), import("./qa-telegram")]);
+      return model.withProfileDeadline(async active => {
+        const address = ccc.Address.fromScript(lock, client);
+        const current = model.makeProfileReadScope(client, protocolCell, address, prefix === "ckt" ? "testnet" : "mainnet");
+        if (current.lockHash !== identity.lockHash || active.aborted) throw Error("Wallet changed");
+        const {verifiedTelegram:verified, displayName, avatar} = await model.readProfileIdentity(current, active);
+        const href = verified ? null : tippingVerificationHref(window.location.origin, current.lockHash, current);
+        return {verified, displayName, avatar, href};
+      }, signal);
+    },
+  });
+  const details = profileEnabled && profile.isSuccess ? profile.data : undefined;
+  const claims = useQuery({
+    queryKey: ["revamp-wallet-claims", ...menuScope],
+    enabled: menuOpen && enabled,
+    retry: false,
+    queryFn: async () => {
+      if (!identity?.lock) throw new Error("Wallet unavailable");
+      const {queryClaimablePools} = await import("@/lib/ckb/claimable-pool");
+      const summary = await queryClaimablePools({client, claimantLock: identity.lock});
+      return summary.cells.length;
+    },
+  });
+
   const refresh = useCallback(() => {
     setRevision(value => value + 1);
     void queryClient.invalidateQueries({queryKey: ["revamp-header-points", scope]});
@@ -152,6 +187,15 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
   else pointsStatus = balance.isSuccess ? "ready" : "loading";
 
   return {
+    ...(menuOpen ? {
+      verified: details?.verified,
+      verificationHref: details?.href,
+      refreshVerification: profileEnabled ? profile.refetch : refresh,
+      profileName: details?.displayName,
+      profileAvatar: details?.avatar,
+      identityLoading: !identity || protocolLoading || profile.isFetching,
+      claimCount: claims.isSuccess && !claims.isFetching ? claims.data : undefined,
+    } : {}),
     isConnected: Boolean(signer),
     address: identity?.address ?? null,
     displayAddress: identity?.address ? identity.address.length <= 8 ? identity.address : `${identity.address.slice(0, 4)}...${identity.address.slice(-4)}` : null,

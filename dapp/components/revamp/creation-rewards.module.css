@@ -17,7 +17,6 @@
   align-items: start;
 }
 .row .remove { margin-top: 24px; border-color: var(--ckb-status-error-border); }
-.row .remove img { width: 16px; height: 16px; }
 .fixed .add { min-height: 20px; gap: 4px; }
 .row input[aria-invalid="true"], .row [data-error-key]:has([role="alert"]) [role="combobox"] {
   border-color: var(--ckb-status-error-border);

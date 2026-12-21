@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useId, useState, type CSSProperties, type ComponentProps, type ElementType } from "react";
+import { forwardRef, useEffect, useId, useState, type CSSProperties, type ComponentProps, type ElementType } from "react";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -17,15 +17,27 @@ type RevampButtonProps = Omit<ButtonProps, "variant" | "size" | "asChild"> & {
   variant?: "primary" | "secondary";
   intent?: "standard" | "danger";
   size?: "small" | "default" | "large" | "icon";
+  danger?: boolean;
 } & ({asChild: true; loading?: never} | {asChild?: false; loading?: boolean});
 
 export const RevampButton = forwardRef<HTMLButtonElement, RevampButtonProps>(function RevampButton(
-  { variant = "primary", intent = "standard", size = "default", className, type = "button", loading = false, disabled, children, ...props }, ref,
+  { variant = "primary", danger = false, intent = danger ? "danger" : "standard", size = "default", className, type = "button", loading = false, disabled, children, ...props }, ref,
 ) {
-  return <Button ref={ref} type={type} className={cn(styles.button, className)} data-variant={variant} data-intent={intent} data-size={size} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
+  return <Button ref={ref} type={type} className={cn(styles.button, className)} data-variant={variant} data-intent={intent} data-danger={intent==="danger" || undefined} data-size={size} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
     {loading ? <><span aria-hidden="true" className={styles.spinner} />{children}</> : children}
   </Button>;
 });
+
+export function WalletPrompt({className, onConnect}: {className:string; onConnect?:()=>void}) {
+  return <section className={className} data-wallet-prompt="">
+    <h2>Connect your wallet</h2>
+    {onConnect && <RevampButton onClick={onConnect}>Connect wallet</RevampButton>}
+  </section>;
+}
+
+export function ClearFiltersButton({onClick}: {onClick: () => void}) {
+  return <button type="button" className={styles.clearFilters} onClick={onClick}>Clear filters</button>;
+}
 
 /** Keep incomplete forms keyboard reachable. The form handles validation on submit. */
 export function RequiredFieldsSubmit({ incomplete, pinned, align = "end", ...props }: {
@@ -79,7 +91,7 @@ export const RevampSwitch = forwardRef<React.ElementRef<typeof Switch>, Componen
 });
 
 /** Portals stay inside the themed scope, including when the old site is Light. */
-export function RevampSelect({ label, options, placeholder, triggerClassName, contentClassName, placement, leadingIcon, displayValue, value, defaultValue, onValueChange, ...props }: ComponentProps<typeof SelectPrimitive.Root> & {
+export function RevampSelect({ label, options, placeholder, triggerClassName, contentClassName, placement, leadingIcon, displayValue, active, value, defaultValue, onValueChange, ...props }: ComponentProps<typeof SelectPrimitive.Root> & {
   label: string;
   placeholder?: string;
   triggerClassName?: string;
@@ -87,6 +99,7 @@ export function RevampSelect({ label, options, placeholder, triggerClassName, co
   placement?: Pick<ComponentProps<typeof SelectPrimitive.Content>, "align" | "alignOffset" | "sideOffset" | "collisionPadding">;
   leadingIcon?: RevampIconName;
   displayValue?: string;
+  active?: boolean;
   options: readonly {value: string; label: string; disabled?: boolean; description?: string}[];
 }) {
   const { portalContainer } = useRevampTheme();
@@ -94,14 +107,13 @@ export function RevampSelect({ label, options, placeholder, triggerClassName, co
   const selectedValue = value ?? internalValue;
   const selectedLabel = displayValue ?? options.find(option => option.value === selectedValue)?.label ?? placeholder ?? "Select an option";
   return <SelectPrimitive.Root {...props} value={selectedValue} onValueChange={next => { setInternalValue(next); onValueChange?.(next); }}>
-    <SelectPrimitive.Trigger className={cn(styles.selectTrigger, triggerClassName)} aria-label={label}>
+    <SelectPrimitive.Trigger className={cn(styles.selectTrigger, triggerClassName)} data-active={active || undefined} aria-label={label}>
       {leadingIcon && <RevampIcon name={leadingIcon} />}
-      <SelectPrimitive.Value placeholder={placeholder}><span>{selectedLabel}</span></SelectPrimitive.Value>
+      <SelectPrimitive.Value placeholder={placeholder}><span className={styles.selectValue} title={selectedLabel}>{selectedLabel}</span></SelectPrimitive.Value>
       <SelectPrimitive.Icon asChild><RevampIcon name="caret-down" /></SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
     <SelectPrimitive.Portal container={portalContainer ?? undefined}>
-      <SelectPrimitive.Content className={cn(styles.selectContent,contentClassName)} position="popper" sideOffset={4} {...placement}>
-        <SelectPrimitive.ScrollUpButton className={styles.scrollButton}>↑</SelectPrimitive.ScrollUpButton>
+      <SelectPrimitive.Content collisionPadding={{left:16,right:16}} className={cn(styles.selectContent,contentClassName)} position="popper" sideOffset={4} {...placement}>
         <SelectPrimitive.Viewport className={styles.selectViewport}>
           {options.map(option => {
             const item = (
@@ -109,7 +121,7 @@ export function RevampSelect({ label, options, placeholder, triggerClassName, co
                 aria-description={option.description} className={styles.selectItem}>
                 <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
                 {option.description && <span className={styles.optionInfo} aria-hidden />}
-                <SelectPrimitive.ItemIndicator aria-hidden>✓</SelectPrimitive.ItemIndicator>
+                <SelectPrimitive.ItemIndicator aria-hidden="true" className={styles.selectCheck} />
               </SelectPrimitive.Item>
             );
             if (!option.description) return item;
@@ -127,7 +139,6 @@ export function RevampSelect({ label, options, placeholder, triggerClassName, co
             );
           })}
         </SelectPrimitive.Viewport>
-        <SelectPrimitive.ScrollDownButton className={styles.scrollButton}>↓</SelectPrimitive.ScrollDownButton>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   </SelectPrimitive.Root>;
@@ -139,4 +150,37 @@ export function RevampAlert({ tone, children }: { tone: "success" | "warning" | 
     "--alert-text": `var(--ckb-status-${tone}-text)`,
     "--alert-border": `var(--ckb-status-${tone}-border)`,
   } as CSSProperties}>{children}</div>;
+}
+
+export function RevampSnackbar({ tone = "info", message, onClose, duration = 5000, children }: {
+  tone?: "success" | "warning" | "error" | "info";
+  message?: string | null;
+  onClose?: () => void;
+  duration?: number;
+  children?: React.ReactNode;
+}) {
+  const active = Boolean(message || children);
+  useEffect(() => {
+    if (!active || !onClose || duration <= 0) return;
+    const timer = window.setTimeout(onClose, duration);
+    return () => window.clearTimeout(timer);
+  }, [active, message, duration, onClose]);
+  if (!active) return null;
+  return <div className={styles.snackbar} role={tone === "error" ? "alert" : "status"} style={{
+    "--snackbar-surface": `var(--ckb-status-${tone}-surface)`,
+    "--snackbar-text": `var(--ckb-status-${tone}-text)`,
+    "--snackbar-border": `var(--ckb-status-${tone}-border)`,
+  } as CSSProperties}>
+    <span aria-hidden="true" className={styles.snackbarIcon} style={{ WebkitMaskImage: `url('/assets/revamp/snackbar-${tone}.svg')`, maskImage: `url('/assets/revamp/snackbar-${tone}.svg')` }} />
+    <span className={styles.snackbarMessage}>{children ?? message}</span>
+  </div>;
+}
+
+export function RevampSkeleton({ lines = 4, label }: { lines?: number; label?: string }) {
+  return <div className={styles.skeletonBox} aria-busy="true">
+    {label && <span className={styles.srOnly} role="status">{label}</span>}
+    <div className={styles.skeletonLines} aria-hidden="true">
+      {Array.from({ length: lines }, (_, i) => <span key={i} className={styles.skeletonLine} />)}
+    </div>
+  </div>;
 }
