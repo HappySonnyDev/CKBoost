@@ -181,6 +181,28 @@ function pointsRefundFixture(balance = 12n, winner: "reserved" | "claimed" | "no
   return {...f, points, recovery: `/revamp/rewards/qa/${f.campaignId}/tokens?asset=points`};
 }
 
+test.each(["native", "points", "empty"])("deadline closure alone never unlocks the %s winner pool", async (asset) => {
+  const f = asset === "points" ? pointsRefundFixture(12n, "none") : emptyPool();
+  if (asset === "native") f.state.quotas[0].balances[0] = 2n * CKB;
+  f.state.concluded = false;
+  f.sync();
+  const locked = await f.read();
+  if (asset === "empty") {
+    expect(locked).toBeNull();
+  } else {
+    expect(locked).toMatchObject({
+      locked: true, unused: asset === "native" ? 2n * CKB : 12n, reserved: 0n, canReturn: false, receipt: null,
+    });
+    await expect(prepareBonusRefund(f.request, {...locked!, canReturn: true}, () => true)).rejects.toThrow("No funds available");
+    f.state.concluded = true;
+    f.sync();
+    expect(await f.read()).toMatchObject({locked: false, canReturn: true, unused: locked!.unused});
+  }
+  expect(f.prepare).not.toHaveBeenCalled();
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
 test("campaign refund returns only the Points surplus to the organizer and keeps the frozen winner allocation", async () => {
   const f = pointsRefundFixture(), current = () => true;
   const info = await f.read();

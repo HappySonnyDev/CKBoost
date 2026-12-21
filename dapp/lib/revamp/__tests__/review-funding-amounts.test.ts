@@ -84,6 +84,27 @@ describe("approval funding for a selection and the pending queue", () => {
     expect(() => reviewDepositAmounts(plan, "118.99999999", "0")).toThrow();
   });
 
+  test("finds the least deposit that preserves usable change for the selection and the full queue", () => {
+    // Independent integer search around the 73 tCKB funding-cell boundary.
+    // Zero and exact exhaustion are valid, unlike a positive dust remainder.
+    const usable = (amount: number) => amount === 0 || amount >= 73;
+    for (const unit of [63, 72, 73, 74, 100, 200]) {
+      for (const balance of [0, 73, 74, 99, 100, 126, 145, 146, 154, 199, 200, 201, 273, 400]) {
+        for (let pending = 1; pending <= 4; pending++) {
+          for (let selected = 1; selected <= pending; selected++) {
+            const plan = planApprovalFunding(amounts(BigInt(unit)), amounts(BigInt(balance)), cellMinimum, selected, pending);
+            const viable = (deposit: number, count: number) => usable(balance + deposit - unit * count);
+            const candidates = Array.from({length: unit * pending + 74}, (_, n) => n)
+              .filter(n => usable(n) && viable(n, selected));
+            const suggested = candidates.find(n => viable(n, pending));
+            expect(plan.minimum.native).toBe(BigInt(candidates[0]) * CKB);
+            expect(plan.suggested.native).toBe(BigInt(suggested!) * CKB);
+          }
+        }
+      }
+    }
+  });
+
   test("requires 73 tCKB for a new cell and each nonzero change, down to one shannon", () => {
     const plan = planApprovalFunding(amounts(200n), amounts(200n), cellMinimum, 1, 2);
     expect(plan.minimum).toEqual(empty);

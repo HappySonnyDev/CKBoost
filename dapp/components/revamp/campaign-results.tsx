@@ -58,8 +58,9 @@ function winnerClaimHref(winner:Winner, me?:string|null, meLock?:string|null) {
   if (winner.payoutClaim?.asset==="qaudt") return base+"/token-claims?asset=qaudt";
 }
 
-function awardStatus(winner: Winner) {
+function awardStatus(winner: Winner, unavailable = false) {
   if (!winner.awards.length) return winner.outside ? "Off-platform" : "Placement only";
+  if (unavailable) return "Claim unavailable";
   if (winner.outside) {
     const asset=winner.awards.length>1 ? "Testnet rewards" : / Points?$/.test(winner.awards[0]) ? "Points"
       : winner.awards[0].endsWith(" tCKB") ? "tCKB" : "QAUDT";
@@ -80,17 +81,19 @@ function OrganizerAward({amount}: {amount: string}) {
 function WinnerCelebration({winner,title,claimHref}:{winner:Winner;title:string;claimHref?:string}) {
   const medal = recognition[winner.rank];
   if (!medal) return null;
+  const unavailable = !winner.claimed && winner.awards.length > 0 && !claimHref;
   return <section className={styles.celebration} data-color={medal.color} aria-label={`Your award for ${title}`}>
     <img alt="" width={128} height={128} src={`/assets/revamp/reward-${medal.color}.svg`}/>
     <div className={styles.celebrationBody}>
       <header>
         <div><h2>{medal.place ? `You won ${medal.place}!` : "You’re a quest winner!"}</h2><p>{title}</p></div>
         {claimHref ? <RevampButton asChild><a href={claimHref}>{claimLabel(winner)}</a></RevampButton>
-          : <RevampTag pill>{awardStatus(winner)}</RevampTag>}
+          : <RevampTag pill>{awardStatus(winner, unavailable)}</RevampTag>}
       </header>
       <div className={styles.prize}>
         {winner.awards.length > 0 && <strong>{displayAwards(winner.awards).join(" + ")}</strong>}
         {winner.outside && <OrganizerAward amount={winner.outside}/>}
+        {unavailable && <p>We couldn’t verify this claim for the connected wallet. Check the wallet and refresh the results.</p>}
       </div>
     </div>
   </section>;
@@ -127,7 +130,8 @@ export function CampaignResultsPanel({results,me,meLock,reviewPath,timeZone}:{
           <div className={styles.winners} data-ranked={ranked} data-action={!!reviewPath}>
             <div className={styles.legend} aria-hidden>{ranked && <span>Rank</span>}<span>Winner</span><span>Rewards bonus</span><span>Status</span></div>
             {group.winners.map(w=>{
-              const claimHref=reviewPath && winnerClaimHref(w,me,meLock);
+              const claimHref=winnerClaimHref(w,me,meLock);
+              const unavailable = w.id === me?.toLowerCase() && !w.claimed && !claimHref;
               return <div key={w.id} className={styles.award}>
               {ranked && <span className={styles.place}>
                 <Crown rank={w.rank}/>{recognition[w.rank]?.place}
@@ -135,7 +139,7 @@ export function CampaignResultsPanel({results,me,meLock,reviewPath,timeZone}:{
               <Participant person={w} unranked={!ranked && w.rank===0}/>
               <div className={styles.awardAmounts}>{w.awards.length>0 && <RewardAmounts awards={w.awards}/>}
                 {w.outside && <OrganizerAward amount={w.outside}/>}</div>
-              {w.awards.length>0 ? <RevampTag pill tone={w.claimed?"green":"violet"}>{awardStatus(w)}</RevampTag> : <span>{awardStatus(w)}</span>}
+              {w.awards.length>0 ? <RevampTag pill tone={w.claimed?"green":"violet"}>{awardStatus(w, unavailable)}</RevampTag> : <span>{awardStatus(w)}</span>}
               {reviewPath && <div style={{display:"grid",gap:8,justifySelf:"stretch"}}>
                 {claimHref && <a className={styles.view} href={claimHref}>{claimLabel(w)}</a>}
                 <a className={styles.view} href={reviewPath+"?quest="+group.id+"&winner="+encodeURIComponent(w.id)}>View submission</a>

@@ -28,7 +28,7 @@ export function PermissionSelect({label, value, onChange, disabled, defaultOpen}
       <Select.Value/><Select.Icon asChild><RevampIcon name="caret-down"/></Select.Icon>
     </Select.Trigger>
     <Select.Portal container={portalContainer ?? undefined}>
-      <Select.Content position="popper" sideOffset={7} align="start" collisionPadding={16} className={styles.options}>
+      <Select.Content position="popper" sideOffset={5} align="end" collisionPadding={16} className={styles.options}>
         <Select.Viewport>
           {permissions.map(permission => <Select.Item className={styles.option} key={permission.value}
             value={permission.value} textValue={permission.label}>

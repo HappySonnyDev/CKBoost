@@ -305,6 +305,41 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     const sameScope = () => current.current.signer === pending.signer &&
       current.current.campaignTypeId === pending.campaignTypeId && current.current.epoch === pending.epoch;
     const viewer = {actorLockHash:pending.context.lockHash, campaignTypeId:pending.campaignTypeId};
+    // A wallet may change accounts without replacing the signer, and another
+    // tab can settle this campaign and start a different quest while we wait.
+    const currentReceiptContext = async () => {
+      const {receipt} = pending;
+      if (!receipt) return pending.context;
+      const active = () => sameScope() && pendingContext.current === pending;
+      if (!active()) return;
+      let verificationFailed = false;
+      try {
+        const fresh = await readReviewContext(pending.signer, pending.campaignTypeId, active);
+        if (!active()) return;
+        const key = reviewReceiptKey(pending.signer.client, fresh.protocolCell.cellOutput.type?.hash(), pending.campaignTypeId, fresh.lockHash);
+        if (fresh.capabilities.canViewSubmissions && key === receipt.key) {
+          const saved = readReviewReceipt(key);
+          if (!saved || saved.txHash === hash) return fresh;
+        }
+      } catch {
+        if (!active()) return;
+        verificationFailed = true;
+      }
+      // Discard only this stale view. The authorized reload recovers the
+      // current wallet's pending receipt without signing or rebroadcasting.
+      pendingContext.current = null;
+      approvalLock.current = false;
+      setOperationBusy(false);
+      setApproval(null);
+      setApprovalTimes({});
+      dropQueue();
+      if (verificationFailed) {
+        setAccess("error");
+        setError("Could not verify review access or the saved approval. Try again to reload the queue.");
+        return;
+      }
+      await refresh(true);
+    };
     setApproval({...pending.state, phase: "confirming", message: undefined});
     let receivedConfirmedTransaction = false;
     try {
@@ -333,15 +368,16 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       const confirmedCampaign = CampaignData.decode(campaignCell.outputData) as CampaignDataLike;
       const accepted = new Set(confirmedCampaign.quests.find(quest => Number(quest.quest_id) === pending.state.questId)?.accepted_submission_user_type_ids.map(normalizeReviewId) ?? []);
       if (pending.state.userTypeIds.some(id => !accepted.has(normalizeReviewId(id)))) throw new Error("Confirmed transaction did not approve all selected submissions. Refresh to inspect their current status.");
-      if (pending.receipt) {
-        if (!sameScope() || pendingContext.current !== pending) return;
-        clearReviewReceipt(pending.receipt);
-      }
+      const live = pending.receipt ? await currentReceiptContext() : pending.context;
+      if (!live) return;
+      if (pending.receipt) clearReviewReceipt(pending.receipt);
       if (sameScope()) {
-        // A reloaded queue may already contain a later campaign revision.
-        const replaceCell = !pending.receipt || (previousCell.outPoint.txHash === input.txHash && previousCell.outPoint.index === input.index);
-        setDataset(previous => replaceCell && previous?.signer === pending.signer && previous.campaignTypeId === pending.campaignTypeId
-          ? {...previous, campaignData: confirmedCampaign, context: {...pending.context, campaignCell, campaignData: confirmedCampaign}}
+        // Keep any newer campaign revision and the viewer's live permissions.
+        const point = live.campaignCell.outPoint;
+        const context = !pending.receipt || (point.txHash === input.txHash && point.index === input.index)
+          ? {...live, campaignCell, campaignData: confirmedCampaign} : live;
+        setDataset(previous => previous?.signer === pending.signer && previous.campaignTypeId === pending.campaignTypeId
+          ? {...previous, campaignData: context.campaignData, context}
           : previous);
         if (confirmedAt) setApprovalTimes(previous => ({...previous, ...Object.fromEntries(pending.state.userTypeIds.map(id => [`${pending.state.questId}:${id.toLowerCase()}`, confirmedAt!]))}));
       }
@@ -356,7 +392,15 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
         const result = await pending.signer.client.getTransactionNoCache(hash);
         if (!pending.receipt || result?.transaction.hash() === hash) status = result?.status;
       } catch { /* An unavailable RPC is not a rejected transaction. */ }
-      if (pending.receipt && (!sameScope() || pendingContext.current !== pending)) return;
+      if (pending.receipt) {
+        const live = await currentReceiptContext();
+        if (!live) return;
+        // Apply permission changes even on timeout or rejection. Do not mark
+        // submissions approved until their confirmation has been verified.
+        setDataset(previous => previous?.signer === pending.signer && previous.campaignTypeId === pending.campaignTypeId
+          ? {...previous, context:{...previous.context, capabilities:live.capabilities}}
+          : previous);
+      }
       const finalFailure = pending.receipt
         ? !receivedConfirmedTransaction && status === "rejected"
         : status === "rejected" || receivedConfirmedTransaction;
@@ -369,7 +413,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     } finally {
       if (confirmationWait.current === pending) confirmationWait.current = null;
     }
-  }, [confirmationTarget]);
+  }, [confirmationTarget, dropQueue, refresh]);
 
   const readActionContext = useCallback(async (
     queue: ReviewDataset, action: "approve" | "broadcast" | "export", isCurrent: () => boolean,
@@ -419,9 +463,9 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     let funding: CompletionFundingRequirement | undefined;
     setApproval(state);
     try {
-      if (restoreApproval(dataset.context)) return;
       let context = await readActionContext(dataset, "approve", isScopeCurrent, state.userTypeIds);
       assertScope();
+      if (restoreApproval(context)) return;
       const quest = context.campaignData.quests.find(quest => Number(quest.quest_id) === questId);
       if (!quest) throw new Error("This quest is no longer available. Refresh the queue.");
       const unsupported = unsupportedReviewRewardReason(quest);

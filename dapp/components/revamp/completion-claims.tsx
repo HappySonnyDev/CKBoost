@@ -158,10 +158,13 @@ export function CompletionClaims({ selfPoints = false }: { selfPoints?: boolean 
      if (selfPoints) setState({scope,data,receipt,notice:"Checking confirmation…"});
      const result = await checkCompletionClaim(client, receipt, current, localStorage);
      if (!current()) return;
-     if (result.status !== "confirmed") {
-       setState(previous=>({...previous,scope,notice:`${result.status} · ${result.confirmations}/6 confirmations. Keep the saved claim receipt.`}));
+     if (result.status !== "confirmed" || !(result.confirmations >= 6)) {
+       const status = result.status === "confirmed" ? "pending" : result.status;
+       setState(previous=>({...previous,scope,notice:`${status} · ${result.confirmations}/6 confirmations. Keep the saved claim receipt.`}));
        return;
      }
+     // Confirmation archived this receipt. A failed balance read must not restore it.
+     setState({scope,notice:"Claim confirmed. Refreshing task rewards…"});
      const next = signer ? await readCompletionClaims(signer, current) : data;
      if (selfPoints && next && signer) checkOwner(next, signer, receipt.actorLockHash);
      if (current()) setState({scope,data:next,notice:selfPoints

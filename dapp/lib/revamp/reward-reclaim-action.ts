@@ -38,11 +38,15 @@ export async function readBonusRefund(request: RefundRequest, current: Guard) {
     !isOwner
   )
     throw Error("Refresh campaign access.");
-  if (!state.concluded) return null;
+  // The deadline closes submissions. The organizer can still allocate the
+  // funded pool until conclusion, so none of this balance is refundable yet.
+  const locked = !state.concluded;
+  if (locked && !state.quotas.some((q) => q.balances.some((n) => n > 0n))) return null;
 
   // readWorkflowRefunds verifies the pinned R142 pool and both awards. Every
   // remaining unit belongs to a winner, even after the Points escrow reaches zero.
   if (cell.cellOutput.type && isMixedV2Campaign(cell.cellOutput.type)) {
+    if (locked) return null;
     const { index, token } = workflowTokenSlot(state, snapshot.protocolCell, "points", cell);
     const points = state.quotas[0].balances[index];
     const escrow = await readWorkflowQaudtEscrow(signer.client, pool, points, current, "points");
@@ -71,7 +75,7 @@ export async function readBonusRefund(request: RefundRequest, current: Guard) {
         !sameWorkflowCell(token.snapshot.campaignCell, cell)))
   )
     throw Error("The reward pool changed. Refresh balances.");
-  const receipt = saved(request);
+  const receipt = locked ? null : saved(request);
   const recovery = receipt
     ? "operation" in receipt ? tokenPage("tokens", receipt.tokenKind) : "/refunds"
     : tokenKind ? tokenPage("tokens", tokenKind) : "/refunds";
@@ -83,7 +87,8 @@ export async function readBonusRefund(request: RefundRequest, current: Guard) {
     tokenKind,
     unused: token?.unused ?? loaded.unused,
     reserved: token?.reserved ?? loaded.liability,
-    canReturn: token?.canReclaim ?? loaded.canRefund,
+    locked,
+    canReturn: !locked && (token?.canReclaim ?? loaded.canRefund),
     recovery: "/revamp/rewards/qa/" + id + recovery,
     receipt,
   };
@@ -96,7 +101,7 @@ function checkNew(request: RefundRequest, current: Guard) {
 }
 export async function prepareBonusRefund(request: RefundRequest, info: BonusRefund, current: Guard) {
   checkNew(request, current);
-  if (!info.canReturn || info.unused <= 0n) throw Error("No funds available.");
+  if (info.locked || !info.canReturn || info.unused <= 0n) throw Error("No funds available.");
   const { id, actor, signer, cell } = request;
   const preview = info.token
     ? await prepareWorkflowQaudt(signer, id, "reclaim", 0, "0", current, info.tokenKind)

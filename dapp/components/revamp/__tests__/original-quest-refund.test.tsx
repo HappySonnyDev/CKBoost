@@ -87,8 +87,22 @@ it("shows the reviewed return, storage and separate fee and allows dismissal wit
   expect(dialog.getByTitle(info.address)).toHaveTextContent("ckt1…9x4k");
   fireEvent.click(dialog.getByRole("button",{name:"Close dialog"}));
   expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", {name:"Reclaim unused funds"})).toHaveFocus();
   expect(submit).not.toHaveBeenCalled();
   expect(prepare).toHaveBeenCalledWith(request, expect.any(Function));
+});
+
+it("returns focus to the original refund trigger after a delayed review and Escape", async () => {
+  let finish!: (value:OriginalPreview)=>void;
+  prepare.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+  render(card());
+  const trigger = await findButton("Reclaim unused funds");
+  fireEvent.click(trigger);
+  expect(trigger).toBeDisabled();
+  await act(async()=>finish(preview));
+  fireEvent.keyDown(await findButton("Continue in wallet"), {key:"Escape"});
+  expect(trigger).toHaveFocus();
+  expect(submit).not.toHaveBeenCalled();
 });
 
 it("returns only leftover capacity when no token remains", async () => {

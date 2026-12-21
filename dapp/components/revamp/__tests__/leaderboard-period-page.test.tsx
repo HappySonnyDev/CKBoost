@@ -143,6 +143,22 @@ test("Claim all defers the ledger read until close and focuses the standing even
   expect(screen.getByRole("heading",{name:"Your standing"})).toHaveFocus();
 });
 
+test("the claim dialog cannot restore its opener onto a second eligible wallet",()=>{
+  const view=render(<LeaderboardPage selectedPeriod="one"/>);
+  const opener=screen.getByRole("button",{name:"Claim reward"});
+  opener.focus();
+  fireEvent.click(opener);
+  screen.getByRole("button",{name:"Close receipt"}).focus();
+  mockOwner="0x22";
+  view.rerender(<LeaderboardPage selectedPeriod="one"/>);
+  expect(screen.queryByRole("button",{name:"Close receipt"})).toBeNull();
+  // CommunityModal restores its opener after unmount only if still connected.
+  expect(opener.isConnected).toBe(false);
+  expect(screen.getByRole("button",{name:"Claim reward"})).not.toHaveFocus();
+  expect(mockBoard.refreshClaim).not.toHaveBeenCalled();
+  expect(mockRefreshPoints).not.toHaveBeenCalled();
+});
+
 test("Points confirmations refresh the header and switching wallets does not move focus into the new account",()=>{
   mockBoard.period={...period,asset:{kind:"points",symbol:"Points",decimals:0}};
   const view=render(<LeaderboardPage selectedPeriod="one"/>);

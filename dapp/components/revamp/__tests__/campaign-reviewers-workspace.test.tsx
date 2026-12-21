@@ -63,6 +63,7 @@ test('pasting a lock hash in the default address field adds the actual pending r
  fireEvent.click(screen.getByRole('button',{name:'Invite reviewer'}));
  expect(await screen.findByText('Draft')).toBeInTheDocument();
  expect(screen.getByText('Reviewer added to pending changes. Review and sign to send the invitation.')).toBeInTheDocument();
+ expect(identifier).toHaveFocus();
  expect(identifier).toHaveValue('');expect(screen.getByRole('button',{name:'Review permission changes'})).toBeEnabled();
  expect(prepareCampaignReviewers).not.toHaveBeenCalled();expect(campaignReviewerAction.sign).not.toHaveBeenCalled();expect(campaignReviewerAction.broadcast).not.toHaveBeenCalled();
 });
@@ -87,9 +88,26 @@ test("removing the sole draft invite returns to an unchanged list and undo resto
   await screen.findByText('Draft');
   fireEvent.click(screen.getByRole('button',{name:'Remove reviewer 1'}));
   expect(screen.getByRole('button',{name:'Review permission changes'})).toBeDisabled();
+  expect(screen.getByRole('button',{name:'Undo'})).toHaveFocus();
   fireEvent.click(screen.getByRole('button',{name:'Undo'}));
+  expect(screen.getByLabelText('Permission for reviewer 1')).toHaveFocus();
   expect(screen.getByText('Draft')).toBeVisible();
   expect(screen.getByRole('button',{name:'Review permission changes'})).toBeEnabled();
+  expect(prepareCampaignReviewers).not.toHaveBeenCalled();
+});
+test("undo returns focus to the restored reviewer even when another reviewer remains",async()=>{
+  mockSnapshot.campaignData.staff_lock_hash_vec=encodeCampaignReviewers([
+    {lock:id,permission:"view",accepted:true},
+    {lock:actor,permission:"edit",accepted:true},
+  ]);
+  mount();
+  fireEvent.click(await screen.findByRole("button",{name:"Remove reviewer 2"}));
+  const undo=screen.getByRole("button",{name:"Undo"});
+  expect(undo).toHaveFocus();
+  fireEvent.click(undo);
+  expect(screen.getByLabelText("Permission for reviewer 2")).toHaveFocus();
+  expect(screen.getAllByText("Accepted")).toHaveLength(2);
+  expect(screen.getByRole("button",{name:"Review permission changes"})).toBeDisabled();
   expect(prepareCampaignReviewers).not.toHaveBeenCalled();
 });
 test("permission review shows the full lock and the exact choice and can be cancelled",async()=>{

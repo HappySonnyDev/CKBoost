@@ -107,6 +107,31 @@ test("rejects fractional tokens, overflows, and unapproved or duplicate recipien
   ).toThrow("three");
 });
 
+test("requires exactly one selection per quest in a single-asset pool too", () => {
+  const blank = newQuestWinners("points");
+  expect(() => summarizeWinners([quest], [], "points")).toThrow("selection");
+  expect(() => summarizeWinners([quest], [blank, blank], "points")).toThrow("selection");
+  expect(() => summarizeWinners([quest, quest], [blank, blank], "points")).toThrow("once");
+});
+
+test("counts each eligible user per quest and rejects the 65th award before editing prizes", () => {
+  const candidates = Array.from({ length: 33 }, (_, i) => ({
+    user: `0x${(i + 1).toString(16).padStart(2, "0")}` as const,
+    name: String(i),
+    address: "ckt1wallet" + i,
+  }));
+  const quests = [1, 2].map((id) => ({ id, title: "Task", funded: 33n, candidates }));
+  const choices = quests.map(() => ({
+    ...newQuestWinners("points"),
+    same: { asset: "none" as const, amount: "", points: "1" },
+    selected: candidates.slice(0, 32).map((c) => c.user),
+  }));
+  expect(summarizeWinners(quests, choices, "points").total.points).toBe(64n);
+  choices[1].selected.push(candidates[32].user);
+  choices[0].same.points = "";
+  expect(() => summarizeWinners(quests, choices, "points")).toThrow("up to 64 awards");
+});
+
 describe("explicit per-asset quest balances", () => {
   const budget = { native: 200_000_000n, points: 1n, token: 0n };
   const mixed = { ...quest, funded: 0n, fundedByAsset: budget };

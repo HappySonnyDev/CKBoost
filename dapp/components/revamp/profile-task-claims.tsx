@@ -176,7 +176,8 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
     });
     return () => { stopped = true; };
   }, [account, mixedParticipant, scope, userId, attempt]);
-  useEffect(() => { onCount((rows?.length ?? 0) + (prize && !prize.pending ? 1 : 0)); }, [onCount, rows, prize]);
+  // A saved transaction blocks further claims even before the next page load.
+  useEffect(() => { onCount(receipt ? 0 : (rows?.length ?? 0) + (prize && !prize.pending ? 1 : 0)); }, [onCount, rows, prize, receipt]);
 
   async function run(action: (signer: ccc.Signer, wallet: Wallet) => Promise<void>) {
     if (!account || !current() || running.current) return;
@@ -217,7 +218,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
       const prepared = await prepareCompletionClaim(wallet, first.asset, current, selected);
       if (!current()) return;
       if (prepared.actorLockHash !== scope.lockHash || prepared.asset !== first.asset || prepared.amountUnits !== String(first.amount) ||
-          prepared.pools.length !== selected.length || !prepared.pools.every(p => selected.some(point => point.eq(p.outPoint)))) {
+          prepared.pools.length !== selected.length || !selected.every(point => prepared.pools.some(p => point.eq(p.outPoint)))) {
         throw Error("The selected rewards changed. Refresh your rewards before signing.");
       }
       setView({account, rows, plan: steps, preview: prepared});
@@ -264,7 +265,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
       if (!receipt) return;
       const result = await checkCompletionClaim(wallet.client, receipt, current, localStorage);
       if (!current()) return;
-      if (result.status !== "confirmed") {
+      if (result.status !== "confirmed" || !(result.confirmations >= 6)) {
         const status = result.status === "rejected" ? "The node rejected this transaction. Keep the receipt for review."
           : "Awaiting confirmation (" + result.confirmations + "/6). No new signature is needed.";
         setView({account, rows, plan, receipt, status});
@@ -285,6 +286,9 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
   const pending = busy === account;
   const details = review && describeCompletionClaim(review);
   const inProgress = Boolean(review || pending);
+  // The winner pool has its own receipt. Keep both recovery paths available
+  // without opening a new claim while a task transaction is outstanding.
+  const recoverWinner = receipt && prize?.pending && !pending;
   const tx = receipt?.transactionHash ?? lastHash;
   const next = plan?.length && !review && !pending && !error ? plan[0] : null;
   if (rows?.length === 0 && !tx && !error && !prize && !bonus?.error && !checkingBonus) return <section className={styles.panel} aria-label="Available to claim">
@@ -308,8 +312,8 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
           <span><FigmaIcon name="ckb" size={16}/>{rewardLabel("ckb", prize.native)}</span>
           {prize.points > 0n && <span><FigmaIcon name="trophy" size={16}/>{rewardLabel("points", prize.points)}</span>}
         </div></div>
-        {!inProgress && <Link prefetch={false} className={styles.claim} href={`/revamp/rewards/qa/${prize.id}/token-claims?asset=points`}>
-          {prize.pending ? "Check confirmation" : "Claim winner bonus"}
+        {(!inProgress || recoverWinner) && <Link prefetch={false} className={styles.claim} href={`/revamp/rewards/qa/${prize.id}/token-claims?asset=points`}>
+          {recoverWinner ? "Check winner confirmation" : prize.pending ? "Check confirmation" : "Claim winner bonus"}
         </Link>}
       </div>
     </div>}

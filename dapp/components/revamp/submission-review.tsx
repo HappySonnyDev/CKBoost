@@ -3,7 +3,7 @@ import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 import {usePublishedCampaign} from "@/lib/revamp/use-campaign-results";
 import {isMixedCloseCase, isReviewerCloseCase} from "@/lib/revamp/campaign-mutation";
 
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ccc } from "@ckb-ccc/connector-react";
@@ -31,6 +31,7 @@ import { FigmaIcon } from "./figma-icon";
 import { CampaignHero } from "./contributor-header";
 import { ProfileAvatar } from "./profile-avatar";
 import { SubmissionNostrEvidence, SubmissionResponseFields } from "./submission-evidence";
+import {ReviewQueueList, nextQueueSort, type QueueSort} from "./review-queue-list";
 import styles from "./submission-review.module.css";
 
 const CampaignConclusionActions=lazy(()=>import("./reward-conclusion-actions"));
@@ -68,46 +69,17 @@ const shorten = (id: string) => id.length > 24 ? `${id.slice(0, 10)}…${id.slic
 const countLabel = (amount: number | string, unit: "participant" | "submission" | "point") =>
   `${amount} ${unit}${String(amount) === "1" ? "" : "s"}`;
 
-type QueueSort = {field: "contributor" | "submitted"; direction: "ascending" | "descending"};
-
 function SubmissionQueue({rows, users, selectedKey, sort, onSort, onSelect}: {
   rows: ReviewRow[]; users: ReadonlyMap<string, UserDataLike>; selectedKey: string;
   sort?: QueueSort; onSort: (field: QueueSort["field"]) => void; onSelect: (key: string) => void;
 }) {
-  const sortDescription = useId();
-  // Only reorder the displayed rows. Selection, approval and export use the original queue.
   const entries = rows.map(row => ({row, name: reviewContributorName(row.userTypeId, users.get(row.userTypeId), row.walletAddress, "queue"), time: reviewTime(row.submission_timestamp)}));
   const sharedOffset = entries.every(item => item.time?.offset === entries[0].time?.offset) ? entries[0]?.time?.offset : null;
-  if (sort) {
-    entries.sort((a, b) => {
-      const compared = sort.field === "contributor"
-        ? a.name.localeCompare(b.name, "en", {numeric: true, sensitivity: "base"})
-        : Number(a.row.submission_timestamp) - Number(b.row.submission_timestamp);
-      return sort.direction === "ascending" ? compared : -compared;
-    });
-  }
-  function heading(field: QueueSort["field"], label: string) {
-    const direction = sort?.field === field ? sort.direction : undefined;
-    return <button type="button" onClick={() => onSort(field)} aria-pressed={Boolean(direction)}
-      aria-label={field === "contributor" ? "Sort by contributor" : "Sort by submission time"}
-      aria-describedby={direction ? sortDescription : undefined} data-direction={direction}>
-      <span>{label}</span><span className={styles.sortIcon} aria-hidden="true"/>
-    </button>;
-  }
-  return <div className={styles.queue}>
-    {sort && <span id={sortDescription} hidden>Sorted {sort.direction}</span>}
-    <div className={styles.tableHeading}>
-      {heading("contributor", "Contributor")}
-      {heading("submitted", sharedOffset ? `Submitted at (${sharedOffset})` : "Submitted at")}
-    </div>
-    <ul className={styles.rowList} aria-label="Contributors">{entries.map(({row, name, time}) => <li key={row.key}>
-      <button type="button" className={`${styles.submissionRow} ${selectedKey === row.key ? styles.selectedRow : ""}`}
-        aria-pressed={selectedKey === row.key} onClick={() => onSelect(row.key)}>
-        <code title={row.walletAddress ?? row.userTypeId}>{name}</code>
-        <span>{time ? `${time.date}, ${time.clock}${sharedOffset ? "" : " " + time.offset}` : "-"}</span>
-      </button>
-    </li>)}</ul>
-  </div>;
+  return <ReviewQueueList selectedKey={selectedKey} sort={sort} sharedOffset={sharedOffset}
+    onSort={onSort} onSelect={onSelect} entries={entries.map(({row, name, time}) => ({
+      name, key:row.key, title:row.walletAddress ?? row.userTypeId, timestamp:Number(row.submission_timestamp),
+      submitted:time ? `${time.date}, ${time.clock}${sharedOffset ? "" : " " + time.offset}` : "-",
+    }))}/>;
 }
 
 function ApprovalTime({dataset, questId, userTypeId, approvedAt}: {
@@ -298,20 +270,6 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   const {show, clear, snackbar} = useRevampSnackbar();
   const feedback = review.approval?.feedback;
   const count = review.approval?.userTypeIds.length ?? 0;
-  useEffect(() => {
-    if (!feedback || feedback.actorLockHash !== data.context.lockHash ||
-        feedback.campaignTypeId !== campaignTypeId.toLowerCase()) return clear();
-    if (announced.has(feedback)) return;
-    announced.add(feedback);
-    switch (feedback.result) {
-      case "approved":
-        show("success", count === 1 ? "1 submission approved." : `${count} submissions approved.`);
-        break;
-      case "canceled": show("warning", "Approval canceled in wallet."); break;
-      case "funded-canceled": show("warning", "Funds added. Approval canceled."); break;
-      case "rejected": show("error", "Approval transaction failed."); break;
-    }
-  }, [feedback, count, data.context.lockHash, campaignTypeId, show, clear]);
   const {portalContainer} = useRevampTheme();
   const {fetchSubmission} = useNostrFetch();
   // A results link can only focus an existing approved row in the authorized dataset.
@@ -385,11 +343,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   };
 
   function sortQuest(id: number, field: QueueSort["field"]) {
-    setSorts(previous => {
-      const current = previous[id];
-      const direction = current?.field === field && current.direction === "ascending" ? "descending" : "ascending";
-      return {...previous, [id]: {field, direction}};
-    });
+    setSorts(previous => ({...previous, [id]:nextQueueSort(previous[id], field)}));
   }
 
   const {authorizeExport} = review;
@@ -430,6 +384,35 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
     queue.totals.pending === 0 && !busy && !review.error && !review.refreshing;
   const closed = isApproved && !concluded && Number(campaign.ending_time) > 0 && now >= Number(campaign.ending_time) * 1000;
   const zone = closed ? decodeCreationDescription(campaign.metadata.long_description ?? "").timeZone : undefined;
+  useEffect(() => {
+    if (!feedback || feedback.actorLockHash !== data.context.lockHash ||
+        feedback.campaignTypeId !== campaignTypeId.toLowerCase()) return clear();
+    if (announced.has(feedback)) return;
+    announced.add(feedback);
+    switch (feedback.result) {
+      case "approved": {
+        // Only a new confirmation may move the reviewer out of Pending.
+        // Leave other quests and a manually selected filter alone.
+        const approval = review.approval;
+        if (closed && approval?.phase === "confirmed" && status === "pending" &&
+            (questFilter === "all" || questFilter === String(approval.questId)) &&
+            !queue.totals.pending && count > 0) {
+          const approved = new Set((queue.byQuest.get(approval.questId) ?? [])
+            .filter(row => row.status === "approved").map(row => row.userTypeId));
+          if (approval.userTypeIds.every(id => approved.has(normalizeReviewId(id)))) {
+            setStatus("approved");
+            setExpandedId(approval.questId);
+            setSelected({});
+          }
+        }
+        show("success", count === 1 ? "1 submission approved." : `${count} submissions approved.`);
+        break;
+      }
+      case "canceled": show("warning", "Approval canceled in wallet."); break;
+      case "funded-canceled": show("warning", "Funds added. Approval canceled."); break;
+      case "rejected": show("error", "Approval transaction failed."); break;
+    }
+  }, [feedback, count, data.context.lockHash, campaignTypeId, show, clear, closed, review.approval, status, questFilter, queue]);
   const canReopen = closed && !reviewerCase && !mixedCase && !mutationBlock && !busy && !review.error &&
     !review.refreshing && supportsDeadlineChange(data);
   const refresh = () => void review.refresh();

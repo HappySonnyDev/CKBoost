@@ -41,6 +41,8 @@ function Requirement({ met, children, progress }: { met: boolean | null; childre
 
 type StandingProps = {
   headingRef?: Ref<HTMLHeadingElement>;
+  // A closing dialog may restore focus only to the same wallet and period.
+  claimKey?: string | null;
   row: LeaderboardRow | null;
   count: number;
   connected: boolean;
@@ -58,7 +60,7 @@ type StandingProps = {
   onConnect: () => void;
 };
 
-export function LeaderboardStanding({ headingRef, row, count, connected, ready, manual, period, concluded, now, claim, rankingUnavailable, walletLabel, accountProvider, onClaim, onConnect, onRefreshRewards }: StandingProps) {
+export function LeaderboardStanding({ headingRef, row, count, connected, ready, manual, period, concluded, now, claim, claimKey, rankingUnavailable, walletLabel, accountProvider, onClaim, onConnect, onRefreshRewards }: StandingProps) {
   const showResult = period && ready && connected && concluded;
   const checks = period && ready && connected && !rankingUnavailable ? leaderboardEligibility({ row, period, manual, concluded }) : null;
   const showProgress = period && checks && !concluded && now >= period.startAtMs && now < period.endAtMs;
@@ -69,7 +71,7 @@ export function LeaderboardStanding({ headingRef, row, count, connected, ready, 
     <div className={styles.standingHeader}>
       <h2 ref={headingRef} tabIndex={-1}>Your standing</h2>
       {showResult && (claim === "ready" || claim === "saved" ?
-        <RevampButton size="small" onClick={event=>onClaim(event.currentTarget)}>{claim === "saved" ? "Check claim" : "Claim reward"}</RevampButton>
+        <RevampButton key={claimKey} size="small" onClick={event=>onClaim(event.currentTarget)}>{claim === "saved" ? "Check claim" : "Claim reward"}</RevampButton>
         : label && <span role="status" className={styles.concluded}>{label}</span>)}
     </div>
     {!connected ? <>

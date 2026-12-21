@@ -3,6 +3,7 @@
 import { useRef, useState, type RefObject } from "react";
 import type { ccc } from "@ckb-ccc/connector-react";
 import { campaignPointUnit } from "@/lib/revamp/campaign-labels";
+import { WORKFLOW_LIMITS } from "@/lib/revamp/reward-workflow-codec";
 import {
   assignPlace,
   displayPrize,
@@ -14,6 +15,7 @@ import {
   type CampaignWinners,
   type CampaignPrize,
 } from "@/lib/revamp/campaign-conclusion";
+import { WinnerSelection } from "./winner-selection";
 import { OrganizerPayoutInfo } from "./reward-conclusion-dialog";
 import { RevampButton, RevampIcon, RevampInput, RevampSelect } from "./ui";
 import ui from "./reward-workflow-preview.module.css";
@@ -53,14 +55,11 @@ const format = (row: AwardUnits, key: keyof AwardUnits) =>
 const short = (address: string) => address.slice(0, 6) + "…" + address.slice(-6);
 
 export function WinnerPicker({ quests, choices, asset, update }: Common) {
-  const [index, focus] = useState(0);
-  const [search, query] = useState("");
-  const choice = choices[index],
-    needle = search.trim().toLowerCase();
-  const matches = quests[index].candidates.filter((c) =>
-    [c.name, c.user, c.address].some((v) => v.toLowerCase().includes(needle))
-  );
-  function select(user: ccc.Hex, checked: boolean) {
+  // A contributor winning two different quests consumes two award slots.
+  const atLimit = choices.reduce((sum, item) => sum + item.selected.length, 0) >= WORKFLOW_LIMITS.awards;
+  function select(index: number, user: ccc.Hex, checked: boolean) {
+    if (checked && atLimit) return;
+    const choice = choices[index];
     const selected = checked ? [...choice.selected, user] : choice.selected.filter((v) => v !== user);
     // Amounts belong to places, so only discard the last slot when removing someone.
     const preferred = firstAsset(quests[index].fundedByAsset, asset);
@@ -73,60 +72,12 @@ export function WinnerPicker({ quests, choices, asset, update }: Common) {
     update(index, { ...choice, same, selected, placements, ranked: choice.ranked && selected.length <= 3 });
   }
   return (
-    <div className={ui.winnerSelection}>
-      <div className={styles.tabs}>
-        {quests.map((q, i) => (
-          <button
-            key={q.id}
-            aria-pressed={i === index}
-            onClick={() => {
-              focus(i);
-              query("");
-            }}
-          >
-            <strong>
-              Quest {i + 1} · {q.title}
-            </strong>
-            <span>{choices[i].selected.length} selected</span>
-          </button>
-        ))}
-      </div>
-      <div className={styles.list} data-funded={quests[index].fundedByAsset ? true : undefined}>
-        <div className={ui.search}>
-          <RevampIcon name="search" />
-          <RevampInput
-            aria-label="Search contributors"
-            placeholder="Search contributors"
-            value={search}
-            onChange={(e) => query(e.target.value)}
-          />
-          {search && (
-            <button aria-label="Clear search" className={styles.clear} onClick={() => query("")}>
-              <span aria-hidden />
-            </button>
-          )}
-        </div>
-        <p role="status">
-          {matches.length} {matches.length === 1 ? "result" : "results"}
-        </p>
-        <div className={ui.candidates} data-candidates="">
-          {matches.map((c) => (
-            <label key={c.user}>
-              <input
-                type="checkbox"
-                checked={choice.selected.includes(c.user)}
-                onChange={(e) => select(c.user, e.target.checked)}
-              />
-              <strong>{c.name}</strong>
-              <span title={c.address}>{short(c.address)}</span>
-            </label>
-          ))}
-          {!matches.length && (
-            <p>{needle ? "No contributors match this search." : "No approved contributors for this quest."}</p>
-          )}
-        </div>
-      </div>
-    </div>
+    <WinnerSelection
+      quests={quests}
+      selections={choices.map((choice) => choice.selected)}
+      limit={atLimit ? WORKFLOW_LIMITS.awards : undefined}
+      onSelect={select}
+    />
   );
 }
 
@@ -337,9 +288,9 @@ function AwardSummary({ group, pointsOnly, prefix }: {
       </tbody>
       <tfoot>
         <tr>
-          <th>{pointsOnly || mixed ? prefix + " total" : "Quest total"}</th>
+          <th scope="row">{pointsOnly || mixed ? prefix + " total" : "Quest total"}</th>
           {visible.map((key) => (
-            <th key={key} data-label={heading(key)}>{format(group.subtotal, key)}</th>
+            <td key={key} data-label={heading(key)}>{format(group.subtotal, key)}</td>
           ))}
         </tr>
       </tfoot>

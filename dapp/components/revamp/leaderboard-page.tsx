@@ -181,7 +181,7 @@ export function LeaderboardPage({selectedPeriod, onSelectPeriod}: {
               ready={standingReady} manual={manual} period={period} concluded={concluded} now={now}
               accountProvider={metaMaskProvider(wallet?.name, signerInfo?.signer)}
               walletLabel={claim === "unallocated" && account.address ? shortWallet(account.address) : undefined}
-              claim={savedClaim ? "saved" : claim} rankingUnavailable={state.finalRankingUnavailable}
+              claim={savedClaim ? "saved" : claim} claimKey={claimKey} rankingUnavailable={state.finalRankingUnavailable}
               onRefreshRewards={publishing&&!state.checkingClaim ? ()=>void state.refreshClaim() : undefined}
               onClaim={button=>{
                 if(!claimKey)return;

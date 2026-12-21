@@ -613,6 +613,121 @@ describe("live review authority and transaction lifecycle", () => {
       expect(client.waitTransaction).not.toHaveBeenCalled();
     });
 
+    it.each(["account", "permission"])("revalidates the current %s before recovering another tab's approval", async change => {
+      const first = await load(), second = await load();
+      send.mockRejectedValueOnce(Error("Node lost response"));
+      await act(async () => first.result.current.approve(0, currentRows()));
+      // The connector may keep the same signer object during an account change.
+      if (change === "account") currentHash = otherOwner;
+      else setQaReviewer(false, "edit");
+      await act(async () => second.result.current.approve(0, currentRows()));
+      expect(second.result.current.approval?.txHash).toBeUndefined();
+      expect(second.result.current.dataset).toBeNull();
+      expect(localStorage.getItem(storageKey())).toContain(hash);
+      expect(signer.sendTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["committed", "rejected"])("retains a saved %s result for the original wallet if the account changes during confirmation", async status => {
+      send.mockRejectedValueOnce(Error("RPC timeout"));
+      const {result} = await load();
+      await act(async () => result.current.approve(0, currentRows()));
+      client.waitTransaction.mockImplementationOnce(async () => {
+        currentHash = otherOwner;
+        if (status === "rejected") throw Error("Rejected");
+        return confirmed();
+      });
+      client.getTransactionNoCache.mockResolvedValueOnce({status,transaction:tx});
+      await act(async () => result.current.checkConfirmation());
+      expect(result.current.approval?.feedback).toBeUndefined();
+      expect(result.current.dataset).toBeNull();
+      expect(localStorage.getItem(storageKey())).toContain(hash);
+      expect(signer.sendTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["wallet switch and RPC timeout", "receipt read failure"])("hides the stale queue and recovers the original approval after %s", async failure => {
+      send.mockRejectedValueOnce(Error("RPC timeout"));
+      const {result} = await load();
+      await act(async () => result.current.approve(0, currentRows()));
+      const saved = localStorage.getItem(storageKey());
+      expect(saved).toContain(hash);
+      if (failure === "wallet switch and RPC timeout") {
+        currentHash = otherOwner;
+        mockProtocol.mockRejectedValueOnce(Error("Protocol RPC timed out"));
+      }
+      const storage = failure === "receipt read failure"
+        ? jest.spyOn(Storage.prototype, "getItem").mockImplementationOnce(() => {throw Error("Storage unavailable");})
+        : undefined;
+      try {await act(async () => result.current.checkConfirmation());} finally {storage?.mockRestore();}
+      expect(result.current.access).toBe("error");
+      expect(result.current.error).toContain("Could not verify review access");
+      expect(result.current.dataset).toBeNull();
+      expect(result.current.approval).toBeNull();
+      expect(result.current.busy).toBe(false);
+      expect(localStorage.getItem(storageKey())).toBe(saved);
+      currentHash = reviewer;
+      await act(async () => result.current.refresh(true));
+      expect(result.current.access).toBe("allowed");
+      expect(result.current.approval).toMatchObject({phase:"pending",txHash:hash});
+      expect(result.current.busy).toBe(true);
+      await act(async () => result.current.checkConfirmation());
+      expect(result.current.approval?.phase).toBe("confirmed");
+      expect(localStorage.getItem(storageKey())).toBeNull();
+      expect(signer.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["pending", "rejected"])("keeps an Edit to View downgrade when the original approval is %s", async status => {
+      send.mockRejectedValueOnce(Error("RPC timeout"));
+      const {result} = await load();
+      await act(async () => result.current.approve(0, currentRows()));
+      setQaReviewer(true, "view");
+      client.waitTransaction.mockRejectedValueOnce(Error("Wait ended"));
+      client.getTransactionNoCache.mockResolvedValueOnce({status,transaction:tx});
+      await act(async () => result.current.checkConfirmation());
+      expect(result.current.dataset?.context.capabilities.canViewSubmissions).toBe(true);
+      expect(result.current.dataset?.context.capabilities.canReviewSubmissions).toBe(false);
+      expect(result.current.approval?.phase).toBe(status === "pending" ? "pending" : "error");
+      expect(result.current.busy).toBe(status === "pending");
+      if (status === "pending") expect(localStorage.getItem(storageKey())).toContain(hash);
+      else expect(localStorage.getItem(storageKey())).toBeNull();
+      expect(signer.sendTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a newer quest pending when an older confirmation returns late in another tab", async () => {
+      campaign.quests.push({...campaign.quests[0], quest_id:1});
+      send.mockRejectedValueOnce(Error("RPC timeout"));
+      const {result} = await load();
+      await act(async () => result.current.approve(0, currentRows()));
+      const key = storageKey();
+      const next = {...JSON.parse(localStorage.getItem(key)!), txHash:campaignHash, questId:1, input:{txHash:hash,index:"0"}};
+      client.waitTransaction.mockImplementationOnce(async () => {
+        // The other tab confirmed quest 0, then started quest 1.
+        localStorage.setItem(key, JSON.stringify(next));
+        return confirmed();
+      });
+      await act(async () => result.current.checkConfirmation());
+      expect(result.current.approval).toMatchObject({phase:"pending", questId:1, txHash:campaignHash});
+      expect(result.current.busy).toBe(true);
+      expect(localStorage.getItem(key)).toContain(campaignHash);
+      expect(signer.sendTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not roll back a later approval or permission downgrade while confirming an older receipt", async () => {
+      send.mockRejectedValueOnce(Error("RPC timeout"));
+      const {result} = await load();
+      await act(async () => result.current.approve(0, currentRows()));
+      setQaReviewer(true, "view");
+      const next = {...campaign, quests:[{...campaign.quests[0],accepted_submission_user_type_ids:[userId,otherOwner]}]};
+      const latest = mockCampaign.getMockImplementation()!;
+      mockCampaign.mockImplementation(async () => ({...await latest(), outputData:next, outPoint:{txHash:campaignHash,index:1n}}));
+      await act(async () => result.current.checkConfirmation());
+      expect(result.current.approval?.phase).toBe("confirmed");
+      expect(result.current.dataset?.context.capabilities.canReviewSubmissions).toBe(false);
+      expect(result.current.dataset?.context.campaignCell.outPoint.txHash).toBe(campaignHash);
+      expect(result.current.dataset?.campaignData.quests[0].accepted_submission_user_type_ids).toEqual([userId,otherOwner]);
+      expect(localStorage.getItem(storageKey())).toBeNull();
+    });
+
     it("prevents a broadcast on quota failure and never records an unsubmitted wallet cancellation", async () => {
       const {result} = await load();
       jest.mocked(signer.sendTransaction).mockRejectedValueOnce(Error("Wallet request cancelled"));

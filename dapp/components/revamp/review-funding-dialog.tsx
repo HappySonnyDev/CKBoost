@@ -11,6 +11,7 @@ import type {readReviewFundingWallet} from "@/lib/revamp/review-funding-wallet";
 import {CreationModal} from "./creation-modal";
 import {FigmaIcon} from "./figma-icon";
 import {RevampButton, RevampInput} from "./ui";
+import {useFundingCalculation} from "./use-funding-calculation";
 import styles from "./reward-workflow-preview.module.css";
 import layout from "./review-funding-dialog.module.css";
 
@@ -51,7 +52,7 @@ function review(plan: ApprovalFundingPlan, native: string, token: string, wallet
       const total = deposit.native + storage + wallet.change;
       if (deposit.token > wallet.token) return {error:"Insufficient QAUDT in this wallet."};
       if (total > wallet.native) return {error:"Insufficient tCKB for rewards, storage and wallet change."};
-      if (total + wallet.fee > wallet.native) return {error:"Not enough tCKB for the network fee."};
+      if (total <= wallet.largest && total + wallet.fee > wallet.native) return {error:"Not enough tCKB for the network fee."};
       if (total + wallet.fee > wallet.largest) return {error:"One wallet cell must cover the deposit, storage, fee and change."};
     }
     const left = {native:plan.required.native ? remaining.native : 0n, token:plan.required.token ? remaining.token : 0n};
@@ -69,7 +70,7 @@ function review(plan: ApprovalFundingPlan, native: string, token: string, wallet
 export function useReviewFundingWallet(signer: ccc.Signer, actor: string, open: boolean, hasToken: boolean) {
   const {wallet: connector, signerInfo} = ccc.useCcc();
   const connectedSigner = signerInfo?.signer;
-  const walletChanged = !!connectedSigner && connectedSigner !== signer;
+  const walletChanged = connectedSigner !== signer;
   // CCC labels the passkey connector "JoyID Passkey". Its signer name alone
   // identifies a chain (CKB, BTC, …), not the wallet providing the account.
   const joyId = connectedSigner === signer && /^joyid(?: passkey)?$/i.test(connector?.name?.trim() ?? "");
@@ -117,11 +118,10 @@ export function useReviewFundingWallet(signer: ccc.Signer, actor: string, open: 
 
 export function ReviewFundingDialog({plan, signer, actor, campaignTypeId, onTopUp}: Props) {
   const [open, setOpen] = useState(true);
-  const [expanded, setExpanded] = useState(false);
+  const info = useFundingCalculation();
   const [native, setNative] = useState(plainCkb(plan.suggested.native));
   const [token, setToken] = useState(plan.suggested.token.toString());
   const triggerId = useId();
-  const calculationId = useId();
   const hasToken = plan.required.token > 0n;
   const multi = hasToken && plan.required.native > 0n;
   const label = "Fund & approve " + plan.selectedCount;
@@ -131,22 +131,18 @@ export function ReviewFundingDialog({plan, signer, actor, campaignTypeId, onTopU
     <RevampButton id={triggerId} variant="secondary" onClick={() => setOpen(true)}>{label}</RevampButton>
     <CreationModal open={open} title="Fund & approve" kind="funding" returnFocusId={triggerId}
       description="Review the deposit first, then approve separately after confirmation."
-      onEscapeKeyDown={event => {
-        if (expanded) {event.preventDefault(); setExpanded(false);}
-      }}
-      onClose={() => {setOpen(false); setExpanded(false);}}>
-      <section className={styles.fundingTotal + " " + layout.anchor}>
+      onEscapeKeyDown={info.onEscapeKeyDown}
+      onClose={() => {setOpen(false); info.close();}}>
+      <section className={styles.fundingTotal + " " + layout.anchor} onMouseLeave={info.onMouseLeave}>
         <span>Reward top-up + fee buffer for {plan.pendingCount} pending {plan.pendingCount === 1 ? "submission" : "submissions"}</span>
         <div><strong>{describe({...plan.suggested, native:plan.suggested.native + buffer})}</strong>
-          <button type="button" className={styles.infoButton} aria-label="Funding calculation"
-            onBlur={() => setExpanded(false)}
-            aria-expanded={expanded} aria-controls={calculationId} onClick={() => setExpanded(!expanded)}><span/></button>
+          <button type="button" className={styles.infoButton} {...info.trigger}><span/></button>
           {wallet && <span className={layout.reserves}>
-            {plan.suggested.token > 0n && <span>Storage · {ckb(wallet.storage)}</span>}
+            {hasToken && /^\d*[1-9]\d*$/.test(token) && <span>Storage · {ckb(wallet.storage)}</span>}
             <span>Min. wallet change · {ckb(wallet.change)}</span>
           </span>}
         </div>
-        {expanded && <div className={layout.calculation} id={calculationId} role="tooltip">
+        {info.open && <div className={layout.calculation} id={info.id} role="tooltip">
           <strong>How we calculated this</strong>
           {calculation(plan, "native")}
           {calculation(plan, "token")}

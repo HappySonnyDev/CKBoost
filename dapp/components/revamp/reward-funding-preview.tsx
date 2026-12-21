@@ -6,17 +6,17 @@ import {exactPreviewBonus} from "@/lib/revamp/reward-preview-model";
 import type {RewardScreen} from "@/lib/revamp/reward-preview-screens";
 import {RewardPreviewModal} from "./reward-preview-ui";
 import {RevampButton, RevampInput} from "./ui";
+import {useFundingCalculation} from "./use-funding-calculation";
 import styles from "./reward-workflow-preview.module.css";
 
 type Amounts = {ckb: bigint; rusd: bigint};
 const unit = 100_000_000n;
 
-// Local fixtures only. The first approval uses 3 of the 8 RUSD in frame 4689:50170.
+// In 4689:50170 each reward costs 5 RUSD. The 2 RUSD already in the pool
+// reduce the deposit, regardless of which submission is approved first.
 export function previewApprovalCost(names: string[], screen: RewardScreen["key"]): Amounts {
   const count = BigInt(names.length);
-  const rusd = screen === "fund-multiple"
-    ? names.reduce((sum, name) => sum + (name === "Noah Park" ? 3n : 5n), 0n)
-    : screen === "reviewer-edit" ? count * 5n : 0n;
+  const rusd = screen === "fund-multiple" || screen === "reviewer-edit" ? count * 5n : 0n;
   return {ckb: count * 100n * unit, rusd: rusd * unit};
 }
 
@@ -57,12 +57,19 @@ export function RewardFundingPreview({screen, pending, selected, pool, wallet, o
   const address = exact ? "ckt113930…932942902x4k" : "ckt1…9x4k";
   const [ckb, setCkb] = useState(units(exact ? minimum.ckb : suggested.ckb));
   const [rusd, setRusd] = useState(units(suggested.rusd));
-  const [calculation, setCalculation] = useState(screen === "fund-calculation");
+  const info = useFundingCalculation(screen === "fund-calculation");
   const [copyStatus, setCopyStatus] = useState("");
   const [submitted, setSubmitted] = useState(false);
 
   // The illustrative 1 CKB allowance is separate from the rewards deposited.
   const describe = ({ckb, rusd}: Amounts) => units(ckb) + " CKB" + (multi ? " + " + units(rusd) + " RUSD" : "");
+  function calculation(asset: keyof Amounts) {
+    if (!all[asset]) return null;
+    const format = (value: bigint) => units(value) + " " + asset.toUpperCase();
+    return <p>{pending.length} × {format(all[asset] / BigInt(pending.length))} {pool[asset] > all[asset]
+      ? `covered by ${format(pool[asset])} available`
+      : `− ${format(pool[asset])} available = ${format(suggested[asset])}`}</p>;
+  }
   function review() {
     try {
       const topUp = {ckb: exactPreviewBonus(ckb, "ckb-testnet"), rusd: multi ? exactPreviewBonus(rusd, "rusd") : 0n};
@@ -98,21 +105,23 @@ export function RewardFundingPreview({screen, pending, selected, pool, wallet, o
   );
 
   return (
-    <RewardPreviewModal funding title="Fund & approve" onClose={onClose}
+    <RewardPreviewModal funding title="Fund & approve" onClose={onClose} onEscapeKeyDown={info.onEscapeKeyDown}
       description={selected.length === 1 ? "Add reward funding before approving this submission." : "Add reward funding before approving these submissions."}>
-      <section className={styles.fundingTotal}>
+      <section className={styles.fundingTotal} onMouseLeave={info.onMouseLeave}>
         <span>Suggested wallet total for {pending.length} pending submission{pending.length === 1 ? "" : "s"}</span>
-        <div>
+        <div className={styles.suggestion}>
           <strong>{describe({...suggested, ckb: suggested.ckb + unit})}</strong>
-          <button type="button" className={styles.infoButton} aria-label="Funding calculation"
-            aria-expanded={calculation} onClick={() => setCalculation(!calculation)}><span /></button>
+          <button type="button" className={styles.infoButton} {...info.trigger}><span /></button>
+          {info.open && <div className={styles.calculationSlot}>
+            <div className={styles.calculation} role="tooltip" id={info.id}>
+              <strong>How we calculated this</strong>
+              {calculation("ckb")}
+              {calculation("rusd")}
+              <p>+ 1 CKB network fee buffer</p>
+              <p>Your wallet shows the actual network fee.</p>
+            </div>
+          </div>}
         </div>
-        {calculation && <div className={styles.calculation} role="tooltip">
-          <strong>How funding is calculated</strong>
-          <p>Pending submissions ({pending.length}) require {describe(all)}. Available quest funding is {describe(pool)}.</p>
-          <p>Top up {describe(suggested)} for all pending submissions. The suggested wallet total includes an extra 1 CKB for estimated fees and storage.</p>
-          <p>Minimum top-up for this selection is {describe(minimum)}.</p>
-        </div>}
       </section>
       {!multi && walletRow}
       <div className={styles.fundingFields}>

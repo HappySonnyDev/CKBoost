@@ -37,7 +37,8 @@ it("separates configured rewards, original tokens and their storage without prom
   expect(await panel.findByText("200 QAUDT")).toBeVisible();
   expect(panel.getByText("QAUDT cell storage · 308 tCKB")).toBeVisible();
   expect(panel.queryByText("308 tCKB")).toBeNull();
-  expect(panel.getByText(/doesn’t support withdrawals/)).toBeVisible();
+  expect(panel.getByText(/Quest funds stay locked during review/)).toBeVisible();
+  expect(panel.getByText(/This quest balance can’t be withdrawn after conclusion/)).toBeVisible();
   expect(panel.getByText(/Pending submissions may still need funding/)).toBeVisible();
   expect(panel.getByText(/Earned rewards and winner bonuses are held separately/)).toBeVisible();
   expect(panel.queryByRole("button")).toBeNull();

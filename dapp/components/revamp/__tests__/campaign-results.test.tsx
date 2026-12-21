@@ -108,6 +108,22 @@ it("distinguishes a points asset by its full script without inventing token payo
   expect(screen.getByText("15 Points")).toBeVisible();
   expect(screen.queryByText(/CKB|QAUDT/)).toBeNull();
 });
+it("keeps an unverified personal award visible without promising it can be claimed",()=>{
+  const results=build([{...first,claimed:false,amounts:[0n,15n,0n]}]);
+  const props={results,me:b,meLock:"0x11"};
+  const {rerender}=render(<CampaignResultsPanel {...props}/>);
+  expect(screen.getAllByText("Claim unavailable")).toHaveLength(2);
+  expect(screen.getByText(/couldn’t verify this claim/)).toBeVisible();
+  expect(screen.queryByText("Claimable")).toBeNull();
+  expect(screen.queryByRole("link")).toBeNull();
+  results.groups[0].winners[0].pointsClaim={campaignId:"0x"+"cd".repeat(32),lockHash:"0x11"};
+  rerender(<CampaignResultsPanel {...props}/>);
+  expect(screen.queryByText("Claim unavailable")).toBeNull();
+  expect(screen.getByRole("link",{name:"Claim Points"})).toBeVisible();
+  rerender(<CampaignResultsPanel {...props} meLock="0x22"/>);
+  expect(screen.getByText("Claim unavailable")).toBeVisible();
+  expect(screen.queryByRole("link")).toBeNull();
+});
 it("offers the verified Points claim only to the matching active profile and wallet",()=>{
   const campaignId="0x"+"cd".repeat(32),lockHash="0x"+"ab".repeat(32);
   const award={...first,claimed:false,amounts:[0n,15n,0n]};

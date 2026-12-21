@@ -7,6 +7,7 @@
 .results h2 { font-size:24px; line-height:32px; font-weight:700; }
 .results p { margin-top:4px; color:var(--ckb-text-secondary); }
 .results small { display:block; font-size:12px; line-height:16px; color:var(--ckb-text-secondary); }
+.results:has(> .celebration:not([data-color="violet"])) { gap:16px; }
 .celebration {
   display:flex;
   align-items:center;
@@ -42,6 +43,15 @@
 .legend { min-height:36px; color:var(--ckb-text-muted); }
 .award { border-top:1px solid var(--ckb-border-subtle); min-height:61px; padding-block:8px; }
 .award > * { min-width:0; justify-self:start; }
+.award > [data-pill] {
+  max-width:100%;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  height:auto;
+  min-height:24px;
+  padding-block:3px;
+}
+.winners[data-action="true"] .award > [data-pill] { max-width:calc(100% - 8px); }
 @container (min-width:741px) {
   .awardAmounts { padding-inline-end:8px; max-width:100%; }
 }

@@ -10,6 +10,22 @@ jest.mock("@/lib/revamp/completion-claims",()=>({COMPLETION_ACCEPTANCE_ACCOUNT:"
 const data={actor:{hash:()=>actor},points:{totalAmount:1n,cells:[{}]},qaudt:{totalAmount:100n,cells:[{}]}},prepared={asset:"points",actorLockHash:actor,amountUnits:"1",newStorageShannons:"0",feeShannons:"100000",transactionHash:`0x${"33".repeat(32)}`},receipt={...prepared,schema:"ckboost-completion-claim-receipt/v1",phase:"broadcast-attempted"}as unknown as CompletionClaimReceipt;
 beforeEach(()=>{jest.clearAllMocks();mockReceipt=null;mockSigner={client:mockClient,getRecommendedAddressObj:async()=>({script:{hash:()=>actor}})};jest.mocked(readCompletionClaims).mockResolvedValue(data as never);jest.mocked(prepareCompletionClaim).mockResolvedValue(prepared as never);});
 function mount(){return render(<RevampThemeProvider><CompletionClaims/></RevampThemeProvider>);}
+test("an archived task claim stays retired if the balance refresh fails", async () => {
+  mockReceipt=receipt;
+  jest.mocked(checkCompletionClaim).mockResolvedValueOnce({status:"confirmed", confirmations:5})
+    .mockImplementationOnce(async () => {mockReceipt=null;return {status:"confirmed", confirmations:6};});
+  mount();
+  const check = {name:"Check task claim confirmation"};
+  fireEvent.click(await screen.findByRole("button",check));
+  await screen.findByText(/pending · 5\/6/);
+  jest.mocked(readCompletionClaims).mockRejectedValueOnce(Error("Indexer unavailable"));
+  fireEvent.click(screen.getByRole("button",check));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("button",check)).toBeNull();
+  expect(screen.queryByRole("button",{name:"Review Points claim"})).toBeNull();
+  expect(screen.getByRole("button",{name:"Refresh task rewards"})).toBeEnabled();
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+});
 async function review(){fireEvent.click(await screen.findByRole("button",{name:"Review Points claim"}));await screen.findByRole("button",{name:"Confirm & sign Points claim"});}
 test("reading both assets never signs or prepares; each asset has an explicit review",async()=>{mount();await screen.findByText("Available: 1 Points");expect(screen.getByText("Available: 100 QAUDT")).toBeInTheDocument();expect(prepareCompletionClaim).not.toHaveBeenCalled();await review();expect(screen.getByLabelText("Original task claim review")).toHaveTextContent("ckt1-frozen-gp89");expect(screen.getByLabelText("Original task claim review")).toHaveTextContent("0.001 tCKB");expect(signCompletionClaim).not.toHaveBeenCalled();});
 test("other wallets see the Account 2 instruction and disabled signing entry",async()=>{jest.mocked(readCompletionClaims).mockResolvedValue({...data,actor:{hash:()=>"other"}}as never);mount();await screen.findByText(/Switch to Account 2/);expect(screen.getByRole("button",{name:"Review Points claim"})).toBeDisabled();expect(screen.getByRole("button",{name:"Review QAUDT claim"})).toBeDisabled();});

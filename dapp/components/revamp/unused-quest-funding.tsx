@@ -78,7 +78,8 @@ function OriginalFunding({id, actor, signer, cell}:Scope) {
             <p>Remaining storage capacity · {formatCkb(balances.nativeBalance)}</p>}
         </>}
     </div>
-    {balances && <p>This campaign’s contract doesn’t support withdrawals. Pending submissions may still need funding.
+    {balances && <p>Quest funds stay locked during review. Pending submissions may still need funding.
+      This quest balance can’t be withdrawn after conclusion.
       Earned rewards and winner bonuses are held separately.</p>}
   </section>;
 }

@@ -13,6 +13,7 @@ import {
 } from "@/lib/revamp/reward-workflow-qaudt";
 import { workflowTokenLabel, type WorkflowTokenKind } from "@/lib/revamp/reward-workflow-token";
 import { workflowReserved, workflowTotals } from "@/lib/revamp/reward-workflow-codec";
+import { REVIEW_SCAN_TIMEOUT_MS, withReviewDeadline } from "@/lib/revamp/review-request";
 import {
   TokenFeedback,
   WorkflowTokenNav,
@@ -109,16 +110,17 @@ export function RewardWorkflowQaudt({
     void (async () => {
       try {
         if (!signer) return;
-        const actor = (await signer.getRecommendedAddressObj()).script.hash();
-        if (!guard() || restore(actor).blocked) return;
-        const data = await readWorkflowQaudt(signer, campaignTypeId, guard, tokenKind);
-        if (guard()) {
+        await withReviewDeadline(async (activeRead) => {
+          const actor = (await signer.getRecommendedAddressObj()).script.hash();
+          if (!activeRead() || restore(actor).blocked) return;
+          const data = await readWorkflowQaudt(signer, campaignTypeId, activeRead, tokenKind);
+          if (!activeRead()) return;
           requireToken(data, tokenKind);
           if (data.actor.hash() !== actor) throw Error("Wallet changed. Refresh token balances.");
           setLoaded({ scope, data });
           if (data.mixed) setDeposit("1");
           setQuest(String(data.state.quotas[0]?.quest ?? ""));
-        }
+        }, REVIEW_SCAN_TIMEOUT_MS, "The balance check timed out. Refresh token balances.", guard);
       } catch (e) {
         if (guard()) setError(message(e));
       } finally {
@@ -129,7 +131,7 @@ export function RewardWorkflowQaudt({
       stopped = true;
     };
   }, [scope, signer, campaignTypeId, tokenKind, restore, current]);
-  async function run(fn: () => Promise<void>) {
+  async function run(fn: () => Promise<void>, recoverSignature = false) {
     if (running.current) return;
     running.current = true;
     setBusy(true);
@@ -141,7 +143,7 @@ export function RewardWorkflowQaudt({
       if (current()) {
         setPrepared(null);
         setError(message(e));
-        if (signer)
+        if (signer && recoverSignature)
           try {
             const actor = (await signer.getRecommendedAddressObj()).script.hash();
             if (current()) restore(actor);
@@ -160,15 +162,15 @@ export function RewardWorkflowQaudt({
       const actor = view.actor.hash();
       const pending = restore(actor);
       if (pending.action || pending.results) throw Error("A saved action must be confirmed before another action.");
-      const p = await prepareWorkflowQaudt(
+      const p = await withReviewDeadline((guard) => prepareWorkflowQaudt(
         signer,
         campaignTypeId,
         operation,
         operation === "fund" ? Number(quest) : 0,
         operation === "fund" ? deposit : "0",
-        current,
+        guard,
         ...(tokenKind === "points" ? ([tokenKind] as const) : ([] as const))
-      );
+      ), REVIEW_SCAN_TIMEOUT_MS, "The review timed out. Check balances before trying again.", current);
       if (!current()) return;
       requireToken(p, tokenKind);
       if (p.actorLockHash !== actor || p.campaignTypeId !== campaignTypeId || p.operation !== operation)
@@ -183,15 +185,19 @@ export function RewardWorkflowQaudt({
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const reviewClaimButton = useRef<HTMLButtonElement>(null);
   const returnToClaim = useRef(false);
+  const savedClaim = claims && receipt?.operation === "claim" ? receipt.transactionHash : undefined;
   useEffect(() => {
-    if (prepared && !receipt) {
+    // Balances inserted above a recovered claim change its scroll position.
+    // A status update for the same receipt must not reset the reader to the top.
+    const restored = savedClaim && !loading && document.activeElement === document.body;
+    if ((prepared && !savedClaim) || restored) {
       reviewHeading.current?.focus({ preventScroll: true });
       reviewHeading.current?.scrollIntoView?.({ block: "start" });
     } else if (returnToClaim.current) {
       returnToClaim.current = false;
       reviewClaimButton.current?.focus();
     }
-  }, [prepared, receipt]);
+  }, [prepared, savedClaim, loading]);
   function submit() {
     void run(async () => {
       if (!signer || !preview || !samePage) return;
@@ -222,16 +228,32 @@ export function RewardWorkflowQaudt({
         restore(actor);
         setNotice({ confirmed: false, text: "Transaction submitted. Check confirmation before the next step." });
       }
-    });
+    }, true);
   }
   function confirm() {
     void run(async () => {
       if (!signer || !receipt) return;
-      const result = await workflowQaudtAction.confirmation(signer.client, receipt, current);
-      if (!current()) return;
+      const checkReceipt = () => {
+        const latest = workflowQaudtAction.read(campaignTypeId, receipt.actorLockHash);
+        if (!sameTokenReceipt(latest, receipt)) {
+          setLoaded(null);
+          restore(receipt.actorLockHash);
+          throw Error("The saved action changed. Refresh balances and check the latest receipt.");
+        }
+      };
+      const result = await withReviewDeadline(async (guard) => {
+        checkReceipt();
+        const status = await workflowQaudtAction.confirmation(signer.client, receipt, guard);
+        if (!guard()) return;
+        checkReceipt();
+        if (status.status === "confirmed") {
+          if (status.confirmations < 6) throw Error("Awaiting six confirmations. Keep the saved receipt.");
+          await workflowQaudtAction.archiveConfirmed(signer.client, receipt, guard);
+        }
+        return status;
+      }, REVIEW_SCAN_TIMEOUT_MS, "The confirmation check timed out. Keep the saved receipt and check again.", current);
+      if (!current() || !result) return;
       if (result.status === "confirmed") {
-        await workflowQaudtAction.archiveConfirmed(signer.client, receipt, current);
-        if (!current()) return;
         setNotice({ confirmed: true, text: `${title(receipt.operation)} confirmed.` });
         setPrepared(null);
         setAttempt((n) => n + 1);
@@ -270,9 +292,9 @@ export function RewardWorkflowQaudt({
         </div>
         {!signer && <RevampButton onClick={() => open()}>Connect wallet</RevampButton>}
         {loading && <p role="status">Loading current {asset} balances and permissions…</p>}
-        {recovery || (error && <TokenFeedback error>{error}</TokenFeedback>)}
+        {recovery || (error && <TokenFeedback error focus={claims}>{error}</TokenFeedback>)}
         {notice?.confirmed && (
-          <TokenFeedback success>
+          <TokenFeedback success focus={claims}>
             {view ? `${notice.text} Current balances are refreshed below.` : notice.text}
           </TokenFeedback>
         )}
@@ -444,7 +466,7 @@ export function RewardWorkflowQaudt({
                 Transaction <code>{receipt.transactionHash}</code>
               </p>
             )}
-            {receipt && notice && !notice.confirmed && <TokenFeedback>{notice.text}</TokenFeedback>}
+            {receipt && notice && !notice.confirmed && <TokenFeedback focus={claims}>{notice.text}</TokenFeedback>}
             <div className={styles.actions}>
               {receipt ? (
                 <>

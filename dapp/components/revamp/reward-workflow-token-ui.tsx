@@ -23,17 +23,18 @@ export function tokenAmount(value: bigint | string, kind: WorkflowTokenKind) {
 }
 
 // Keep feedback visible when a long receipt disappears or replaces the reviewed action.
-export function TokenFeedback({ children, error, success }: { children: string; error?: boolean; success?: boolean }) {
+export function TokenFeedback({ children, error, success, focus }: { children: string; error?: boolean; success?: boolean; focus?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // Let the balance refresh replace the old receipt before locating the message.
     const frame = requestAnimationFrame(() => {
+      if (focus && document.activeElement === document.body) ref.current?.focus({ preventScroll: true });
       ref.current?.scrollIntoView?.({ block: success ? "center" : "nearest" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [children, success]);
+  }, [children, success, focus]);
   return (
-    <div ref={ref} role={error ? "alert" : "status"} className={error ? styles.error : success ? styles.success : styles.actions}>
+    <div ref={ref} tabIndex={focus ? -1 : undefined} role={error ? "alert" : "status"} className={error ? styles.error : success ? styles.success : styles.actions}>
       {children}
     </div>
   );

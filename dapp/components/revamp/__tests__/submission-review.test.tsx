@@ -24,7 +24,9 @@ jest.mock("@/lib/revamp/review-funding-wallet", () => ({
   readReviewFundingWallet: async () => ({address:"ckt1test2rlz",native:50000000000n,token:0n,
     largest:50000000000n,fee:100000n,storage:15400000000n,change:6300000000n}),
 }));
-jest.mock("@ckb-ccc/connector-react", () => ({ccc: {...jest.requireActual("@ckb-ccc/core"), useCcc: () => ({open: jest.fn()})}}));
+let mockSigner: ccc.Signer | undefined;
+jest.mock("@ckb-ccc/connector-react", () => ({ccc: {...jest.requireActual("@ckb-ccc/core"),
+  useCcc: () => ({open: jest.fn(), signerInfo: mockSigner && {signer:mockSigner}})}}));
 jest.mock("@/lib/services/udt-registry", () => ({udtRegistry: {getTokenByScriptHash: () => undefined}}));
 jest.mock("@/lib/revamp/use-submission-review", () => ({useSubmissionReview: jest.fn()}));
 jest.mock("@/lib/revamp/reviewer-access-code", () => ({reviewerPermissionsEnabled:jest.fn(() => false)}));
@@ -232,6 +234,53 @@ describe("review workspace interactions", () => {
       if(previous===undefined)delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
       else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=previous;
     }
+  });
+  it("moves a closed campaign to Approved once, after its last confirmed approval", async () => {
+    const previous = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "1";
+    try {
+      const {campaign,review} = fixture(true);
+      campaign.ending_time = 1;
+      review.dataset!.context.lockHash = dee;
+      review.dataset!.context.capabilities.canEditCampaign = true;
+      const workspace = () => <SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>;
+      const page = render(workspace());
+      const button = (name:string) => screen.getByRole("button",{name});
+      expect(button("Pending review (1)")).toHaveAttribute("aria-pressed","true");
+      expect(screen.queryByText("Conclude campaign")).toBeNull();
+      expect(await screen.findByText(`Proof from ${ada}`)).toBeVisible();
+      expect(button("Approve")).toBeEnabled();
+      fireEvent.click(button("Approve"));
+      expect(review.approve).toHaveBeenCalledTimes(1);
+      review.approval = {phase:"confirming",questId:0,userTypeIds:[ada]};
+      page.rerender(workspace());
+      expect(button("Pending review (1)")).toHaveAttribute("aria-pressed","true");
+      campaign.quests = [quest(0,[ada])] as unknown as CampaignDataLike["quests"];
+      review.approval = {phase:"confirmed",questId:0,userTypeIds:[ada],
+        feedback:{result:"approved",actorLockHash:dee,campaignTypeId:campaignId}};
+      page.rerender(workspace());
+      expect(button("Approved (1)")).toHaveAttribute("aria-pressed","true");
+      expect(await screen.findByText("Conclude campaign")).toBeVisible();
+      expect(await screen.findByText(`Proof from ${ada}`)).toBeVisible();
+      expect(screen.queryByRole("button",{name:"Approve"})).toBeNull();
+      fireEvent.click(button("Pending review (0)"));
+      page.rerender(workspace());
+      expect(screen.getByText("No pending submissions")).toBeVisible();
+      expect(review.approve).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previous === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+      else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = previous;
+    }
+  });
+  it("keeps the pending filter when a different quest still needs review", () => {
+    const {campaign,review} = fixture();
+    campaign.ending_time = 1;
+    review.dataset!.context.lockHash = dee;
+    review.approval = {phase:"confirmed",questId:1,userTypeIds:[ada],
+      feedback:{result:"approved",actorLockHash:dee,campaignTypeId:campaignId}};
+    render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);
+    expect(screen.getByRole("button",{name:"Pending review (2)"})).toHaveAttribute("aria-pressed","true");
+    expect(screen.queryByText("Conclude campaign")).toBeNull();
   });
   it("uses the cell address for an unnamed contributor while keeping direct evidence distinct",async()=>{
     const {campaign,review}=fixture(true);
@@ -516,10 +565,11 @@ describe("review workspace interactions", () => {
   });
   describe("returning from independent QA funding", () => {
     beforeEach(() => {jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);});
-    afterEach(() => {jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);});
+    afterEach(() => {mockSigner = undefined; jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);});
     function setup() {
       const {campaign, review} = fixture();
       const signer = {} as NonNullable<typeof review.dataset>["signer"];
+      mockSigner = signer;
       const viewer = {campaignTypeId:campaignId, actorLockHash:dee};
       const deposit = {...viewer, transactionHash:cam};
       const dataset = review.dataset!;

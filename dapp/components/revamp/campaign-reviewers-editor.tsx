@@ -57,9 +57,21 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
   const [rowError, setRowError] = useState("");
   const [notice, setNotice] = useState("");
   const [resolving, setResolving] = useState(false);
-  const [undo, setUndo] = useState<string[] | null>(null);
+  const [undo, setUndo] = useState<{words: string[]; index: number} | null>(null);
+  const undoButton = useRef<HTMLButtonElement>(null);
+  const reviewerList = useRef<HTMLDivElement>(null);
+  const restoreIndex = useRef<number | null>(null);
   const id = useId(), input = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
+  useEffect(() => {
+    // Both actions remove their own control. Return to the restored reviewer's
+    // permission selector so a second Enter cannot accidentally delete them.
+    if (undo) undoButton.current?.focus();
+    else if (restoreIndex.current !== null) {
+      reviewerList.current?.querySelectorAll<HTMLButtonElement>('[role="combobox"]')[restoreIndex.current]?.focus();
+      restoreIndex.current = null;
+    }
+  }, [undo]);
   useEffect(() => {
     setResolving(false);
     return () => { generation.current++; };
@@ -110,6 +122,7 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
       setIdentifier("");
       setPermission("view");
       setUndo(null);
+      if (document.activeElement === document.body || input.current?.form?.contains(document.activeElement)) input.current?.focus();
       if (changed) setNotice("Reviewer added to pending changes. Review and sign to send the invitation.");
     } catch (e) {
       if (version === generation.current) {
@@ -120,13 +133,13 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
       if (generation.current === version) setResolving(false);
     }
   }
-  function update(next: Review[], remove = false) {
+  function update(next: Review[], removedIndex?: number) {
     if (disabled) return;
     cancelResolution();
     try {
       const changed = commit(next);
-      setUndo(remove ? [...words] : null);
-      if (changed && !remove) setNotice("Review the change before signing. Changed permissions require the reviewer’s acceptance.");
+      setUndo(removedIndex === undefined ? null : {words: [...words], index: removedIndex});
+      if (changed && removedIndex === undefined) setNotice("Review the change before signing. Changed permissions require the reviewer’s acceptance.");
     } catch (e) {
       setRowError(e instanceof Error ? e.message : "Unable to update this reviewer.");
     }
@@ -157,7 +170,7 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
       <RevampButton type="submit" className={styles.invite} disabled={!identifier.trim()} loading={resolving}>Invite reviewer</RevampButton>
     </form>}
     <h3>Current reviewers</h3>
-    <div className={styles.list}>{rows.length ? rows.map((r, index) => {
+    <div ref={reviewerList} className={styles.list}>{rows.length ? rows.map((r, index) => {
       const subject = labels?.get(r.lock);
       const unchanged = previous.version === 2 && previous.reviewers.some(old =>
         old.lock === r.lock && old.permission === r.permission && old.accepted === r.accepted);
@@ -180,7 +193,7 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
           <PermissionSelect label={"Permission for reviewer "+(index+1)} value={r.permission} disabled={disabled}
             onChange={permission => update(rows.map(p => p.lock === r.lock ? {...p, permission} : p))}/>
         </div>
-        {!disabled && <RevampButton variant="secondary" className={styles.remove} onClick={() => update(rows.filter(p => p.lock !== r.lock), true)}
+        {!disabled && <RevampButton variant="secondary" className={styles.remove} onClick={() => update(rows.filter(p => p.lock !== r.lock), index)}
           aria-label={"Remove reviewer "+(index+1)}><span className={styles.trash} aria-hidden="true"/>Remove</RevampButton>}
       </div>;
     }) : <div className={styles.empty}><strong>No reviewers yet.</strong>{!disabled && <p>Invite a reviewer above to help manage this campaign.</p>}</div>}</div>
@@ -188,7 +201,12 @@ export function CampaignReviewersEditor({words, original, client, snapshot, disa
     {notice && !disabled && <p role="status" className={styles.notice}>{notice}</p>}
     {legacy && rows.length > 0 && <p className={styles.notice}>Saving changes converts the legacy list to View/Edit invitations. All reviewers will need to accept their new permission.</p>}
     {undo && !disabled && <p role="status" className={styles.notice}>Reviewer removed from these pending changes.
-      <button type="button" onClick={() => {cancelResolution(); onChange(undo); setUndo(null);}}>Undo</button>
+      <button ref={undoButton} type="button" onClick={() => {
+        cancelResolution();
+        restoreIndex.current = undo.index;
+        onChange(undo.words);
+        setUndo(null);
+      }}>Undo</button>
     </p>}
   </section>;
 }

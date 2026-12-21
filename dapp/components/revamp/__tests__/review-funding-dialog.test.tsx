@@ -66,6 +66,43 @@ it.each(["MetaMask", "NotJoyID", "JoyID extension", undefined])("keeps the gener
   expect(screen.getByRole("link")).toHaveAttribute("href", "/revamp/campaign/campaign/funding?native=200&token=6");
 });
 
+it.each([
+  [163n, "One wallet cell must cover"],
+  [263n, "Not enough tCKB for the network fee"],
+] as const)("distinguishes a fragmented balance from a fee shortfall with a largest cell of %s", async (largest, message) => {
+  read.mockResolvedValue({...wallet, native:263n*ckb, largest:largest*ckb});
+  render(dialog());
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.queryByRole("link")).toBeNull();
+});
+
+it("recomputes storage and the deposit link when the existing tokens cover just one submission", async () => {
+  const plan = planApprovalFunding({native:100n*ckb, token:5n}, {native:0n, token:5n}, 73n*ckb, 1, 2);
+  render(<ReviewFundingDialog plan={plan} signer={first} actor="first" campaignTypeId="campaign" onTopUp={jest.fn()}/>);
+  const token = screen.getByLabelText("Reward top-up (QAUDT)");
+  expect(await screen.findByText("Storage · 154 tCKB")).toBeVisible();
+  fireEvent.change(token, {target:{value:"0"}});
+  expect(screen.queryByText("Storage · 154 tCKB")).toBeNull();
+  expect(screen.getByRole("link")).toHaveAttribute("href", "/revamp/campaign/campaign/funding?native=200");
+  fireEvent.change(token, {target:{value:"1"}});
+  expect(screen.getByText("Storage · 154 tCKB")).toBeVisible();
+  expect(screen.getByRole("link")).toHaveAttribute("href", "/revamp/campaign/campaign/funding?native=200&token=1");
+});
+
+it("drops the link and balance on disconnect until a fresh wallet read", async () => {
+  const page = render(dialog());
+  await screen.findByRole("link");
+  mockConnection.signerInfo = undefined;
+  page.rerender(dialog());
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent("The reviewing wallet changed");
+  expect(read).toHaveBeenCalledTimes(1);
+  mockConnection.signerInfo = {signer:first};
+  page.rerender(dialog());
+  await screen.findByRole("link");
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it("drops a stale balance when the connector changes before the review data catches up", async () => {
   let release!: (value: typeof wallet) => void;
   read.mockReturnValueOnce(new Promise(resolve => {release = resolve;})).mockResolvedValue(other);

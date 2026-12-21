@@ -15,10 +15,12 @@ import {
   type BonusPreview,
 } from "@/lib/revamp/reward-reclaim-action";
 import { RewardActionDialog } from "./reward-conclusion-dialog";
+import { useRefundFocus } from "./use-refund-focus";
 import { RevampButton } from "./ui";
 import page from "./contributor.module.css";
 import ui from "./reward-workflow-preview.module.css";
 import styles from "./reward-conclusion.module.css";
+import refund from "./original-quest-refund.module.css";
 
 const format = (value: bigint, info: BonusRefund) =>
   info.token
@@ -60,7 +62,19 @@ export default function CampaignBonusRefund({ id, actor, signer, cell }: RefundR
         </RevampButton>
       </section>
     );
-  return result.info ? <RefundCard request={request} info={result.info} onRefresh={() => retry((n) => n + 1)} /> : null;
+  const info = result.info;
+  if (!info) return null;
+  if (info.locked)
+    return (
+      <section className={page.unusedFunding} aria-label="Winner funding">
+        <div>
+          <h2>Winner funding</h2>
+          <strong>{format(info.unused, info)}</strong>
+          <p>Reclaim unused funds after you conclude the campaign.</p>
+        </div>
+      </section>
+    );
+  return <RefundCard request={request} info={info} onRefresh={() => retry((n) => n + 1)} />;
 }
 
 function RefundCard({
@@ -75,12 +89,14 @@ function RefundCard({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<BonusPreview>();
-  const [attempted, setAttempted] = useState(false);
+  const [submission, setSubmission] = useState<"attempted" | "submitted">();
+  const submitted = submission === "submitted";
   const [confirmed, setConfirmed] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const mounted = useRef(false),
     lock = useRef(false);
+  const { reclaimButton, checkButton, successMessage, restoreFocus } = useRefundFocus(busy, open, submitted, confirmed);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -105,14 +121,24 @@ function RefundCard({
           current
         );
         if (current()) setPreview(value);
-      } else if (!attempted) {
-        setAttempted(true);
+      } else if (!submission) {
+        setSubmission("attempted");
         const receipt = await submitBonusRefund(request, preview, current);
-        if (current()) setStatus("Check the refund transaction on Testnet. " + receipt.transactionHash);
-      } else {
-        const result = await checkBonusRefund(request, preview, current);
         if (!current()) return;
-        if (result.status === "confirmed") {
+        if (receipt.transactionHash !== preview.transactionHash) throw Error("The recorded refund changed. Refresh balances.");
+        restoreFocus.current = true;
+        setSubmission("submitted");
+        setStatus("Check the saved transaction on Testnet. No further signature is needed.");
+      } else if (submitted) {
+        restoreFocus.current = true;
+        const result = await withReviewDeadline(
+          (guard) => checkBonusRefund(request, preview, guard),
+          REVIEW_SCAN_TIMEOUT_MS,
+          "The confirmation check timed out. Keep the saved transaction.",
+          current
+        );
+        if (!current()) return;
+        if (result.status === "confirmed" && result.confirmations >= 6) {
           setConfirmed(true);
           setOpen(false);
         } else
@@ -129,21 +155,34 @@ function RefundCard({
       if (current()) setBusy(false);
     }
   }
+  const check = submitted && preview && (
+    <>
+      <p className={refund.transaction}>Transaction <code>{preview.transactionHash}</code></p>
+      {status && <p role="status">{status}</p>}
+      {error && <p role="alert" className={refund.error}>{error}</p>}
+      <Link href={info.recovery}>Check or recover saved transaction →</Link>
+      <div className={open ? ui.modalActions : undefined}>
+        <RevampButton ref={checkButton} disabled={busy} loading={busy} variant="secondary" onClick={act}>
+          Check confirmation
+        </RevampButton>
+      </div>
+    </>
+  );
   return (
     <section className={page.unusedFunding} aria-label="Unused winner funding">
       <div>
         <h2>Unused winner funding</h2>
         <strong>{format(confirmed ? 0n : info.unused, info)}</strong>
         <p>Reserved for contributors · {format(info.reserved, info)}</p>
-        {confirmed && <p role="status">Unused funds reclaimed on Testnet.</p>}
-        {info.receipt ? (
+        {confirmed ? (
+          <p ref={successMessage} tabIndex={-1} role="status">Unused funds reclaimed on Testnet.</p>
+        ) : info.receipt ? (
           <Link href={info.recovery}>Check saved transaction →</Link>
-        ) : (
-          !confirmed &&
+        ) : submitted ? !open && check : (
           info.canReturn &&
           info.unused > 0n && (
             <div>
-              <RevampButton disabled={busy} onClick={act}>
+              <RevampButton ref={reclaimButton} disabled={busy} onClick={act}>
                 Reclaim unused funds
               </RevampButton>
             </div>
@@ -156,10 +195,12 @@ function RefundCard({
           description="Earned rewards stay reserved for contributors."
           busy={busy}
           onClose={() => {
+            restoreFocus.current = true;
             setOpen(false);
+            if (submitted) return;
             setPreview(undefined);
             setError("");
-            if (attempted) onRefresh();
+            if (submission) onRefresh();
           }}
         >
           <div className={styles.refund}>
@@ -171,30 +212,29 @@ function RefundCard({
               </span>
             </p>
           </div>
-          {status && <p role="status">{status}</p>}
-          {error && (
-            <p role="alert" className={ui.error}>
-              {error}
-            </p>
-          )}
-          {attempted && <Link href={info.recovery}>Check or recover saved transaction →</Link>}
-          <div className={ui.modalActions}>
-            {preview && (
-              <p className={styles.cost}>
-                {"newStorageShannons" in preview && (
-                  <>New storage {displayPrize(BigInt(preview.newStorageShannons))} tCKB · </>
+          {submitted ? check : (
+            <>
+              {error && <p role="alert" className={ui.error}>{error}</p>}
+              {error && submission && <Link href={info.recovery}>Check or recover saved transaction →</Link>}
+              <div className={ui.modalActions + " " + refund.reviewActions}>
+                {preview && (
+                  <p className={styles.cost}>
+                    {"newStorageShannons" in preview && (
+                      <>New storage {displayPrize(BigInt(preview.newStorageShannons))} tCKB · </>
+                    )}
+                    Network fee {displayPrize(BigInt(preview.feeShannons))} tCKB
+                  </p>
                 )}
-                Network fee {displayPrize(BigInt(preview.feeShannons))} tCKB
-              </p>
-            )}
-            {error ? (
-              <RevampButton onClick={onRefresh}>Refresh balances</RevampButton>
-            ) : (
-              <RevampButton loading={busy} disabled={!preview} onClick={act}>
-                {attempted ? "Check confirmation" : "Continue in wallet"}
-              </RevampButton>
-            )}
-          </div>
+                {error ? (
+                  <RevampButton onClick={onRefresh}>Refresh balances</RevampButton>
+                ) : (
+                  <RevampButton loading={busy} disabled={!preview || busy} onClick={act}>
+                    Continue in wallet
+                  </RevampButton>
+                )}
+              </div>
+            </>
+          )}
         </RewardActionDialog>
       )}
     </section>

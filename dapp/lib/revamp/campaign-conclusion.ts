@@ -1,4 +1,5 @@
 import type { ccc } from "@ckb-ccc/connector-react";
+import { WORKFLOW_LIMITS } from "./reward-workflow-codec";
 
 export type CampaignPrize = {
   points: string;
@@ -71,10 +72,7 @@ const labels = { native: "tCKB", token: "QAUDT", points: "Points" };
 // A mixed pool needs a complete snapshot. Never fall back to the primary balance for a missing slot.
 function checkBudgets(quests: CampaignQuest[]) {
   const funds = zero();
-  const seen = new Set<number>();
-  for (const { id, fundedByAsset: budget } of quests) {
-    if (seen.has(id)) throw Error("Include each quest only once.");
-    seen.add(id);
+  for (const { fundedByAsset: budget } of quests) {
     if (!budget || Object.keys(budget).length !== fundedAssets.length)
       throw Error("Provide the balance of each funded asset for every quest.");
     for (const key of fundedAssets) {
@@ -88,11 +86,12 @@ function checkBudgets(quests: CampaignQuest[]) {
 }
 
 export function summarizeWinners(quests: CampaignQuest[], selection: CampaignWinners[], asset: CampaignAsset) {
+  if (selection.length !== quests.length) throw Error("Provide a winner selection for each quest.");
+  if (new Set(quests.map((q) => q.id)).size !== quests.length) throw Error("Include each quest only once.");
+  if (selection.reduce((count, item) => count + item.selected.length, 0) > WORKFLOW_LIMITS.awards)
+    throw Error(`This pool supports up to ${WORKFLOW_LIMITS.awards} awards.`);
   const mixed = quests.some((q) => q.fundedByAsset !== undefined);
-  if (mixed) {
-    if (selection.length !== quests.length) throw Error("Provide a winner selection for each quest.");
-    checkBudgets(quests);
-  }
+  if (mixed) checkBudgets(quests);
   const total = zero();
   const groups = quests.map((quest, i) => {
     const choice = selection[i],
@@ -146,7 +145,6 @@ export function summarizeWinners(quests: CampaignQuest[], selection: CampaignWin
     return { quest, rows, subtotal };
   });
   const rows = groups.flatMap((group) => group.rows);
-  if (rows.length > 64) throw Error("This pool supports up to 64 awards.");
   return { total, groups, rows };
 }
 export type CampaignSummary = ReturnType<typeof summarizeWinners>;

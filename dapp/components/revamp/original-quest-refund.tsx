@@ -14,6 +14,7 @@ import {
   type OriginalPreview,
 } from "@/lib/revamp/original-funding-action";
 import { RewardActionDialog } from "./reward-conclusion-dialog";
+import { useRefundFocus } from "./use-refund-focus";
 import { RevampButton } from "./ui";
 import page from "./contributor.module.css";
 import ui from "./reward-workflow-preview.module.css";
@@ -92,18 +93,7 @@ function RefundCard({ request, info, warning, reread }: {
   const [confirmed, setConfirmed] = useState(info.confirmed);
   const [toast, setToast] = useState("");
   const mounted = useRef(false), running = useRef(false);
-  const checkButton = useRef<HTMLButtonElement>(null);
-  const successMessage = useRef<HTMLParagraphElement>(null);
-  const restoreFocus = useRef(false);
-  useEffect(() => {
-    if (busy || !restoreFocus.current) return;
-    restoreFocus.current = false;
-    // The trigger is removed after signing. Follow the receipt only if no
-    // other control gained focus during the network check.
-    if (document.activeElement === document.body) {
-      (confirmed ? successMessage.current : checkButton.current)?.focus();
-    }
-  }, [busy, confirmed, open, receipt]);
+  const { reclaimButton, checkButton, successMessage, restoreFocus } = useRefundFocus(busy, open, !!receipt, confirmed);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -200,7 +190,7 @@ function RefundCard({ request, info, warning, reread }: {
                 <>
                   <p>{units > 0n ? "Available to reclaim on Testnet." : "Unused storage available to reclaim on Testnet."} Earned rewards stay reserved for contributors.</p>
                   <div>
-                    <RevampButton variant="secondary" disabled={busy} onClick={act}>Reclaim unused funds</RevampButton>
+                    <RevampButton ref={reclaimButton} variant="secondary" disabled={busy} onClick={act}>Reclaim unused funds</RevampButton>
                   </div>
                 </>
               ) : <p>No unused funding is available.</p>}
@@ -214,7 +204,7 @@ function RefundCard({ request, info, warning, reread }: {
           description="Earned rewards stay reserved for contributors."
           busy={busy}
           onClose={() => {
-            restoreFocus.current = !!receipt;
+            restoreFocus.current = true;
             setOpen(false);
             setPreview(undefined);
           }}

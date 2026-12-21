@@ -165,6 +165,12 @@ describe("approval and endorsement review", () => {
     start();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent("Submission stopped.");
+    expect(screen.getByRole("alert")).toHaveFocus();
+    expect(screen.queryByText("Pending review")).toBeNull();
+    expect(screen.queryByText(/awaiting platform admin review/)).toBeNull();
+    expect(screen.getByText("Expired")).toBeVisible();
+    expect(screen.getByText("Expired (Dec 19, 2026 at 16:48:29 UTC)")).toHaveAttribute("datetime",deadline);
+    expect(screen.queryByRole("button",{name:/Approve proposal|Reject proposal|Add personal tip/})).toBeNull();
     expect(review.approve).not.toHaveBeenCalled();
   });
 
@@ -305,9 +311,12 @@ describe("approval and endorsement review", () => {
     if (source === "timer") {
       expire();
       expect(screen.getByRole("status")).toHaveTextContent(/Do not sign/);
+      expect(screen.getByRole("status")).toHaveFocus();
     }
     await reject(expiredError);
     expect(screen.getByRole("alert")).toHaveTextContent(/expired.*Submission stopped/);
+    expect(screen.getByText("Expired")).toBeVisible();
+    expect(screen.queryByText(/awaiting platform admin review|Pending review/)).toBeNull();
     expect(screen.queryByText(/Current protocol verification|Reload the proposal/)).toBeNull();
     expect(screen.queryByRole("button", {name: /Continue to wallet|Approve proposal/})).toBeNull();
     state.account.lockHash = state.selected.recipient.lockHash;

@@ -20,8 +20,10 @@
   content:""; position:absolute; top:-5px; inset-inline:0; height:1px;
   background:var(--ckb-border-subtle);
 }
-.options .option:last-child { min-height:104px; }
-.options .option > div > span { display:block; }
+.options .option { min-height:80px; position:relative; padding-right:34px; }
+.options .option:last-child { min-height:100px; }
+.options .option > div > span { display:block; line-height:20px; }
+.option .selected { position:absolute; top:9px; right:8px; }
 @media(max-width:1199px) {
   .invitation:has([aria-invalid=true]) > .invite { align-self:end; margin-top:0; }
 }

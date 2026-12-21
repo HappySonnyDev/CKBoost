@@ -34,6 +34,10 @@
   line-height: 16px;
 }
 @media (max-width: 559px) {
+  .anchor > div:first-of-type > strong {
+    max-width: calc(100% - 24px);
+    text-wrap: balance;
+  }
   .reserves { flex-basis: 100%; text-align: left; }
 }
 .calculation {

@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom";
-import { fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { REVIEW_SCAN_TIMEOUT_MS } from "@/lib/revamp/review-request";
 import CampaignBonusRefund from "../reward-reclaim";
 import {
   readBonusRefund,
@@ -32,7 +33,7 @@ const info = {
 beforeEach(() => {
   jest.clearAllMocks();
   read.mockResolvedValue(info as never);
-  prepare.mockResolvedValue({ feeShannons: "1000" } as never);
+  prepare.mockResolvedValue({ feeShannons: "1000", transactionHash: "0xabc" } as never);
   submit.mockResolvedValue({ transactionHash: "0xabc" } as never);
   check.mockResolvedValue({ status: "confirmed", confirmations: 6 } as never);
 });
@@ -43,6 +44,18 @@ async function open() {
   return inside;
 }
 
+it("keeps a funded winner pool visible but locked until conclusion", async () => {
+  read.mockResolvedValue({ ...info, locked: true, canReturn: false, reserved: 0n } as never);
+  render(<CampaignBonusRefund {...request} />);
+  const card = within(await screen.findByRole("region", {name: "Winner funding"}));
+  expect(card.getByText("2 CKB (Testnet)")).toBeVisible();
+  expect(card.getByText("Reclaim unused funds after you conclude the campaign.")).toBeVisible();
+  expect(card.queryByText(/Reserved for contributors/)).toBeNull();
+  expect(card.queryByRole("button")).toBeNull();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
 it("shows only the refundable amount and owner address, dismisses without signing", async () => {
   render(<CampaignBonusRefund {...request} />);
   const dialog = await open();
@@ -50,7 +63,23 @@ it("shows only the refundable amount and owner address, dismisses without signin
   expect(dialog.getByTitle(info.address)).toBeInTheDocument();
   fireEvent.click(dialog.getByRole("button", { name: "Close dialog" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Reclaim unused funds" })).toHaveFocus();
   expect(submit).not.toHaveBeenCalled();
+});
+
+it("returns focus to the confirmation button when the dialog caught focus during a check", async () => {
+  let finish!: (value: Awaited<ReturnType<typeof checkBonusRefund>>) => void;
+  check.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  render(<CampaignBonusRefund {...request} />);
+  const dialog = await open();
+  fireEvent.click(dialog.getByRole("button", { name: "Continue in wallet" }));
+  const checkButton = await dialog.findByRole("button", { name: "Check confirmation" });
+  fireEvent.click(checkButton);
+  screen.getByRole("dialog").focus();
+  await act(async () => finish({status: "pending", confirmations: 5}));
+  expect(dialog.getByText(/5\/6/)).toBeVisible();
+  expect(checkButton).toHaveFocus();
+  expect(submit).toHaveBeenCalledTimes(1);
 });
 
 it("retains the reserved amount and disables repeat refunds only after confirmation", async () => {
@@ -64,8 +93,87 @@ it("retains the reserved amount and disables repeat refunds only after confirmat
   expect(screen.queryByText("0 CKB (Testnet)")).not.toBeInTheDocument();
   fireEvent.click(dialog.getByRole("button", { name: "Check confirmation" }));
   await screen.findByText("0 CKB (Testnet)");
+  expect(screen.getByText("Unused funds reclaimed on Testnet.")).toHaveFocus();
   expect(screen.getByText(/Reserved for contributors · 1 CKB/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Reclaim unused funds" })).not.toBeInTheDocument();
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the receipt and restores focus on Escape, retry and inline success", async () => {
+  check.mockRejectedValueOnce(Error("Offline"));
+  render(<CampaignBonusRefund {...request} />);
+  const dialog = await open();
+  fireEvent.click(dialog.getByRole("button", { name: "Continue in wallet" }));
+  const hash = await dialog.findByText("0xabc");
+  fireEvent.keyDown(hash, { key: "Escape" });
+  const button = await screen.findByRole("button", { name: "Check confirmation" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("0xabc")).toBeVisible();
+  expect(button).toHaveFocus();
+  fireEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Offline");
+  expect(screen.getByText("0xabc")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Reclaim unused funds" })).toBeNull();
+  fireEvent.click(button);
+  expect(await screen.findByText("Unused funds reclaimed on Testnet.")).toHaveFocus();
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+it("unlocks a timed-out confirmation, ignores its late success and only retries the read", async () => {
+  let finish!: (value: Awaited<ReturnType<typeof checkBonusRefund>>) => void;
+  check.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  render(<CampaignBonusRefund {...request} />);
+  const dialog = await open();
+  fireEvent.click(dialog.getByRole("button", { name: "Continue in wallet" }));
+  const button = await dialog.findByRole("button", { name: "Check confirmation" });
+  jest.useFakeTimers();
+  try {
+    fireEvent.click(button);
+    expect(dialog.getByRole("button", { name: "Close dialog" })).toBeDisabled();
+    await act(async () => { jest.advanceTimersByTime(REVIEW_SCAN_TIMEOUT_MS); });
+    expect(check.mock.calls[0][2]()).toBe(false);
+    expect(dialog.getByRole("alert")).toHaveTextContent(/confirmation check timed out/);
+    expect(dialog.getByRole("button", { name: "Close dialog" })).toBeEnabled();
+    await act(async () => finish({status: "confirmed", confirmations: 6}));
+    expect(button).toBeEnabled();
+    expect(dialog.getByText("0xabc")).toBeVisible();
+    expect(screen.queryByText("0 CKB (Testnet)")).toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
+  fireEvent.click(button);
+  await screen.findByText("0 CKB (Testnet)");
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+it("rejects a mismatched receipt without offering a second signature", async () => {
+  submit.mockResolvedValueOnce({transactionHash:"0xdef"} as never);
+  render(<CampaignBonusRefund {...request} />);
+  const dialog = await open();
+  fireEvent.click(dialog.getByRole("button", { name: "Continue in wallet" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("The recorded refund changed.");
+  expect(dialog.queryByText("Continue in wallet")).toBeNull();
+  expect(dialog.queryByText("Check confirmation")).toBeNull();
+  expect(check).not.toHaveBeenCalled();
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("discards a late confirmation after an account switch", async () => {
+  let finish!: (value: Awaited<ReturnType<typeof checkBonusRefund>>) => void;
+  check.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  const view = render(<CampaignBonusRefund {...request} />);
+  const dialog = await open();
+  fireEvent.click(dialog.getByRole("button", { name: "Continue in wallet" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "Check confirmation" }));
+  read.mockResolvedValue(null);
+  view.rerender(<CampaignBonusRefund {...request} actor="other" />);
+  expect(check.mock.calls[0][2]()).toBe(false);
+  await act(async () => finish({status: "confirmed", confirmations: 6}));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText("0xabc")).toBeNull();
+  expect(screen.queryByText("Unused funds reclaimed on Testnet.")).toBeNull();
   expect(submit).toHaveBeenCalledTimes(1);
 });
 

@@ -89,6 +89,34 @@ test("claim all excludes the separate winner payout and pending winner claims ar
   expect(signCompletionClaim).not.toHaveBeenCalled();
 });
 
+test("restores both receipts without enabling a new winner or task claim", async () => {
+  mockReceipt = sent;
+  jest.mocked(readProfileMixedWinner).mockResolvedValue({...prize,pending:true});
+  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
+  const winner = {name:"Check winner confirmation"};
+  expect(await screen.findByRole("link",winner)).toHaveAttribute("href", "/revamp/rewards/qa/" + hash + "/token-claims?asset=points");
+  expect(screen.getByRole("button",{name:"Check confirmation"})).toBeEnabled();
+  expect(screen.queryByText("Claim winner bonus")).toBeNull();
+  expect(count).toHaveBeenLastCalledWith(0);
+  jest.mocked(checkCompletionClaim).mockResolvedValueOnce({status:"pending", confirmations:5});
+  await click("Check confirmation");
+  await screen.findByText(/5\/6/);
+  expect(screen.getByRole("link",winner)).toBeVisible();
+  expect(prepareCompletionClaim).not.toHaveBeenCalled();
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+  expect(broadcastCompletionClaim).not.toHaveBeenCalled();
+});
+test("a fresh winner claim still waits for the pending task receipt", async () => {
+  mockReceipt = sent;
+  jest.mocked(readProfileMixedWinner).mockResolvedValue(prize);
+  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
+  await screen.findByText("Winner bonus · Place 1");
+  expect(screen.queryByRole("link",{name:/Claim winner bonus|Check winner confirmation/})).toBeNull();
+  expect(count).toHaveBeenLastCalledWith(0);
+  await finishClaim([]);
+  expect(await screen.findByRole("link",{name:"Claim winner bonus"})).toBeVisible();
+  expect(count).toHaveBeenLastCalledWith(1);
+});
 test("groups one row by source, shows actual Testnet units and a separate organizer note", async () => {
   mount();
   expect(await screen.findByRole("link", {name:"Test campaign"})).toHaveAttribute("href", "/revamp/campaign/" + hash);
@@ -183,6 +211,36 @@ test("a confirmed receipt can restore the next review after leaving Rewards a se
   expect(broadcastCompletionClaim).toHaveBeenCalledTimes(1);
   expect(confirmed).toHaveBeenCalledTimes(1);
 });
+test("a repeated prepared pool cannot replace a different selected pool of equal value", async () => {
+  const second = {...row.pools[0], outPoint:ccc.OutPoint.from({txHash:hash,index:7})};
+  jest.mocked(readTaskRewards).mockResolvedValue([{...row,pools:[row.pools[0],second]}]);
+  jest.mocked(prepareCompletionClaim).mockResolvedValue({...prepared,amountUnits:"20000000000",
+    pools:[...prepared.pools,...prepared.pools]} as never);
+  mount();
+  await click("Claim all");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/selected rewards changed/);
+  expect(screen.queryByText("Continue to wallet")).toBeNull();
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+});
+test("refresh after an archived claim read failure restores only the next reward", async () => {
+  mount();
+  await click("Claim all");
+  await click("Continue to wallet");
+  jest.mocked(hasArchivedCompletionClaim).mockReturnValue(true);
+  jest.mocked(readTaskRewards).mockRejectedValueOnce(Error("Indexer unavailable"))
+    .mockResolvedValue([{...row,pools:row.pools.slice(1)}]);
+  jest.mocked(checkCompletionClaim).mockImplementationOnce(async () => {
+    mockReceipt = null;
+    return {status:"confirmed",confirmations:6};
+  });
+  await click("Check confirmation");
+  await screen.findByRole("alert");
+  expect(screen.queryByText("Check confirmation")).toBeNull();
+  await click("Refresh rewards");
+  await screen.findByText("Review next claim · 1 point");
+  expect(confirmed).toHaveBeenCalledTimes(1);
+  expect(signCompletionClaim).toHaveBeenCalledTimes(1);
+});
 const nextToken = "Review next claim · 2 QAUDT";
 async function afterPointsClaim() {
   const points = row.pools[1];
@@ -203,6 +261,27 @@ async function afterPointsClaim() {
   jest.mocked(hasArchivedCompletionClaim).mockImplementation((actor, tx) => actor === scope.lockHash && tx === hash);
   return {app,token};
 }
+test("two successive claims update the count and wait for six confirmations per asset", async () => {
+  const {app} = await afterPointsClaim();
+  expect(count).toHaveBeenLastCalledWith(1);
+  await click(nextToken);
+  await click("Continue to wallet");
+  await screen.findByText(/Claim submitted/);
+  expect(count).toHaveBeenLastCalledWith(0);
+  jest.mocked(checkCompletionClaim).mockResolvedValueOnce({status:"confirmed",confirmations:5});
+  await click("Check confirmation");
+  await screen.findByText(/5\/6/);
+  expect(confirmed).toHaveBeenCalledTimes(1);
+  await finishClaim([]);
+  expect(confirmed).toHaveBeenCalledTimes(2);
+  expect(count).toHaveBeenLastCalledWith(0);
+  app.unmount();
+  mount();
+  await screen.findByText(/caught up with your task rewards/);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(signCompletionClaim).toHaveBeenCalledTimes(2);
+  expect(broadcastCompletionClaim).toHaveBeenCalledTimes(2);
+});
 test.each(["preview","cancel","prepare error","wallet rejection"])("the archived points claim survives a second review ending in %s", async mode => {
   const {app,token} = await afterPointsClaim();
   if (mode === "prepare error") jest.mocked(prepareCompletionClaim).mockRejectedValueOnce(Error("Read failed"));

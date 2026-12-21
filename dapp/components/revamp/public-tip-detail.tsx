@@ -1,5 +1,5 @@
 "use client";
-import {useEffect, useMemo, useState} from "react";
+import {useEffect, useMemo, useRef, useState} from "react";
 import {useQuery} from "@tanstack/react-query";
 import Link from "next/link";
 import type {PublicContributor} from "@/lib/revamp/public-leaderboard-model";
@@ -79,7 +79,7 @@ function Expiration({at, now, exact = false}: {at: number; now: number; exact?: 
     timeZone: "UTC",
     hour: "2-digit",
     minute: "2-digit",
-    second: underOneDay ? "2-digit" : undefined,
+    second: remaining < day ? "2-digit" : undefined,
     hourCycle: "h23",
   }).format(at);
   const when = `${date} at ${time} UTC`;
@@ -120,7 +120,6 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
       : null;
   const proposer = row && state.people.get(row.proposer.lockHash);
   const own = !!row && row.proposer.lockHash === state.account.lockHash;
-  const underReview = row?.status === "pending" || row?.status === "rejected";
   // The local flow stores the entire contribution as its on-chain fallback.
   // Show the lead paragraph only once we can render the matching full text below.
   const intro = row?.data.metadata.long_description && state.localDescription &&
@@ -129,7 +128,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
     : row?.summary;
   const revised = state.history?.some(event => event.kind === "resubmitted");
   function detailSubtitle() {
-    if (row?.status === "pending") {
+    if (row?.status === "pending" && !expired) {
       if (!own) return "This proposal is awaiting platform admin review.";
       return revised
         ? "Your revised proposal is awaiting platform admin review."
@@ -165,6 +164,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
   // The write guard can detect expiry before a background tab's timer fires.
   const stopped = error?.includes("This proposal expired before submission.");
   const expired = row?.status === "expired" || (row?.expiresAt != null && state.now >= row.expiresAt) || !!stopped;
+  const underReview = (row?.status === "pending" && !expired) || row?.status === "rejected";
   const canTip =
     !!recipient &&
     !!state.scope &&
@@ -176,6 +176,11 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
   const canReview = sameWallet && review.canApprove && !expired && !review.pendingReceipt && !review.pendingReceiptError &&
     !state.error && (row?.status === "pending" || row?.status === "endorsing") && !row.supporters.includes(lockHash as ccc.Hex);
   const approvalOpen = canReview && active?.terms === terms;
+  // Expiry removes the button that would normally receive focus on close.
+  const approvalNotice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (expired && !approvalOpen && document.activeElement === document.body) approvalNotice.current?.focus();
+  }, [expired, approvalOpen]);
   // Retire the confirmation, preserving any pending operation or expiry notice.
   // Terminal rows report recorded votes in place of the old threshold.
   if (active?.terms && !approvalOpen) setApprove({...active, terms: null});
@@ -186,13 +191,13 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
     : error ?? (savedVote ? "Check the saved approval before continuing." :
       active && !approvalOpen ? "Approval conditions changed. Review the proposal again." : null);
   const approvalFeedback = busy ? (
-    <p className={common.modalText} role="status">
+    <p ref={approvalNotice} tabIndex={expired ? -1 : undefined} className={common.modalText} role="status">
       {!approvalOpen && !expired && !hasRecord
         ? "Approval conditions changed. Do not sign any open request."
         : approvalProgress(review, expired)}
     </p>
   ) : approvalAlert && (
-    <p className={common.error} role="alert">{approvalAlert}</p>
+    <p ref={approvalNotice} tabIndex={expired ? -1 : undefined} className={common.error} role="alert">{approvalAlert}</p>
   );
   async function handleApproval(action: "check" | "approve") {
     const checkOnly = action === "check";
@@ -312,9 +317,9 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
             <div className={styles.detailColumns + " " + detail.detailPage}>
               <article className={styles.proposal}>
                 <div className={styles.statusBar}>
-                  <CommunityTipStatus row={expired && row.status === "endorsing" ? {...row, status: "expired"} : row} />
-                  {!underReview && row.status !== "granted" && !stopped && row.expiresAt != null && (
-                    <Expiration at={row.expiresAt} now={state.now} />
+                  <CommunityTipStatus row={expired && (row.status === "pending" || row.status === "endorsing") ? {...row, status: "expired"} : row} />
+                  {!underReview && row.status !== "granted" && row.expiresAt != null && (
+                    <Expiration at={row.expiresAt} now={expired ? Math.max(state.now, row.expiresAt) : state.now} />
                   )}
                 </div>
                 {row.status === "rejected" && (
