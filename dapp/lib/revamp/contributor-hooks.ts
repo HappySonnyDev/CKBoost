@@ -13,6 +13,7 @@ import { useNostrStorage } from "@/hooks/use-nostr-storage";
 import { UserService } from "@/lib/services/user-service";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { createContributorSigner } from "./contributor-transaction";
+import { checkSubmissionAttempt, readSubmissionAttempt, saveSubmissionAttempt, submissionScope, type SubmissionAttempt } from "./contributor-submission-receipt";
 import { archiveDeletion, checkDeletion, deletePendingSubmission, deletionKey, readDeletion, type ContributorDeleteInput, type ContributorDeleteScope, type DeletionReceipt } from "./contributor-delete";
 import { loadContributorStats } from "./contributor-stats";
 import { contributorRewardDisplay } from "./contributor-rewards";
@@ -137,7 +138,7 @@ export function useContributorCampaign(campaignId: string) {
 }
 
 export type ContributorSubmissionStage = "uploading" | "signing" | "broadcasting" | "submitted" | "confirmed" | "error";
-export interface ContributorTransaction {operation?:"delete";checking?:boolean;cancelling?:boolean;message?:string;stage:ContributorSubmissionStage;questId:number;txHash?:ccc.Hex;neventId?:string;verifiedCopies?:number;error?:string;minimized:boolean;walletStarted:boolean}
+export interface ContributorTransaction {operation?:"delete";checking?:boolean;unknown?:boolean;cancelling?:boolean;message?:string;stage:ContributorSubmissionStage;questId:number;txHash?:ccc.Hex;neventId?:string;verifiedCopies?:number;error?:string;minimized:boolean;walletStarted:boolean}
 const pausedDeletion="Submissions, edits and deletions for this campaign are paused. Check this transaction again before signing anything else.";
 export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDeleteScope) {
   const signer = ccc.useSigner();
@@ -145,21 +146,55 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
   const {storeSubmission} = useNostrStorage();
   const {confirmationTarget}=usePendingTransactions();
   const [transaction,setTransaction] = useState<ContributorTransaction|null>(null);
-  const inFlight=useRef(false), cancelled=useRef(false);
+  const cancelled=useRef(false);
   // React can still be rendering the signing view when the client starts
   // broadcasting. Close the cancellation window synchronously at that boundary.
   const canCancel=useRef(false);
   const retryConfirmation=useRef<(()=>Promise<void>)|null>(null);
   const unresolved=useRef<ContributorTransaction|null>(null);
-  const key=useMemo(()=>scope?.identity?.signer===signer ? deletionKey(scope) : null,[signer,scope?.campaign,scope?.identity]);
-  const session=useMemo(()=>({key,signer}),[key,signer]);
+  const identity=scope?.identity, campaign=scope?.campaign;
+  const key=useMemo(()=>identity && campaign && identity.signer===signer ? deletionKey({identity,campaign}) : null,[signer,campaign,identity]);
+  const qa=useMemo(()=>identity && campaign && identity.signer===signer ? submissionScope({identity,campaign}) : null,[signer,campaign,identity]);
+  const submitKey=qa?.key;
+  const session=useMemo(()=>({key,signer,submitKey}),[key,signer,submitKey]);
+  const inFlight=useRef<typeof session|null>(null);
   const activeSession=useRef(session); activeSession.current=session;
   const deletionFlight=useRef<typeof session|null>(null);
   const verifiedDeletion=useRef<{key:string;receipt:DeletionReceipt}|null>(null);
-  const processing=()=>inFlight.current || deletionFlight.current===session;
+  const processing=()=>inFlight.current===session || Boolean(inFlight.current && !inFlight.current.submitKey) || deletionFlight.current===session;
+  const previousSession=useRef(session);
+  const previous=previousSession.current;
+  const switched=Boolean((submitKey || previous.submitKey) &&
+    (previous.signer!==signer || (submitKey && previous.submitKey!==submitKey)));
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;cancelled.current=true;};},[]);
   const current=()=>Boolean(key && mounted.current && session===activeSession.current && currentSigner.current===signer);
+  const sameSession=()=>mounted.current && session===activeSession.current;
+  function recoverSubmission(){
+    if(!qa)return false;
+    try {
+      const saved=readSubmissionAttempt(qa);
+      if(!saved)return false;
+      setTransaction({stage:"error",walletStarted:true,questId:saved.questId,txHash:saved.txHash,minimized:false,
+        message:"Check the original submission before sending another response. No new signature is needed."});
+    } catch(error) {
+      setTransaction({stage:"error",walletStarted:false,questId:0,minimized:false,
+        error:error instanceof Error?error.message:"Could not read the previous submission."});
+    }
+    return true;
+  }
+  async function checkOriginal(saved:SubmissionAttempt){
+    if(!qa || !sameSession())return;
+    setTransaction({stage:"submitted",walletStarted:true,questId:saved.questId,txHash:saved.txHash,minimized:false,checking:true});
+    const neventId=await checkSubmissionAttempt(qa,saved,sameSession,confirmationTarget);
+    if(!sameSession())return;
+    if(!neventId){
+      setTransaction(previous=>previous ? {...previous,checking:false,message:`Waiting for ${Math.max(6,confirmationTarget)} confirmations. Check the original transaction again.`}:null);
+      return;
+    }
+    setTransaction({stage:"confirmed",walletStarted:true,questId:saved.questId,txHash:saved.txHash,minimized:false,neventId});
+    onConfirmed();
+  }
   function showDeleteError(error:unknown,questId:number,txHash?:ccc.Hex) {
     if(current())setTransaction({operation:"delete",stage:"error",walletStarted:Boolean(txHash),minimized:false,
       questId,txHash,message:txHash?pausedDeletion:undefined,error:error instanceof Error?error.message:"Could not check the deletion. Reload this campaign."});
@@ -182,7 +217,7 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
         const message=status==="unknown"?"The node has no record of this deletion yet. ":`Waiting for ${target} confirmations. `;
         if(verified)verifiedDeletion.current={key,receipt:{...saved,confirmed:true}};
         setTransaction(previous=>({...pending,stage:verified?"confirmed":"submitted",minimized:previous?.minimized??false,
-          message:verified?undefined:message+pausedDeletion}));
+          unknown:status==="unknown",message:verified?undefined:message+pausedDeletion}));
         if(verified && !saved.confirmed) onConfirmed();
       }
     } catch(error){showDeleteError(error,questId,txHash);}
@@ -193,8 +228,17 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
   useEffect(()=>{
     if(deletionFlight.current===session)return;
     verifiedDeletion.current=null;
-    setTransaction(previous=>previous?.operation==="delete" ? null : previous);
-    if(!key || inFlight.current || unresolved.current || (transaction && transaction.operation!=="delete"))return;
+    if(submitKey || previous.signer!==signer)previousSession.current=session;
+    if(switched || (previous.submitKey && !submitKey && inFlight.current)){
+      canCancel.current=false;
+      retryConfirmation.current=null;
+      unresolved.current=null;
+      setTransaction(null);
+    }else{
+      setTransaction(previous=>previous?.operation==="delete" ? null : previous);
+      if(processing() || unresolved.current || (transaction && transaction.operation!=="delete" && (!qa || !transaction.txHash || transaction.stage==="confirmed")))return;
+    }
+    if(processing() || recoverSubmission() || !key)return;
     try {
       const saved=readDeletion(key);
       if(saved) void confirmDeletion(saved);
@@ -217,8 +261,19 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
     } catch(error){showDeleteError(error,0);}
     return true;
   }
+  // Deletion has its own receipt lock. Use the same outer lock as edits and
+  // submissions so a second tab cannot start a competing wallet request.
+  async function exclusiveWrite<T>(send:()=>Promise<T>):Promise<T>{
+    if(!qa)return send();
+    if(!navigator.locks)throw new Error("Enable Web Locks to prevent duplicate submissions.");
+    return navigator.locks.request(qa.key,{ifAvailable:true},async lock=>{
+      if(!lock || !sameSession() || readSubmissionAttempt(qa) || (key && readDeletion(key)))
+        throw new Error("A submission or deletion needs confirmation. Check the original transaction.");
+      return send();
+    });
+  }
   async function deleteSubmission(input:ContributorDeleteInput) {
-    if(!current() || !key || processing() || hasDeletion())return;
+    if(!current() || !key || processing() || recoverSubmission() || hasDeletion())return;
     if(unresolved.current){setTransaction({...unresolved.current,stage:"error",minimized:false,error:"Check your pending submission before deleting."});return;}
     const questId=Number(input.quest.quest_id);
     deletionFlight.current=session;
@@ -226,12 +281,12 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
     let txHash:ccc.Hex|undefined;
     setTransaction({operation:"delete",stage:"signing",walletStarted:false,minimized:false,questId});
     try {
-      const saved=await deletePendingSubmission(input,key,current,
+      const saved=await exclusiveWrite(()=>deletePendingSubmission(input,key,current,
         ()=>setTransaction(previous=>({...previous!,walletStarted:true})),
         receipt=>{
           txHash=receipt.txHash;
           setTransaction(previous=>({...previous!,stage:"broadcasting",txHash}));
-        });
+        }));
       if(deletionFlight.current===session)deletionFlight.current=null;
       await confirmDeletion(saved,true);
     } catch(error){showDeleteError(error,questId,txHash);}
@@ -251,18 +306,20 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
     setTransaction(null);
   }
   const submit=async (input:{campaign:CampaignDisplay;identity:ContributorIdentity;quest:QuestDataLike;responses:ContributorResponses;editing:boolean;name:string}) => {
-    if (processing() || hasDeletion()) return;
+    if (!sameSession() || processing() || recoverSubmission() || hasDeletion()) return;
     if (unresolved.current) {setTransaction({...unresolved.current,stage:"error",minimized:false,error:"A submitted transaction is still awaiting confirmation. Retry confirmation before sending another response."});return;}
-    inFlight.current=true; cancelled.current=false; canCancel.current=true; retryConfirmation.current=null;
+    inFlight.current=session; cancelled.current=false; canCancel.current=true; retryConfirmation.current=null;
     const capturedSigner=signer;
     const questId=Number(input.quest.quest_id);
     const assertIdentity=async () => {
       const message="The wallet changed or submission was cancelled. Reopen this quest with the current wallet.";
+      if (qa && (!sameSession() || input.campaign.typeId!==qa.campaign || input.identity.protocolHash!==qa.identity.protocolHash || input.identity.lockHash!==qa.identity.lockHash)) throw new Error(message);
       if (!capturedSigner || currentSigner.current!==capturedSigner || capturedSigner!==input.identity.signer || cancelled.current) throw new Error(message);
       const address=await capturedSigner.getRecommendedAddressObj();
-      if (cancelled.current || currentSigner.current!==capturedSigner || address.script.hash().toLowerCase()!==input.identity.lockHash.toLowerCase()) throw new Error(message);
+      if ((qa && !sameSession()) || cancelled.current || currentSigner.current!==capturedSigner || address.script.hash().toLowerCase()!==input.identity.lockHash.toLowerCase()) throw new Error(message);
     };
     const check=async () => {
+      if(qa && (!sameSession() || readSubmissionAttempt(qa)))throw new Error("The wallet changed or a previous submission needs confirmation.");
       await assertIdentity();
       const facts=await refreshContributorFacts(capturedSigner!,input.campaign.typeId as ccc.Hex,input.identity.protocolHash);
       await assertIdentity();
@@ -291,13 +348,28 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       // CCC awaits preparation before opening the wallet. Guard signOnlyTransaction
       // after that await, and close cancellation at the client's actual RPC send.
       const original=facts.identity.signer;
-      const guardedSigner=createContributorSigner(original,check,()=>{
+      let attempted:SubmissionAttempt|undefined;
+      const writer=qa ? new ccc.ClientPublicTestnet({url:qa.rpc,fallbacks:[],timeout:12_000}) : undefined;
+      const guardedSigner=createContributorSigner(original,check,tx=>{
         if(cancelled.current)throw new Error("Submission cancelled before broadcast.");
+        if(qa){
+          if(!sameSession())throw new Error("The connected wallet changed. Nothing was sent.");
+          attempted=saveSubmissionAttempt(qa,questId,result.neventId,tx);
+        }
         canCancel.current=false;
-        setTransaction(current=>current ? {...current,stage:"broadcasting"}:null);
-      },true);
+        setTransaction(current=>current ? {...current,stage:"broadcasting",txHash:attempted?.txHash}:null);
+      },true,writer);
       const service=new UserService(guardedSigner,ccc.hexFrom(facts.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash),facts.identity.protocolHash,true);
-      const {txHash}=await service.submitQuestWithAutoCreate(input.campaign.typeId as ccc.Hex,questId,result.neventId,facts.protocolCell,facts.identity.userTypeId ? undefined : {name:input.name.trim()});
+      const send=()=>service.submitQuestWithAutoCreate(input.campaign.typeId as ccc.Hex,questId,result.neventId,facts.protocolCell,facts.identity.userTypeId ? undefined : {name:input.name.trim()});
+      const {txHash}=await exclusiveWrite(send);
+      if(qa){
+        if(!sameSession())return;
+        if(!attempted || attempted.txHash!==txHash)throw new Error("Unexpected submission response. Check the original transaction.");
+        setTransaction(current=>current ? {...current,stage:"submitted"}:null);
+        await original.client.waitTransaction(txHash,Math.max(6,confirmationTarget)-1,300_000,2_000);
+        await checkOriginal(attempted);
+        return;
+      }
       canCancel.current=false;
       const confirm=async () => {
         unresolved.current={stage:"submitted",questId,txHash,neventId:result.neventId,verifiedCopies:result.verifiedRelays.length,minimized:false,walletStarted:true};
@@ -310,11 +382,13 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       };
       retryConfirmation.current=confirm;
       await confirm();
-    } catch(error) {setTransaction(current=>current ? {...current,stage:"error",error:error instanceof Error ? error.message : "Submission failed. Your draft is still available."} : null);}
+    } catch(error) {if(!qa || sameSession())setTransaction(current=>current ? {...current,stage:"error",checking:false,error:error instanceof Error ? error.message : "Submission failed. Your draft is still available."} : null);}
     finally {
-      if(cancelled.current && canCancel.current && mounted.current)setTransaction(null);
-      canCancel.current=false;
-      inFlight.current=false;
+      if(inFlight.current===session){
+        if(cancelled.current && canCancel.current && mounted.current)setTransaction(null);
+        canCancel.current=false;
+        inFlight.current=null;
+      }
     }
   };
   async function retry(){
@@ -328,14 +402,20 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       } catch(error){showDeleteError(error,transaction.questId,transaction.txHash);}
       return;
     }
-    if(!retryConfirmation.current)return;
-    inFlight.current=true;
-    try {await retryConfirmation.current();}
-    catch(error){setTransaction(current=>current ? {...current,stage:"error",error:error instanceof Error ? error.message:"Confirmation is unavailable."}:null);}
-    finally{inFlight.current=false;}
+    if(!sameSession() || (!qa && !retryConfirmation.current))return;
+    inFlight.current=session;
+    try {
+      if(qa){
+        const saved=readSubmissionAttempt(qa);
+        if(!saved || saved.txHash!==transaction?.txHash || saved.questId!==transaction.questId)throw new Error("The submission receipt changed. Refresh this campaign.");
+        await checkOriginal(saved);
+      }else await retryConfirmation.current!();
+    }
+    catch(error){if(sameSession())setTransaction(current=>current ? {...current,stage:"error",checking:false,error:error instanceof Error ? error.message:"Confirmation is unavailable."}:null);}
+    finally{if(inFlight.current===session)inFlight.current=null;}
   }
   const busy=transaction?.stage==="uploading" || transaction?.stage==="signing" || transaction?.stage==="broadcasting" || transaction?.stage==="submitted";
-  return {transaction,submit,busy,deleteEnabled:Boolean(key),deleteSubmission,dismiss,retry,
+  return {transaction:switched ? null : transaction,submit,busy,deleteEnabled:Boolean(key),deleteSubmission,dismiss,retry,
     minimize:()=>setTransaction(current=>current ? {...current,minimized:!current.minimized}:null),
     cancel:()=>{
       if(!canCancel.current || transaction?.operation==="delete" ||

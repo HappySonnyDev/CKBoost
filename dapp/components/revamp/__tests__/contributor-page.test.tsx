@@ -37,8 +37,8 @@ jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: Reac
 jest.mock("../contributor-transaction", () => ({ContributorTransactionDock: () => null}));
 jest.mock("../contributor-rich-text", () => ({ContributorRichText: () => null}));
 jest.mock("../contributor-quest", () => ({
-  ContributorQuest: ({quest, expanded}: {quest:{quest_id:number};expanded:boolean}) =>
-    <button aria-expanded={expanded}>Quest {quest.quest_id}</button>,
+  ContributorQuest: ({quest, expanded, onToggle}: {quest:{quest_id:number};expanded:boolean;onToggle:()=>void}) =>
+    <button aria-expanded={expanded} onClick={onToggle}>Quest {quest.quest_id}</button>,
 }));
 
 type Phase = "upcoming" | "active" | "ending-soon" | "completed";
@@ -300,7 +300,28 @@ it.each<[Phase, number[], number[], string, string, number]>([
   mockSearch = new URLSearchParams("source=home&tab=quests");
   rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
   expect(screen.getByRole("button", {name: "Quest " + target})).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("button", {name: "Quest " + target})).toHaveFocus();
   expect(screen.queryByRole("button", {name: label})).toBeNull();
+});
+
+it("keeps a visitor's selected quest during connection, a profile retry and reconnection",()=>{
+  mockSearch=new URLSearchParams("tab=quests");
+  snapshot("active",[],[],{identity:null,signer:undefined});
+  const {rerender}=render(page);
+  const second=screen.getByRole("button",{name:"Quest 7"});
+  fireEvent.click(second);
+  expect(second).toHaveFocus();
+  for(const overrides of [
+    {identity:null,accountLoading:true},
+    {identity:null,accountError:"Retry"},
+    {},
+    {identity:null,signer:undefined},
+    {},
+  ]){
+    snapshot("active",[],[],overrides);
+    rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(second).toHaveAttribute("aria-expanded","true");
+  }
 });
 
 it("shows only the neutral action during a wallet switch or account read failure", () => {

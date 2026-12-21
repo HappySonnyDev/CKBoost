@@ -113,6 +113,25 @@ describe("Admin Users exact identities and facts", () => {
   });
 });
 describe("explicit signed access update plans", () => {
+  it.each([
+    ["member","organizer",["Grant Organizer access"]],
+    ["member","platform-admin",["Grant Platform admin access"]],
+    ["organizer","member",["Revoke Organizer access"]],
+    ["organizer","platform-admin",["Grant Platform admin access","Revoke Organizer access"]],
+    ["platform-admin","member",["Revoke Platform admin access"]],
+    ["platform-admin","organizer",["Revoke Platform admin access","Grant Organizer access"]],
+  ] as const)("previews %s to %s without changing current access", (from, to, changes) => {
+    const f = adminUsersFixture(), protocol = f.scope.protocol;
+    if (from !== "platform-admin") protocol.protocol_config.admin_lock_hash_vec = [f.lock.hash()];
+    if (from === "organizer") protocol.endorsers_whitelist = [{endorser_lock_hash:f.targetLock.hash(), endorser_name:"Organizer", endorser_description:"", website:"", social_links:[], verified:1}];
+    const before = ProtocolData.encode(protocol);
+    const plan = makeAdminAccessPlan(f.scope, f.targetAddress, to);
+    expect(plan.changes).toEqual(changes);
+    expect(plan.walletAddress).toBe(f.targetAddress.toString());
+    expect(plan.updated.protocol_config.admin_lock_hash_vec).toEqual(to === "platform-admin" ? [f.lock.hash(), f.targetLock.hash()] : [f.lock.hash()]);
+    expect(plan.updated.endorsers_whitelist.map(row=>row.endorser_lock_hash)).toEqual(to === "organizer" ? [f.targetLock.hash()] : []);
+    expect(ProtocolData.encode(protocol)).toEqual(before);
+  });
   it("uses exclusive role semantics, lists all revoked permissions and preserves unrelated protocol fields", () => {
     const f = adminUsersFixture(); f.scope.protocol.endorsers_whitelist = [{endorser_lock_hash: f.targetLock.hash(), endorser_name: "Organizer", endorser_description: "", website: "", social_links: [], verified: 1}];
     const plan = makeAdminAccessPlan(f.scope, f.targetAddress, "member");

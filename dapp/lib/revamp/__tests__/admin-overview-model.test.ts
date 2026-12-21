@@ -192,6 +192,23 @@ describe("Admin overview current records and funding", () => {
   });
 });
 describe("Admin overview selected period registration proofs", () => {
+  it.each(["weekly","quarterly","yearly"] as const)("uses two adjacent %s windows without double counting boundary records",async period=>{
+    const f=fixture(),days={weekly:7,quarterly:90,yearly:365}[period];
+    const start=NOW-days*DAY,prev=start-days*DAY;
+    const campaigns=[NOW+1,NOW,start,start-1,prev+1,prev,prev-1].map((at,i)=>f.campaign(h(String(i+1)),at));
+    const metrics=await readAdminOverviewMetrics(f.scope,{...f.snapshot,campaigns},period,undefined,NOW);
+    expect(metrics.campaignsCreated.value).toBe(2);
+    expect(metrics.campaignsCreated.deltaPercent).toBeCloseTo(-100/3);
+    expect(metrics.coverageNote).toContain(`Rolling ${days} days`);
+    expect(metrics.questParticipants.value).toBeNull();
+  });
+  it("distinguishes an empty prior period from a zero current count and an unreadable timestamp",async()=>{
+    const f=fixture();
+    const value=async(at:number)=>(await readAdminOverviewMetrics(f.scope,{...f.snapshot,campaigns:[f.campaign(h("b"),at)]},"weekly",undefined,NOW)).campaignsCreated;
+    expect(await value(NOW)).toEqual({value:1,deltaPercent:null});
+    expect(await value(NOW-8*DAY)).toEqual({value:0,deltaPercent:-100});
+    expect(await value(0)).toMatchObject({value:null,deltaPercent:null});
+  });
   it("uses the verified creation transaction and actual block timestamp, not the live User update block", async () => {
     const f = birthFixture();
     await expect(readAdminUserBirth(f.scope, f.userCell)).resolves.toBe(NOW - DAY);

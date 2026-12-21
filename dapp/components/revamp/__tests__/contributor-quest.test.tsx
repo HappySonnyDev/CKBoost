@@ -3,15 +3,15 @@ import { RevampThemeProvider } from "../theme";
 import { contributorDraftKey } from "@/lib/revamp/contributor-model";
 import { ContributorQuest } from "../contributor-quest";
 const mockRecord={submission_timestamp:Date.parse("2026-11-03T10:00:00Z"),submission_content:""};
-let mockAccepted=false,mockPending=false;
+let mockAccepted=false,mockPending=false,mockOpen=true;
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{useCcc:()=>({open:jest.fn()}),numFrom:(value:number)=>BigInt(value)}}));
-jest.mock("@/lib/revamp/contributor-data",()=>({contributorQuestState:()=>({accepted:mockAccepted,submission:mockPending?mockRecord:null}),contributorCapabilities:()=>({submissionsOpen:true,canSubmitQuest:!mockPending&&!mockAccepted,canDeleteSubmission:mockPending&&!mockAccepted,canEditSubmission:mockPending&&!mockAccepted})}));
+jest.mock("@/lib/revamp/contributor-data",()=>({contributorQuestState:()=>({accepted:mockAccepted,submission:mockPending?mockRecord:null}),contributorCapabilities:()=>({submissionsOpen:mockOpen,canSubmitQuest:mockOpen&&!mockPending&&!mockAccepted,canDeleteSubmission:mockOpen&&mockPending&&!mockAccepted,canEditSubmission:mockOpen&&mockPending&&!mockAccepted})}));
 jest.mock("../contributor-rich-text",()=>({ContributorRichText:({content}:{content:string})=><p>{content}</p>}));
 jest.mock("../submission-evidence",()=>({SafeEvidenceValue:({value}:{value:string})=><p>{value || "-"}</p>}));
 const hash=(letter:string)=>`0x${letter.repeat(64)}`;
 const quest={quest_id:1,points:5,metadata:{title:"Do this",short_description:"Steps"},sub_tasks:[{title:"Required proof",type:"Text",required_response:true}]};
 function props(){return{quest,index:0,expanded:true,onToggle:jest.fn(),data:{campaign:{typeId:hash("c")},protocol:{},signer:{},identity:{lockHash:hash("a"),protocolHash:hash("b"),userTypeId:hash("d")},eligible:true,evidence:{1:JSON.stringify({format:"json",version:"1.0",timestamp:1,subtasks:[{title:"Required proof",response:"Original saved response"}]})},evidenceErrors:{},contentErrors:{},reload:jest.fn()},submission:{busy:false,submit:jest.fn()}} as unknown as Parameters<typeof ContributorQuest>[0];}
-beforeEach(()=>{mockAccepted=false;mockPending=false;mockRecord.submission_content="";localStorage.clear();});
+beforeEach(()=>{mockAccepted=false;mockPending=false;mockOpen=true;mockRecord.submission_content="";localStorage.clear();});
 it.each([[0n,"0 points"],[1n,"1 point"],[2n,"2 points"],[9007199254740993n,"9007199254740993 points"]] as const)(
   "shows the exact amount and unit for %s quest points", (points, label) => {
     const setup = props();
@@ -20,6 +20,30 @@ it.each([[0n,"0 points"],[1n,"1 point"],[2n,"2 points"],[9007199254740993n,"9007
   }
 );
 describe("quest response editing",()=>{
+  it("announces closure when a blank active editor expires and clears its transient state",()=>{
+    const setup=props();
+    const view=render(<ContributorQuest {...setup}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+    fireEvent.click(screen.getByRole("button",{name:"Submit quest"}));
+    expect(screen.getByText("In progress")).toBeVisible();
+    mockOpen=false;
+    view.rerender(<ContributorQuest {...setup}/>);
+    expect(screen.getByText(/This campaign is read-only/)).toHaveFocus();
+    expect(screen.getByText("Not started")).toBeVisible();
+    expect(screen.getByText("Answer")).toBeVisible();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:/Start quest|Submit quest/})).not.toBeInTheDocument();
+    expect(screen.queryByText("This field is required.")).not.toBeInTheDocument();
+    expect(setup.submission.submit).not.toHaveBeenCalled();
+  });
+  it("keeps a closed response visible instead of showing an empty preview over it",()=>{
+    mockOpen=false;
+    mockPending=true;
+    render(<ContributorQuest {...props()}/>);
+    expect(screen.getByText("Original saved response")).toBeVisible();
+    expect(screen.queryByText("Answer")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
   it("uses the pending evidence layout only outside this quest's confirmation, edit and approved states",()=>{
     mockPending=true;
     const setup=props();
@@ -51,6 +75,7 @@ describe("quest response editing",()=>{
     expect(heading()).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
     expect(heading()).toBeVisible();
+    expect(screen.getByRole("textbox",{name:"Your response"})).toHaveFocus();
     expect(screen.getByRole("textbox",{name:"Your response"})).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:"Submit quest"}));
     expect(screen.getByText("Provide at least one response for this quest.")).toBeVisible();
@@ -67,6 +92,7 @@ describe("quest response editing",()=>{
   it("keeps an incomplete submit focusable, prevents publication and clears its required error as evidence is entered",()=>{
     const setup=props();render(<ContributorQuest {...setup}/>);
     fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+    expect(screen.getByPlaceholderText("Write your response…")).toHaveFocus();
     const submit=screen.getByRole("button",{name:"Submit quest"});
     expect(submit).not.toBeDisabled();expect(submit).toHaveAttribute("aria-disabled","true");
     submit.focus();expect(submit).toHaveFocus();
@@ -101,6 +127,13 @@ describe("quest response editing",()=>{
     fireEvent.click(screen.getByRole("button",{name:"Edit submission"}));
     const field=screen.getByRole("textbox",{name:/Required proof/});expect(field).toHaveValue("Original saved response");
     fireEvent.change(field,{target:{value:"Unsaved draft"}});
+    fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
+    const edit=screen.getByRole("button",{name:"Edit submission"});
+    expect(edit).toHaveFocus();
+    expect(screen.getByText("Original saved response")).toBeVisible();
+    expect(setup.submission.submit).not.toHaveBeenCalled();
+    fireEvent.click(edit);
+    fireEvent.change(screen.getByRole("textbox",{name:/Required proof/}),{target:{value:"Unsaved draft"}});
     mockAccepted=true;rerender(<ContributorQuest {...setup}/>);
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();expect(screen.getByText("Original saved response")).toBeInTheDocument();expect(screen.queryByText("Unsaved draft")).not.toBeInTheDocument();expect(screen.queryByRole("button",{name:"Save changes"})).not.toBeInTheDocument();
   });
@@ -144,6 +177,15 @@ describe("review a pending submission deletion on isolated QA", () => {
     expect(remove).toHaveBeenCalledTimes(1);
     expect(remove).toHaveBeenCalledWith({campaign:setup.data.campaign,identity:setup.data.identity,quest:setup.quest});
     expect(setup.submission.submit).not.toHaveBeenCalled();
+  });
+  it("returns focus to the read-only notice if the deadline closes the withdrawal dialog",()=>{
+    const {remove,refresh}=prepare();
+    fireEvent.click(screen.getByRole("button",{name:"Delete submission"}));
+    mockOpen=false;
+    refresh();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText(/This campaign is read-only/)).toHaveFocus();
+    expect(remove).not.toHaveBeenCalled();
   });
   it("closes a stale review and hides deletion outside QA or once approved",()=>{
     const {remove,setup,refresh}=prepare();

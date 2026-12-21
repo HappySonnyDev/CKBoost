@@ -70,18 +70,22 @@
 .connectedWallet .walletLabel { text-align: left; font-size: 16px; font-weight: 400; white-space: nowrap; }
 .walletPoints { display: flex; align-items: center; gap: 4px; height: 40px; padding-inline: 16px; border-radius: 8px 0 0 8px; background: var(--ckb-accent-subtle); color: var(--ckb-accent-text); font-size: 14px; line-height: 20px; }
 .walletPoints > svg { color: var(--ckb-tag-amber-text); flex-shrink: 0; }
-.walletPoints > span { max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.walletPoints > span { max-width: min(128px, 20vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pixelIcon { display: block; flex-shrink: 0; width: 24px; height: 24px; background: currentColor; mask: var(--pixel-icon) center / contain no-repeat; }
 .pixelIcon[data-icon='wallet'] { width: 18px; height: 18px; }
 .header .actions .theme, .header .actions .notifications { background: var(--ckb-background-raised); color: var(--ckb-text-primary); border: 0; }
 .header .actions .theme { border-radius: 4px; }
 .header .actions .theme:hover { background: var(--ckb-background-hover); }
-.header .actions .notifications:disabled { opacity: 1; background: var(--ckb-background-raised); color: var(--ckb-text-primary); }
+/* Keep the disabled bell's background and let the browser show its coming-soon title. */
+.header .actions button.notifications[data-variant='secondary']:disabled {
+  pointer-events: auto; background: var(--ckb-background-raised); color: var(--ckb-text-primary);
+}
 .pending { position: absolute; right: -4px; top: -4px; min-width: 18px; height: 18px; padding-inline: 4px; border-radius: 24px; background: var(--ckb-tag-amber-surface); color: var(--ckb-tag-amber-text); font-size: 12px; line-height: 18px; }
 .footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; padding: 24px max(72px, calc((100% - 1296px) / 2)); margin-top: auto; background: var(--ckb-background-surface); color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; }
 .footer div { white-space: pre; color: var(--ckb-text-secondary); }
 .footer a:hover { color: var(--ckb-text-link); text-decoration: underline; }
 .skip { position: fixed; top: -100px; left: 16px; z-index: 100; padding: 8px 16px; background: var(--ckb-background-raised); border-radius: 8px; }
+.skip:not(:focus) { clip-path:inset(50%); }
 .skip:focus { top: 8px; }
 /* Allow for all four links and the full 128px Points label. */
 @media (max-width: 1279px) {

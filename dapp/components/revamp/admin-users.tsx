@@ -11,7 +11,7 @@ import {isPhoto} from "@/lib/profile/avatar";
 import {ProfileBadgeHistory} from "./profile-badge-history";
 import {claimedDate} from "./profile-badges";
 import type {ProfileBadge} from "@/lib/revamp/profile-badges";
-import {badgeArtwork} from "@/lib/revamp/badge-presentation";
+import {badgeArtwork, claimedMilestones} from "@/lib/revamp/badge-presentation";
 import type {useAdminUsers} from "@/lib/revamp/use-admin-users";
 import type {AdminAccessPlan, AdminUserRecord, AdminUserRole, AdminUserVerification} from "@/lib/revamp/admin-users-model";
 import styles from "./admin-users.module.css";
@@ -113,7 +113,8 @@ function AccessModal({workspace, wallet, preview, onClose}: {workspace: AdminUse
   }, [preview]);
   const inFlight = useRef(false);
   async function submit() {if (inFlight.current || !role) return; inFlight.current = true; setBusy(true); setError(null); try {if (!plan) setPlan(await workspace.previewAccess(address, role)); else {await workspace.changeAccess(plan); onClose();}} catch (error) {setError(message(error));} finally {setBusy(false); inFlight.current = false;}}
-  return <Modal open restoreFocus={preview?.restoreFocus} title={plan ? "Confirm access changes" : "Change access"} description={plan ? "Review every permission change for this wallet. Saving requests your wallet signature." : "Enter the user’s wallet address and choose their new role."} onClose={onClose} busy={busy}>
+  // A read-only preview can be dismissed. Keep the dialog locked once signing starts.
+  return <Modal open restoreFocus={preview?.restoreFocus} title={plan ? "Confirm access changes" : "Change access"} description={plan ? "Review every permission change for this wallet. Saving requests your wallet signature." : "Enter the user’s wallet address and choose their new role."} onClose={onClose} busy={busy && !!plan}>
     {busy && !plan ? null : !plan ? <div className={styles.accessForm}><div className={styles.addressFields}><div><label>Input method</label><div className={styles.method}>CKB address<Icon name="caret" /></div></div><div><label htmlFor="admin-access-wallet">Wallet address <span>*</span></label><RevampTextarea rows={1} id="admin-access-wallet" value={address} onChange={event => setAddress(event.target.value.replace(/[\r\n]/g, ""))} placeholder="ckt1…" autoComplete="off" spellCheck={false} /></div></div><fieldset className={styles.roles}><legend>Role <span>*</span></legend>{(["member", "organizer", "platform-admin"] as const).map(value => <label key={value}><input type="radio" name="admin-access-role" value={value} checked={role === value} onChange={() => setRole(value)} /><span className={styles.radio} data-checked={role === value} /><span><strong>{labels[value]}</strong><small>{value === "member" ? "Participate in campaigns and submit quests." : value === "organizer" ? "Create campaigns and review their quest submissions." : "Approve campaigns and manage platform access."}</small></span></label>)}</fieldset></div> : <div className={styles.plan}><p className={styles.mono}>{plan.walletAddress}</p><p>Selected role: <strong>{labels[plan.role]}</strong></p><ul>{plan.changes.map(change => <li key={change}>{change}</li>)}</ul><p className={styles.note}>Campaign-specific Reviewer assignments are separate and are unchanged by this role selection.</p></div>}
     <ErrorNotice error={error} />{busy && <p role="status" className={styles.note}>{workspace.operation?.phase === "confirming" ? "Waiting for transaction confirmation and fresh permission readback…" : plan ? "Complete the access change in your wallet…" : "Checking the current protocol and wallet…"}</p>}
     <div className={styles.dialogActions}>{plan && !busy && <RevampButton variant="secondary" onClick={() => {setPlan(null); setError(null);}}>Back</RevampButton>}<RevampButton disabled={!address.trim() || !role} loading={busy} onClick={() => void submit()}>{plan ? "Confirm & sign" : "Change access"}</RevampButton></div>
@@ -174,7 +175,7 @@ function currentData<T>({data, loading, error}: {data: T | null; loading: boolea
 
 function AdminBadges({workspace}: {workspace: AdminUsersState}) {
   const registry = currentData(workspace.badges);
-  const claimed = registry?.definitionsStatus === "ready" ? registry.badges.filter(badge => badge.claimed) : [];
+  const claimed = registry?.definitionsStatus === "ready" ? claimedMilestones(registry.badges) : [];
   return <section className={styles.achievements} aria-label="Achievements">
     <h3>Achievements</h3>
     <ResourceNotice resource={workspace.badges} label="badges" retry={workspace.onRetryBadges} />

@@ -105,7 +105,7 @@
 .stats { gap:24px; }.stats strong { overflow-wrap:anywhere; }
 .campaignMetadata { display:flex; flex-direction:column; gap:16px; }
 .dates { grid-template-columns:repeat(2,minmax(0,1fr)); }.dates strong,.createdBy strong { overflow-wrap:anywhere; }
-.questHeader { gap:8px; }.questHeading { display:flex; flex-direction:column; flex:1; min-width:0; }
+.questHeader { gap:8px; scroll-margin-block:72px 16px; }.questHeading { display:flex; flex-direction:column; flex:1; min-width:0; }
 .questLabel { font-size:12px; line-height:16px; color:var(--ckb-brand-text); }
 .questMeta { flex-shrink:0; flex-wrap:nowrap; }
 .questMeta > [data-pill='true'] { height:26px; }
@@ -121,9 +121,13 @@
 .fieldBody { display:flex; flex-direction:column; gap:4px; }
 .fieldTitle { margin-bottom:0; }.fieldTitle label { overflow-wrap:anywhere; }
 .fieldTitle .responseType { --tag-surface:var(--ckb-background-subtle)!important; --tag-text:var(--ckb-text-secondary)!important; border:0; }
-.fieldDescription { margin-bottom:0; }.proof { margin:0; }
+.fieldDescription { margin-bottom:0; }.proof { margin:0; overflow-wrap:anywhere; }
 .responsesHeading { margin:0; font-size:16px; font-weight:700; line-height:24px; color:var(--ckb-text-primary); }
 .fieldResponse { padding-left:48px; min-width:0; }
+.closedResponse {
+  margin:0; min-height:40px; padding:8px 16px; border:1px solid var(--ckb-border-subtle); border-radius:8px;
+  background:var(--ckb-action-disabled); color:var(--ckb-text-muted); font-size:14px; line-height:20px;
+}
 .fieldResponse input,.fieldResponse textarea { padding:8px 16px; font-size:14px; line-height:20px; }
 .fieldResponse textarea { min-height:112px; }.quest[data-submitted='true'] .fieldResponse textarea { min-height:60px; }
 .quest[data-editing='true'] .fields,.quest[data-submitted='true'] .fields { gap:16px; margin-top:16px; padding-top:16px; }

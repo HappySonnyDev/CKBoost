@@ -16,7 +16,8 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
   const {explorerBaseUrl}=usePendingTransactions();
   const tx=submission.transaction;
   if (!tx) return null;
-  const progress=tx.stage==="confirmed" ? 4 : tx.stage==="broadcasting" ? 2 : tx.txHash ? 3 : tx.walletStarted ? 1 : 0;
+  const unverified=Boolean(tx.txHash && (tx.stage==="error" || tx.checking || tx.unknown));
+  const progress=tx.stage==="confirmed" ? 4 : tx.stage==="broadcasting" || unverified ? 2 : tx.txHash ? 3 : tx.walletStarted ? 1 : 0;
   const deleting=tx.operation==="delete";
   const labels=[deleting ? "Check current submission" : "Upload and verify Nostr content","Sign in your wallet","Submit transaction to CKB","Confirm on CKB"] as const;
   const canCancel=!deleting && !tx.cancelling && !tx.txHash && (tx.stage==="uploading" || tx.stage==="signing");
@@ -34,8 +35,8 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
       {(tx.stage==="confirmed" || tx.stage==="error") && <button onClick={submission.dismiss} aria-label="Close submission progress"><img src="/assets/revamp/contributor-close.svg" alt="" width="16" height="16"/></button>}
     </div></div>
     {!tx.minimized && <div className={styles.dockBody}>{tx.stage!=="confirmed" && <ol className={styles.steps}>{labels.map((label,index)=>{
-      const done=index<progress, active=!done && tx.stage!=="error" && tx.stage!=="confirmed" && index===progress;
-      return <li key={label} className={`${styles.step} ${done ? styles.stepDone : active ? styles.stepActive : ""}`}><span className={styles.stepIndicator}>{done ? <img src="/assets/revamp/contributor-check.svg" alt="" width="12" height="12"/> : active ? <img className={styles.spinning} src="/assets/revamp/contributor-spinner.svg" alt="" width="16" height="16"/> : null}</span><span className={`${styles.stepLabel} ${done ? responseStyles.doneLabel : ""}`}>{label}</span><span className={styles.stepState}>{done ? "Done" : active ? "In progress" : "Queued"}</span></li>;
+      const done=index<progress, active=!done && !unverified && tx.stage!=="error" && tx.stage!=="confirmed" && index===progress;
+      return <li key={label} className={`${styles.step} ${done ? styles.stepDone : active ? styles.stepActive : ""}`}><span className={styles.stepIndicator}>{done ? <img src="/assets/revamp/contributor-check.svg" alt="" width="12" height="12"/> : active ? <img className={styles.spinning} src="/assets/revamp/contributor-spinner.svg" alt="" width="16" height="16"/> : null}</span><span className={`${styles.stepLabel} ${done ? responseStyles.doneLabel : ""}`}>{label}</span><span className={styles.stepState}>{done ? "Done" : unverified && index===2 ? "Unverified" : active ? "In progress" : "Queued"}</span></li>;
     })}</ol>}
       {!deleting && tx.stage==="confirmed" && tx.neventId && <div className={`${styles.reference} ${responseStyles.reference}`}>
         <strong>Nostr event IDs</strong>
@@ -48,7 +49,7 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
           </div>
         </div>
       </div>}
-      {(deleting || tx.stage==="confirmed" || tx.stage==="error") && tx.txHash &&
+      {tx.txHash &&
         <div className={`${styles.reference} ${styles.referenceTransaction} ${responseStyles.reference}`}>
           <strong>CKB transaction ID</strong>
           <div className={styles.referenceRow}>
@@ -59,7 +60,7 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
         </div>}
       {tx.message && <p role="status" className={styles.dockSummary}>{tx.message}</p>}
       {tx.error && <p className={styles.error} role="alert">{tx.error}</p>}
-      {(tx.stage==="error" || (deleting && tx.stage==="submitted")) && tx.txHash && (tx.checking ?
+      {(tx.stage==="error" || (tx.stage==="submitted" && (deleting || tx.checking!=null))) && tx.txHash && (tx.checking ?
         <p role="status" className={styles.dockSummary}>Checking confirmation…</p> :
         <RevampButton variant="secondary" size="small" onClick={()=>void submission.retry()}>
           {deleting ? "Check confirmation" : "Retry confirmation"}

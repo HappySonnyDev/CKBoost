@@ -60,23 +60,27 @@ function WalletControls({account, scope, isPlatformAdmin, activeCount}: {
   }
   const points = account.points?.toLocaleString("en-US") ?? "—";
 
-  return <div className={styles.walletGroup}>
-    <DropdownMenu.Root open={account.isConnected ? undefined : false}>
-    <DropdownMenu.Trigger asChild>
-    <RevampButton onClick={() => { if (!account.isConnected) open(); }} variant={account.isConnected ? "secondary" : "primary"} className={`${styles.wallet} ${account.isConnected ? styles.connectedWallet : ""}`}
+  const walletButton = (
+    <RevampButton onClick={account.isConnected ? undefined : () => open()} variant={account.isConnected ? "secondary" : "primary"} className={`${styles.wallet} ${account.isConnected ? styles.connectedWallet : ""}`}
       aria-label={`${account.isConnected ? `Open wallet${account.address ? ` ${account.address}` : ""}` : 'Connect wallet'}${activeCount ? `, ${activeCount} pending transactions` : ''}`}>
       {account.isConnected && <span className={styles.walletPoints} title={account.error ?? (account.isLoading ? "Loading Points balance" : account.points === null ? "Points balance unavailable" : `${points} spendable Points`)} aria-label={account.points === null ? "Points balance unavailable" : `${points} spendable Points`}>
         <FigmaIcon name="trophy" size={18} /><span>{points}</span>
       </span>}
       <span className={styles.walletAddress}><FigmaIcon name="wallet" size={18} /><span className={styles.walletLabel}>{account.isConnected ? account.displayAddress ?? "Wallet" : "Connect wallet"}</span></span>
     </RevampButton>
-    </DropdownMenu.Trigger>
-    {account.isConnected && <DropdownMenu.Portal container={portalContainer ?? undefined}>
-      <DropdownMenu.Content align="end" sideOffset={8} collisionPadding={12} className={styles.walletMenu} aria-label="Wallet">
-        <WalletMenu account={account} scope={scope} admin={isPlatformAdmin} points={points} copyAddress={copyAddress} />
-      </DropdownMenu.Content>
-    </DropdownMenu.Portal>}
-    </DropdownMenu.Root>
+  );
+  // A menu trigger consumes Enter and Space. Guests need native button activation.
+  return <div className={styles.walletGroup}>
+    {account.isConnected ? (
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>{walletButton}</DropdownMenu.Trigger>
+        <DropdownMenu.Portal container={portalContainer ?? undefined}>
+          <DropdownMenu.Content align="end" sideOffset={8} collisionPadding={12} className={styles.walletMenu} aria-label="Wallet">
+            <WalletMenu account={account} scope={scope} admin={isPlatformAdmin} points={points} copyAddress={copyAddress} />
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+    ) : walletButton}
     {account.isConnected && account.address && (
       <button type="button" className={styles.copyAddress} onClick={copyAddress} aria-label="Copy connected wallet address" title="Copy wallet address">
         <span className={styles.copyIcon} aria-hidden />

@@ -90,7 +90,29 @@ describe("Admin Users working presentation", () => {
     fireEvent.click(within(dialog).getByRole("radio", {name: /Member/})); fireEvent.click(submit);
     const confirm = await within(dialog).findByRole("button", {name: "Confirm & sign"}); expect(workspace.changeAccess).not.toHaveBeenCalled(); expect(within(dialog).getByText("Revoke Platform admin access")).toBeInTheDocument(); expect(within(dialog).getByText("Revoke Organizer access")).toBeInTheDocument(); expect(within(dialog).getByText(workspace.visible[0].address)).toBeInTheDocument();
     fireEvent.click(confirm); expect(workspace.changeAccess).toHaveBeenCalledTimes(1); expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button",{name:"Close modal"})).toBeDisabled();
     await act(async () => resolve()); await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+  it("allows dismissal during a slow role check and ignores its late result", async () => {
+    const workspace = adminUsersPresentationFixture();
+    let finish!: () => void;
+    const preview = workspace.previewAccess;
+    workspace.previewAccess = async (...args) => {
+      await new Promise<void>(resolve => {finish = resolve;});
+      return preview(...args);
+    };
+    workspace.changeAccess = jest.fn();
+    mount(<AdminUsersWorkspace workspace={workspace} />);
+    const trigger = screen.getByRole("button", {name: "Change access for Cell Explorer"});
+    fireEvent.keyDown(trigger, {key:"ArrowDown"});
+    fireEvent.click(screen.getByRole("menuitemradio", {name: "Organizer"}));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/Checking the current protocol/)).toBeVisible();
+    fireEvent.click(dialog.getByRole("button", {name: "Close modal"}));
+    await act(async () => finish());
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(workspace.changeAccess).not.toHaveBeenCalled();
   });
   it("shows a rejected access preview and never advances to wallet save", async () => {
     const workspace = adminUsersPresentationFixture(); workspace.previewAccess = jest.fn().mockRejectedValue(new Error("The last platform Admin cannot be removed.")); workspace.changeAccess = jest.fn(); mount(<AdminUsersWorkspace workspace={workspace} />);
@@ -172,6 +194,25 @@ describe("Admin Users working presentation", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", {name:/View .* badge/})).not.toBeInTheDocument();
     expect(screen.getByText("Custom badge")).toBeInTheDocument();
+  });
+  it("shows claimed milestones in the same order as the profile without changing the registry", () => {
+    const workspace = adminUsersPresentationFixture();
+    const registry = workspace.badges.data!;
+    const [telegram, first] = registry.badges;
+    registry.badges = [
+      first,
+      {...first, id:"special", title:"Special Contributor", classification:"other"},
+      {...first, id:"win", title:"First Quest Win", classification:"first-quest-win"},
+      {...telegram, id:"pending", claimed:false},
+      telegram,
+    ];
+    mount(<AdminUserProfile workspace={workspace} />);
+    const badges = within(screen.getByRole("region", {name:"Achievements"}));
+    expect(badges.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual([
+      "View Telegram Verification badge", "View First Submission badge", "View First Quest Win badge",
+    ]);
+    expect(badges.getByText("Special Contributor")).toBeVisible();
+    expect(registry.badges.map(badge => badge.id)).toEqual(["first","special","win","pending","tg"]);
   });
   it("shows a verified First Quest Win with its independent publication and claim dates", () => {
     const workspace = adminUsersPresentationFixture();

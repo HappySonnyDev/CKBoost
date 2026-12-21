@@ -37,6 +37,24 @@ it("distinguishes sending a quest transaction from waiting for its confirmation"
   expect(screen.queryByText("Sending transaction to CKB…")).not.toBeInTheDocument();
 });
 
+it("keeps the original transaction visible while checking without marking an uncertain send as done",()=>{
+  const pending=dock({stage:"error"});
+  const view=render(<ContributorTransactionDock submission={pending}/>);
+  expect(screen.getByText("Unverified")).toBeVisible();
+  expect(screen.getByText("2 / 4")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"Retry confirmation"}));
+  expect(pending.retry).toHaveBeenCalledTimes(1);expect(pending.submit).not.toHaveBeenCalled();
+  view.rerender(<ContributorTransactionDock submission={dock({stage:"submitted",checking:true})}/>);
+  expect(screen.getByTitle(txHash)).toBeVisible();
+  expect(screen.getByText("Checking confirmation…")).toBeVisible();
+  expect(screen.queryByRole("button",{name:"Retry confirmation"})).not.toBeInTheDocument();
+  view.rerender(<ContributorTransactionDock submission={dock({stage:"submitted",checking:false})}/>);
+  expect(screen.getByText("3 / 4")).toBeVisible();
+  expect(screen.getByRole("button",{name:"Retry confirmation"})).toBeVisible();
+  view.rerender(<ContributorTransactionDock submission={dock({operation:"delete",stage:"submitted",unknown:true})}/>);
+  expect(screen.getByText("Unverified")).toBeVisible();
+});
+
 it("allows a minimized confirmation to reopen without repeating the transaction", () => {
   const submission = dock({operation: "delete", minimized: true});
   render(<ContributorTransactionDock submission={submission}/>);

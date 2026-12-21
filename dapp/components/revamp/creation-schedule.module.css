@@ -47,7 +47,19 @@
   font-size: 12px; line-height: 16px; height: 32px; }
 .zoneList button:hover, .zoneList button[data-active=true], .picker button:not(.actions button):hover { background: var(--ckb-background-hover); }
 .picker { width: 448px; padding: 12px; gap: 8px; overflow-y: auto; overscroll-behavior: contain; font-size: 14px; line-height: 20px; }
-.columns { display: flex; align-items: flex-start; gap: 16px; }
+/* Keep validation and actions visible when the popover has limited space. */
+.columns {
+  display: flex; align-items: flex-start; gap: 16px; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 4px;
+}
+.picker > .error, .actions { flex: none; }
+/* On short screens neither side of the trigger may fit the calendar.
+ * Move only the excess back over the field, keeping the outer gutter. */
+@media (max-height: 740px) {
+  .picker { max-height: calc(100dvh - 24px); }
+  .picker[data-side="bottom"] { translate: 0 min(0px, var(--radix-popover-content-available-height) - 100%); }
+  .picker[data-side="top"] { translate: 0 max(0px, 100% - var(--radix-popover-content-available-height)); }
+}
 .calendar { width: 280px; min-width: 0; display: grid; gap: 8px; }
 .month { display: flex; justify-content: space-between; align-items: center; height: 32px; }
 .month button { height: 32px; width: 32px; }
@@ -80,7 +92,9 @@
 .up { --symbol: url("/assets/revamp/schedule-up.svg"); transform: rotate(180deg); }
 .down { --symbol: url("/assets/revamp/schedule-down.svg"); }
 @media (max-width: 471px) {
-  .columns { flex-direction: column; align-items: center; gap: 8px; }
-  .time { display: flex; align-items: center; justify-content: space-between; width: min(280px, 100%); }
-  .calendar { max-width: 100%; }
+  .picker { padding-block: 8px; gap: 4px; }
+  .columns { flex-direction: column; align-items: center; gap: 4px; }
+  .time { display: flex; align-items: center; justify-content: space-between; width: min(280px, 100%); padding-block: 4px; }
+  .calendar { max-width: 100%; gap: 4px; }
+  .days { row-gap: 0; }
 }

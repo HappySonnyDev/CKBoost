@@ -66,6 +66,12 @@ describe("Admin Overview presentation", () => {
     expect(screen.getByText("Counts cover retained current records.")).toBeInTheDocument(); expect(screen.getByText("Balances are current observed cells.")).toBeInTheDocument();
   });
 
+  it("announces the rounded percentage displayed for a repeating trend",()=>{
+    const props=fixture();props.metrics.data!.campaignsCreated={value:2,deltaPercent:-100/3};
+    render(<AdminOverview {...props}/>);
+    expect(screen.getByLabelText("33.33 percent decrease")).toHaveTextContent("33.33%");
+  });
+
   it("explains an unavailable metric without turning incomplete history into zero", () => {
     const props = fixture(); props.metrics.data!.questParticipants = {value: null, deltaPercent: null, unavailableReason: "Deleted records prevent a complete period count."};
     render(<AdminOverview {...props} />);

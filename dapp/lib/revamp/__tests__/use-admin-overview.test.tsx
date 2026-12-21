@@ -168,6 +168,11 @@ describe("Admin overview authorization and independent data", () => {
     await waitFor(() => expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(2));
     expect(result.current.period).toBe("quarterly");
     expect(jest.mocked(readAdminOverviewMetrics).mock.calls[1][2]).toBe("quarterly");
+    act(() => result.current.onPeriodChange("yearly"));
+    await waitFor(() => expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(3));
+    expect(result.current.period).toBe("yearly");
+    expect(jest.mocked(readAdminOverviewMetrics).mock.calls.map(call=>call[2])).toEqual(["weekly","quarterly","yearly"]);
+    await waitFor(() => expect(result.current.funding.data?.campaignCkbShannons).toBe(0n));
     expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1); expect(readAdminFunding).toHaveBeenCalledTimes(1);
   });
   it("clears Admin data on wallet replacement and discards the old wallet's late records", async () => {

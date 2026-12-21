@@ -7,7 +7,7 @@ import { useCampaignResults } from "@/lib/revamp/use-campaign-results";
 
 import Link from "next/link";
 import { CheckCircle } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {reviewerPermissionsEnabled} from "@/lib/revamp/reviewer-access-code";
 import {REWARD_QA_PROTOCOL} from "@/lib/revamp/reward-qa-scope";
@@ -39,7 +39,18 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   const [confirmation,setConfirmation]=useState<{scope:string;end:number;until:number}|null>(null);
   const rewards=useMemo(()=>campaign ? buildCampaignRewards(campaign,data.rewardDisplay) : [],[campaign,data.rewardDisplay]);
   const firstQuest=campaign?.quests[0] ? Number(campaign.quests[0].quest_id) : null;
-  useEffect(()=>{setExpanded(firstQuest);},[campaignTypeId,firstQuest,identity?.lockHash]);
+  // The selected quest belongs to the campaign. Each wallet's answers still
+  // live in a separate keyed editor, even when connecting from a later quest.
+  useEffect(()=>{setExpanded(firstQuest);},[campaignTypeId,firstQuest]);
+  const questList=useRef<HTMLDivElement>(null);
+  const focusQuest=useRef(false);
+  useEffect(()=>{
+    if(!focusQuest.current || tab!=="quests" || data.contentLoading || !questList.current)return;
+    focusQuest.current=false;
+    const header=questList.current.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
+    header?.focus();
+    header?.scrollIntoView?.({block:"nearest"});
+  },[expanded,tab,data.contentLoading]);
   // Count each current quest once, even if the user's response was revised
   // or only the campaign's acceptance record is still available.
   const {firstSubmitted,firstRemaining}=useMemo(()=>{
@@ -65,8 +76,13 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   const canStart=!results && canShowProgress && capabilities.submissionsOpen && firstQuest!==null && !showOwn;
   const action=showOwn ? "View my submissions" : !canStart ? "View quests" : firstSubmitted===null ? "Start quest" : "Continue on quest";
   function openQuests(){
+    focusQuest.current=true;
     setExpanded(showOwn ? firstSubmitted : canStart ? firstRemaining ?? firstQuest : firstQuest);
     changeTab("quests");
+  }
+  function toggleQuest(id:number){
+    focusQuest.current=expanded!==id;
+    setExpanded(expanded===id?null:id);
   }
   const points=rewards.find(reward=>reward.kind==="points");
   const progress=getCampaignProgress(campaign,now);
@@ -133,8 +149,8 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
           <details className={styles.overviewSection} open><summary><img src="/assets/revamp/contributor-overview-caret.svg" alt="" width="24" height="24"/>Rules</summary><div className={styles.overviewBody}>
             {campaign.rules.length ? <ul className={styles.rules}>{campaign.rules.map((rule,index)=><li key={index}><CheckCircle size={24} aria-hidden="true"/><ContributorRichText content={rule}/></li>)}</ul> : <p className={styles.muted}>No additional rules.</p>}
           </div></details>
-        </section> : data.contentLoading ? <p role="status" className={styles.muted}>Loading quest requirements…</p> : <div className={styles.quests}>
-          {data.quests.length ? data.quests.map((quest,index)=><ContributorQuest key={`${data.identity?.lockHash ?? "visitor"}:${Number(quest.quest_id)}`} quest={quest} index={index} expanded={expanded===Number(quest.quest_id)} onToggle={()=>setExpanded(value=>value===Number(quest.quest_id)?null:Number(quest.quest_id))} data={data} submission={submission}/>) : <p className={styles.muted}>No quests are available in this campaign.</p>}
+        </section> : data.contentLoading ? <p role="status" className={styles.muted}>Loading quest requirements…</p> : <div className={styles.quests} ref={questList}>
+          {data.quests.length ? data.quests.map((quest,index)=><ContributorQuest key={`${data.identity?.lockHash ?? "visitor"}:${Number(quest.quest_id)}`} quest={quest} index={index} expanded={expanded===Number(quest.quest_id)} onToggle={()=>toggleQuest(Number(quest.quest_id))} data={data} submission={submission}/>) : <p className={styles.muted}>No quests are available in this campaign.</p>}
           {Object.keys(data.contentErrors).length>0 && <div className={styles.prerequisite} role="alert">Some quest requirements are unavailable. Those quests cannot be submitted until their content loads.<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry requirements</RevampButton></div>}
         </div>}
       </div>

@@ -62,6 +62,27 @@ it("shows the current address and exact spendable Points in the connected wallet
   expect(mockOpen).toHaveBeenCalledTimes(1);
 });
 
+it("keeps the guest connector a native button so Enter and Space can activate it",()=>{
+  jest.mocked(useHeaderAccount).mockReturnValue({isConnected:false,address:null,displayAddress:null,lockHash:null,points:null,pointsStatus:"disconnected",isLoading:false,error:null,refresh:mockRefresh,refreshPoints:jest.fn()});
+  render(<RevampSiteHeader/>);
+  const connect=screen.getByRole("button",{name:/^Connect wallet/});
+  expect(connect).not.toHaveAttribute("aria-haspopup");
+  connect.focus();
+  for (const key of ["Enter"," "]) {
+    expect(fireEvent.keyDown(connect,{key})).toBe(true);
+    expect(fireEvent.keyUp(connect,{key})).toBe(true);
+  }
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+});
+
+it("keeps the notification placeholder visibly labelled and disabled",()=>{
+  connected();
+  render(<RevampSiteHeader/>);
+  const bell=screen.getByRole("button",{name:"Notifications (coming soon)"});
+  expect(bell).toBeDisabled();
+  expect(bell).toHaveAttribute("title","Notifications are coming soon");
+});
+
 it("opens the wallet connector when disconnected and closes the menu after an account change",()=>{
   jest.mocked(useHeaderAccount).mockReturnValue({isConnected:false,address:null,displayAddress:null,points:null,error:null,isLoading:false,refresh:mockRefresh} as unknown as ReturnType<typeof useHeaderAccount>);
   const {rerender}=render(<RevampSiteHeader/>);
