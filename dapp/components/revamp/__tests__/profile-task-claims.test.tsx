@@ -1,4 +1,4 @@
-import {act, fireEvent, render, screen, waitFor} from "@testing-library/react";
+import {act, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {ProfileTaskClaims} from "../profile-task-claims";
 import {
@@ -77,6 +77,64 @@ test.each([1, 2])("a mixed winner in place %i can open their personal claim even
   expect(count).toHaveBeenLastCalledWith(1);
   expect(prepareCompletionClaim).not.toHaveBeenCalled();
 });
+test("the winner and task share column headers, but task claims never include the separate winner pool", async () => {
+  jest.mocked(readProfileMixedWinner).mockResolvedValue(prize);
+  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
+  await screen.findByText("Winner bonus · Place 1");
+  const table = within(screen.getByRole("table", {name:"Available rewards"}));
+  const [header, winner, task] = table.getAllByRole("row");
+  expect(within(header).getAllByRole("columnheader")).toHaveLength(3);
+  expect(within(winner).getByRole("link", {name:"Claim winner bonus"})).toBeVisible();
+  expect(within(task).getByRole("button", {name:/Claim rewards for Test campaign/})).toBeEnabled();
+  expect(count).toHaveBeenLastCalledWith(2);
+  await click("Claim all task rewards");
+  const review = await screen.findByRole("group", {name:"Review reward claim"});
+  expect(review).toHaveTextContent("100 tCKB");
+  expect(review).toHaveTextContent("Remaining after this one · 1 point, 1 QAUDT");
+  expect(screen.queryByRole("link", {name:"Claim winner bonus"})).toBeNull();
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+});
+
+test("cancel returns to its source, and double activation cannot skip review or the next confirmation", async () => {
+  mount();
+  const source = /Claim rewards for Test campaign/;
+  await click(source);
+  expect(screen.getByText("Review claim · 100 tCKB")).toHaveFocus();
+  await click("Cancel");
+  expect(await screen.findByRole("button", {name:source})).toHaveFocus();
+  await click("Claim all");
+  const twice = async (label: string) => {
+    const button = screen.getByRole("button", {name:label});
+    await act(async () => {button.focus(); button.click(); button.click();});
+  };
+  await twice("Continue to wallet");
+  expect(signCompletionClaim).toHaveBeenCalledTimes(1);
+  expect(broadcastCompletionClaim).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", {name:"Check confirmation"})).toHaveFocus();
+  jest.mocked(checkCompletionClaim).mockResolvedValueOnce({status:"pending", confirmations:5});
+  await twice("Check confirmation");
+  expect(checkCompletionClaim).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", {name:"Check confirmation"})).toHaveFocus();
+  expect(screen.queryByText(/Review next claim/)).toBeNull();
+  await finishClaim([{...row,pools:row.pools.slice(1)}]);
+  expect(screen.getByRole("button", {name:/Review next claim · 1 point/})).toHaveFocus();
+  expect(signCompletionClaim).toHaveBeenCalledTimes(1);
+});
+
+test("a late preview never steals focus from another control", async () => {
+  let complete!: () => void;
+  jest.mocked(prepareCompletionClaim).mockImplementationOnce(() => new Promise(resolve => {
+    complete = () => resolve(prepared as never);
+  }));
+  mount();
+  await click("Claim all");
+  const link = screen.getByRole("link", {name:"Test campaign"});
+  link.focus();
+  await act(async () => {complete();});
+  await screen.findByText("Review claim · 100 tCKB");
+  expect(link).toHaveFocus();
+});
+
 test("claim all excludes the separate winner payout and pending winner claims are check-only", async () => {
   jest.mocked(readProfileMixedWinner).mockResolvedValue({...prize,pending:true});
   render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);

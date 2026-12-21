@@ -72,8 +72,12 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   const capabilities=contributorCapabilities(campaign,data.protocol,data.identity,data.eligible,undefined,data.protocolCell);
   const accountReady=!data.accountLoading && !data.accountError && (!data.signer || identity!==null);
   const canShowProgress=accountReady && capabilities.isApproved && capabilities.status!=="upcoming";
-  const showOwn=canShowProgress && firstSubmitted!==null && (capabilities.status==="completed" || firstRemaining===null);
-  const canStart=!results && canShowProgress && capabilities.submissionsOpen && firstQuest!==null && !showOwn;
+  // Only the isolated QA results hook can return these states. Its pool can
+  // conclude before the scheduled end, independently of the campaign cell.
+  const resultGuard = !capabilities.isApproved ? undefined
+    : results ? "published" : failed ? "failed" : checking ? "checking" : undefined;
+  const showOwn=canShowProgress && firstSubmitted!==null && (!!resultGuard || capabilities.status==="completed" || firstRemaining===null);
+  const canStart=!resultGuard && canShowProgress && capabilities.submissionsOpen && firstQuest!==null && !showOwn;
   const action=showOwn ? "View my submissions" : !canStart ? "View quests" : firstSubmitted===null ? "Start quest" : "Continue on quest";
   function openQuests(){
     focusQuest.current=true;
@@ -98,7 +102,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   const showFunding=!fixedSettings && process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA==="1" && qaEditor &&
     ((capabilities.status==="completed" && tab==="overview") || tab==="results") &&
     capabilities.roles.owner && !!identity && data.signer?.client.addressPrefix==="ckt";
-  const reopened=qaEditor && capabilities.submissionsOpen && confirmation?.scope===scope &&
+  const reopened=qaEditor && !resultGuard && capabilities.submissionsOpen && confirmation?.scope===scope &&
     confirmation.end===Date.parse(campaign.endDate) && now<confirmation.until;
   const canEditOpen=qaEditor && !fixedSettings && capabilities.submissionsOpen && !checking && !failed && !results && !reopened;
   const editorOverview=expired || reopened || !!results || canEditOpen;
@@ -157,7 +161,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
             {campaign.rules.length ? <ul className={styles.rules}>{campaign.rules.map((rule,index)=><li key={index}><CheckCircle size={24} aria-hidden="true"/><ContributorRichText content={rule}/></li>)}</ul> : <p className={styles.muted}>No additional rules.</p>}
           </div></details>
         </section> : data.contentLoading ? <p role="status" className={styles.muted}>Loading quest requirements…</p> : <div className={styles.quests} ref={questList}>
-          {data.quests.length ? data.quests.map((quest,index)=><ContributorQuest key={`${data.identity?.lockHash ?? "visitor"}:${Number(quest.quest_id)}`} quest={quest} index={index} expanded={expanded===Number(quest.quest_id)} onToggle={()=>toggleQuest(Number(quest.quest_id))} data={data} submission={submission}/>) : <p className={styles.muted}>No quests are available in this campaign.</p>}
+          {data.quests.length ? data.quests.map((quest,index)=><ContributorQuest key={`${data.identity?.lockHash ?? "visitor"}:${Number(quest.quest_id)}`} quest={quest} index={index} expanded={expanded===Number(quest.quest_id)} onToggle={()=>toggleQuest(Number(quest.quest_id))} data={data} submission={submission} resultGuard={resultGuard}/>) : <p className={styles.muted}>No quests are available in this campaign.</p>}
           {Object.keys(data.contentErrors).length>0 && <div className={styles.prerequisite} role="alert">Some quest requirements are unavailable. Those quests cannot be submitted until their content loads.<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry requirements</RevampButton></div>}
         </div>}
       </div>
@@ -168,8 +172,8 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         </>}
         <div className={styles.stats}><div><strong>{campaign.quests.length}</strong><span className={styles.label}>Total Quests</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.submissions : "—"}</strong><span className={styles.label}>Submissions</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.participants : "—"}</strong><span className={styles.label}>Participants</span></div></div>
         {data.stats?.error && <p className={styles.muted}>Statistics unavailable. <button onClick={data.reload}>Retry</button></p>}
-        <div><div className={`${styles.label} ${styles.progressLabels}`}><span>Campaign progress</span><span>{progress}%</span></div><div className={styles.track} role="progressbar" aria-label="Elapsed campaign time" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span className={styles.fill} style={{width:`${progress}%`}}/></div></div>
-        <div className={styles.campaignMetadata}><div className={styles.dates}><div><span className={styles.label}>Start time</span><strong>{schedule(campaign.startDate)}</strong></div><div><span className={styles.label}>End time</span><strong>{schedule(campaign.endDate)}</strong></div></div>
+        <div><div className={`${styles.label} ${styles.progressLabels}`}><span>{results && progress < 100 ? "Time elapsed" : "Campaign progress"}</span><span>{progress}%</span></div><div className={styles.track} role="progressbar" aria-label="Elapsed campaign time" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span className={styles.fill} style={{width:`${progress}%`}}/></div></div>
+        <div className={styles.campaignMetadata}><div className={styles.dates}><div><span className={styles.label}>Start time</span><strong>{schedule(campaign.startDate)}</strong></div><div><span className={styles.label}>{results && progress < 100 ? "Scheduled end" : "End time"}</span><strong>{schedule(campaign.endDate)}</strong></div></div>
         <div className={styles.createdBy}><span className={styles.label}>Created by</span><strong title={capabilities.ownerLockHash ? `Organizer lock hash: ${capabilities.ownerLockHash}` : undefined}>{campaignOrganizerName(data.protocol, capabilities.ownerLockHash)}</strong></div>
         </div></div>}
         {showFunding && data.signer && identity && <UnusedQuestFunding

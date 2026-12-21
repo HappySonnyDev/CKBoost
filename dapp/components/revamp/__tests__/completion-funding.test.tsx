@@ -51,6 +51,9 @@ test("reports an explicit funding cancellation only at signing and clears feedba
  jest.mocked(completionFundingAction.sign).mockRejectedValueOnce(Object.assign(Error("Denied"),{code:4001}));
  fireEvent.click(screen.getByRole("button",{name:"Confirm & sign"}));
  expect(await screen.findByRole("button",{name:"Dismiss notification · Funding canceled in wallet."})).toHaveAttribute("data-tone","warning");
+ expect(screen.getByRole("alert")).toHaveTextContent("Denied");
+ expect(screen.getByRole("button",{name:"Confirm & sign"})).toBeEnabled();
+ expect(screen.getByRole("button",{name:"Back"})).toBeEnabled();
  expect(completionFundingAction.broadcast).not.toHaveBeenCalled();
  mockSigner={...mockSigner};
  page.rerender(<CompletionFundingWorkspace campaignTypeId={id}/>);

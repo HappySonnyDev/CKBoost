@@ -10,6 +10,7 @@ import {creationDateInput, creationUnixTime, encodeCreationDescription} from "@/
 import {submitRewardQaDeadline} from "@/lib/revamp/reward-qa-deadline";
 import {checkRewardQaDeadlineReceipt, readRewardQaDeadlineReceipt, saveRewardQaDeadlineReceipt} from "@/lib/revamp/reward-qa-receipt";
 import {verifyReviewerCodes} from "@/lib/revamp/reviewer-access-code";
+import {REVIEW_AUTH_TIMEOUT_MS} from "@/lib/revamp/review-request";
 import CampaignReopen from "../campaign-reopen";
 import {RevampThemeProvider} from "../theme";
 
@@ -48,6 +49,7 @@ const authorize = jest.mocked(readCreationAuthorization);
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(checkRewardQaDeadlineReceipt).mockReset();
   jest.spyOn(Date, "now").mockReturnValue((end + 600) * 1000);
   localStorage.clear();
 });
@@ -253,6 +255,47 @@ test("a receipt found after a fresh review replaces the draft with a read-only c
   expect(dialog).toHaveTextContent(f.receipt.transactionHash);
   expect(screen.queryByRole("button", {name:"Continue to wallet"})).toBeNull();
   expect(checkRewardQaDeadlineReceipt).not.toHaveBeenCalled();
+});
+
+test("two same-frame review activations share one pending pool check", async () => {
+  const f = fixture();
+  render(f.tree());
+  await open();
+  let release!: () => void;
+  guard.mockImplementationOnce(() => new Promise(resolve => {release = resolve;}));
+  const trigger = button("Extend & reopen");
+  act(() => {trigger.click(); trigger.click();});
+  expect(guard).toHaveBeenCalledTimes(2); // Initial access and one review.
+  await act(async () => release());
+  expect(await screen.findByRole("dialog", {name:"Extend campaign deadline"})).toBeVisible();
+});
+
+test("a timed-out receipt check leaves the original retryable and ignores a late confirmation", async () => {
+  const f = fixture();
+  saveRewardQaDeadlineReceipt(f.receipt, localStorage);
+  const check = jest.mocked(checkRewardQaDeadlineReceipt);
+  let late!: () => void;
+  check.mockImplementationOnce(() => new Promise(resolve => {
+    late = () => resolve({status:"confirmed", confirmations:6});
+  })).mockResolvedValueOnce({status:"confirmed", confirmations:6});
+  render(f.tree());
+  fireEvent.click(await screen.findByRole("button", {name:"Check confirmation"}));
+  const retry = within(screen.getByRole("dialog")).getByRole("button", {name:"Check confirmation"});
+  jest.useFakeTimers();
+  try {
+    fireEvent.click(retry);
+    expect(retry).toBeDisabled();
+    await act(async () => {jest.advanceTimersByTime(REVIEW_AUTH_TIMEOUT_MS);});
+    expect(screen.getByRole("alert")).toHaveTextContent(/timed out/);
+    expect(retry).toBeEnabled();
+    expect(check.mock.calls[0][2]!()).toBe(false);
+    await act(async () => late());
+    expect(f.props.onResolved).not.toHaveBeenCalled();
+    expect(readRewardQaDeadlineReceipt(f.actorHash, f.campaignId, localStorage)).toEqual(f.receipt);
+    await act(async () => retry.click());
+    expect(f.props.onResolved).toHaveBeenCalledTimes(1);
+    expect(readRewardQaDeadlineReceipt(f.actorHash, f.campaignId, localStorage)).toBeNull();
+  } finally {jest.useRealTimers();}
 });
 
 test("a late confirmation cannot clear the previous account's receipt or update the new account", async () => {

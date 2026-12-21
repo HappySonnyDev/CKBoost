@@ -15,6 +15,7 @@ export interface ProfileBadgesProps {
   eligibilityUnavailableReason: string | null;
   telegramPending?: boolean;
   firstSubmissionPending?: boolean;
+  firstWinPending?: boolean;
   definitionsStatus: "not-configured" | "ready" | null;
   badges: ProfileBadge[];
   onConnect: () => void;
@@ -84,7 +85,7 @@ function ScopedBadges(props: ProfileBadgesProps) {
             setTab(next); document.getElementById(`${uid}-${next}`)?.focus();
           }}>{value === "claimable" ? "Claimable" : "Claimed"} <span>({!ready ? "—" : value === "claimable" ? claimableCount : claimed.length})</span></button>)}
         </div>
-        <div role="tabpanel" id={`${uid}-list`} aria-labelledby={`${uid}-${tab}`} aria-busy={props.loading} className={styles.list}>
+        <div role="tabpanel" id={`${uid}-list`} aria-labelledby={`${uid}-${tab}`} aria-busy={props.loading} tabIndex={0} className={styles.list}>
           {props.loading ? <p role="status" className={styles.notice}>Loading badges…</p> : props.error ? <div role="alert" className={styles.error}><p>{props.error}</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></div> : props.definitionsStatus === "not-configured" ? <section className={styles.empty}><h2>No badges are configured for this protocol yet.</h2><p>Published badge definitions will appear here.</p></section> : props.definitionsStatus !== "ready" ? <section className={styles.empty}><h2>Badge definitions unavailable</h2><p>Load this protocol’s badge definitions before viewing claims.</p><RevampButton variant="secondary" onClick={props.onRetry}>Retry badges</RevampButton></section> : !props.badges.length ? <section className={styles.empty}><h2>No badges published</h2><p>No published badge definitions are available for this protocol.</p></section> : <>
             {rows.map(badge => {
               const date = badge.claimed && mounted ? claimedDate(badge.claimedAt) : null;
@@ -110,6 +111,7 @@ function ScopedBadges(props: ProfileBadgesProps) {
             {tab === "claimable" && unknown && (props.telegramPending ?
               <p className={styles.notice} role="status">Checking Telegram badge eligibility…</p> :
               props.firstSubmissionPending ? <p className={styles.notice} role="status">Checking First Submission eligibility…</p> :
+              props.firstWinPending ? <p className={styles.notice} role="status">Checking First Quest Win eligibility…</p> :
               <div className={styles.notice} role="status">
               {props.firstSubmissionReviewHref && pending.some(badge => badge.classification === "first-submission") ?
                 <><p>First Submission eligibility is checked during claim review. This QA claim requires administrator approval and your wallet signature.</p><Link prefetch={false} href={props.firstSubmissionReviewHref} className={styles.textLink}>Review First Submission</Link></> :

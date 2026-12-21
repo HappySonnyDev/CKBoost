@@ -230,6 +230,9 @@ function metric(timestamps: readonly number[], now: number, days: number): Admin
   const width = days * 86400000, start = now - width, previousStart = start - width;
   const value = timestamps.filter(time => time >= start && time <= now).length;
   const previous = timestamps.filter(time => time >= previousStart && time < start).length;
+  return comparedCounts(value, previous);
+}
+function comparedCounts(value: number, previous: number): AdminMetric {
   return {value, deltaPercent: previous > 0 ? (value - previous) * 100 / previous : null};
 }
 /** Prove a live User type's birth, not its latest update block. Every parent is
@@ -245,8 +248,10 @@ export async function readAdminUserBirth(scope: ProfileReadScope, userCell: ccc.
   const page = await request(scope, `birth-index:${type.hash()}`, () => scope.client.findTransactionsPaged({script: type, scriptType: "type", scriptSearchMode: "exact", groupByTransaction: true}, "asc", 1), signal);
   const first = page.transactions[0];
   if (!first || page.transactions.length !== 1) throw new Error("The User type creation transaction could not be located.");
-  const response = await request(scope, `transaction:${first.txHash}`, () => scope.client.getTransaction(first.txHash), signal);
-  if (!response || response.status !== "committed" || response.blockNumber == null || response.transaction.hash().toLowerCase() !== first.txHash.toLowerCase() || response.blockNumber !== first.blockNumber) throw new Error("The User creation transaction is not confirmed canonical evidence.");
+  const response = await request(scope, `transaction:${first.txHash}`, () => scope.client.getTransactionNoCache(first.txHash), signal);
+  if (!response || response.status !== "committed" || response.blockNumber == null || !response.blockHash ||
+      response.transaction.hash().toLowerCase() !== first.txHash.toLowerCase() || response.blockNumber !== first.blockNumber)
+    throw new Error("The User creation transaction is not confirmed canonical evidence.");
   const tx = response.transaction;
   const outputIndices = tx.outputs.flatMap((output, index) => output.type?.eq(type) ? [index] : []);
   if (outputIndices.length !== 1 || !tx.inputs.length) throw new Error("A unique User creation output was not found.");
@@ -254,47 +259,137 @@ export async function readAdminUserBirth(scope: ProfileReadScope, userCell: ccc.
   if (!first.cells.some(cell => !cell.isInput && cell.cellIndex === BigInt(outputIndex)) || !tx.outputs[outputIndex].lock.eq(userCell.cellOutput.lock) || ccc.hashTypeId(tx.inputs[0], outputIndex).toLowerCase() !== id) throw new Error("The historical User type does not prove creation for this wallet.");
   UserData.decode(tx.outputsData[outputIndex]);
   await Promise.all(tx.inputs.map(async input => {
-    const parent = await request(scope, `transaction:${input.previousOutput.txHash}`, () => scope.client.getTransaction(input.previousOutput.txHash), signal);
-    if (!parent || parent.transaction.hash().toLowerCase() !== input.previousOutput.txHash.toLowerCase()) throw new Error("A registration input parent could not be verified.");
+    const parent = await request(scope, `transaction:${input.previousOutput.txHash}`, () => scope.client.getTransactionNoCache(input.previousOutput.txHash), signal);
+    if (!parent || parent.status !== "committed" || parent.transaction.hash().toLowerCase() !== input.previousOutput.txHash.toLowerCase())
+      throw new Error("A registration input parent could not be verified.");
     const output = parent.transaction.outputs[Number(input.previousOutput.index)];
     if (!output || output.type?.eq(type)) throw new Error("The oldest available User transaction is an update, not verified creation.");
   }));
-  const header = await request(scope, `header:${response.blockNumber}`, () => scope.client.getHeaderByNumber(response.blockNumber!), signal);
+  const header = await request(scope, `header:${response.blockNumber}`, () => scope.client.getHeaderByNumberNoCache(response.blockNumber!), signal);
   const milliseconds = header ? Number(header.timestamp) : NaN;
-  if (!header || header.number !== response.blockNumber || response.blockHash && header.hash !== response.blockHash || !Number.isSafeInteger(milliseconds) || milliseconds <= 0 || milliseconds > 8_640_000_000_000_000) throw new Error("The registration block time is unavailable.");
+  if (!header || header.number !== response.blockNumber || header.hash !== response.blockHash ||
+      !Number.isSafeInteger(milliseconds) || milliseconds <= 0 || milliseconds > 8_640_000_000_000_000)
+    throw new Error("The registration block time is unavailable.");
   return milliseconds;
+}
+
+/** User cells hold mutable submissions. Replay every transition for each live
+ * type from Type ID creation to the exact current outpoint. Block times place
+ * submissions and edits in their windows; withdrawal is not a new submission. */
+async function readQuestParticipants(scope: ProfileReadScope, cells: ccc.Cell[], days: number, now: number, signal: AbortSignal): Promise<AdminMetric> {
+  const {client} = scope;
+  const tip = await request(scope, "participant-tip", () => client.getTipHeader(), signal);
+  const height = tip.number - 5n;
+  if (height < 0n) throw new Error("Waiting for six confirmations.");
+  const anchor = await request(scope, `participant-anchor:${height}`, () => client.getHeaderByNumberNoCache(height), signal);
+  if (!anchor?.hash || anchor.number !== height) throw new Error("Missing participation history anchor.");
+  const code = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
+  const current = new Set<string>(), previous = new Set<string>();
+  const start = now - days * 86_400_000, priorStart = start - days * 86_400_000;
+  const maxTransactions = 120;
+  let remaining = maxTransactions, index = 0;
+  await Promise.all(Array.from({length: Math.min(4, cells.length)}, async () => {
+    while (index < cells.length) {
+      if (signal.aborted) throw discoveryAbortError();
+      const cell = cells[index++], type = cell.cellOutput.type!, lock = cell.cellOutput.lock;
+      const {transactions} = await request(scope, `participant-index:${anchor.hash}:${type.hash()}`, () => client.findTransactionsPaged({
+        script: type, scriptType: "type", scriptSearchMode: "exact", groupByTransaction: true, filter: {blockRange: [0, height + 1n]},
+      }, "asc", maxTransactions + 1), signal);
+      remaining -= transactions.length;
+      if (remaining < 0 || !transactions.length) throw new Error("Incomplete participation history.");
+      let last: ccc.OutPoint | undefined, lastData: ccc.Hex | undefined;
+      let answers = new Map<string, {at: number; content: string}>();
+      for (const row of transactions) {
+        if (signal.aborted) throw discoveryAbortError();
+        const [response, header] = await Promise.all([
+          request(scope, `transaction:${row.txHash}`, () => client.getTransactionNoCache(row.txHash), signal),
+          request(scope, `header:${row.blockNumber}`, () => client.getHeaderByNumberNoCache(row.blockNumber), signal),
+        ]);
+        const time = Number(header?.timestamp);
+        if (!header?.hash || header.number !== row.blockNumber || header.number > height || !Number.isSafeInteger(time) ||
+            time <= 0 || time > 8_640_000_000_000_000 || response?.status !== "committed" || response.blockHash !== header.hash ||
+            response.blockNumber !== row.blockNumber || response.transaction.hash() !== row.txHash)
+          throw new Error("Unconfirmed submission block.");
+        const tx = response.transaction, parent = last;
+        const outputs = tx.outputs.flatMap((out, i) => out.type?.eq(type) ? [i] : []);
+        const output = outputs[0];
+        if (outputs.length !== 1 || !tx.outputs[output].lock.eq(lock) ||
+            !row.cells.some(c => !c.isInput && c.cellIndex === BigInt(output))) throw new Error("Unexpected User output.");
+        if (!parent) {
+          if (!tx.inputs.length || row.cells.some(c => c.isInput) || ccc.hashTypeId(tx.inputs[0], output) !== scopedId(cell, code, scope))
+            throw new Error("Missing User creation.");
+        } else {
+          const inputs = tx.inputs.flatMap((input, i) => input.previousOutput.eq(parent) ? [i] : []);
+          if (inputs.length !== 1 || !row.cells.some(c => c.isInput && c.cellIndex === BigInt(inputs[0])))
+            throw new Error("Missing User transition.");
+        }
+        last = ccc.OutPoint.from({txHash: row.txHash, index: output});
+        lastData = tx.outputsData[output];
+        const updated = new Map<string, {at: number; content: string}>();
+        for (const record of UserData.decode(lastData).submission_records) {
+          const key = `${hash(record.campaign_type_id)}:${record.quest_id}`;
+          const at = profileTimestamp(record.submission_timestamp), content = record.submission_content;
+          if (!at || updated.has(key)) throw new Error("Unverifiable submission record.");
+          updated.set(key, {at, content});
+          const old = answers.get(key);
+          if (old?.at === at && old.content === content) continue;
+          if (time >= start && time <= now) current.add(lock.hash());
+          else if (time >= priorStart && time < start) previous.add(lock.hash());
+        }
+        answers = updated;
+      }
+      if (!last?.eq(cell.outPoint) || lastData !== cell.outputData) throw new Error("Participation history is stale or incomplete.");
+    }
+  }));
+  const verified = await request(scope, `verify-participants:${height}`, () => client.getHeaderByNumberNoCache(height), signal);
+  if (verified?.number !== height || verified.hash !== anchor.hash) throw new Error("Participation history changed during the read.");
+  return comparedCounts(current.size, previous.size);
+}
+
+async function readRegistrations(scope: ProfileReadScope, cells: ccc.Cell[], period: AdminPeriod, now: number, signal: AbortSignal) {
+  const userCode = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
+  const births = new Map<string, number>();
+  const profiles: AdminRegistration[] = [];
+  let index = 0;
+  await Promise.all(Array.from({length: Math.min(4, cells.length)}, async () => {
+    while (index < cells.length) {
+      if (signal.aborted) throw discoveryAbortError();
+      const cell = cells[index++], at = await readAdminUserBirth(scope, cell, signal), lockHash = cell.cellOutput.lock.hash();
+      births.set(lockHash, Math.min(births.get(lockHash) ?? Infinity, at));
+      profiles.push({userId: scopedId(cell, userCode, scope)!, typeHash: cell.cellOutput.type!.hash(), at,
+        name: getLatestDisplayName(UserData.decode(cell.outputData).profile_data) ?? null});
+    }
+  }));
+  return {profiles, count: metric([...births.values()], now, ADMIN_PERIOD_DAYS[period])};
 }
 export async function readAdminOverviewMetrics(scope: ProfileReadScope, snapshot: AdminCurrentSnapshot, period: AdminPeriod, signal?: AbortSignal, now = Date.now()): Promise<AdminOverviewMetrics> {
   assertSnapshot(scope, snapshot);
   if (!(period in ADMIN_PERIOD_DAYS) || !Number.isSafeInteger(now)) throw new Error("Invalid overview period.");
   const creationTimes = snapshot.campaigns.map(record => profileTimestamp(record.data.created_at));
   const campaignsCreated = creationTimes.some(time => time === null) ? {value: null, deltaPercent: null, unavailableReason: "Some campaign creation timestamps are unavailable.", retryable: false} : metric(creationTimes as number[], now, ADMIN_PERIOD_DAYS[period]);
+
   let newUsers: AdminMetric = {value: null, deltaPercent: null};
+  let questParticipants: AdminMetric = {value: null, deltaPercent: null, retryable: true,
+    unavailableReason: "Submissions can be edited or deleted. Complete confirmed submission history could not be verified."};
   let registrations: AdminRegistration[] | undefined;
   try {
-    const verified = await withProfileDeadline(async birthSignal => {
     const userCode = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
-    const cells = await typedCells(scope, userCode, birthSignal);
+    const cells = await withProfileDeadline(active => typedCells(scope, userCode, active), signal, 10_000);
     if (cells.length > ADMIN_BIRTH_MAX_PROFILES) throw new Error("Registration proof exceeds the current 40-profile request budget.");
     if (new Set(cells.map(cell => cell.cellOutput.type!.hash())).size !== cells.length) throw new Error("The current registration query contains duplicate User type identities.");
-    const births = new Map<string, number>();
-    const profiles: AdminRegistration[] = [];
-    let index = 0;
-    await Promise.all(Array.from({length: Math.min(4, cells.length)}, async () => {
-      while (index < cells.length) {
-        if (birthSignal.aborted) throw discoveryAbortError();
-        const cell = cells[index++], at = await readAdminUserBirth(scope, cell, birthSignal), lockHash = cell.cellOutput.lock.hash();
-        births.set(lockHash, Math.min(births.get(lockHash) ?? Infinity, at));
-        profiles.push({userId: scopedId(cell, userCode, scope)!, typeHash: cell.cellOutput.type!.hash(), at,
-          name: getLatestDisplayName(UserData.decode(cell.outputData).profile_data) ?? null});
-      }
-    }));
-    return {profiles, count: metric([...births.values()], now, ADMIN_PERIOD_DAYS[period])};
-    }, signal, 15_000);
-    registrations = verified.profiles;
-    newUsers = verified.count;
-  } catch (error) {newUsers.unavailableReason = error instanceof Error ? error.message : "Verified registration history is unavailable."; newUsers.retryable = true;}
-  return {newUsers, registrations, campaignsCreated, questParticipants: {value: null, deltaPercent: null, retryable: false,
-    unavailableReason: "User submission records can be edited or deleted. Current retained records cannot prove complete period-unique participating wallets."},
-    coverageNote: `Rolling ${ADMIN_PERIOD_DAYS[period]} days versus the preceding equal window. Registrations use proven births of currently live profiles, deduplicated by wallet; campaigns use current live records' created_at. Deleted profiles/campaigns are outside this snapshot. No complete participant or balance history is inferred.`};
+    const [births, participants] = await Promise.allSettled([
+      withProfileDeadline(active => readRegistrations(scope, cells, period, now, active), signal, 15_000),
+      cells.length ? withProfileDeadline(active => readQuestParticipants(scope, cells, ADMIN_PERIOD_DAYS[period], now, active), signal, 25_000) : comparedCounts(0,0),
+    ]);
+    if (participants.status === "fulfilled") questParticipants = participants.value;
+    if (births.status === "rejected") throw births.reason;
+    registrations = births.value.profiles;
+    newUsers = births.value.count;
+  } catch (error) {
+    if (signal?.aborted) throw discoveryAbortError();
+    newUsers.unavailableReason = error instanceof Error ? error.message : "Verified registration history is unavailable.";
+    newUsers.retryable = true;
+  }
+  return {newUsers, registrations, campaignsCreated, questParticipants,
+    coverageNote: `Rolling ${ADMIN_PERIOD_DAYS[period]} days versus the preceding equal window. Live profiles only. Each wallet counts once for first registration and once per period for confirmed quest submissions or edits, including withdrawn answers. Campaigns use created_at. Deleted profiles/campaigns are excluded.`};
 }

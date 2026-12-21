@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ccc } from "@ckb-ccc/connector-react";
 import type { ProfileBadgeIdentity, ProfileBadgeResult } from "./profile-badges";
-import { QA_ACHIEVEMENTS_OWNER, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_REGISTRY, QA_TELEGRAM_BADGE_ADDRESS } from "./qa-achievements-pins";
+import { isQaFirstWinTarget, QA_ACHIEVEMENTS_OWNER, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_REGISTRY, QA_TELEGRAM_BADGE_ADDRESS } from "./qa-achievements-pins";
 
 type Proof<T> = {
   source: ProfileBadgeResult; client: ccc.Client; protocolCell: ccc.Cell;
@@ -36,6 +36,9 @@ function useBadgeProofs(
     result.badges.some(badge => badge.id === `${QA_FIRST_WIN_REGISTRY}:2` && badge.classification === "telegram-verification" &&
       !badge.claimed && badge.claimable === null);
   const first = result?.badges[0];
+  const checkingWin = ownProfile && enabled && isQaFirstWinTarget(address, lockHash) && result.definitionsStatus === "ready" &&
+    result.badges.some(badge => badge.id === `${QA_FIRST_WIN_REGISTRY}:1` && badge.classification === "first-quest-win" &&
+      !badge.claimed && badge.claimedAt === null && badge.claimable === null);
   const checkingSubmission = ownProfile && enabled && lockHash.toLowerCase() !== QA_ACHIEVEMENTS_OWNER &&
     result.definitionsStatus === "ready" && first?.id === `${QA_FIRST_WIN_REGISTRY}:0` &&
     first.classification === "first-submission" && !first.claimed && first.claimedAt === null && first.claimable === null;
@@ -71,12 +74,12 @@ function useBadgeProofs(
     void verify.then(verifyBadges => signal.aborted ? result :
       verifyBadges(result, client, protocolCell, {address, lockHash}, signal)
     ).catch(() => result).then(enriched => {
-      // An unchanged or failed Telegram proof ends the wait, leaving the original retry state.
-      if (!signal.aborted && (checkingTelegram || enriched !== result))
+      // An unchanged or failed proof ends the wait, leaving the original retry state.
+      if (!signal.aborted && (checkingTelegram || checkingWin || enriched !== result))
         setVerified({...request, result: enriched});
     });
     return () => controller.abort();
-  }, [enabled, checkingTelegram, checkingSubmission, result, client, protocolCell, address, lockHash]);
+  }, [enabled, checkingTelegram, checkingWin, checkingSubmission, result, client, protocolCell, address, lockHash]);
   // Derive pending on the registry's first render, before the proof effect starts.
   const current = <T,>(proof: Proof<T> | null) => enabled && proof && !proof.signal.aborted && proof.source === result &&
     proof.client === client && proof.protocolCell === protocolCell && proof.address === address && proof.lockHash === lockHash
@@ -98,6 +101,7 @@ function useBadgeProofs(
     return {...base, badges, eligibilityUnavailableReason: badges.some(b => b.claimable === null) ? base.eligibilityUnavailableReason : null};
   }, [checkingSubmission, eligible, first, enriched, result, dates, enabled]);
   return { result: visible, telegramPending: checkingTelegram && !enriched,
+    firstWinPending: checkingWin && !enriched,
     firstSubmissionPending: checkingSubmission && eligible === undefined };
 }
 

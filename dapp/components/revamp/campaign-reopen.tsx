@@ -36,7 +36,7 @@ export default function CampaignReopen({id, actor, signer, cell, expired, timeZo
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const generation = useRef(0);
+  const pendingReview = useRef<symbol | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -68,8 +68,7 @@ export default function CampaignReopen({id, actor, signer, cell, expired, timeZo
       if (active && !(failure instanceof CampaignConcludedError))
         setIssue(failure instanceof Error ? failure.message : "The campaign could not be verified.");
     });
-    const invalidate = () => { generation.current++; };
-    return () => {active = false; invalidate();};
+    return () => {active = false; pendingReview.current = null;};
   }, [actor, cell, expired, id, signer]);
 
   // An accepted invitation can replace the campaign cell while this page is open.
@@ -91,9 +90,7 @@ export default function CampaignReopen({id, actor, signer, cell, expired, timeZo
     setOpen(true);
   }
   async function review() {
-    if (busy) return;
-    const request = ++generation.current;
-    const current = () => generation.current === request;
+    if (pendingReview.current) return;
     setError("");
     let draft;
     try {
@@ -102,6 +99,10 @@ export default function CampaignReopen({id, actor, signer, cell, expired, timeZo
       setError(failure instanceof Error ? failure.message : "Check the new deadline.");
       return;
     }
+    // Guard synchronously, including clicks before React commits the disabled state.
+    const request = Symbol();
+    pendingReview.current = request;
+    const current = () => pendingReview.current === request;
     setBusy(true);
     try {
       await assertCampaignCanReopen(snapshot, current);
@@ -114,14 +115,17 @@ export default function CampaignReopen({id, actor, signer, cell, expired, timeZo
         setIssue(failure instanceof Error ? failure.message : "The campaign could not be verified.");
       }
     } finally {
-      if (current()) setBusy(false);
+      if (current()) {
+        pendingReview.current = null;
+        setBusy(false);
+      }
     }
   }
   return <>
     <button ref={trigger} type="button" className={styles.extend} onClick={show}>{saved ? "Check confirmation" : "Extend deadline"}</button>
     {open && <CreationModal open kind="deadline" title="Extend deadline"
       description="Extending the deadline reopens submissions. Approved submissions and draft awards are kept."
-      onClose={() => {generation.current++; setOpen(false); setBusy(false);}}>
+      onClose={() => {pendingReview.current = null; setOpen(false); setBusy(false);}}>
       <dl className={styles.deadlineDates}>
         <div><dt>Current start time</dt><dd>{formatCampaignDeadline(start * 1000, zone)}</dd></div>
         <div><dt>Current end time</dt><dd>{formatCampaignDeadline(end * 1000, zone)}</dd></div>

@@ -5,6 +5,7 @@ import {fetchCampaignByTypeId} from "@/lib/ckb/campaign-cells";
 import {createCreationCampaignService} from "../creation-service";
 import {creationFromCampaign, newCreationQuest} from "../creation-model";
 import {publishCreation} from "../creation-publish";
+import unranked from "@/config/reward-workflow-unranked-test.json";
 import {h, rewardQaFixture} from "./reward-qa.fixture";
 import {rewardWorkflowPoolScript} from "../reward-workflow-code";
 import {encodeRewardWorkflow} from "../reward-workflow-codec";
@@ -44,9 +45,13 @@ function setup(status=4){
 beforeEach(()=>{jest.clearAllMocks();jest.spyOn(Date,"now").mockReturnValue(1_800_000_000_000);});
 afterEach(()=>jest.restoreAllMocks());
 
-function mixedReopen(){
+function mixedReopen(early = false){
   const {input, f}=setup();
-  jest.mocked(Date.now).mockReturnValue(2_000_000_001_000);
+  if (early) {
+    jest.mocked(Date.now).mockReturnValue((2_000_000_000 - 46 * 3600) * 1000);
+    f.campaignId = input.campaignTypeId = unranked.campaignTypeId as ccc.Hex;
+    f.campaignCell.cellOutput.type = ccc.Script.fromBytes(unranked.campaignType);
+  } else jest.mocked(Date.now).mockReturnValue(2_000_000_001_000);
   f.snapshot.protocolData.campaigns_approved=[f.campaignId];
   f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.snapshot.protocolData));
   input.model.title="Edited and reopened";
@@ -64,6 +69,15 @@ function mixedReopen(){
   } as never));
   return {input,f,conclude:()=>cells.push(pool)};
 }
+
+test("a combined title edit and active deadline extension cannot bypass published QA results", async () => {
+  const {input, f, conclude} = mixedReopen(true);
+  conclude();
+  await expect(publishCreation(input)).rejects.toThrow(/changes are locked/);
+  expect(input.storeContent).not.toHaveBeenCalled();
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
 
 test.each(["before editing","during storage","during signing"])("combined edits respect QA results concluded %s",async stage=>{
   const {input,f,conclude}=mixedReopen();

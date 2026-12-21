@@ -1,8 +1,9 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData, ConnectedTypeID, ProtocolData} from "ssri-ckboost/types";
 import pools from "@/config/reward-workflow-pools.json";
+import unranked from "@/config/reward-workflow-unranked-test.json";
 import {assertCampaignCanReopen, CampaignConcludedError} from "../campaign-reopen-check";
-import {assertCampaignMutable} from "../campaign-mutation";
+import {assertCampaignMutable, assertCampaignResultsOpen, needsConclusionCheck} from "../campaign-mutation";
 import {getCreationCapabilities, readCreationAuthorization} from "../creation-authorization";
 import {createCreationCampaignService} from "../creation-service";
 import {encodeCampaignReviewers} from "../reviewer-access";
@@ -29,8 +30,8 @@ beforeEach(() => {
 });
 afterEach(() => {jest.useRealTimers();});
 
-function fixture() {
-  const f = rewardQaFixture();
+function fixture(owner?: ccc.ScriptLike) {
+  const f = rewardQaFixture(owner);
   mockRuntime = f.runtime;
   const {campaignCell, data, protocolCell, snapshot} = f;
   const protocol = snapshot.protocolData;
@@ -46,13 +47,13 @@ function fixture() {
   const cells: ccc.Cell[] = [];
   const page = jest.fn(async () => ({cells, lastCursor: "0x"}));
   Object.assign(f.client, {url: f.runtime.rpcUrl, findCellsPagedNoCache: page});
-  function addPool(concluded = false, seed = 60, owner = f.actorHash) {
+  function addPool(concluded = false, seed: number | null = 60, owner = f.actorHash) {
     const script = rewardWorkflowPoolScript(campaignCell.cellOutput.type!);
-    script.args = ccc.hexFrom(ccc.bytesConcat(h(seed), f.runtime.protocol.typeHash, campaignCell.cellOutput.type!.hash()));
+    if (seed != null) script.args = ccc.hexFrom(ccc.bytesConcat(h(seed), f.runtime.protocol.typeHash, campaignCell.cellOutput.type!.hash()));
     const outputData = encodeRewardWorkflow({
       owner, revision: 1n, concluded, assets: ["0x"], quotas: [{quest: 1, balances: [0n]}], reviewers: [], awards: [],
     });
-    const row = ccc.Cell.from({outPoint: {txHash: h(seed), index: 0},
+    const row = ccc.Cell.from({outPoint: {txHash: h(seed ?? 60), index: 0},
       cellOutput: {capacity: 1000n * CKB, type: script, lock: script}, outputData});
     cells.push(row);
     f.lives.set(f.point(row.outPoint), row);
@@ -66,6 +67,72 @@ function fixture() {
   const submit = () => submitRewardQaDeadline(f.signer, reviewRewardQaDeadline(snapshot, String(now + 600)), () => true, jest.fn(), f.storage);
   return {...f, check, submit, sync, cells, addPool, page, protocol};
 }
+
+
+// Independent QA published this result about 46 hours before the campaign deadline.
+function earlyResult() {
+  const f = fixture(ccc.Script.fromBytes(unranked.ownerScript));
+  f.snapshot.campaignTypeId = unranked.campaignTypeId;
+  f.protocol.campaigns_approved = [unranked.campaignTypeId as ccc.Hex];
+  f.campaignCell.cellOutput.type = ccc.Script.fromBytes(unranked.campaignType);
+  f.data.ending_time = now + 46 * 3600;
+  f.sync();
+  const submit = () => submitRewardQaDeadline(f.signer, reviewRewardQaDeadline(f.snapshot, String(now + 48 * 3600)), () => true, jest.fn(), f.storage);
+  return {...f, submit};
+}
+test("a bound QA pool is checked before expiry without granting early reopening", async () => {
+  const f = earlyResult();
+  expect(needsConclusionCheck(f.snapshot)).toBe(true);
+  await expect(assertCampaignMutable(f.snapshot, () => true)).rejects.toThrow("verify campaign results");
+  const pool = f.addPool(false, null);
+  expect(pool.cellOutput.type!.hash()).toBe(unranked.stateTypeHash);
+  await expect(assertCampaignMutable(f.snapshot, () => true)).resolves.toBeUndefined();
+  await expect(f.check()).rejects.toThrow("Only an expired campaign");
+  f.cells.length = 0;
+  f.addPool(true, null);
+  await expect(assertCampaignMutable(f.snapshot, () => true)).rejects.toBeInstanceOf(CampaignConcludedError);
+  await expect(assertCampaignResultsOpen(f.snapshot, () => true)).rejects.toThrow("changes are locked");
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+test("scopes early checks to known QA pools and keeps the existing authorization checks", async () => {
+  const f = earlyResult();
+  f.addPool(false, null);
+  expect(needsConclusionCheck({...f.snapshot, campaignTypeId: pools.pools[0].campaignTypeId})).toBe(true);
+  expect(needsConclusionCheck({...f.snapshot, campaignTypeId: f.campaignId})).toBe(false);
+  expect(needsConclusionCheck({...f.snapshot, protocolCell: f.campaignCell})).toBe(false);
+  expect(needsConclusionCheck({...f.snapshot, client: {addressPrefix: "ckb"} as ccc.Client})).toBe(false);
+  f.protocol.campaigns_approved = [];
+  f.sync();
+  await expect(assertCampaignMutable(f.snapshot, () => true)).rejects.toThrow("verify campaign results");
+  expect(f.page).not.toHaveBeenCalled();
+});
+test("one live pool check per active extension guard preserves existing campaign data", async () => {
+  const f = earlyResult();
+  f.addPool(false, null);
+  await f.submit();
+  expect(f.page).toHaveBeenCalledTimes(jest.mocked(readCreationAuthorization).mock.calls.length);
+  expect(f.rawSend).toHaveBeenCalledTimes(1);
+  const updated = CampaignData.decode(ccc.Transaction.from(f.rawSend.mock.calls[0][0]).outputsData[0]);
+  const original = CampaignData.decode(f.campaignCell.outputData);
+  expect(updated.ending_time).toBe(BigInt(now + 48 * 3600));
+  expect(updated.staff_lock_hash_vec).toEqual(original.staff_lock_hash_vec);
+  expect(updated.quests).toEqual(original.quests);
+});
+
+test.each(["before editing", "during signing"])("ongoing deadline extension stops on a bound conclusion %s", async stage => {
+  const f = earlyResult();
+  f.addPool(stage === "before editing", null);
+  if (stage === "during signing") f.signOnly.mockImplementationOnce(async tx => {
+    f.cells.length = 0;
+    f.addPool(true, null);
+    return tx;
+  });
+  await expect(f.submit()).rejects.toBeInstanceOf(CampaignConcludedError);
+  expect(f.signOnly).toHaveBeenCalledTimes(stage === "during signing" ? 1 : 0);
+  expect(f.rawSend).not.toHaveBeenCalled();
+  expect(f.values.size).toBe(0);
+});
 
 test("the mutation gate checks an independent QA result even for a non-deadline edit",async()=>{
   const f=fixture();

@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom";
-import {fireEvent, render, screen, within, waitFor} from "@testing-library/react";
+import {act, fireEvent, render, screen, within, waitFor} from "@testing-library/react";
 import type {ReactNode} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {adminCampaignApprovalFixture} from "@/lib/revamp/__tests__/admin-campaigns-fixtures";
@@ -12,6 +12,14 @@ let mockFixture: ReturnType<typeof adminCampaignApprovalFixture>;
 let mockRows: ReturnType<typeof adminCampaignRows>;
 let mockSession: string;
 const mockWallet = jest.fn();
+const mockPublication = jest.fn();
+const mockReadPool = jest.fn();
+jest.mock("@/lib/revamp/campaign-results",()=>({
+  readPublishedPool:(...args:unknown[])=>mockReadPool(...args),
+}));
+jest.mock("@/lib/revamp/use-campaign-results",()=>({
+  usePublishedCampaign:(...args:unknown[])=>mockPublication(...args),
+}));
 const mockRejection = jest.fn();
 jest.mock("@/lib/revamp/admin-registry-service",()=>({saveAdminCampaignRejection:(...args:unknown[])=>mockRejection(...args)}));
 
@@ -48,6 +56,8 @@ const mockReload = jest.fn();
 
 beforeEach(()=>{
   localStorage.clear();
+  window.history.replaceState(null,"","/revamp/admin/campaigns");
+  mockPublication.mockReset().mockReturnValue(false);
   mockSession="admin";
   mockReload.mockClear();
   mockRejection.mockReset();
@@ -58,6 +68,62 @@ beforeEach(()=>{
 
 const list = () => <RevampThemeProvider><AdminCampaignsPage/></RevampThemeProvider>;
 const detail = (id:string=mockFixture.campaignId) => <RevampThemeProvider><AdminCampaignDetailPage campaignTypeId={id}/></RevampThemeProvider>;
+it("keeps a rejected row out of the approval queue when the list refreshes its clock",()=>{
+  mockRows=[{...mockRows[0],status:"rejected"}];
+  render(list());
+  expect(screen.queryByRole("button",{name:"Approve"})).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Total campaigns"}));
+  expect(within(screen.getByRole("table")).getByText("Rejected")).toBeVisible();
+  expect(mockWallet).not.toHaveBeenCalled();
+});
+it("counts an early verified publication under Completed and removes it from Active",async()=>{
+  const previous=process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+  process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
+  try {
+    mockReadPool.mockReset().mockResolvedValue({});
+    const now=Date.now();
+    mockRows=[{...mockRows[0],status:"active",startAt:now-86400000,endAt:now+86400000}];
+    render(list());
+    fireEvent.click(screen.getByRole("button",{name:"Completed"}));
+    const table=within(screen.getByRole("table"));
+    expect(await table.findByText("Actual Campaign")).toBeVisible();
+    expect(table.getByText("Completed")).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"Active"}));
+    expect(table.queryByText("Actual Campaign")).toBeNull();
+    expect(mockReadPool).toHaveBeenCalledTimes(1);
+    expect(mockWallet).not.toHaveBeenCalled();
+  } finally {
+    if(previous===undefined)delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=previous;
+  }
+});
+it("checks only listed campaigns for early publication and checks again at the isolated QA deadline",()=>{
+  const previous=process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+  process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
+  jest.useFakeTimers({now:mockFixture.now});
+  try {
+    const row=mockRows[0];
+    const page=render(detail());
+    expect(mockPublication).toHaveBeenLastCalledWith(mockFixture.client,mockFixture.protocolCell,undefined,row.id,false);
+    mockRows=[{...row,status:"rejected"}];
+    page.rerender(detail());
+    expect(mockPublication).toHaveBeenLastCalledWith(mockFixture.client,mockFixture.protocolCell,undefined,row.id,false);
+    mockRows=[{...row,status:"ending-soon",endAt:mockFixture.now+1500}];
+    page.rerender(detail());
+    expect(mockPublication).toHaveBeenLastCalledWith(mockFixture.client,mockFixture.protocolCell,row.record.cell,row.id,false);
+    mockPublication.mockReturnValue(true);
+    act(()=>{jest.advanceTimersByTime(1500);});
+    expect(mockPublication).toHaveBeenLastCalledWith(mockFixture.client,mockFixture.protocolCell,row.record.cell,row.id,true);
+    expect(screen.getByText("Concluded")).toBeVisible();
+    expect(mockWallet).not.toHaveBeenCalled();
+    page.unmount();
+  } finally {
+    jest.useRealTimers();
+    if(previous===undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=previous;
+  }
+});
+
 it("requires a public reason, supports cancellation and only checks the same saved rejection after an interrupted confirmation",async()=>{
   const hash = mockFixture.protocolCell.outPoint.txHash;
   mockRejection.mockImplementationOnce(async (_scope,_signer,_record,_reason,_guard,options) => {

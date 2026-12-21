@@ -6,6 +6,7 @@ import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
 import { assertRewardQaRuntime, assertRewardQaScope, REWARD_QA_PROTOCOL } from "./reward-qa-scope";
 import { contributorCapabilities, refreshContributorFacts, type ContributorIdentity } from "./contributor-data";
 import { withProfileDeadline } from "./profile-model";
+import { withReceiptDeadline } from "./contributor-submission-receipt";
 
 export interface ContributorDeleteScope {campaign: CampaignDisplay | null; identity: ContributorIdentity | null}
 export interface ContributorDeleteInput {campaign: CampaignDisplay; identity: ContributorIdentity; quest: QuestDataLike}
@@ -226,6 +227,14 @@ export async function deletePendingSubmission(input: ContributorDeleteInput, key
 
 export async function checkDeletion(scope: ContributorDeleteScope, key: string, saved: DeletionReceipt, current: () => boolean, target: number) {
   check(current() && deletionKey(scope) === key, "Reconnect the QA contributor wallet to check confirmation.");
+  const status = await withReceiptDeadline(() => readDeletionStatus(scope, saved, target));
+  check(current() && deletionKey(scope) === key, "The active QA wallet changed.");
+  check(JSON.stringify(readDeletion(key)) === JSON.stringify(saved), "Deletion receipt changed. Reload before continuing.");
+  if (status === "confirmed" && !saved.confirmed) store(key,{...saved,confirmed:true},saved);
+  return status;
+}
+
+async function readDeletionStatus(scope: ContributorDeleteScope, saved: DeletionReceipt, target: number) {
   const client = scope.identity!.signer.client;
   const p = await client.getTransactionNoCache(saved.txHash);
   check(p?.status !== "rejected", "The node rejected this transaction. Keep the receipt for review.");
@@ -249,7 +258,5 @@ export async function checkDeletion(scope: ContributorDeleteScope, key: string, 
   const after = UserData.decode(tx.outputsData[0]);
   const expected = removal(before,scope.campaign!.typeId as ccc.Hex,saved.questId,after.last_activity_timestamp);
   verifyChange(tx,before,ccc.hexFrom(UserData.encode(expected)));
-  check(current() && deletionKey(scope) === key, "The active QA wallet changed.");
-  if (!saved.confirmed) store(key,{...saved,confirmed:true},saved);
   return "confirmed";
 }

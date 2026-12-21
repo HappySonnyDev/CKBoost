@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect,useEffectEvent,useId,useRef,useState,useSyncExternalStore,type ReactNode} from "react";
+import {CopyGroup, useCopyField} from "./admin-copy";
 import {formatCampaignSchedule} from "@/lib/revamp/campaign-discovery";
 import {tipExpirationOptions} from "@/lib/revamp/tip-expiration-options";
 import Link from "next/link";
@@ -30,26 +31,25 @@ const errorText=(error:unknown)=>error instanceof Error?error.message:"The tippi
 function downloadDiagnostic(value:unknown,hash:string){const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:"application/json"})),revoke=URL.revokeObjectURL.bind(URL),link=document.createElement("a");link.href=url;link.download=`ckboost-tip-${hash}-public-diagnostic.json`;link.click();setTimeout(()=>revoke(url),1000);}
 function Glyph({name,size=16}:{name:"plus"|"trash"|"separator"|"copy"|"settings"|"close"|"edit"|"external";size?:number}) {const file=name==="external"?"tip-receipt-external":name==="settings"?"admin-rewards-settings":name==="close"?"admin-users-close":`admin-tip-${name}`;return <span aria-hidden="true" className={styles.glyph} style={{width:size,height:size,maskImage:`url('/assets/revamp/${file}.svg')`}}/>;}
 function Copy({value,label}:{value:string;label:string}){
-  const [result,setResult]=useState<{value:string;copied:boolean}|null>(null);
-  const attempt=useRef(0);
-  const current=result?.value===value ? result : null;
-  async function copy(){
-    const id=++attempt.current;
-    setResult(null);
-    try {
-      await navigator.clipboard.writeText(value);
-      if(id===attempt.current)setResult({value,copied:true});
-    } catch {
-      if(id===attempt.current)setResult({value,copied:false});
-    }
-  }
+  const {current, copy} = useCopyField(value);
   return <span className={styles.copyWrapper}>
-    <button className={styles.iconLink} type="button" aria-label={current?.copied?`${label} copied`:`Copy ${label}`} onClick={copy}><Glyph name="copy" size={16}/></button>
+    <button className={styles.iconLink} type="button" data-copied={current?.copied}
+      aria-label={current?.copied?`${label} copied`:`Copy ${label}`} onClick={copy}>
+      {current?.copied ? <span className={styles.copied} aria-hidden="true"/> : <Glyph name="copy" size={16}/>}
+    </button>
     {current?.copied&&<span className={styles.srOnly} role="status">{label} copied.</span>}
     {current&&!current.copied&&<span role="alert">Copy unavailable.</span>}
   </span>;
 }
-function Alert({children,onRetry}:{children:ReactNode;onRetry?:()=>void}){return <div className={styles.alert} role="alert"><span>{children}</span>{onRetry&&<button type="button" onClick={onRetry}>Retry</button>}</div>;}
+const expiredReview = "This proposal expired before submission.";
+function Alert({children,onRetry}:{children:ReactNode;onRetry?:()=>void}){
+  const notice = useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    // The trigger disappears at expiry, so the dialog cannot restore its focus.
+    if(children===expiredReview && document.activeElement===document.body) notice.current?.focus();
+  },[children]);
+  return <div ref={notice} tabIndex={children===expiredReview?-1:undefined} className={styles.alert} role="alert"><span>{children}</span>{onRetry&&<button type="button" onClick={onRetry}>Retry</button>}</div>;
+}
 function Access({state,children}:{state:AdminTippingState;children:ReactNode}){if(state.access==="allowed")return children;return <section className={styles.access}><h2>{state.detailMode?(state.access==="disconnected"?"Connect your review wallet":state.access==="checking"?"Checking proposal review access…":state.access==="error"?"Proposal review access unavailable":"Tip review access required"):(state.access==="disconnected"?"Connect your administrator wallet":state.access==="checking"?"Checking administrator access…":state.access==="error"?"Administrator access unavailable":"Platform administrator access required")}</h2><p>{state.error??(state.detailMode?"A current platform Admin or an approver in this protocol’s verified tip registry can review this proposal. The first approval requires an Admin.":"This workspace reads the current protocol permissions before showing administrative records.")}</p><RevampButton disabled={state.access==="checking"} onClick={state.access==="disconnected"?state.onConnect:state.onRetry}>{state.access==="disconnected"?"Connect wallet":"Retry access"}</RevampButton></section>;}
 function Person({person, compact = false}:{person:AdminTipPerson; compact?:boolean}) {
   const identity = person.address ?? person.lockHash;
@@ -420,13 +420,24 @@ const subscribeToClient = () => () => {};
 export function TipProposalDetail({state}:{state:AdminTippingState}){
   return <>
     <TipPendingConfirmation state={state}/>
-    <ProposalDetailSession key={`${state.scopeKey}:${state.viewerLockHash}:${state.selected?.id}`} state={state}/>
+    <CopyGroup key={`${state.scopeKey}:${state.viewerLockHash}:${state.selected?.id}`}>
+      <ProposalDetailSession state={state}/>
+    </CopyGroup>
   </>;
+}
+function reviewDeadlineReached(row:AdminTipRow, at=Date.now()){
+  return (row.status==="pending" || row.status==="endorsing") && row.expiresAt!=null && at>=row.expiresAt;
 }
 function ProposalDetailSession({state}:{state:AdminTippingState}){
   const approving=useRef(false);
   const mounted=useSyncExternalStore(subscribeToClient,()=>true,()=>false);
-  const row=state.selected,[funding,setFunding]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
+  const [funding,setFunding]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
+  // A background tab can resume on a click before the deadline timer runs.
+  // Keep the progress, review controls and receipt access on the same status.
+  const [expiredDeadline,setExpiredDeadline]=useState<number|null>(null);
+  const selected=state.selected;
+  const row=selected && (selected.status==="pending" || selected.status==="endorsing") &&
+    selected.expiresAt!=null && expiredDeadline===selected.expiresAt ? {...selected,status:"expired" as const} : selected;
   const [dialog,setDialog]=useState<{action:"approve"|"reject"|"receipt";version:string}|null>(null);
   const shortages=row&&state.pool?tipShortfalls(row,state.pool):null,already=Boolean(row?.supporters.includes(state.viewerLockHash as `0x${string}`));
   const description=useTippingDescription(row?.data.metadata.long_description);
@@ -451,21 +462,25 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
   if (dialog && !reviewOpen && !rejectionOpen) {
     setDialog(null);
     if (dialog.action!=="receipt" && state.access==="allowed" && !blocked && !state.operation && !error) {
-      if (row?.status==="expired") setError("This proposal expired before submission.");
+      if (row?.status==="expired") setError(expiredReview);
       else if (dialog.version!==version) setError("The proposal or its approval requirements changed. Review the current details before continuing.");
     }
   }
+  function stopExpiredReview(){
+    if (!row || !reviewDeadlineReached(row)) return false;
+    setExpiredDeadline(row.expiresAt);
+    setDialog(null);
+    setError(expiredReview);
+    return true;
+  }
   function openDialog(action:"approve"|"reject"|"receipt"){
+    if(action!=="receipt" && stopExpiredReview()) return;
     setError(null);
     setDialog({action,version});
   }
   function confirmApproval(){
     if (approving.current || !reviewOpen || !row || blocked || refreshing) return;
-    if (row.expiresAt != null && Date.now() >= row.expiresAt) {
-      setDialog(null);
-      setError("This proposal expired before submission.");
-      return;
-    }
+    if (stopExpiredReview()) return;
     approving.current=true;
     setBusy(true);
     setError(null);
@@ -591,7 +606,7 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
   }
   if(state.settingsChecking)return <Access state={state}><p role="status">Checking tip settings…</p></Access>;
   if(state.settingsReadError)return <Access state={state}><Alert onRetry={state.onRefresh}>{state.settingsReadError}</Alert></Access>;
-  return <Access state={state}><div className={styles.settings}>
+  return <Access state={state}><CopyGroup><div className={styles.settings}>
     {!state.settingsAvailable&&<p className={styles.note}>{state.settingsUnavailableReason} The values below describe the current legacy settings; tip approver edits do not change Organizer access.</p>}
     <div className={styles.expiry}>
       <label className={styles.field}><span>Proposal expires after</span><RevampSelect disabled={disabled} label="Proposal expires after" value={value.expirationDays} onValueChange={expirationDays=>{if(expirationDays)edit({expirationDays});}} options={[...(value.expirationDays.startsWith("current:")?[{value:value.expirationDays,label:`Current: ${settings?.expirationSeconds??"—"} seconds`,disabled:true}]:[]),{value:"3",label:"3 days"},{value:"7",label:"7 days"},{value:"14",label:"14 days"},{value:"30",label:"30 days"},{value:"never",label:"Never",disabled:!state.settingsAvailable}]}/></label>
@@ -657,7 +672,7 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
         void state.saveSettings(value,draft.original).then(()=>{setConfirm(false);setDraft(null);},error=>setError(errorText(error))).finally(()=>{inFlight.current=false;setBusy(false);});
       }}>Confirm & sign</RevampButton></div>
     </Modal>}
-  </div></Access>;
+  </div></CopyGroup></Access>;
 }
 export function AdminTippingPage(){const params=useSearchParams(),recipient=params.get("recipient"),state=useAdminTipping();return recipient?<TipFocusedLayout title="Add a tip proposal" description="Submit a contribution for platform admin review. Approved proposals appear on the public Tipping page."><TipProposalForm key={`${state.scopeKey}:${recipient}`} state={state} recipient={recipient}/></TipFocusedLayout>:<AdminSectionShell title="Tipping" description="Propose community rewards and review contributions." activeTab="tipping"><AdminTippingWorkspace key={state.scopeKey} state={state} initialView={params.get("view")==="mine"?"mine":"queue"}/></AdminSectionShell>;}
 export function AdminTipNewPage(){const params=useSearchParams(),state=useAdminTipping();return <TipFocusedLayout title="Add a tip proposal" description="Submit a contribution for platform admin review. Approved proposals appear on the public Tipping page."><TipProposalForm key={`${state.scopeKey}:${params.get("recipient")??""}`} state={state} recipient={params.get("recipient")??""}/></TipFocusedLayout>;}

@@ -48,6 +48,26 @@ it("offers the current full address when clipboard access fails and clears it af
   }
 });
 
+it.each([null, "   "])("uses the same anonymous name and initial in the row and its preview (%p)", async name => {
+  render(<RevampThemeProvider><ContributorIdentity person={{...person,name}}/></RevampThemeProvider>);
+  const trigger=screen.getByRole("button",{name:"Anonymous profile preview"});
+  expect(trigger).toHaveTextContent("A");
+  expect(screen.getByRole("link",{name:"Anonymous"})).toHaveAttribute("href",profile);
+  fireEvent.click(trigger);
+  const preview=within(await screen.findByRole("dialog",{name:"Anonymous profile"}));
+  expect(preview.getByText("Anonymous")).toBeVisible();
+  expect(preview.getByText("A")).toBeVisible();
+  expect(preview.getByRole("link",{name:"View details"})).toHaveAttribute("href",profile);
+});
+
+it.each([[true,"—"],[false,"0"]] as const)("distinguishes incomplete quest records from zero wins in the preview (%s)", async (questEvidenceIncomplete,expected) => {
+  const metrics={...person,rank:1,points:10n,campaignsJoined:1,questWins:0,questEvidenceIncomplete};
+  render(<RevampThemeProvider><ContributorIdentity person={person} metrics={metrics}/></RevampThemeProvider>);
+  fireEvent.click(screen.getByRole("button",{name:"Ada Lee profile preview"}));
+  const preview=within(await screen.findByRole("dialog",{name:"Ada Lee profile"}));
+  expect(preview.getByText("Quest wins").parentElement?.querySelector("strong")).toHaveTextContent(expected);
+});
+
 it("keeps the name linked, opens a keyboard preview and restores focus on Escape", async () => {
   const {trigger} = setup();
   expect(screen.getByRole("link", {name: "Ada Lee"})).toHaveAttribute("href", profile);

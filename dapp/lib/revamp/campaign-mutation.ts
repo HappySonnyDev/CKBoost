@@ -2,6 +2,22 @@ import type { CreationAuthorizationSnapshot } from "./creation-authorization";
 import { REVIEWER_QA_PROTOCOL } from "./reviewer-access";
 import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
 import mixedTest from "@/config/reward-workflow-mixed-test.json";
+import pools from "@/config/reward-workflow-pools.json";
+import refundTest from "@/config/reward-workflow-refund-test.json";
+import qaudtTest from "@/config/reward-workflow-qaudt-test.json";
+import winnerTest from "@/config/reward-workflow-winner-test.json";
+import unrankedTest from "@/config/reward-workflow-unranked-test.json";
+import pointsTest from "@/config/reward-workflow-points-test.json";
+
+// The registered V1 pools and dedicated seeds in workflowInitializationSeed
+// can publish results before the campaign deadline. V2 campaign settings
+// already have separate restrictions and a specific initialization sequence.
+const earlyResultIds = new Set([
+  ...pools.pools, refundTest, qaudtTest, winnerTest, unrankedTest, pointsTest,
+].map(binding => binding.campaignTypeId));
+export function hasEarlyResultPool(id?: string) {
+  return !!id && earlyResultIds.has(id.toLowerCase());
+}
 
 export function isReviewerCloseCase(id?: string, protocolHash?: string) {
   return id?.toLowerCase() === reviewerTest.campaignTypeId && protocolHash === REVIEWER_QA_PROTOCOL;
@@ -25,7 +41,7 @@ export class ReviewerPoolPendingError extends Error {
 }
 
 // A result can be published independently of the campaign cell. Recheck
-// expired QA campaigns even if their campaign outpoint has not changed.
+// bound pools before expiry and all approved QA campaigns after expiry.
 export function needsConclusionCheck(
   snapshot?: CreationAuthorizationSnapshot | null
 ): snapshot is CreationAuthorizationSnapshot {
@@ -33,7 +49,7 @@ export function needsConclusionCheck(
     !!snapshot?.campaignData &&
     snapshot.client?.addressPrefix === "ckt" &&
     snapshot.protocolCell?.cellOutput.type?.hash() === REVIEWER_QA_PROTOCOL &&
-    (snapshot.campaignTypeId?.toLowerCase() === reviewerTest.campaignTypeId ||
+    (hasEarlyResultPool(snapshot.campaignTypeId) || snapshot.campaignTypeId?.toLowerCase() === reviewerTest.campaignTypeId ||
       snapshot.capabilities.isApproved &&
       (Number(snapshot.campaignData.status) >= 5 || Number(snapshot.campaignData.ending_time) * 1000 <= Date.now()))
   );

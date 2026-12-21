@@ -79,5 +79,23 @@ export async function refreshContributorFacts(signer: ccc.Signer, campaignId: cc
   const campaign = decodeContributorCampaign(campaignCell,protocol);
   const identity = await loadContributorIdentity(signer,protocolCell,protocol);
   const eligibility = await loadContributorEligibility(identity,campaign);
+  // Submit, edit and delete all refresh these facts before signing and sending.
+  // The result pool can change while the campaign and user cells stay identical.
+  if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && signer.client.addressPrefix === "ckt" &&
+      protocol.campaigns_approved.some(id => ccc.hexFrom(id).toLowerCase() === campaignId.toLowerCase())) {
+    const {REWARD_QA_PROTOCOL} = await import("./reward-qa-scope");
+    if (expectedProtocolHash.toLowerCase() === REWARD_QA_PROTOCOL) {
+      const unavailable = "Campaign results could not be verified. Reload before changing your submission.";
+      if (!campaignCell.cellOutput.type || campaign.typeId?.toLowerCase() !== campaignId.toLowerCase()) throw new Error(unavailable);
+      let published;
+      try {
+        const {readPublishedPool} = await import("./campaign-results");
+        published = await readPublishedPool(signer.client,protocolCell,campaignCell,campaignId,()=>true);
+      } catch {
+        throw new Error(unavailable);
+      }
+      if (published) throw new Error("Results are published. This quest is read-only.");
+    }
+  }
   return {protocolCell,protocol,campaign,identity,eligibility};
 }

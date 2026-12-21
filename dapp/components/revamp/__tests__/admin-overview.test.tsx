@@ -72,6 +72,15 @@ describe("Admin Overview presentation", () => {
     expect(screen.getByLabelText("33.33 percent decrease")).toHaveTextContent("33.33%");
   });
 
+  it("offers a retry for an isolated participant history failure, without rendering stale trends", () => {
+    const props = fixture();
+    props.metrics.data!.questParticipants = {value: null, deltaPercent: 47, unavailableReason: "Incomplete history.", retryable: true};
+    render(<AdminOverview {...props} />);
+    expect(screen.getByLabelText("Quest participants unavailable: Incomplete history.")).toHaveTextContent("—");
+    expect(screen.queryByText("47%")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name: "Retry metrics"}));
+    expect(props.onRetryMetrics).toHaveBeenCalledTimes(1);
+  });
   it("explains an unavailable metric without turning incomplete history into zero", () => {
     const props = fixture(); props.metrics.data!.questParticipants = {value: null, deltaPercent: null, unavailableReason: "Deleted records prevent a complete period count."};
     render(<AdminOverview {...props} />);

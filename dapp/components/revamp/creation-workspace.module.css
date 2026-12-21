@@ -42,6 +42,9 @@
   mask: url("/assets/revamp/home-template-close.svg") center / contain no-repeat; }
 .modal[data-kind=save-template]{width:min(630px,calc(100vw - 32px))}
 .modal[data-kind=deadline], .modal[data-kind=funding]{width:min(600px,calc(100vw - 32px))}
+/* Center in layout so odd viewport widths don't blur the wallet artwork
+   through a fractional transform. Keep the dialog's max-height and scroll. */
+.modal[data-kind=funding] { inset: 0; margin: auto; height: fit-content; transform: none; }
 .modal[data-kind=funding] .closeModal::before{mask-image:url("/assets/revamp/reward-funding-close.svg")}
 .modal[data-kind=compact], .modal[data-kind=delete]{width:min(560px,calc(100vw - 32px))}
 .trashIcon { display: block; flex: none; width: 16px; height: 16px; background: currentColor;

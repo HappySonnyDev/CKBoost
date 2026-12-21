@@ -27,7 +27,7 @@
 .info::before { content: ""; display: block; width: 100%; height: 100%; background: currentColor; mask: url("/assets/revamp/reward-funding-info.svg") center / contain no-repeat; }
 .hint { display: none; position: absolute; top: 100%; left: 36%; max-width: min(320px,64%); border-radius: 8px; padding: 12px; background: var(--ckb-background-raised); color: var(--ckb-text-primary); box-shadow: 0 4px 14px #0003; }
 .hint[data-open=true] { display: block; }
-.row { padding-block: 8px; box-shadow: inset 0 1px var(--ckb-border-subtle); }
+.row { padding-block: 8px; border-top: 1px solid var(--ckb-border-subtle); }
 .row > div { min-width: 0; }
 .source { display: flex; flex-direction: column; gap: 4px; padding-right: 16px; }
 .source a, .tx { color: var(--ckb-text-link); text-decoration: underline; text-underline-offset: 3px; }
@@ -35,7 +35,7 @@
 .amounts { display: flex; width: fit-content; flex-wrap: wrap; gap: 4px; padding: 4px 8px; border-radius: 4px; background: var(--ckb-accent-subtle); color: var(--ckb-accent-text); }
 .amounts span { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .amounts svg { color: var(--ckb-status-warning-text); }
-.claim { margin-left: 12px; font-size: 16px; line-height: 24px; color: var(--ckb-text-link); }
+.claim { margin-left: 12px; margin-right: 8px; font-size: 16px; line-height: 24px; color: var(--ckb-text-link); }
 .claim:hover:not(:disabled) { text-decoration: underline; }
 .claim:disabled { opacity: .5; cursor: default; }
 .review { display: grid; gap: 8px; border-top: 1px solid var(--ckb-border-subtle); padding-top: 16px; grid-template-columns: minmax(0,1fr); }

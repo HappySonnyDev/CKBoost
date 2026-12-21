@@ -16,7 +16,7 @@ import {
   type CampaignPrize,
 } from "@/lib/revamp/campaign-conclusion";
 import { WinnerSelection } from "./winner-selection";
-import { OrganizerPayoutInfo } from "./reward-conclusion-dialog";
+import { assetMenuPlacement, OrganizerPayoutInfo, organizerPayoutHint } from "./reward-conclusion-dialog";
 import { RevampButton, RevampIcon, RevampInput, RevampSelect } from "./ui";
 import ui from "./reward-workflow-preview.module.css";
 import styles from "./reward-conclusion.module.css";
@@ -122,6 +122,7 @@ function AwardFields({
     const options = [
       ...(budget ? menuOrder : tokenOrder).filter(available).map((key) => ({
         value: key, label: labels[key], disabled: key !== token.asset && used.includes(key),
+        description: key === "mainnet" ? organizerPayoutHint : undefined,
       })),
       ...(ranked && !second && !value.extra ? [{ value: "none", label: "No token" }] : []),
     ];
@@ -131,7 +132,7 @@ function AwardFields({
     }
     function switchAsset(key: CampaignPrize["asset"]) {
       if (key === token.asset || used.includes(key)) return;
-      if (budget && token.asset !== "none") drafts.current.set(draftKey(token.asset), token.amount);
+      if (token.asset !== "none") drafts.current.set(draftKey(token.asset), token.amount);
       patch({ asset: key, amount: drafts.current.get(draftKey(key)) ?? "" });
     }
     function remove() {
@@ -147,7 +148,8 @@ function AwardFields({
         <div className={styles.field}>
           <span>Reward asset {token.asset === "mainnet" && <OrganizerPayoutInfo />}</span>
           <RevampSelect
-            contentClassName={budget ? ui.selectLayer + " " + styles.assetMenu : ui.selectLayer}
+            contentClassName={ui.selectLayer + " " + styles.assetMenu}
+            placement={assetMenuPlacement}
             label={name + " reward asset"}
             value={token.asset}
             options={options}
@@ -327,6 +329,13 @@ export function AwardEditor({
             prefix = "Quest " + (i + 1),
             open = expanded.includes(i);
           const set = (patch: Partial<CampaignWinners>) => update(i, { ...item, ...patch });
+          const rankedWinners = item.ranked
+            ? item.selected.map(user => q.candidates.find(c => c.user === user)!)
+            : [];
+          const winnerOptions = rankedWinners.map(c => ({
+            value: c.user,
+            label: c.name + " · " + short(c.address),
+          }));
           return (
             <section className={ui.awardQuest} key={q.id}>
               <button
@@ -383,11 +392,9 @@ export function AwardEditor({
                                 contentClassName={ui.selectLayer + " " + styles.names}
                                 label={prefix + " " + place[j]}
                                 value={user}
-                                displayValue={q.candidates.find((c) => c.user === user)?.name}
-                                options={item.selected.map((value) => {
-                                  const c = q.candidates.find((v) => v.user === value)!;
-                                  return { value, label: c.name + " · " + short(c.address) };
-                                })}
+                                displayValue={rankedWinners.some(c => c.user !== user && c.name === rankedWinners[j].name)
+                                  ? undefined : rankedWinners[j].name}
+                                options={winnerOptions}
                                 onValueChange={(next) => update(i, assignPlace(item, j, next as ccc.Hex))}
                               />
                             </div>

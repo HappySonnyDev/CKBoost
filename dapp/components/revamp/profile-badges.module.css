@@ -13,8 +13,10 @@
 .list { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
 .card { display: flex; align-items: center; gap: 24px; padding: 24px; min-height: 130px; border: 1px solid var(--ckb-border-subtle); border-radius: 8px; background: var(--ckb-background-surface); }
 .card > img { display: block; flex-shrink: 0; width: 80px; height: 80px; max-width: none; }
+.card > button { min-width: 108px; }
 .information { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
 .information h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 700; overflow-wrap: anywhere; }
+@media (min-width: 1200px) { .information h2 { position: relative; top: 1px; } }
 .information p { margin: 0; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
 .claimed { display: inline-flex; align-items: center; gap: 8px; color: var(--ckb-status-success-text); font-size: 14px; line-height: 20px; white-space: nowrap; }
 .check { display: block; flex: 0 0 16px; width: 16px; height: 16px; }

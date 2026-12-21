@@ -5,7 +5,7 @@ import {registerPendingTransaction} from "@/lib/pending-transactions";
 import {readCreationAuthorization,type CreationAuthorizationSnapshot} from "./creation-authorization";
 import {assertCreationEditDeployment} from "./creation-deployment";
 import {assertCampaignCanReopen,CampaignConcludedError} from "./campaign-reopen-check";
-import {hasFixedCampaignSettings, REVIEWER_CLOSE_READ_ONLY} from "./campaign-mutation";
+import {assertCampaignMutable, hasEarlyResultPool, hasFixedCampaignSettings, REVIEWER_CLOSE_READ_ONLY} from "./campaign-mutation";
 import {createCreationCampaignService} from "./creation-service";
 import {assertRewardQaRuntime,assertRewardQaScope,REWARD_QA_PROFILE} from "./reward-qa-scope";
 import {saveRewardQaDeadlineReceipt,readRewardQaDeadlineReceipt,type RewardQaReceiptStorage} from "./reward-qa-receipt";
@@ -74,6 +74,10 @@ export async function submitRewardQaDeadline(signer:ccc.Signer,review:RewardQaDe
    current();assertRewardQaRuntime();const snapshot=await readCreationAuthorization(signer,review.campaignTypeId,isCurrent);current();assertRewardQaDeadlineUnchanged(review,snapshot);
    if(ccc.numFrom(snapshot.campaignData!.ending_time)<=BigInt(Math.floor(Date.now()/1000))){
     await assertCampaignCanReopen(snapshot,isCurrent);
+    current();
+   }else if(hasEarlyResultPool(snapshot.campaignTypeId)){
+    // This guard verifies both live cells as well as the separate result.
+    await assertCampaignMutable(snapshot,isCurrent);
     current();
    }else{
     for(const cell of [snapshot.protocolCell,snapshot.campaignCell!]){const live=await signer.client.getCellLiveNoCache(cell.outPoint,true,true);current();check(live&&live.cellOutput.eq(cell.cellOutput)&&live.outputData===cell.outputData,"The reviewed QA state is no longer live. Refresh and review again.");}

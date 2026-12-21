@@ -12,6 +12,8 @@ export type CampaignDiscoveryStatus =
 export interface CampaignSchedule {
   startDate: CampaignDate;
   endDate: CampaignDate;
+  /** Derived from the isolated QA pool, never inferred from an end time. */
+  earlyPublication?: "checking" | "confirmed" | "unavailable";
 }
 
 export interface CampaignIdentity {
@@ -59,6 +61,7 @@ export function getDiscoveryStatus(
 ): CampaignDiscoveryStatus {
   const start = epochMs(campaign.startDate);
   const end = epochMs(campaign.endDate);
+  if (campaign.earlyPublication === "confirmed") return "completed";
   if (now < start) return "upcoming";
   if (now >= end) return "completed";
   return end - now <= ENDING_SOON_WINDOW_MS ? "ending-soon" : "active";

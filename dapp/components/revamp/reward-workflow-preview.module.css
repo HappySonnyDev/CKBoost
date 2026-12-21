@@ -106,20 +106,21 @@
 /* The preview stacks these blocks vertically. The business fieldset arranges them in a row. */
 .modal[data-wide] > :is(.winnerSelection, .awardColumns) { flex: 1 0 auto; }
 .awardColumns[data-preview] { font-size: 14px; line-height: 20px; }
-.awardColumns[data-preview] .accordion { min-height: 48px; background: var(--ckb-background-subtle); }
-.awardColumns[data-preview] .accordion[aria-expanded=false]:not(:hover) { background: transparent; }
+.awardColumns .accordion { min-height: 48px; background: var(--ckb-background-subtle); }
+.awardColumns .accordion[aria-expanded=false]:not(:hover) { background: transparent; }
 .awardColumns[data-preview] .accordion strong { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .awardColumns[data-preview] .accordion [data-icon] { width: 14px; height: 14px; flex: none; }
 .awardColumns[data-preview] .accordion[aria-expanded=false] [data-icon] { transform: rotate(-90deg); }
-.awardColumns[data-preview] .accordion small { color: var(--ckb-text-secondary); font-size: 14px; }
+.awardColumns .accordion small { color: var(--ckb-text-secondary); font-size: 14px; }
 .awardColumns .field { gap: 4px; }
 .awardColumns .field > span:first-child { font-size: 14px; line-height: 20px; }
 .rankAward > .field > span:first-child { color: var(--ckb-text-primary); font-weight: 700; }
 .awardColumns .field [role=combobox] {
   min-width: 0; max-width: 100%; height: auto; min-height: 40px;
-  font-size: 14px; line-height: 20px; font-weight: 700;
+  padding: 8px 16px; font-size: 14px; line-height: 20px; font-weight: 700;
 }
 .awardColumns .field [role=combobox] > span:first-child { white-space: normal; min-width: 0; overflow-wrap: anywhere; }
+.awardColumns [role=combobox] [data-icon=caret-down] { width: 20px; height: 20px; }
 .awardColumns .field input { font-size: 14px; }
 @media (forced-colors: none) {
   .radioGroup input[type=radio] {
@@ -137,6 +138,9 @@
 }
 
 @media (min-width: 960px) {
+  .awardColumns { grid-template-columns: minmax(0, 1fr) 322px; }
+  .awardTotal { gap: 4px; }
+  .awardTotal h3 { margin-bottom: 12px; }
   .modal[data-wide] .rankAward { border-bottom: none; padding-bottom: 0; }
   .modal[data-wide] .awardFields .info { padding: 8px 12px; }
 }

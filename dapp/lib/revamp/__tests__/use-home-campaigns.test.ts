@@ -1,4 +1,6 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { readPublishedPool } from "../campaign-results";
+import { filterCampaignsForDiscovery, sortCampaignsForDiscovery } from "../campaign-discovery";
 import { useDiscovery } from "../discovery-provider";
 import { cellToCampaignDisplay, type CampaignDisplay } from "@/lib/utils/campaign-utils";
 import { buildCampaignRewards } from "../campaign-rewards";
@@ -6,6 +8,7 @@ import { useHomeCampaigns } from "../use-home-campaigns";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {hexFrom: (value: string) => value}}));
 jest.mock("../discovery-provider", () => ({useDiscovery: jest.fn()}));
+jest.mock("../campaign-results", () => ({readPublishedPool: jest.fn()}));
 jest.mock("@/lib/utils/campaign-utils", () => ({cellToCampaignDisplay: jest.fn()}));
 jest.mock("../campaign-rewards", () => ({buildCampaignRewards: jest.fn()}));
 // Resolve the workspace SDK's actual entry rather than evaluating its contract dependencies.
@@ -56,6 +59,38 @@ describe("homepage discovery boundary", () => {
     mockDiscovery();
     jest.mocked(cellToCampaignDisplay).mockReturnValue(display(approved));
     jest.mocked(buildCampaignRewards).mockReturnValue([]);
+  });
+
+  it("filters a verified early publication as completed and drops stale checks when the scope changes", async () => {
+    const saved=process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    try {
+      process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
+      const read=jest.mocked(readPublishedPool);
+      let finish!: (value:NonNullable<Awaited<ReturnType<typeof read>>>)=>void;
+      const published={} as NonNullable<Awaited<ReturnType<typeof read>>>;
+      read.mockResolvedValueOnce(published).mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+      const records=[approved,other].map(typeId=>({...display(typeId),cell:{},endDate:"2099-12-31T00:00:00Z"} as CampaignDisplay));
+      jest.mocked(cellToCampaignDisplay).mockReturnValueOnce(records[0]).mockReturnValueOnce(records[1]);
+      mockDiscovery({readClient:{addressPrefix:"ckt"},protocolData:{campaigns_approved:[approved,other]},campaignCells:[{},{}]});
+      const {result,rerender}=renderHook(()=>useHomeCampaigns());
+      expect(result.current.campaigns[0].earlyPublication).toBe("checking");
+      await waitFor(()=>expect(result.current.campaigns[0].earlyPublication).toBe("confirmed"));
+      const now=Date.parse("2026-03-10T00:00:00Z");
+      const list=result.current.campaigns;
+      expect(filterCampaignsForDiscovery(list,{status:"completed"},now)).toEqual([list[0]]);
+      expect(filterCampaignsForDiscovery(list,{status:"active"},now)).toEqual([list[1]]);
+      expect(sortCampaignsForDiscovery(list,now)).toEqual([list[1],list[0]]);
+      rerender();
+      expect(read).toHaveBeenCalledTimes(2);
+      mockProtocol({readClient:{addressPrefix:"ckb"}});
+      rerender();
+      await act(async()=>finish(published));
+      expect(result.current.campaigns.every(item=>!item.earlyPublication)).toBe(true);
+      expect(read.mock.calls[1][4]()).toBe(false);
+    } finally {
+      if(saved===undefined)delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+      else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=saved;
+    }
   });
 
   it("exposes the public Testnet reader for publication checks only in isolated QA", () => {

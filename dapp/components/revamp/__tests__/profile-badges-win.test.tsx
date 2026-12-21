@@ -94,6 +94,23 @@ it("does not offer a claim while eligibility is unknown", () => {
   expect(screen.queryByText(QA_FIRST_WIN_ADDRESS)).toBeNull();
 });
 
+it("shows a pending First Quest Win check before offering a retry and keeps claimed records accessible", () => {
+  const pending = {...data,badges:[{...badge,earnedAt:null,claimable:null}]};
+  mockData.mockReturnValue({...pending,firstWinPending:true});
+  const page=render(<ProfileBadgesPage/>);
+  expect(screen.getByRole("status")).toHaveTextContent("Checking First Quest Win eligibility");
+  expect(screen.queryByRole("button",{name:"Retry badges"})).toBeNull();
+  expect(screen.queryByRole("button",{name:QA_FIRST_WIN_ADDRESS})).toBeNull();
+  fireEvent.click(screen.getByRole("tab",{name:/^Claimed/}));
+  expect(screen.getByText("No claimed badges yet")).toBeVisible();
+  fireEvent.click(screen.getByRole("tab",{name:/^Claimable/}));
+  mockData.mockReturnValue(pending);
+  page.rerender(<ProfileBadgesPage/>);
+  expect(screen.getByText("Eligibility for First Quest Win could not be verified.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"Retry badges"}));
+  expect(data.retry).toHaveBeenCalledTimes(1);
+});
+
 describe("First Submission", () => {
   const first = { ...badge, id: QA_FIRST_WIN_REGISTRY + ":0", title: "First Submission",
     classification: "first-submission", earnedAt: undefined };

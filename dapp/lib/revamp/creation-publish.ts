@@ -102,9 +102,9 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
     if(extending){
       assertRewardQaScope(snapshot);
       quests=buildRewardQaDeadlineData(data,endingTime.toString()).quests;
-      if(ccc.numFrom(data.ending_time)<=BigInt(Math.floor(Date.now()/1000))){
-        await assertCampaignCanReopen(snapshot,options.isCurrentAccount);
-      }
+    }
+    if(extending && ccc.numFrom(data.ending_time)<=BigInt(Math.floor(Date.now()/1000))){
+      await assertCampaignCanReopen(snapshot,options.isCurrentAccount);
     }else{
       await assertCampaignMutable(snapshot,options.isCurrentAccount);
     }

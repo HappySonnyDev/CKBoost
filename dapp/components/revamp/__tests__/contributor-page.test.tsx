@@ -37,8 +37,8 @@ jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: Reac
 jest.mock("../contributor-transaction", () => ({ContributorTransactionDock: () => null}));
 jest.mock("../contributor-rich-text", () => ({ContributorRichText: () => null}));
 jest.mock("../contributor-quest", () => ({
-  ContributorQuest: ({quest, expanded, onToggle}: {quest:{quest_id:number};expanded:boolean;onToggle:()=>void}) =>
-    <button aria-expanded={expanded} onClick={onToggle}>Quest {quest.quest_id}</button>,
+  ContributorQuest: ({quest, expanded, onToggle, resultGuard}: {resultGuard?:string;quest:{quest_id:number};expanded:boolean;onToggle:()=>void}) =>
+    <button data-result-guard={resultGuard} aria-expanded={expanded} onClick={onToggle}>Quest {quest.quest_id}</button>,
 }));
 
 type Phase = "upcoming" | "active" | "ending-soon" | "completed";
@@ -94,6 +94,26 @@ it("opens only confirmed results, preserves query filters and keeps owner action
   expect(screen.queryByText("Winner list")).toBeNull();
 });
 const action = () => within(screen.getByRole("complementary", {name: "Campaign details"})).getByRole("button");
+
+it.each(["checking","failed","published"] as const)("prevents new quest actions on an active schedule while results are %s", guard => {
+  snapshot("active",[0]);
+  const query = jest.mocked(useCampaignResults);
+  query.mockReturnValue({
+    results:guard === "published" ? {groups:[],rankings:[]} : null,
+    loading:guard === "checking", failed:guard === "failed",
+  });
+  try {
+    const view=render(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(action()).toHaveTextContent("View my submissions");
+    mockSearch.set("tab","quests");
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    for (const id of [0,7]) expect(screen.getByRole("button",{name:"Quest "+id})).toHaveAttribute("data-result-guard",guard);
+    expect(Boolean(screen.queryByRole("button",{name:"Results"}))).toBe(guard==="published");
+    query.mockReturnValue({results:null,loading:false,failed:false});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("button",{name:"Quest 7"})).not.toHaveAttribute("data-result-guard");
+  } finally {query.mockReturnValue({results:null,loading:false,failed:false});}
+});
 
 function organizerCampaign(phase: Phase, protocolHash: string, owner: string) {
   const hash = (letter: string) => "0x" + letter.repeat(64);

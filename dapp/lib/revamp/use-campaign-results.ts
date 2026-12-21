@@ -6,12 +6,13 @@ import type {CampaignDisplay} from "@/lib/utils/campaign-utils";
 import {REWARD_QA_PROTOCOL} from "./reward-qa-scope";
 import type {CampaignResults} from "./campaign-results";
 
-export function usePublishedCampaign(client:ccc.Client|undefined, protocol:ccc.Cell|undefined, cell:ccc.Cell|undefined, id:string) {
+export function usePublishedCampaign(client:ccc.Client|undefined, protocol:ccc.Cell|undefined, cell:ccc.Cell|undefined, id:string, deadlinePassed?:boolean) {
   const request = useMemo(() => {
     if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA !== "1" || client?.addressPrefix!=="ckt" ||
         protocol?.cellOutput.type?.hash()!==REWARD_QA_PROTOCOL || !cell) return null;
-    return {client, protocol, cell, id};
-  }, [client,protocol,cell,id]);
+    // An early publication is valid. Recheck once if the page stays open past the deadline.
+    return {client, protocol, cell, id, deadlinePassed};
+  }, [client,protocol,cell,id,deadlinePassed]);
   const [published,setPublished] = useState<typeof request>(null);
   useEffect(()=>{
     if (!request) return;

@@ -3,6 +3,7 @@ import { ConnectedTypeID, UserData } from "ssri-ckboost/types";
 import { submissionRecordMatchesQuest } from "@/lib/user-submission-records";
 import { assertRewardQaRuntime, REWARD_QA_PROTOCOL } from "./reward-qa-scope";
 import { withProfileDeadline } from "./profile-model";
+import { DiscoveryTimeoutError } from "./discovery-loader";
 import type { ContributorDeleteScope } from "./contributor-delete";
 
 const hash = /^0x[0-9a-f]{64}$/;
@@ -70,9 +71,19 @@ export function saveSubmissionAttempt(scope:Scope, questId:number, event:string,
   return record;
 }
 
+// Only bound read-only work. Receipt writes must happen after the deadline
+// resolves, so a late node response cannot consume a retryable receipt.
+export async function withReceiptDeadline<T>(read:()=>Promise<T>) {
+  try { return await withProfileDeadline(read); }
+  catch(error) {
+    if(error instanceof DiscoveryTimeoutError)throw new Error("Confirmation timed out. Check the original transaction again.");
+    throw error;
+  }
+}
+
 export async function checkSubmissionAttempt(scope:Scope, record:SubmissionAttempt, current:()=>boolean, target:number) {
   const {identity,key}=scope, {signer}=identity, client=signer.client;
-  const event=await withProfileDeadline(async()=>{
+  const event=await withReceiptDeadline(async()=>{
     check(current() && (await signer.getRecommendedAddressObj()).script.hash()===identity.lockHash,
       "Reconnect the original contributor wallet.");
     const result=await client.getTransactionNoCache(record.txHash);

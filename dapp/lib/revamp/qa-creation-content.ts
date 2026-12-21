@@ -21,12 +21,18 @@ export function readQaCampaignEvent(neventId:string):NostrEvent|null{
   let scope:ReturnType<typeof qaContentScope>;
   try{scope=qaContentScope();}catch{return null;}
   const {protocol,prefix}=scope;
-  const raw=window.localStorage.getItem(prefix+pointer.id);
+  let raw:string|null;
+  try {raw=window.localStorage.getItem(prefix+pointer.id);}
+  catch {throw Error("Cannot read QA campaign content. Allow site storage in the browser used to create it and retry.");}
   if(raw===null)return null;
-  const event=JSON.parse(raw);
+  // A native parse error can include the beginning of the private draft.
+  const invalid="The saved QA campaign content could not be verified. Check the original browser copy before signing.";
+  let event:NostrEvent;
+  try {event=JSON.parse(raw);}
+  catch {throw Error(invalid);}
   if(!isValidCkboostEvent(event,pointer.id)||
     !event.tags.some((tag:string[])=>tag[0]==="qa-protocol"&&tag[1]===protocol)){
-    throw Error("The saved QA campaign content could not be verified.");
+    throw Error(invalid);
   }
   return event;
 }

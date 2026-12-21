@@ -73,6 +73,23 @@ test("validates Points before reviewing a points-only publication", () => {
   expect(screen.getByLabelText(label)).toHaveValue("400");
 });
 
+test("keeps the previous amount only for its own network during preview", async () => {
+  open("awards-mainnet");
+  const asset = screen.getByLabelText("Quest 1 all winners token 1 asset");
+  const amount = "Quest 1 all winners token 1 amount";
+  fill(amount, "2");
+  fireEvent.keyDown(asset, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "CKB (Testnet)" }));
+  expect(screen.getByLabelText(amount)).toHaveValue("0");
+  fill(amount, "0.5");
+  fireEvent.keyDown(asset, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "CKB (Mainnet)" }));
+  expect(screen.getByLabelText(amount)).toHaveValue("2");
+  click("Review rewards");
+  expect(screen.getByText("4 CKB (Mainnet)")).toBeVisible();
+  expect(screen.queryByText("1 CKB (Testnet)")).toBeNull();
+});
+
 test("describes declared organizer payouts without a funding action", () => {
   open("awards-mainnet");
   expect(screen.getByText(/paid separately by the organizer/)).toBeVisible();

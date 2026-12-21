@@ -365,8 +365,9 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   }, [campaign.metadata.title, campaignTypeId, queue, data.userDetails, fetchSubmission, authorizeExport]);
 
   const isApproved = data.context.capabilities.isApproved;
+  const deadlinePassed = Number(campaign.ending_time) > 0 && now >= Number(campaign.ending_time) * 1000;
   const concluded = usePublishedCampaign(data.signer?.client, data.context.protocolCell,
-    isApproved && Number(campaign.ending_time) * 1000 <= now ? data.context.campaignCell : undefined, campaignTypeId);
+    isApproved ? data.context.campaignCell : undefined, campaignTypeId, deadlinePassed);
   const snapshot = useMemo(() => data.signer?.client && data.context.capabilities.canReviewSubmissions ?
     {...data.context, campaignTypeId, signer:data.signer, client:data.signer.client} : null, [campaignTypeId,data]);
   const reviewerCase = isReviewerCloseCase(campaignTypeId, data.context.protocolCell?.cellOutput?.type?.hash());
@@ -380,9 +381,9 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
     (!reviewerCase || data.context.capabilities.roles.reviewerEdit) &&
     (!mixedCase || data.context.capabilities.roles.owner) &&
     isApproved && data.context.capabilities.canEditCampaign && data.context.capabilities.canReviewSubmissions &&
-    Number(campaign.ending_time) > 0 && now >= Number(campaign.ending_time) * 1000 &&
+    deadlinePassed &&
     queue.totals.pending === 0 && !busy && !review.error && !review.refreshing;
-  const closed = isApproved && !concluded && Number(campaign.ending_time) > 0 && now >= Number(campaign.ending_time) * 1000;
+  const closed = isApproved && !concluded && deadlinePassed;
   const zone = closed ? decodeCreationDescription(campaign.metadata.long_description ?? "").timeZone : undefined;
   useEffect(() => {
     if (!feedback || feedback.actorLockHash !== data.context.lockHash ||
@@ -427,7 +428,12 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
       </Suspense>}
       banner={closed ? undefined : <><strong>Campaign results</strong><span>{countLabel(queue.totals.participants, "participant")} · {countLabel(queue.totals.submissions, "submission")}</span></>} />
     <section className={styles.workspace} aria-label="Campaign submission review">
-      <nav className={styles.tabs} aria-label="Campaign pages"><Link href={`/revamp/campaign/${campaignTypeId}`}>Overview</Link><Link href={`/revamp/campaign/${campaignTypeId}?tab=quests`}>Quests ({campaign.quests.length})</Link><Link href={`/revamp/campaign/${campaignTypeId}/review`} aria-current="page">Submissions</Link></nav>
+      <nav className={styles.tabs} aria-label="Campaign pages" data-concluded={concluded || undefined}>
+        <Link href={`/revamp/campaign/${campaignTypeId}`}>Overview</Link>
+        <Link href={`/revamp/campaign/${campaignTypeId}?tab=quests`}>{concluded ? "Quests" : `Quests (${campaign.quests.length})`}</Link>
+        <Link href={`/revamp/campaign/${campaignTypeId}/review`} aria-current="page">Submissions</Link>
+        {concluded && <Link href={`/revamp/campaign/${campaignTypeId}?tab=results`}>Results</Link>}
+      </nav>
       <div className={styles.toolbar}>
         <div className={styles.questSelect}>
           <RevampSelect label="Quest" value={questFilter} triggerClassName={styles.questTrigger} contentClassName={styles.questOptions}
@@ -438,13 +444,13 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
         <RevampButton variant="secondary" className={status === "pending" ? styles.activeFilter : undefined} aria-pressed={status === "pending"} onClick={() => {setStatus("pending"); setSelected({});}}>Pending review ({counts.pending})</RevampButton>
         <RevampButton variant="secondary" className={status === "approved" ? styles.activeFilter : undefined} aria-pressed={status === "approved"} onClick={() => {setStatus("approved"); setSelected({});}}>Approved ({counts.approved})</RevampButton>
         <div className={styles.tools}>
-          {!reviewerCase && !mixedCase && !mutationBlock && reviewerPermissionsEnabled() && data.context.capabilities.canEditCampaign &&
+          {!concluded && !reviewerCase && !mixedCase && !mutationBlock && reviewerPermissionsEnabled() && data.context.capabilities.canEditCampaign &&
             <Link href={`/revamp/campaign/${campaignTypeId}/funding`}>Top up campaign rewards →</Link>}
           {reviewerCase && !readyToConclude &&
             <Link href={`/revamp/rewards/qa/${campaignTypeId}/results`}>Reward results →</Link>}
           <RevampButton variant="secondary" loading={review.refreshing} disabled={busy} onClick={() => void review.refresh()}>Refresh</RevampButton>
           {readyToConclude && <Suspense fallback={<span role="status">Checking reward pool…</span>}>
-            <CampaignConclusionActions data={data} publicationBlocked={!!mutationBlock} onRefresh={()=>void review.refresh()}/>
+            <CampaignConclusionActions data={data} publicationBlocked={concluded || !!mutationBlock} onRefresh={()=>void review.refresh()}/>
           </Suspense>}
         </div>
       </div>

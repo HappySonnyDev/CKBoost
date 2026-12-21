@@ -223,11 +223,69 @@ describe("Rewards truthful UI and explicit actions",()=>{
   expect(within(rows()[1]).getByRole("link",{name:/View claim transaction for Zoe/}))
     .toHaveAttribute("href",`https://testnet.explorer.nervos.org/transaction/${hash}`);
   expect(details.getAllByRole("button",{name:/Copy claim/})).toHaveLength(1);
-  const dateSort=details.getByRole("button",{name:"Claimed (local)"});
+  const dateSort=details.getByRole("button",{name:/^Claimed \(UTC[+-]\d\d:\d\d\)$/});
+  const dateCell=within(rows()[0]).getAllByRole("cell")[1];
+  expect(dateCell.title).toMatch(/\(UTC[+-]\d\d:\d\d\)$/);
+  expect(dateCell.lastChild?.textContent).toBe(dateCell.title.split(" (UTC")[0]);
+  expect(dateSort.closest("th")).not.toHaveAttribute("aria-sort");
   fireEvent.click(dateSort);
+  expect(dateSort.closest("th")).toHaveAttribute("aria-sort","ascending");
   fireEvent.click(dateSort);
+  expect(dateSort.closest("th")).toHaveAttribute("aria-sort","descending");
   expect(rows()[0]).toHaveTextContent("Zoe");
   expect(within(rows()[0]).getAllByRole("cell")).toHaveLength(3);
+ });
+ it("returns keyboard focus to the settings gear after Escape without saving",async()=>{
+  const p=props();
+  render(<AdminRewards {...p}/>);
+  const gear=screen.getByRole("button",{name:"Activity bonus settings"});
+  gear.focus();
+  fireEvent.click(gear);
+  fireEvent.keyDown(screen.getByRole("dialog"),{key:"Escape"});
+  await waitFor(()=>expect(gear).toHaveFocus());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(p.onSaveBonus).not.toHaveBeenCalled();
+ });
+ it("scopes copy results to the latest claim and selected badge, preserving the full hash",async()=>{
+  const p=props(),first={...p.achievement!.claims[0],name:"Zoe",address:"ckt1qtestaddress9x4k"};
+  const second={...first,id:"second",name:"Ada"};
+  const hashes=[`0x${"ab".repeat(32)}`,`0x${"cd".repeat(32)}`] as const;
+  const achievement={...p.achievement!,claims:[first,second]};
+  p.provenance=res({proofs:new Map(achievement.claims.map((claim,i)=>[claim.id,
+    {transactionHash:hashes[i],confirmedAt:1795600000000,blockNumber:"10"}])),unavailableReason:null});
+  let release!:()=>void;
+  const writeText=jest.fn().mockReturnValueOnce(new Promise<void>(resolve=>{release=resolve;}))
+    .mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
+  const old=Object.getOwnPropertyDescriptor(navigator,"clipboard");
+  Object.defineProperty(navigator,"clipboard",{value:{writeText},configurable:true});
+  jest.useFakeTimers();
+  try {
+    const {rerender}=render(<AdminRewards {...p} achievement={achievement}/>);
+    const copy=(name:string)=>screen.getByRole("button",{name:"Copy claim transaction ID for "+name});
+    const zoe=copy("Zoe"),ada=copy("Ada");
+    fireEvent.click(zoe);
+    await act(async()=>{fireEvent.click(ada);});
+    expect(writeText).toHaveBeenLastCalledWith(hashes[1]);
+    await act(async()=>{release();});
+    expect(within(ada.closest("td")!).getByRole("alert")).toBeVisible();
+    expect(zoe).not.toHaveAttribute("data-copied","true");
+    await act(async()=>{fireEvent.click(zoe);});
+    expect(writeText).toHaveBeenLastCalledWith(hashes[0]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(zoe).toHaveAttribute("data-copied","true");
+    expect(screen.getByTitle(hashes[0])).toHaveTextContent("0xababab…abab");
+    expect(screen.getAllByTitle(first.address)[0]).toHaveTextContent("ckt1…9x4k");
+    act(()=>{jest.advanceTimersByTime(1500);});
+    expect(screen.queryByText("Transaction ID copied.")).toBeNull();
+    await act(async()=>{fireEvent.click(ada);});
+    expect(screen.getByText("Transaction ID copied.")).toBeInTheDocument();
+    rerender(<AdminRewards {...p} achievement={{...achievement,id:"different"}}/>);
+    expect(screen.queryByText("Transaction ID copied.")).toBeNull();
+  } finally {
+    jest.useRealTimers();
+    if(old)Object.defineProperty(navigator,"clipboard",old);
+    else Reflect.deleteProperty(navigator,"clipboard");
+  }
  });
  it("selects the win illustration for the published First Quest Win registry entry",()=>{
   const p=props(),achievement={...p.achievement!,title:"First Quest Win",classification:"first-quest-win" as const};

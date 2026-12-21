@@ -128,8 +128,11 @@
 .rankRow .personCopy > span:first-child { display: flex; align-items: baseline; }
 .rankRow .personCopy .you { flex-shrink: 0; margin-left: 16px; }
 .rankRow .personCopy a.personName { white-space: normal; overflow-wrap: anywhere; }
+.rankRow .personCopy a[data-anonymous] { color: var(--ckb-text-primary); }
+.rankRow .personCopy a[data-anonymous]:is(:hover, :focus-visible) { text-decoration: underline; }
 .rankRow .person .avatar { color: var(--ckb-accent-text); }
-.rankRow .person .avatar, .rankRow > span, .rankHead { font-weight: 500; }
+.rankRow .person .avatar, .rankHead { font-weight: 500; }
+.rankRow > span { font-weight: 400; }
 .rankRow .copy, .popover .copy, .personCopy .copy, .recipient .copy, .walletIdentity .copy { width: 14px; height: 14px; background: currentColor; mask: url("/assets/revamp/creation-copy.svg") center / contain no-repeat; }
 .rankRow .copy img, .popover .copy img, .personCopy .copy img, .recipient .copy img, .walletIdentity .copy img { display: none; }
 button.copy[data-copied=true] {

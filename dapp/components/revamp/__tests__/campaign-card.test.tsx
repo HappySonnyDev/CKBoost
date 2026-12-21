@@ -53,6 +53,24 @@ beforeEach(() => {
 });
 
 describe("revamp campaign card", () => {
+  it("uses early results without a duplicate read and avoids offering Join when the check is unresolved", () => {
+    const view=campaign();
+    const card=(earlyPublication?:"checking"|"confirmed"|"unavailable")=>
+      <RevampCampaignCard campaign={{...view,earlyPublication}} now={NOW}/>;
+    const page=render(card("checking"));
+    expect(screen.getByRole("link",{name:/^View campaign/})).toBeVisible();
+    page.rerender(card("unavailable"));
+    expect(screen.getByRole("link",{name:/^View campaign/})).toBeVisible();
+    page.rerender(card("confirmed"));
+    expect(screen.getByText("Concluded")).toBeVisible();
+    expect(screen.getByText("Time elapsed")).toBeVisible();
+    expect(screen.getByText("Scheduled end")).toBeVisible();
+    expect(screen.getByRole("link",{name:/^View results/})).toHaveAttribute("href",`/revamp/campaign/${FULL_ID}?tab=results`);
+    page.rerender(card());
+    expect(screen.getByRole("link",{name:/^Join campaign/})).toBeVisible();
+    expect(readPublishedPool).not.toHaveBeenCalled();
+  });
+
   it("only links to Results for a verified publication, and drops it on campaign or scope changes", async () => {
     const saved = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
     process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "1";

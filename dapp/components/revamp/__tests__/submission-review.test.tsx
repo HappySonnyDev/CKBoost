@@ -34,8 +34,8 @@ jest.mock("@/lib/revamp/contributor-approval-time", () => ({readReviewApprovalTi
 jest.mock("@/hooks/use-nostr-fetch", () => ({useNostrFetch: () => ({fetchSubmission: mockFetchSubmission})}));
 jest.mock("../theme", () => ({useRevampTheme: () => ({theme: "dark", portalContainer: null})}));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: React.ReactNode}) => <>{children}</>}));
-jest.mock("next/link",()=>({__esModule:true,default:({children,href,onNavigate}:{children:React.ReactNode;href:string;onNavigate?:()=>void})=>
- <a href={href} onClick={event=>{event.preventDefault();onNavigate?.();}}>{children}</a>}));
+jest.mock("next/link",()=>({__esModule:true,default:({children,href,onNavigate,...props}:React.AriaAttributes & {children:React.ReactNode;href:string;onNavigate?:()=>void})=>
+ <a {...props} href={href} onClick={event=>{event.preventDefault();onNavigate?.();}}>{children}</a>}));
 jest.mock("@/lib/utils/campaign-utils", () => ({cellToCampaignDisplay: (cell: {outputData: CampaignDataLike}) => ({title: cell.outputData.metadata.title, shortDescription: "Campaign description", categories: ["Education"], difficulty: "easy", startDate: 1000, endDate: Number(cell.outputData.ending_time || 2) * 1000, endorserName: "Endorser"})}));
 jest.mock("../ui", () => ({...jest.requireActual("../ui"), RevampSelect: ({label, value, options, onValueChange}: {label: string; value: string; options: {value: string; label: string}[]; onValueChange: (value: string) => void}) => <select aria-label={label} value={value} onChange={event => onValueChange(event.target.value)}>{options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>}));
 
@@ -144,6 +144,31 @@ describe("review workspace interactions", () => {
       else Reflect.deleteProperty(navigator,"clipboard");
     }
   });
+  it.each([false, true])("returns to verified results from submissions, including early publication, edit=%s", edit => {
+    const {campaign,review}=fixture(true);
+    const {context}=review.dataset!;
+    context.capabilities.canReviewSubmissions=edit;
+    context.capabilities.canEditCampaign=edit;
+    campaign.ending_time=Math.ceil(Date.now()/1000)+3600;
+    const workspace=()=> <SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>;
+    const page=render(workspace());
+    const results=()=>within(screen.getByRole("navigation",{name:"Campaign pages"})).queryByRole("link",{name:"Results"});
+    expect(results()).toBeNull();
+    jest.mocked(usePublishedCampaign).mockImplementationOnce((_client,_protocol,cell)=>cell===context.campaignCell);
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+    try {
+      page.rerender(workspace());
+      expect(results()).toHaveAttribute("href",`/revamp/campaign/${campaignId}?tab=results`);
+      expect(screen.getByRole("link",{name:"Submissions"})).toHaveAttribute("aria-current","page");
+      expect(screen.queryByRole("link",{name:/Top up/})).toBeNull();
+      expect(screen.queryByRole("button",{name:/^Approve\b/})).toBeNull();
+      expect(screen.getByRole("button",{name:"Export Quest 1"})).toBeEnabled();
+      page.rerender(workspace());
+      expect(results()).toBeNull();
+    } finally {
+      jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+    }
+  });
   it("uses the verified pool status for the review header even when there were no winners", () => {
     const {campaign,review}=fixture(true);
     campaign.ending_time=1;
@@ -154,6 +179,7 @@ describe("review workspace interactions", () => {
     jest.mocked(usePublishedCampaign).mockReturnValueOnce(true);
     page.rerender(workspace());
     expect(screen.getByText("Concluded")).toBeVisible();
+    expect(screen.getByRole("link",{name:"Results"})).toHaveAttribute("href",`/revamp/campaign/${campaignId}?tab=results`);
     expect(screen.getByText("No pending submissions")).toBeVisible();
   });
   it.each(["owner", "admin", "reviewerView", "reviewerEdit"])("restricts the reviewer campaign to Edit closure, role=%s", async role => {

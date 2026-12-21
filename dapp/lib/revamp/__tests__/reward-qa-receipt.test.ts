@@ -27,6 +27,14 @@ test("isolates saved receipts by exact QA account and campaign, with fail-closed
  expect(()=>saveRewardQaDeadlineReceipt(f.receipt,f.storage)).toThrow(/already saved/);
  const key=[...f.values.keys()][0];f.values.set(key,"broken JSON");expect(()=>readRewardQaDeadlineReceipt(f.actorHash,f.campaignId,f.storage)).toThrow(/invalid/);
 });
+test("an out-of-range timestamp cannot reach the deadline formatter or be silently discarded",()=>{
+ const f=fixture();saveRewardQaDeadlineReceipt(f.receipt,f.storage);
+ const key=[...f.values.keys()][0];
+ const damaged=JSON.stringify({...f.receipt,newEndSeconds:"9999999999999999"});
+ f.values.set(key,damaged);
+ expect(()=>readRewardQaDeadlineReceipt(f.actorHash,f.campaignId,f.storage)).toThrow(/invalid/);
+ expect(f.values.get(key)).toBe(damaged);
+});
 test("only six canonical confirmations of the exact deadline transaction finish the receipt",async()=>{
  const f=fixture();saveRewardQaDeadlineReceipt(f.receipt,f.storage);
  f.getTipHeader.mockResolvedValueOnce({number:104n});expect(await checkRewardQaDeadlineReceipt(f.client,f.receipt)).toEqual({status:"pending",confirmations:5});expect(readRewardQaDeadlineReceipt(f.actorHash,f.campaignId,f.storage)).toEqual(f.receipt);

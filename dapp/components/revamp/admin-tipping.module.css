@@ -96,6 +96,7 @@
 .typeId { display:flex;gap:4px;align-items:center;color:var(--ckb-text-muted);font-size:12px;line-height:16px;margin:0;flex-wrap:wrap; }
 .typeId .copyWrapper { margin-inline-start: 4px; }
 .copyWrapper { display:inline-flex;align-items:center;position:relative; }
+.copied { width:16px;height:16px;background:var(--ckb-status-success-text);mask:url("/assets/revamp/contributor-check.svg") center / contain no-repeat; }
 .srOnly { position:absolute;left:0;top:0;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap; }
 .people { display:grid;grid-template-columns:1fr 1fr;gap:24px;min-width:0; }.people>div>p { margin:0 0 8px;color:var(--ckb-text-secondary);font-size:14px;line-height:20px; }.people>div>span { display:flex;gap:8px;align-items:center;min-width:0; }
 .contribution { display:flex;flex-direction:column;gap:8px; }.contribution h2 { font-size:16px;line-height:24px; }.contribution p { margin:0;color:var(--ckb-text-secondary);font-size:16px;line-height:24px;white-space:pre-wrap;overflow-wrap:anywhere; }.contribution a { color:var(--ckb-text-link);font-size:14px;line-height:20px; }

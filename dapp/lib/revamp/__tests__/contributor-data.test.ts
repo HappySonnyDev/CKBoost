@@ -1,4 +1,12 @@
-import { contributorCapabilities, type ContributorIdentity, type ContributorProtocol } from "../contributor-data";
+import {CampaignData,ProtocolData} from "ssri-ckboost/types";
+import {fetchProtocolCell} from "@/lib/ckb/protocol-cells";
+import {fetchCampaignByTypeId} from "@/lib/ckb/campaign-cells";
+import {cellToCampaignDisplay} from "@/lib/utils/campaign-utils";
+import {readPublishedPool} from "../campaign-results";
+import pin from "@/config/reward-workflow-unranked-test.json";
+jest.mock("../campaign-results",()=>({readPublishedPool:jest.fn()}));
+jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:jest.fn()}));
+import { refreshContributorFacts, contributorCapabilities, type ContributorIdentity, type ContributorProtocol } from "../contributor-data";
 import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
 import type { ccc } from "@ckb-ccc/connector-react";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{hexFrom:(value:unknown)=>value}}));
@@ -54,5 +62,48 @@ describe("contributor capabilities from authoritative campaign acceptance",()=>{
     expect(contributorCapabilities(campaign,protocol,identity,true,0)).toMatchObject({canSubmitQuest:false,canEditSubmission:false});
     identity.user!.submission_records=[];
     expect(contributorCapabilities(campaign,protocol,identity,true,0).canSubmitQuest).toBe(false);
+  });
+});
+
+describe("refreshing fresh write facts on independent QA", () => {
+  const prior = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+  const id = pin.campaignTypeId as ccc.Hex;
+  const namespace = pin.protocolTypeHash as ccc.Hex;
+  const client={addressPrefix:"ckt"};
+  const signer={client,getRecommendedAddressObj:async()=>({script:{hash:()=>hash("a")}}),getRecommendedAddress:async()=>"ckt1"} as unknown as ccc.Signer;
+  const cell={cellOutput:{type:{hash:()=>pin.campaignTypeHash}}} as unknown as ccc.Cell;
+  const refresh=(protocolHash=namespace)=>{
+    const protocolCell={cellOutput:{type:{hash:()=>protocolHash}}} as unknown as ccc.Cell;
+    jest.mocked(fetchProtocolCell).mockResolvedValue(protocolCell);
+    return refreshContributorFacts(signer,id,protocolHash);
+  };
+  beforeEach(()=>{
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
+    jest.clearAllMocks();
+    jest.spyOn(CampaignData,"decode").mockReturnValue({} as never);
+    jest.spyOn(ProtocolData,"decode").mockReturnValue({campaigns_approved:[id],protocol_config:{script_code_hashes:{ckb_boost_campaign_type_code_hash:hash("1"),ckb_boost_user_type_code_hash:hash("2")}}} as unknown as ContributorProtocol);
+    jest.mocked(fetchCampaignByTypeId).mockResolvedValue(cell);
+    jest.mocked(cellToCampaignDisplay).mockReturnValue({...fixture([]).campaign,typeId:id,cell,metadata:{verification_requirements:[]}} as unknown as CampaignDisplay);
+    jest.mocked(readPublishedPool).mockResolvedValue(null);
+  });
+  afterEach(()=>{
+    jest.restoreAllMocks();
+    if (prior===undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=prior;
+  });
+  it("checks the live publication pool on each write even with unchanged user, campaign and protocol data",async()=>{
+    await expect(refresh()).resolves.toMatchObject({campaign:{typeId:id}});
+    jest.mocked(readPublishedPool).mockResolvedValueOnce({state:{concluded:true}} as never);
+    await expect(refresh()).rejects.toThrow(/Results are published/);
+    jest.mocked(readPublishedPool).mockRejectedValueOnce(Error("Waiting for confirmations"));
+    await expect(refresh()).rejects.toThrow(/could not be verified/);
+    expect(readPublishedPool).toHaveBeenCalledTimes(3);
+    expect(readPublishedPool).toHaveBeenLastCalledWith(client,expect.anything(),cell,id,expect.any(Function));
+  });
+  it("leaves other protocols and ordinary deployments untouched",async()=>{
+    await refresh(hash("a") as ccc.Hex);
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="0";
+    await refresh();
+    expect(readPublishedPool).not.toHaveBeenCalled();
   });
 });

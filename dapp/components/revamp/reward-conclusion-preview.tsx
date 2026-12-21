@@ -1,5 +1,5 @@
 "use client";
-import { useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import type { RewardScreen } from "@/lib/revamp/reward-preview-screens";
 import {
   blankPreviewAward,
@@ -24,7 +24,7 @@ import {
 import styles from "./reward-workflow-preview.module.css";
 import conclusion from "./reward-conclusion.module.css";
 import { WinnerSelection } from "./winner-selection";
-import { OrganizerPayoutInfo, RewardConclusionSteps } from "./reward-conclusion-dialog";
+import { assetMenuPlacement, OrganizerPayoutInfo, organizerPayoutHint, RewardConclusionSteps } from "./reward-conclusion-dialog";
 
 function PreviewSummary({ quest }: { quest: PreviewQuestAwards }) {
   const total = previewAwardsTotal([quest]);
@@ -138,12 +138,17 @@ export function RewardConclusionPreview({
     );
   const toggle = (index: number) =>
     setExpanded((previous) => (previous.includes(index) ? previous.filter((i) => i !== index) : [...previous, index]));
+  // Match the award editor. Swapping winners keeps the amounts attached to the place.
+  const drafts = useRef(new Map<string, string>());
+  const draftKey = (index: number, name: string | null, asset: PreviewAwardAsset) =>
+    [index, name === null ? "same" : awards[index].winners.indexOf(name), asset].join(":");
   const addToken = (index: number, name: string | null, award: PreviewAward) => {
     const used = previewAwardTokens(award).map((row) => row.asset);
     const asset = (["ckb-testnet", "rusd", "ckb-mainnet"] as const).find((key) => !used.includes(key));
     if (!asset) return;
-    if (!award.token) patchAward(index, name, { token: true, amount: "0", asset });
-    else patchAward(index, name, { extra: [...(award.extra ?? []), { asset, amount: "0" }] });
+    const amount = drafts.current.get(draftKey(index, name, asset)) ?? "0";
+    if (!award.token) patchAward(index, name, { token: true, amount, asset });
+    else patchAward(index, name, { extra: [...(award.extra ?? []), { asset, amount }] });
   };
   const editAward = (index: number, name: string | null, award: PreviewAward) => (
     <div className={styles.awardFields}>
@@ -170,8 +175,11 @@ export function RewardConclusionPreview({
               <RevampSelect
                 label={`Quest ${index + 1} ${name ?? "all winners"} token ${tokenIndex + 1} asset`}
                 value={token.asset}
+                placement={assetMenuPlacement}
+                contentClassName={conclusion.assetMenu}
                 options={previewAssetOptions.map((option) => ({
                   ...option,
+                  description: option.value === "ckb-mainnet" ? organizerPayoutHint : undefined,
                   disabled:
                     token.asset !== option.value && previewAwardTokens(award).some((row) => row.asset === option.value),
                 }))}
@@ -181,7 +189,11 @@ export function RewardConclusionPreview({
                   tokenIndex === 0 &&
                   (name === null || name === awards[index].winners[0])
                 }
-                onValueChange={(value) => change({ asset: value as PreviewAwardAsset, amount: "0" })}
+                onValueChange={(value) => {
+                  const asset = value as PreviewAwardAsset;
+                  drafts.current.set(draftKey(index, name, token.asset), token.amount);
+                  change({ asset, amount: drafts.current.get(draftKey(index, name, asset)) ?? "0" });
+                }}
               />
             </Field>
             <Field label="Amount">
@@ -197,11 +209,11 @@ export function RewardConclusionPreview({
               size="icon"
               className={styles.danger}
               aria-label={`Remove token ${tokenIndex + 1} for Quest ${index + 1} ${name ?? "all winners"}`}
-              onClick={() =>
-                isPrimary
-                  ? patchAward(index, name, { token: false })
-                  : patchAward(index, name, { extra: award.extra?.filter((_, i) => i !== extraIndex) })
-              }
+              onClick={() => {
+                drafts.current.delete(draftKey(index, name, token.asset));
+                if (isPrimary) patchAward(index, name, { token: false });
+                else patchAward(index, name, { extra: award.extra?.filter((_, i) => i !== extraIndex) });
+              }}
             >
               <span className={styles.trash} />
             </RevampButton>

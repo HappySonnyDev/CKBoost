@@ -221,6 +221,55 @@ test("keeps allocations separate when the same winner receives different assets 
   expect(two.queryByText("Testnet CKB")).toBeNull();
 });
 
+test.each(["", "1st place "])("restores single-pool drafts by network for %sawards", async (prefix) => {
+  render(<Editor quests={[{ ...quest, fundedByAsset: undefined }]} />);
+  selectBoth();
+  if (prefix) {
+    fireEvent.click(screen.getByLabelText("Awards by placement"));
+    fill("2nd place amount", "1");
+  }
+  const asset = prefix + "reward asset";
+  const amount = prefix + "amount";
+  fill(amount, "0.5");
+  await choose(asset, "CKB (Mainnet)");
+  expect(input(amount)).toHaveValue("");
+  fill(amount, "0.2");
+  await choose(asset, "CKB (Testnet)");
+  expect(input(amount)).toHaveValue("0.5");
+  expect(screen.queryByText(/0\.\d+ CKB \(Mainnet\)/)).toBeNull();
+  await choose(asset, "CKB (Mainnet)");
+  expect(input(amount)).toHaveValue("0.2");
+  if (prefix) expect(input("2nd place amount")).toHaveValue("1");
+  else {
+    click("Quest 1 remove token");
+    click("+ Add token award");
+    await choose(asset, "CKB (Mainnet)");
+    expect(input(amount)).toHaveValue("");
+  }
+});
+
+test("keeps duplicate names distinguishable after swapping placements", async () => {
+  const candidates = quest.candidates.map(c => ({ ...c, name: "Jade Lin" }));
+  render(<Editor quests={[{ ...quest, candidates }]} />);
+  screen.getAllByRole("checkbox", { name: /Jade Lin/ }).forEach(box => fireEvent.click(box));
+  click("Continue");
+  fireEvent.click(screen.getByLabelText("Awards by placement"));
+  expect(input("1st place")).toHaveTextContent("aaaaaa");
+  await choose("1st place", /bbbbbb/);
+  expect(input("1st place")).toHaveTextContent("bbbbbb");
+  expect(input("2nd place")).toHaveTextContent("aaaaaa");
+});
+
+test("explains the organizer payment in the asset menu before selection", async () => {
+  render(<Editor quests={[full]} />);
+  selectBoth();
+  fireEvent.keyDown(input("reward asset"), { key: "ArrowDown" });
+  const option = await screen.findByRole("option", { name: "CKB (Mainnet)" });
+  expect(option).toHaveAttribute("aria-description", "Paid separately by the organizer.");
+  expect(within(option).queryByRole("button")).toBeNull();
+  expect(input("reward asset")).toHaveTextContent("CKB (Testnet)");
+});
+
 test("same-award network choices retain drafts and never use a declaration to cover missing tCKB", async () => {
   render(<Editor />);
   selectBoth();

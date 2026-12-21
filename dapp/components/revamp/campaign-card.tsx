@@ -11,6 +11,7 @@ import {
   formatCampaignSchedule,
   getCampaignProgress,
   getDiscoveryStatus,
+  type CampaignSchedule,
   type CampaignDiscoveryStatus,
 } from "@/lib/revamp/campaign-discovery";
 import { buildCampaignRewards } from "@/lib/revamp/campaign-rewards";
@@ -84,7 +85,7 @@ function CampaignArtwork({ source, fallback }: { source: string | null; fallback
 }
 
 export interface RevampCampaignCardProps {
-  campaign: CampaignDisplay;
+  campaign: CampaignDisplay & Pick<CampaignSchedule, "earlyPublication">;
   /** Share one clock across all discovery cards, filters and sorting. */
   now: number;
   href?: string;
@@ -98,10 +99,12 @@ export function RevampCampaignCard({ campaign, now, href, publication }: RevampC
 
   const status = getDiscoveryStatus(campaign, now);
   const closed = status === "completed" && !!publication;
-  const concluded = usePublishedCampaign(
-    closed ? publication.client : undefined, publication?.protocol,
+  const early = campaign.earlyPublication === "confirmed";
+  const published = usePublishedCampaign(
+    closed && !early ? publication.client : undefined, publication?.protocol,
     campaign.typeId ? campaign.cell : undefined, campaign.typeId ?? "",
   );
+  const concluded = early || published;
   const label = concluded ? "Concluded" : closed ? "Submissions closed" : discoveryStatusLabels[status];
   const progress = getCampaignProgress(campaign, now);
   const difficulty = difficultyPresentation(campaign.difficulty);
@@ -114,7 +117,7 @@ export function RevampCampaignCard({ campaign, now, href, publication }: RevampC
   const campaignId = campaign.typeId || campaign.typeHash;
   const destination = href ?? (campaignId ? `/revamp/campaign/${campaignId}${concluded ? "?tab=results" : ""}` : null);
   const action = status === "completed" ? (closed && !concluded ? "View campaign" : "View results")
-    : status === "upcoming" ? "View details" : "Join campaign";
+    : status === "upcoming" ? "View details" : campaign.earlyPublication ? "View campaign" : "Join campaign";
 
   return <article className={styles.card} aria-labelledby={titleId} data-campaign-status={status}>
     <div className={styles.frame} aria-hidden="true" />
@@ -144,7 +147,7 @@ export function RevampCampaignCard({ campaign, now, href, publication }: RevampC
 
         <div className={styles.progress}>
           <div className={styles.progressLabels}>
-            <span id={progressId}>Campaign progress</span><span aria-hidden="true">{progress}%</span>
+            <span id={progressId}>{early && progress < 100 ? "Time elapsed" : "Campaign progress"}</span><span aria-hidden="true">{progress}%</span>
           </div>
           <div
             className={styles.progressTrack}
@@ -159,7 +162,7 @@ export function RevampCampaignCard({ campaign, now, href, publication }: RevampC
 
         <div className={styles.details}>
           <div className={styles.detail}>
-            <p className={styles.label}>{status === "upcoming" ? "Start time" : "End time"}</p>
+            <p className={styles.label}>{status === "upcoming" ? "Start time" : early && progress < 100 ? "Scheduled end" : "End time"}</p>
             <time className={styles.schedule} dateTime={schedule} title={schedule}>
               {scheduleLabel}
             </time>

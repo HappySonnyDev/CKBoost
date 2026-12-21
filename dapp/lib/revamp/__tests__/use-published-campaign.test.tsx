@@ -49,6 +49,18 @@ it("displays results before the optional date and ignores stale dates after wall
   expect(live[3]()).toBe(false);
   await act(async()=>dates[3](4000));
 });
+it("rechecks once across the deadline and ignores a late pre-deadline read", async()=>{
+  process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
+  let release!: (value:typeof confirmed)=>void;
+  read.mockReturnValueOnce(new Promise(resolve=>{ release=resolve; })).mockResolvedValueOnce(null);
+  const {result,rerender}=renderHook((passed:boolean)=>usePublishedCampaign(network,protocol,campaign,"campaign",passed),{initialProps:false});
+  await waitFor(()=>expect(read).toHaveBeenCalledTimes(1));
+  rerender(false);
+  rerender(true);
+  await waitFor(()=>expect(read).toHaveBeenCalledTimes(2));
+  await act(async()=>release(confirmed));
+  expect(result.current).toBe(false);
+});
 it("does not fetch or infer a concluded state outside independent Testnet",()=>{
   process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="0";
   const {result}=renderHook(()=>usePublishedCampaign(network,protocol,campaign,"campaign"));

@@ -59,7 +59,7 @@ export function useProfileBadges({ protocolCell, identity }: ProfileBadgesOption
   }, [signer, client, protocolCell, address, lockHash, key, revision]);
 
   const visible = signer && state?.signer === signer && state.client === client && state.key === key && state.revision === revision ? state : null;
-  const { result, telegramPending, firstSubmissionPending } = useBadgeEligibility(visible?.result, client, protocolCell, identity);
+  const { result, telegramPending, firstSubmissionPending, firstWinPending } = useBadgeEligibility(visible?.result, client, protocolCell, identity);
   const retry = useCallback(() => setRevision(value => value + 1), []);
   return {
     badges: result?.badges ?? [],
@@ -67,6 +67,7 @@ export function useProfileBadges({ protocolCell, identity }: ProfileBadgesOption
     isLoading: Boolean(signer && identity && key && !visible),
     telegramPending,
     firstSubmissionPending,
+    firstWinPending,
     error: scope.error || visible?.error || null,
     eligibilityUnavailableReason: result?.eligibilityUnavailableReason ?? null,
     retry,

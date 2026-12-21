@@ -9,4 +9,8 @@ export const QA_FIRST_WIN_LOCK = "0xa8f9f2571e2e5880225907b2ea1b03a2a74d062f10c3
 // Separate QA completion award. Match both the reviewed recipient and its chain evidence.
 export const QA_D05_WIN_ADDRESS = "ckt1qrejnmlar3r452tcg57gvq8patctcgy8acync0hxfnyka35ywafvkqgjx4q36p9k3djw764hqtqw9wh65f96rywsqqvccj38";
 export const QA_D05_WIN_LOCK = "0x3cbd9e0faea4ee297be2cf5290196ca2526fd9eeea812cd495246d757bb3cb5e";
+export function isQaFirstWinTarget(address:string, lockHash:string) {
+  return (address === QA_FIRST_WIN_ADDRESS && lockHash === QA_FIRST_WIN_LOCK) ||
+    (address === QA_D05_WIN_ADDRESS && lockHash === QA_D05_WIN_LOCK);
+}
 export const QA_TELEGRAM_BADGE_ADDRESS = "ckt1qrejnmlar3r452tcg57gvq8patctcgy8acync0hxfnyka35ywafvkqgjrmks598gejx4lq0z4q4tcn50wz78wt2yqqsjgp89";

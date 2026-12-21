@@ -1,15 +1,18 @@
 "use client";
 
 import { useMemo } from "react";
+import { useEarlyPublications } from "./use-early-publications";
 import { ccc } from "@ckb-ccc/connector-react";
 import { useDiscovery } from "./discovery-provider";
 import { cellToCampaignDisplay, type CampaignDisplay } from "@/lib/utils/campaign-utils";
 import { createScopedLogger } from "ssri-ckboost/logging";
 import { selectApprovedCampaigns } from "./approved-campaigns";
-import { getDiscoveryStatus } from "./campaign-discovery";
+import { getDiscoveryStatus, type CampaignSchedule } from "./campaign-discovery";
 import { buildCampaignRewards } from "./campaign-rewards";
 
 const log = createScopedLogger("RevampHome");
+
+type ListedCampaign = CampaignDisplay & Pick<CampaignSchedule, "earlyPublication">;
 
 export function useHomeCampaigns() {
   const discovery = useDiscovery();
@@ -58,5 +61,11 @@ export function useHomeCampaigns() {
   const publication = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" &&
     discovery.readClient?.addressPrefix === "ckt" && discovery.protocolCell
     ? { client: discovery.readClient, protocol: discovery.protocolCell } : undefined;
-  return { campaigns, isLoading, hasError, missingCount, pendingCount, retry, ...(publication && {publication}) };
+  const candidates = useMemo(() => campaigns.flatMap(item => item.cell && item.typeId
+    ? [{id:item.typeId, cell:item.cell, endAt:Date.parse(item.endDate)}] : []), [campaigns]);
+  const states = useEarlyPublications(candidates, publication?.client, publication?.protocol);
+  const listed = useMemo<ListedCampaign[]>(() => !states.size ? campaigns : campaigns.map(item =>
+    item.typeId && states.has(item.typeId) ? {...item,earlyPublication:states.get(item.typeId)} : item
+  ), [campaigns, states]);
+  return { campaigns:listed, isLoading, hasError, missingCount, pendingCount, retry, ...(publication && {publication}) };
 }

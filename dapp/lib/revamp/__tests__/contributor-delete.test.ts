@@ -254,6 +254,50 @@ it("recovers a lost broadcast response across reload and checks the same hash on
   expect(readDeletion(f.key)).toBeNull();
 });
 
+it("unblocks a stalled deletion lookup and ignores its late success without a second send",async()=>{
+  const f=setup(),{result}=f.render();
+  f.rawSend.mockImplementation(async tx=>{await f.commit(tx);throw Error("Lost response");});
+  await act(async()=>result.current.deleteSubmission(f.input));
+  const saved=readDeletion(f.key)!;
+  const read=f.client.getTransactionNoCache.bind(f.client);
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const stalled=jest.fn(async(id:ccc.Hex)=>{await gate;return read(id);});
+  Object.assign(f.client,{getTransactionNoCache:stalled});
+  jest.useFakeTimers({doNotFake:["Date"]});
+  try {
+    await act(async()=>{void result.current.retry();await jest.advanceTimersByTimeAsync(20_001);});
+    expect(result.current.transaction).toMatchObject({stage:"error",txHash:saved.txHash,error:expect.stringMatching(/confirmation.*timed out/i)});
+    expect(stalled).toHaveBeenCalledWith(saved.txHash);
+    await act(async()=>{release();await jest.advanceTimersByTimeAsync(1);});
+    expect(readDeletion(f.key)).toEqual(saved);
+    expect(f.confirmed).not.toHaveBeenCalled();
+    await act(async()=>result.current.retry());
+    expect(result.current.transaction).toMatchObject({stage:"confirmed",txHash:saved.txHash});
+    expect(f.confirmed).toHaveBeenCalledTimes(1);
+    expect(f.rawSend).toHaveBeenCalledTimes(1);
+    expect(f.signOnly).toHaveBeenCalledTimes(1);
+  } finally {release();jest.useRealTimers();}
+});
+
+it.each(["unknown","pending","confirmed"])("does not display stale %s results after another tab replaces a deletion",async mode=>{
+  const f=setup(),{result}=f.render();
+  await act(async()=>result.current.deleteSubmission(f.input));
+  const saved=readDeletion(f.key)!;
+  const next={...saved,txHash:h(144),confirmed:false};
+  const read=f.client.getTransactionNoCache.bind(f.client);
+  Object.assign(f.client,{getTransactionNoCache:async(id:ccc.Hex)=>{
+    localStorage.setItem(f.key,JSON.stringify(next));
+    if(mode==="unknown")return undefined;
+    if(mode==="pending")return {status:"pending"};
+    return read(id);
+  }});
+  await act(async()=>result.current.retry());
+  expect(result.current.transaction).toMatchObject({stage:"error",txHash:saved.txHash,error:expect.stringMatching(/receipt changed/i)});
+  expect(readDeletion(f.key)).toEqual(next);
+  expect(f.rawSend).toHaveBeenCalledTimes(1);
+});
+
 it.each(["not found","rejected","witness changed","reorg","parent missing"])("retains a receipt without confirming or resending for %s",async mode=>{
   const f=setup(),{result}=f.render();
   f.wait.mockRejectedValueOnce(Error("Timeout"));

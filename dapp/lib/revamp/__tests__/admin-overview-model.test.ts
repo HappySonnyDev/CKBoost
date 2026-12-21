@@ -13,7 +13,7 @@ const userData = {verification_data: {telegram_personal_chat_id: 0, identity_ver
 const DAY = 86400000, NOW = 1800000000000;
 function fixture() {
   const lock = ccc.Script.from({codeHash: h("9"), hashType: "type", args: "0x01"});
-  const client = {addressPrefix: "ckt", findCellsPaged: jest.fn().mockResolvedValue({cells: [], lastCursor: "done"}), findTransactionsPaged: jest.fn(), getTransaction: jest.fn(), getHeaderByNumber: jest.fn()} as unknown as ccc.Client;
+  const client = {addressPrefix: "ckt", findCellsPaged: jest.fn().mockResolvedValue({cells: [], lastCursor: "done"}), findTransactionsPaged: jest.fn(), getTransactionNoCache: jest.fn(), getHeaderByNumberNoCache: jest.fn()} as unknown as ccc.Client;
   const {protocol} = adminUsersFixture();
   protocol.protocol_config.admin_lock_hash_vec = [lock.hash()];
   Object.assign(protocol.protocol_config.script_code_hashes, {ckb_boost_campaign_type_code_hash: h("7"), ckb_boost_tipping_type_code_hash: h("a"), ckb_boost_user_type_code_hash: h("6"), ckb_boost_funding_lock_code_hash: h("8"), ckb_boost_points_udt_type_code_hash: h("5")});
@@ -103,16 +103,16 @@ describe("confirmed admin funding observations", () => {
     expect(f.findTransactionsPaged).toHaveBeenCalledTimes(2);
   });
 });
-function birthFixture() {
+function birthFixture(seed = "1") {
   const f = fixture();
-  const parent = ccc.Transaction.from({inputs: [{previousOutput: {txHash: h("1"), index: 0}}], outputs: [{capacity: 100000000000n, lock: f.lock}], outputsData: ["0x"]});
+  const parent = ccc.Transaction.from({inputs: [{previousOutput: {txHash: h(seed), index: 0}}], outputs: [{capacity: 100000000000n, lock: f.lock}], outputsData: ["0x"]});
   const input = ccc.CellInput.from({previousOutput: {txHash: parent.hash(), index: 0}}), id = ccc.hashTypeId(input, 0);
   const type = ccc.Script.from({codeHash: h("6"), hashType: "type", args: ccc.hexFrom(ConnectedTypeID.encode({type_id: id, connected_key: f.scope.protocolHash}))});
   const creation = ccc.Transaction.from({inputs: [input], outputs: [{capacity: 100000000000n, lock: f.lock, type}], outputsData: [ccc.hexFrom(UserData.encode(userData))]});
   const userCell = ccc.Cell.from({outPoint: {txHash: creation.hash(), index: 0}, cellOutput: creation.outputs[0], outputData: creation.outputsData[0]});
   jest.mocked(f.client.findTransactionsPaged).mockResolvedValue({transactions: [{txHash: creation.hash(), blockNumber: 10n, txIndex: 0n, cells: [{isInput: false, cellIndex: 0n}]}], lastCursor: "done"});
-  jest.mocked(f.client.getTransaction).mockImplementation(async txHash => ({transaction: txHash === creation.hash() ? creation : parent, status: "committed", blockNumber: txHash === creation.hash() ? 10n : 9n}) as Awaited<ReturnType<ccc.Client["getTransaction"]>>);
-  jest.mocked(f.client.getHeaderByNumber).mockResolvedValue({number: 10n, timestamp: BigInt(NOW - DAY)} as Awaited<ReturnType<ccc.Client["getHeaderByNumber"]>>);
+  jest.mocked(f.client.getTransactionNoCache).mockImplementation(async txHash => ({transaction: txHash === creation.hash() ? creation : parent, status: "committed", blockNumber: txHash === creation.hash() ? 10n : 9n, blockHash:h("1")}) as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>);
+  jest.mocked(f.client.getHeaderByNumberNoCache).mockResolvedValue({number: 10n, hash:h("1"), timestamp: BigInt(NOW - DAY)} as Awaited<ReturnType<ccc.Client["getHeaderByNumberNoCache"]>>);
   return {...f, parent, creation, userCell};
 }
 
@@ -193,6 +193,93 @@ describe("Admin overview current records and funding", () => {
     await expect(readAdminFunding(f.scope, f.snapshot)).rejects.toThrow("Indexer offline");
   });
 });
+
+function participantFixture(updates: {daysAgo: number; answer?: string}[], seed = "1") {
+  const f = birthFixture(seed);
+  const txs = [f.creation];
+  for (const {daysAgo, answer} of updates) {
+    // All recorded timestamps are deliberately the same. The canonical block
+    // places each submission or edit in the correct period.
+    const records = answer ? [{campaign_type_id: h("b"), quest_id: 1, submission_timestamp: NOW - 14 * DAY, submission_content: answer}] : [];
+    txs.push(ccc.Transaction.from({
+      inputs: [{previousOutput: {txHash: txs.at(-1)!.hash(), index: 0}}], outputs: f.creation.outputs,
+      outputsData: [ccc.hexFrom(UserData.encode({...userData, last_activity_timestamp: NOW - daysAgo * DAY, submission_records: records}))],
+    }));
+  }
+  const headers = [15, ...updates.map(item => item.daysAgo)].map((days, i) => ({
+    number: BigInt(10 + i), hash: h(String(i + 1)), timestamp: BigInt(NOW - days * DAY),
+  }));
+  const rows = txs.map((tx, i) => ({
+    txHash: tx.hash(), txIndex: 0n, blockNumber: headers[i].number,
+    cells: [...(i ? [{isInput: true, cellIndex: 0n}] : []), {isInput: false, cellIndex: 0n}],
+  }));
+  const last = txs.at(-1)!;
+  const cell = ccc.Cell.from({outPoint: {txHash: last.hash(), index: 0}, cellOutput: last.outputs[0], outputData: last.outputsData[0]});
+  const anchor = jest.fn(() => ({number: 95n, hash: h("f")}));
+  Object.assign(f.client, {getTipHeader: async () => ({number: 100n})});
+  jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells:[cell], lastCursor: "done"});
+  jest.mocked(f.client.findTransactionsPaged).mockImplementation(async (_, __, limit) => ({
+    transactions: rows.slice(0, Number(limit)), lastCursor: "done",
+  }));
+  jest.mocked(f.client.getTransactionNoCache).mockImplementation(async id => {
+    const i = txs.findIndex(tx => tx.hash() === id);
+    return (i < 0 ? {transaction: f.parent, status: "committed"} : {
+      transaction: txs[i], status: "committed", blockNumber: headers[i].number, blockHash: headers[i].hash,
+    }) as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>;
+  });
+  jest.mocked(f.client.getHeaderByNumberNoCache).mockImplementation(async n => (n === 95n ? anchor() :
+    headers.find(header => header.number === n)) as Awaited<ReturnType<ccc.Client["getHeaderByNumberNoCache"]>>);
+  return {rows, cell, parent: f.parent, anchor, client: f.client, read: () => readAdminOverviewMetrics(f.scope, f.snapshot, "weekly", undefined, NOW)};
+}
+describe("Admin overview quest participation history", () => {
+  it("counts a wallet once per window across edits, withdrawals and resubmissions", async () => {
+    const f = participantFixture([{daysAgo: 14, answer: "A"}, {daysAgo: 7, answer: "B"}, {daysAgo: 5}, {daysAgo: 3, answer: "B"}, {daysAgo: 1}]);
+    expect((await f.read()).questParticipants).toEqual({value: 1, deltaPercent: 0});
+    expect(f.client.findTransactionsPaged).toHaveBeenCalledWith(
+      expect.objectContaining({scriptSearchMode: "exact", groupByTransaction: true, filter: {blockRange: [0, 96n]}}), "asc", 121,
+    );
+  });
+  it("deduplicates multiple live User types for the same wallet", async () => {
+    const a = participantFixture([{daysAgo: 3, answer: "A"}]);
+    const b = participantFixture([{daysAgo: 3, answer: "B"}], "2");
+    jest.mocked(a.client.findCellsPaged).mockResolvedValue({cells:[a.cell, b.cell], lastCursor: "done"});
+    jest.mocked(a.client.findTransactionsPaged).mockImplementation(async (query, _, limit) => ({
+      transactions: (a.cell.cellOutput.type!.eq(query.script) ? a : b).rows.slice(0, Number(limit)), lastCursor: "done",
+    }));
+    const first = jest.mocked(a.client.getTransactionNoCache).getMockImplementation()!;
+    jest.mocked(a.client.getTransactionNoCache).mockImplementation(async id =>
+      b.rows.some(row => row.txHash === id) || b.parent.hash() === id ? b.client.getTransactionNoCache(id) : first(id));
+    const data = await a.read();
+    expect(data.registrations).toHaveLength(2);
+    expect(data.questParticipants).toEqual({value: 1, deltaPercent: null});
+  });
+  it("keeps a withdrawn edit at the boundary, independently of registration index failure", async () => {
+    const f = participantFixture([{daysAgo: 14, answer: "A"}, {daysAgo: 7, answer: "B"}, {daysAgo: 6}]);
+    jest.mocked(f.client.findTransactionsPaged).mockImplementation(async (_, __, limit) => {
+      if (Number(limit) === 1) throw new Error("Missing birth index");
+      return {transactions: f.rows, lastCursor: "done"};
+    });
+    const data = await f.read();
+    expect(data.newUsers.value).toBeNull();
+    expect(data.questParticipants).toEqual({value: 1, deltaPercent: 0});
+  });
+  it("does not mistake profile updates or withdrawal for new participation", async () => {
+    const f = participantFixture([{daysAgo: 8, answer: "A"}, {daysAgo: 4, answer: "A"}, {daysAgo: 1}]);
+    expect((await f.read()).questParticipants).toEqual({value: 0, deltaPercent: -100});
+  });
+  it.each(["gap", "stale", "reorg", "budget"])("leaves %s evidence unknown and retryable without losing other verified metrics", async mode => {
+    const f = participantFixture([{daysAgo: 8, answer: "A"}, {daysAgo: 4, answer: "B"}, {daysAgo: 1}]);
+    if (mode === "gap") f.rows.splice(1, 1);
+    if (mode === "stale") f.rows.pop();
+    if (mode === "reorg") f.anchor.mockReturnValueOnce({number: 95n, hash: h("e")});
+    if (mode === "budget") f.rows.push(...Array(120).fill(f.rows[0]));
+    const data = await f.read();
+    expect(data.questParticipants).toMatchObject({value: null, deltaPercent: null, retryable: true});
+    expect(data.newUsers.value).toBe(0);
+    expect(data.campaignsCreated.value).toBe(1);
+  });
+});
+
 describe("Admin overview selected period registration proofs", () => {
   it.each(["weekly","quarterly","yearly"] as const)("uses two adjacent %s windows without double counting boundary records",async period=>{
     const f=fixture(),days={weekly:7,quarterly:90,yearly:365}[period];
@@ -202,7 +289,7 @@ describe("Admin overview selected period registration proofs", () => {
     expect(metrics.campaignsCreated.value).toBe(2);
     expect(metrics.campaignsCreated.deltaPercent).toBeCloseTo(-100/3);
     expect(metrics.coverageNote).toContain(`Rolling ${days} days`);
-    expect(metrics.questParticipants.value).toBeNull();
+    expect(metrics.questParticipants).toEqual({value:0,deltaPercent:null});
   });
   it("distinguishes an empty prior period from a zero current count and an unreadable timestamp",async()=>{
     const f=fixture();
@@ -216,23 +303,74 @@ describe("Admin overview selected period registration proofs", () => {
     await expect(readAdminUserBirth(f.scope, f.userCell)).resolves.toBe(NOW - DAY);
     expect(f.client.findTransactionsPaged).toHaveBeenCalledWith(expect.objectContaining({script: f.userCell.cellOutput.type, scriptType: "type", scriptSearchMode: "exact", groupByTransaction: true}), "asc", 1);
   });
+  it("does not count a birth without a committed block hash even when its height exists", async () => {
+    const f = birthFixture();
+    jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells:[f.userCell],lastCursor:"done"});
+    jest.mocked(f.client.getTransactionNoCache).mockResolvedValueOnce({
+      transaction:f.creation,status:"committed",blockNumber:10n,
+    } as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>);
+    const result = await readAdminOverviewMetrics(f.scope, f.snapshot, "weekly", undefined, NOW);
+    expect(result.newUsers).toMatchObject({value:null,retryable:true});
+    expect(result.registrations).toBeUndefined();
+    expect(result.campaignsCreated.value).toBe(1);
+  });
+  it("requires a committed input parent even when its transaction body matches", async () => {
+    const f = birthFixture();
+    jest.mocked(f.client.getTransactionNoCache).mockImplementation(async id => (id===f.creation.hash()
+      ? {transaction:f.creation,status:"committed",blockNumber:10n,blockHash:h("1")}
+      : {transaction:f.parent,status:"pending"}) as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>);
+    await expect(readAdminUserBirth(f.scope, f.userCell)).rejects.toThrow(/input parent/);
+  });
+  it("counts a wallet with two live profiles only in the window of its earliest registration", async () => {
+    const current = birthFixture(), prior = birthFixture("2");
+    const {client, scope, snapshot} = current;
+    jest.mocked(client.findCellsPaged).mockResolvedValue({cells:[current.userCell,prior.userCell],lastCursor:"done"});
+    jest.mocked(client.findTransactionsPaged).mockImplementation(async query => {
+      const recent = current.userCell.cellOutput.type!.eq(query.script);
+      return {transactions:[{txHash:(recent ? current : prior).creation.hash(),blockNumber:recent ? 10n : 8n,
+        txIndex:0n,cells:[{isInput:false,cellIndex:0n}]}],lastCursor:"done"};
+    });
+    const txs = [current.creation,current.parent,prior.creation,prior.parent];
+    jest.mocked(client.getTransactionNoCache).mockImplementation(async id => {
+      const i = txs.findIndex(tx => tx.hash() === id);
+      if (i < 0) return undefined;
+      return {transaction:txs[i],status:"committed",blockNumber:BigInt(10-i),blockHash:h(String(i+1))} as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>;
+    });
+    jest.mocked(client.getHeaderByNumberNoCache).mockImplementation(async number => ({
+      number,hash:h(number===10n ? "1" : "3"),timestamp:BigInt(NOW-(number===10n ? 1 : 8)*DAY),
+    }) as Awaited<ReturnType<ccc.Client["getHeaderByNumberNoCache"]>>);
+    const weekly = await readAdminOverviewMetrics(scope,snapshot,"weekly",undefined,NOW);
+    expect(weekly.registrations).toHaveLength(2);
+    expect(weekly.newUsers).toEqual({value:0,deltaPercent:-100});
+    const quarterly = await readAdminOverviewMetrics(scope,snapshot,"quarterly",undefined,NOW);
+    expect(quarterly.newUsers).toEqual({value:1,deltaPercent:null});
+  });
+  it("does not report a sample as a complete registration count beyond the profile limit", async () => {
+    const f = fixture();
+    const data = ccc.hexFrom(UserData.encode(userData));
+    const cells = Array.from({length:41},(_,i) => f.typedCell(h("6"),ccc.hexFrom(ccc.numToBytes(i+1,32)),data));
+    jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells,lastCursor:"done"});
+    const result = await readAdminOverviewMetrics(f.scope,f.snapshot,"yearly",undefined,NOW);
+    expect(result.newUsers).toMatchObject({value:null,unavailableReason:expect.stringMatching(/40-profile/)});
+    expect(result.registrations).toBeUndefined();
+    expect(f.client.findTransactionsPaged).not.toHaveBeenCalled();
+  });
   it("rejects a transaction body/hash mismatch, unavailable parents and a wrong block header", async () => {
-    const wrongBody = birthFixture(); jest.mocked(wrongBody.client.getTransaction).mockResolvedValue({transaction: wrongBody.parent, status: "committed", blockNumber: 10n} as Awaited<ReturnType<ccc.Client["getTransaction"]>>);
+    const wrongBody = birthFixture(); jest.mocked(wrongBody.client.getTransactionNoCache).mockResolvedValue({transaction: wrongBody.parent, status: "committed", blockNumber: 10n, blockHash:h("1")} as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>);
     await expect(readAdminUserBirth(wrongBody.scope, wrongBody.userCell)).rejects.toThrow(/canonical evidence/);
-    const missingParent = birthFixture(); jest.mocked(missingParent.client.getTransaction).mockImplementation(async txHash => txHash === missingParent.creation.hash() ? ({transaction: missingParent.creation, status: "committed", blockNumber: 10n} as Awaited<ReturnType<ccc.Client["getTransaction"]>>) : undefined);
+    const missingParent = birthFixture(); jest.mocked(missingParent.client.getTransactionNoCache).mockImplementation(async txHash => txHash === missingParent.creation.hash() ? ({transaction: missingParent.creation, status: "committed", blockNumber: 10n, blockHash:h("1")} as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>) : undefined);
     await expect(readAdminUserBirth(missingParent.scope, missingParent.userCell)).rejects.toThrow(/input parent/);
-    const header = birthFixture(); jest.mocked(header.client.getHeaderByNumber).mockResolvedValue({number: 11n, timestamp: BigInt(NOW)} as Awaited<ReturnType<ccc.Client["getHeaderByNumber"]>>);
+    const header = birthFixture(); jest.mocked(header.client.getHeaderByNumberNoCache).mockResolvedValue({number: 11n, hash:h("1"), timestamp: BigInt(NOW)} as Awaited<ReturnType<ccc.Client["getHeaderByNumberNoCache"]>>);
     await expect(readAdminUserBirth(header.scope, header.userCell)).rejects.toThrow(/block time/);
     const reorg = birthFixture();
-    jest.mocked(reorg.client.getTransaction).mockImplementation(async txHash => ({transaction: txHash === reorg.creation.hash() ? reorg.creation : reorg.parent, status: "committed", blockNumber: txHash === reorg.creation.hash() ? 10n : 9n, blockHash: h("1")}) as Awaited<ReturnType<ccc.Client["getTransaction"]>>);
-    jest.mocked(reorg.client.getHeaderByNumber).mockResolvedValue({number: 10n, hash: h("2"), timestamp: BigInt(NOW)} as Awaited<ReturnType<ccc.Client["getHeaderByNumber"]>>);
+    jest.mocked(reorg.client.getHeaderByNumberNoCache).mockResolvedValue({number: 10n, hash: h("2"), timestamp: BigInt(NOW)} as Awaited<ReturnType<ccc.Client["getHeaderByNumberNoCache"]>>);
     await expect(readAdminUserBirth(reorg.scope, reorg.userCell)).rejects.toThrow(/block time/);
   });
   it("rejects an update pretending to be the oldest creation via TypeID recomputation", async () => {
     const f = birthFixture();
     const update = ccc.Transaction.from({inputs: [{previousOutput: f.userCell.outPoint}], outputs: [f.userCell.cellOutput], outputsData: [f.userCell.outputData]});
     jest.mocked(f.client.findTransactionsPaged).mockResolvedValue({transactions: [{txHash: update.hash(), blockNumber: 11n, txIndex: 0n, cells: [{isInput: false, cellIndex: 0n}]}], lastCursor: "done"});
-    jest.mocked(f.client.getTransaction).mockResolvedValue({transaction: update, status: "committed", blockNumber: 11n} as Awaited<ReturnType<ccc.Client["getTransaction"]>>);
+    jest.mocked(f.client.getTransactionNoCache).mockResolvedValue({transaction: update, status: "committed", blockNumber: 11n, blockHash:h("1")} as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>);
     await expect(readAdminUserBirth(f.scope, f.userCell)).rejects.toThrow(/does not prove creation/);
   });
   it("links only proven profiles, matching receivers by full type hash, then sorts and limits the whole feed", async () => {
@@ -265,7 +403,7 @@ describe("Admin overview selected period registration proofs", () => {
     const metrics = await readAdminOverviewMetrics(f.scope, snapshot, "weekly", undefined, NOW);
     expect(metrics.newUsers).toMatchObject({value: 1, deltaPercent: null});
     expect(metrics.campaignsCreated).toEqual({value: 2, deltaPercent: 100});
-    expect(metrics.questParticipants.value).toBeNull(); expect(metrics.questParticipants.unavailableReason).toMatch(/edited or deleted/); expect(metrics.questParticipants.retryable).toBe(false);
+    expect(metrics.questParticipants.value).toBeNull(); expect(metrics.questParticipants.unavailableReason).toMatch(/edited or deleted/); expect(metrics.questParticipants.retryable).toBe(true);
     expect(metrics.coverageNote).toMatch(/Deleted profiles\/campaigns/);
   });
   it("marks the entire registration metric unknown on partial proof failure without losing current campaign counts", async () => {

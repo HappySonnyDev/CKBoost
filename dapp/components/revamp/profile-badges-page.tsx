@@ -10,7 +10,7 @@ import { RevampSiteShell } from "./site-shell";
 import { getIsolatedRuntime } from "@/lib/ckb/isolated-runtime.mjs";
 import {
   QA_ACHIEVEMENTS_OWNER, QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_REGISTRY,
-  QA_FIRST_WIN_ADDRESS, QA_FIRST_WIN_LOCK, QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK,
+  isQaFirstWinTarget,
   QA_TELEGRAM_BADGE_ADDRESS,
 } from "@/lib/revamp/qa-achievements-pins";
 
@@ -55,8 +55,7 @@ export function ProfileBadgesPage() {
         if (classification === "first-submission" && id === `${QA_FIRST_WIN_REGISTRY}:0` && firstSubmissionReviewHref) {
           Action = SubmissionAction;
         } else if (classification === "first-quest-win" && id === `${QA_FIRST_WIN_REGISTRY}:1` &&
-            badge.earnedAt && ((identity.address === QA_FIRST_WIN_ADDRESS && identity.lockHash === QA_FIRST_WIN_LOCK) ||
-              (identity.address === QA_D05_WIN_ADDRESS && identity.lockHash === QA_D05_WIN_LOCK))) {
+            badge.earnedAt && isQaFirstWinTarget(identity.address, identity.lockHash)) {
           Action = FirstWinAction;
         } else if (classification === "telegram-verification" && id === `${QA_FIRST_WIN_REGISTRY}:2` &&
             identity.address === QA_TELEGRAM_BADGE_ADDRESS) {
@@ -80,6 +79,7 @@ export function ProfileBadgesPage() {
     badges={badges.badges} definitionsStatus={badges.definitionsStatus} eligibilityUnavailableReason={badges.eligibilityUnavailableReason}
     telegramPending={badges.telegramPending}
     firstSubmissionPending={badges.firstSubmissionPending}
+    firstWinPending={badges.firstWinPending}
     firstSubmissionReviewHref={firstSubmissionReviewHref}
     claimActions={claimActions}
     onClaimed={retryBadges}

@@ -67,7 +67,10 @@ export function CommunityModal({title,description,hideHeader=false,children,onCl
       </div>
       {children}</Dialog.Content></Dialog.Portal></Dialog.Root>;}
 export function ContributorIdentity({person,metrics,onTip,own=false}:{person:PublicContributor;metrics?:LeaderboardRow;onTip?:(person:PublicContributor)=>void;own?:boolean}){
-  const {portalContainer}=useRevampTheme(),name=person.name||"Anonymous",letters=person.name?.trim().split(/\s+/).slice(0,2).map(n=>Array.from(n)[0]).join("").toUpperCase()||"?";
+  const {portalContainer}=useRevampTheme();
+  const displayName=person.name?.trim();
+  const name=displayName||"Anonymous";
+  const letters=name.split(/\s+/).slice(0,2).map(n=>Array.from(n)[0]).join("").toUpperCase();
   const [open,setOpen]=useState(false);
   const preview=useRef(false);
   const timer=useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -110,7 +113,7 @@ export function ContributorIdentity({person,metrics,onTip,own=false}:{person:Pub
           onPointerEnter={cancelTimer} onPointerLeave={hidePreview}
           onOpenAutoFocus={event=>{if(preview.current)event.preventDefault();}}
           onCloseAutoFocus={event=>{if(preview.current)event.preventDefault();}}>
-          <ContributorPopover person={person} metrics={metrics} own={own}
+          <ContributorPopover person={person} name={name} letters={letters} metrics={metrics} own={own}
             onTip={onTip && (target=>{
               // Give the dialog a stable focus target after its popover unmounts.
               preview.current=true;
@@ -123,7 +126,7 @@ export function ContributorIdentity({person,metrics,onTip,own=false}:{person:Pub
     </Popover.Root>
     <div className={styles.personCopy}>
       <span><Link prefetch={false} href={`/revamp/contributors/${person.lockHash}`} className={styles.personName}
-        onPointerEnter={showPreview} onPointerLeave={hidePreview} data-person-name>{name}</Link>
+        onPointerEnter={showPreview} onPointerLeave={hidePreview} data-person-name data-anonymous={!displayName||undefined}>{name}</Link>
         {own&&<small className={styles.you}>You</small>}</span>
       <span className={styles.address}>{shortWallet(person.address)}<CopyWallet value={person.address}/></span>
     </div>

@@ -61,16 +61,28 @@ it("preserves read-only reasons and pending decision locks in the joined card", 
   expect(props.onApprove).not.toHaveBeenCalled();
 });
 
-it("labels an expired admin detail as concluded only with published results", () => {
+it.each(["upcoming","active","ending-soon","completed"] as const)("shows confirmed results on %s admin details regardless of the scheduled deadline", status => {
   const props = fixture();
-  const row = {...props.row, status:"completed" as const};
+  const row = {...props.row, status};
   const page = render(<AdminCampaignDetail {...props} row={row}/>);
   expect(screen.queryByText("Concluded")).toBeNull();
   page.rerender(<AdminCampaignDetail {...props} row={row} concluded/>);
   expect(screen.getByText("Concluded")).toBeVisible();
   expect(screen.queryByRole("group", {name:"Review actions"})).toBeNull();
-  page.rerender(<AdminCampaignDetail {...props} concluded/>);
+  expect(screen.getByRole("link",{name:"View public campaign"})).toHaveAttribute("href",`/revamp/campaign/${row.id}?tab=results`);
+  page.rerender(<AdminCampaignDetail {...props} row={row} concluded pendingApproval/>);
+  expect(screen.getByText("Approval pending")).toBeVisible();
   expect(screen.queryByText("Concluded")).toBeNull();
+  expect(screen.queryByRole("link",{name:"View public campaign"})).toBeNull();
+});
+
+it.each(["under-review","rejected"] as const)("does not apply an old publication to a %s campaign", status => {
+  const props = fixture();
+  render(<AdminCampaignDetail {...props} row={{...props.row,status}} concluded/>);
+  expect(screen.queryByText("Concluded")).toBeNull();
+  expect(screen.queryByRole("link",{name:"View public campaign"})).toBeNull();
+  if(status==="under-review") expect(screen.getByRole("group",{name:"Review actions"})).toBeVisible();
+  else expect(screen.getByText("Reason for rejection")).toBeVisible();
 });
 
 it.each(["rejected","active"] as const)("moves focus to the %s result when the review buttons disappear", status => {

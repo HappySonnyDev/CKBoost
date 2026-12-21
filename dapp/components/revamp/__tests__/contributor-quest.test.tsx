@@ -19,6 +19,44 @@ it.each([[0n,"0 points"],[1n,"1 point"],[2n,"2 points"],[9007199254740993n,"9007
     expect(screen.getByText(label)).toBeInTheDocument();
   }
 );
+describe("early publication takes priority over an open schedule", () => {
+  it.each(["checking","failed","published"] as const)("closes all write paths while %s and keeps the original response readable", guard => {
+    const setup=props();
+    const remove=jest.fn();
+    const questCard=(resultGuard?:typeof guard)=><RevampThemeProvider>
+      <ContributorQuest {...setup} resultGuard={resultGuard}
+        submission={{...setup.submission,deleteEnabled:true,deleteSubmission:remove}}/>
+    </RevampThemeProvider>;
+    const {rerender}=render(questCard());
+    const verifyReadOnly=()=>{
+      expect(screen.queryByRole("button",{name:/^Start quest$|^Submit quest$|^Delete submission$|^Edit submission$|^Save changes$|^Continue to wallet$/})).toBeNull();
+      expect(screen.getByText(/read-only/)).toBeVisible();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    };
+    fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+    fireEvent.change(screen.getByRole("textbox"), {target:{value:"Local response"}});
+    rerender(questCard(guard));
+    verifyReadOnly();
+    fireEvent.submit(screen.getByText(/read-only/).closest("form")!);
+    expect(setup.submission.submit).not.toHaveBeenCalled();
+    mockPending=true;
+    rerender(questCard());
+    fireEvent.click(screen.getByRole("button",{name:"Edit submission"}));
+    fireEvent.change(screen.getByRole("textbox"), {target:{value:"Unsaved change"}});
+    rerender(questCard(guard));
+    verifyReadOnly();
+    expect(screen.getByText("Original saved response")).toBeVisible();
+    rerender(questCard());
+    fireEvent.click(screen.getByRole("button",{name:"Delete submission"}));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    rerender(questCard(guard));
+    verifyReadOnly();
+    expect(screen.getByText("Original saved response")).toBeVisible();
+    expect(remove).not.toHaveBeenCalled();
+  });
+});
+
 describe("quest response editing",()=>{
   it("announces closure when a blank active editor expires and clears its transient state",()=>{
     const setup=props();

@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useMemo, useRef, useState} from "react";
+import {useEffect, useId, useMemo, useRef, useState, type ReactNode} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
 import {
@@ -78,26 +78,33 @@ function nextClaims(scope: ProfileReadScope, rows: TaskReward[], receipt?: Compl
   return claimSteps([{pools}]);
 }
 
-function TaskRows({rows, disabled, select}: {rows: TaskReward[]; disabled: boolean; select: (rows: TaskReward[]) => void}) {
+function RewardRows({rows, disabled, select, children}: {
+  rows: TaskReward[];
+  disabled: boolean;
+  select: (row: TaskReward) => void;
+  children?: ReactNode;
+}) {
+  const hintId = useId();
   const [tip, setTip] = useState<"closed" | "peek" | "pinned">("closed");
   const info = tip !== "closed";
   return <div className={styles.table} role="table" aria-label="Available rewards">
     <div role="row" className={styles.head}>
       <span role="columnheader">Source</span>
       <span role="columnheader">Rewards
-        <button type="button" className={styles.info} aria-label="About claimable rewards" aria-expanded={info}
+        <button type="button" className={styles.info} aria-label="About claimable rewards" aria-expanded={info} aria-describedby={info ? hintId : undefined}
           onMouseEnter={() => setTip(value => value === "closed" ? "peek" : value)}
           onMouseLeave={() => setTip(value => value === "peek" ? "closed" : value)}
           onFocus={event => {if (event.currentTarget.matches(":focus-visible")) setTip("peek");}}
           onBlur={() => setTip("closed")}
           onClick={() => setTip(value => value === "pinned" ? "closed" : "pinned")}
           onKeyDown={event => {if (event.key === "Escape") setTip("closed");}} />
-        <span className={styles.hint} role="tooltip" data-open={info}>
+        <span id={hintId} className={styles.hint} role="tooltip" data-open={info}>
           The organizer pays Mainnet CKB bonuses separately. Only the Testnet rewards listed here are claimable.
         </span>
       </span>
       <span role="columnheader" className="sr-only">Action</span>
     </div>
+    {children}
     {rows.map(row => <div role="row" key={row.hash} className={styles.row}>
       <div role="cell" className={styles.source}>
         {row.campaignId ? <Link prefetch={false} href={"/revamp/campaign/" + row.campaignId}>{row.title}</Link>
@@ -110,7 +117,7 @@ function TaskRows({rows, disabled, select}: {rows: TaskReward[]; disabled: boole
           {rewardLabel(pool.asset, pool.amount)}
         </span>)}
       </div></div>
-      <div role="cell"><button type="button" className={styles.claim} disabled={disabled} onClick={() => select([row])}
+      <div role="cell"><button type="button" className={styles.claim} disabled={disabled} data-claim-focus={row.hash} onClick={() => select(row)}
         aria-label={`Claim rewards for ${row.title} · ${row.subtitle}`}>
         Claim
       </button></div>
@@ -132,6 +139,25 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
   const {rows, receipt, preview, plan, lastHash, error, status} = state ?? {};
   const review = receipt ?? preview;
   const current = () => active.current === account;
+  const panel = useRef<HTMLElement>(null);
+  const reviewOrigin = useRef("all");
+  const focusRequest = useRef<{account: Wallet; trigger: Element | null; restore?: boolean} | null>(null);
+
+  // The initiating button becomes disabled or disappears during each step. Follow
+  // explicit actions only, without stealing focus from someone who moved away.
+  useEffect(() => {
+    const request = focusRequest.current;
+    if (!request || busy === account) return;
+    if (request.account !== account) { focusRequest.current = null; return; }
+    if (!rows && !receipt && !error) return;
+    focusRequest.current = null;
+    if (document.activeElement !== document.body && document.activeElement !== request.trigger) return;
+    const target = receipt ? "check" : error ? "error" : preview ? "review"
+      : request.restore ? reviewOrigin.current : plan?.length ? "next" : status ? "status" : "all";
+    const options = panel.current?.querySelectorAll<HTMLElement>("[data-claim-focus]");
+    const candidate = Array.from(options ?? []).find(el => el.dataset.claimFocus === target);
+    (candidate ?? panel.current?.querySelector("h2"))?.focus();
+  }, [account, busy, error, plan, preview, receipt, rows, status]);
 
   useEffect(() => {
     active.current = account;
@@ -182,6 +208,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
   async function run(action: (signer: ccc.Signer, wallet: Wallet) => Promise<void>) {
     if (!account || !current() || running.current) return;
     running.current = account;
+    focusRequest.current = {account, trigger: document.activeElement};
     setBusy(account);
     setView(prev => ({...prev, account, error: undefined, status: undefined}));
     try {
@@ -207,8 +234,9 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
     }
   }
 
-  function prepare(steps: ClaimStep[]) {
+  function prepare(steps: ClaimStep[], origin: string) {
     void run(async (wallet, account) => {
+      reviewOrigin.current = origin;
       const first = steps[0];
       if (!first || !rows) return;
       const saved = readCompletionClaimReceipt(scope.lockHash);
@@ -283,6 +311,10 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
   }
 
   if (!account) return <p role="status">Connect your current Testnet wallet to check available rewards.</p>;
+  const refresh = (restore = false) => {
+    focusRequest.current = {account, trigger: document.activeElement, restore};
+    setAttempt(n => n + 1);
+  };
   const pending = busy === account;
   const details = review && describeCompletionClaim(review);
   const inProgress = Boolean(review || pending);
@@ -291,55 +323,57 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
   const recoverWinner = receipt && prize?.pending && !pending;
   const tx = receipt?.transactionHash ?? lastHash;
   const next = plan?.length && !review && !pending && !error ? plan[0] : null;
-  if (rows?.length === 0 && !tx && !error && !prize && !bonus?.error && !checkingBonus) return <section className={styles.panel} aria-label="Available to claim">
+  if (rows?.length === 0 && !tx && !error && !prize && !bonus?.error && !checkingBonus) return <section ref={panel} className={styles.panel} aria-label="Available to claim">
     <div className={styles.empty}>
-      <h2>Available to claim</h2>
-      <p>You’re caught up with your task rewards.</p>
+      <h2 tabIndex={-1}>Available to claim</h2>
+      <p>You’re caught up with your task rewards{bonus?.data === null ? " and winner bonuses" : ""}.</p>
     </div>
   </section>;
-  return <section className={styles.panel} aria-label="Available to claim" aria-busy={pending || checkingBonus}>
+  return <section ref={panel} className={styles.panel} aria-label="Available to claim" aria-busy={pending || checkingBonus}>
     <div className={styles.heading}>
-      <h2>Available to claim</h2>
-      {!!rows?.length && <RevampButton size="small" disabled={inProgress} onClick={() => prepare(claimSteps(rows))}>{prize ? "Claim all task rewards" : "Claim all"}</RevampButton>}
+      <h2 tabIndex={-1}>Available to claim</h2>
+      {!!rows?.length && <RevampButton size="small" data-claim-focus="all" disabled={inProgress} onClick={() => prepare(claimSteps(rows), "all")}>{prize || checkingBonus || bonus?.error ? "Claim all task rewards" : "Claim all"}</RevampButton>}
     </div>
-    {prize && <div className={styles.table}>
-      <div className={styles.row}>
-        <div className={styles.source}>
+    {(prize || !!rows?.length) && <RewardRows rows={rows ?? []} disabled={inProgress}
+      select={row => prepare(claimSteps([row]), row.hash)}>
+      {prize && <div role="row" className={styles.row}>
+        <div role="cell" className={styles.source}>
           <Link prefetch={false} href={"/revamp/campaign/" + prize.id}>{prize.title}</Link>
           <span>Winner bonus · Place {prize.rank}</span>
         </div>
-        <div><div className={styles.amounts}>
-          <span><FigmaIcon name="ckb" size={16}/>{rewardLabel("ckb", prize.native)}</span>
+        <div role="cell"><div className={styles.amounts}>
           {prize.points > 0n && <span><FigmaIcon name="trophy" size={16}/>{rewardLabel("points", prize.points)}</span>}
+          <span><FigmaIcon name="ckb" size={16}/>{rewardLabel("ckb", prize.native)}</span>
         </div></div>
-        {(!inProgress || recoverWinner) && <Link prefetch={false} className={styles.claim} href={`/revamp/rewards/qa/${prize.id}/token-claims?asset=points`}>
-          {recoverWinner ? "Check winner confirmation" : prize.pending ? "Check confirmation" : "Claim winner bonus"}
-        </Link>}
-      </div>
-    </div>}
+        <div role="cell">
+          {((!inProgress && (rows || prize.pending)) || recoverWinner) && <Link prefetch={false} className={styles.claim} href={`/revamp/rewards/qa/${prize.id}/token-claims?asset=points`}>
+            {recoverWinner ? "Check winner confirmation" : prize.pending ? "Check confirmation" : "Claim winner bonus"}
+          </Link>}
+        </div>
+      </div>}
+    </RewardRows>}
     {bonus?.error && !inProgress && <div className={styles.actions}>
       <span role="alert">Could not verify the winner bonus.</span>
       <RevampButton size="small" variant="secondary" onClick={() => setAttempt(n => n + 1)}>Refresh winner bonus</RevampButton>
     </div>}
-    {!!rows?.length && <TaskRows rows={rows} disabled={inProgress} select={selected => prepare(claimSteps(selected))}/>}
     {!review && (!rows || checkingBonus) && !status && !error && <p role="status">Checking your rewards…</p>}
     {review && details && <div className={styles.review} aria-label="Review reward claim" role="group">
-      <strong>{receipt ? "Claim transaction" : "Review claim"} · {rewardLabel(review.asset, BigInt(review.amountUnits))}</strong>
+      <strong data-claim-focus="review" tabIndex={-1}>{receipt ? "Claim transaction" : "Review claim"} · {rewardLabel(review.asset, BigInt(review.amountUnits))}</strong>
       {(plan?.length ?? 0) > 1 && <p>Each transaction needs a separate signature. Remaining after this one · {plan!.slice(1).map(s => rewardLabel(s.asset, s.amount)).join(", ")}</p>}
       {receipt && !plan && <p>After confirmation, you can review any remaining rewards.</p>}
       <p>Recipient · <code>{details.address}</code></p>
       <p>Additional storage · {ccc.fixedPointToString(BigInt(review.newStorageShannons))} tCKB</p>
       <p>Network fee · {ccc.fixedPointToString(BigInt(review.feeShannons))} tCKB</p>
       <div className={styles.actions}>
-        {!receipt && <RevampButton variant="secondary" size="small" disabled={pending} onClick={() => setAttempt(n => n + 1)}>Cancel</RevampButton>}
+        {!receipt && <RevampButton variant="secondary" size="small" disabled={pending} onClick={() => refresh(true)}>Cancel</RevampButton>}
         {receipt?.phase !== "broadcast-attempted" && <RevampButton loading={pending} size="small" onClick={submit}>{receipt ? "Submit saved signature" : "Continue to wallet"}</RevampButton>}
-        {receipt && <RevampButton variant="secondary" size="small" disabled={pending} onClick={confirm}>Check confirmation</RevampButton>}
+        {receipt && <RevampButton variant="secondary" size="small" disabled={pending} data-claim-focus="check" onClick={confirm}>Check confirmation</RevampButton>}
       </div>
     </div>}
-    {status && <p role="status">{status}</p>}
+    {status && <p role="status" data-claim-focus="status" tabIndex={-1}>{status}</p>}
     {tx && <a className={styles.tx} target="_blank" rel="noopener noreferrer" href={explorer(tx)}>View transaction · {tx}</a>}
-    {error && <p className={styles.error} role="alert">{error}</p>}
-    {error && !receipt && <RevampButton variant="secondary" disabled={pending} size="small" onClick={() => setAttempt(n => n + 1)}>Refresh rewards</RevampButton>}
-    {next && <RevampButton size="small" onClick={() => prepare(plan!)}>Review next claim · {rewardLabel(next.asset, next.amount)}</RevampButton>}
+    {error && <p data-claim-focus="error" tabIndex={-1} className={styles.error} role="alert">{error}</p>}
+    {error && !receipt && <RevampButton variant="secondary" disabled={pending} size="small" onClick={() => refresh()}>Refresh rewards</RevampButton>}
+    {next && <RevampButton size="small" data-claim-focus="next" onClick={() => prepare(plan!, "next")}>Review next claim · {rewardLabel(next.asset, next.amount)}</RevampButton>}
   </section>;
 }

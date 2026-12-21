@@ -16,6 +16,7 @@ export function readRewardQaDeadlineReceipt(actor:string,campaign:string,storage
  try{
   if(raw.length>2048)throw Error();const receipt=JSON.parse(raw) as RewardQaDeadlineReceipt;
   if(receipt.version!==1||receipt.profileHash!==REWARD_QA_PROFILE||receipt.actor!==actor||receipt.campaignTypeId!==campaign||!hash(receipt.transactionHash)||typeof receipt.newEndSeconds!=="string"||!/^[1-9]\d{0,15}$/.test(receipt.newEndSeconds))throw Error();
+  if(!Number.isFinite(new Date(Number(receipt.newEndSeconds)*1000).getTime()))throw Error();
   return receipt;
  }catch{throw Error("The saved QA transaction receipt is invalid. Check the wallet transaction history before resetting browser storage.");}
 }

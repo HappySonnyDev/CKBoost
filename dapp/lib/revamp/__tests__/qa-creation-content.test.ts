@@ -42,6 +42,17 @@ it("blocks a different protocol, an existing campaign and failed local writes",(
   jest.spyOn(storage,"setItem").mockImplementation(()=>{throw Error("quota");});
   expect(()=>saveQaCampaignEvent(input,"qa-protocol")).toThrow(/storage/);
 });
+it("reports unreadable browser storage without showing saved text or falling back to a relay",async()=>{
+  const pointer=saveQaCampaignEvent(input,"qa-protocol");
+  const nostr={event:jest.fn(),query:jest.fn()};
+  const fetchLocal=()=>fetchNeventWithCache({nostr,neventId:pointer,configuredRelays:["wss://example.test"]});
+  storage.setItem(storage.key(0)!,"private draft missing JSON");
+  await expect(fetchLocal()).rejects.toThrow(/^The saved QA campaign content could not be verified\./);
+  jest.spyOn(storage,"getItem").mockImplementation(()=>{throw new DOMException("Blocked","SecurityError");});
+  await expect(fetchLocal()).rejects.toThrow(/allow site storage/i);
+  expect(nostr.event).not.toHaveBeenCalled();
+  expect(nostr.query).not.toHaveBeenCalled();
+});
 it("rejects altered events instead of using them for the launch",()=>{
   const pointer=saveQaCampaignEvent(input,"qa-protocol");
   const event=readQaCampaignEvent(pointer)!;

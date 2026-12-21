@@ -128,6 +128,16 @@
 .selectItem[data-highlighted] { background: var(--ckb-background-hover); }
 .selectItem[data-state='checked'] { color: var(--ckb-brand-text); }
 .selectItem[data-disabled] { color: var(--ckb-action-on-disabled); cursor: not-allowed; }
+.optionInfo {
+  flex: none; width: 16px; height: 16px; margin-right: auto;
+  mask: url('/assets/revamp/reward-funding-info.svg') center / contain no-repeat;
+  background: var(--ckb-text-secondary);
+}
+.tooltip {
+  z-index: 120; max-width: min(calc(100vw - 32px), var(--radix-tooltip-content-available-width));
+  padding: 8px 12px; border: 1px solid #e8e8f5; border-radius: 8px;
+  background: white; color: #141426; font-size: 14px; font-weight: 400; line-height: 20px; overflow-wrap: anywhere;
+}
 .scrollButton { text-align: center; padding: 4px; color: var(--ckb-text-muted); }
 .switch { width: 44px; height: 24px; background: var(--ckb-background-hover); border: 2px solid var(--ckb-border-strong); }
 .switch[data-state='checked'] { background: var(--ckb-action-primary); border-color: var(--ckb-action-primary-border); }

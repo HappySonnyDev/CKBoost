@@ -263,17 +263,18 @@ test.each([[1, "1 / 1 approval"], [2, "1 / 2 approvals"]] as const)("uses the co
   expect(screen.getByText(label)).toBeInTheDocument();
 });
 test("the final vote shows the deadline, progress and effect without requesting a signature on cancel", async () => {
-  const date = "2026-12-19T16:48:29.544Z";
+  const date = new Date(Date.now()+86400000).toISOString();
+  const label = date.slice(0,19).replace("T"," ")+" UTC";
   const row = {...detailRow(), status:"pending" as const, supporters:[], requiredApprovals:1, expiresAt:Date.parse(date)};
   const model = state({detailMode:true,selected:row});
   mount(<TipProposalDetail state={model}/>);
-  expect(screen.getByText("2026-12-19 16:48:29 UTC")).toHaveAttribute("datetime",date);
+  expect(screen.getByText(label)).toHaveAttribute("datetime",date);
   const trigger = screen.getByRole("button",{name:"Approve"});
   trigger.focus();
   fireEvent.click(trigger);
   const dialog = within(await screen.findByRole("dialog"));
   expect(dialog.getByText("0 / 1 approval")).toBeVisible();
-  expect(dialog.getByText("2026-12-19 16:48:29 UTC")).toHaveAttribute("datetime",date);
+  expect(dialog.getByText(label)).toHaveAttribute("datetime",date);
   expect(dialog.getByText(/final approval/i)).toBeVisible();
   fireEvent.click(dialog.getByRole("button",{name:"Cancel"}));
   await waitFor(()=>expect(trigger).toHaveFocus());
@@ -446,16 +447,21 @@ test("the detail keeps one approval error visible when the deadline closes the d
   expect(approve).toHaveBeenCalledTimes(1);
 });
 
-test("the confirm button checks the exact deadline even before the deadline timer rerenders the row", () => {
+test.each(["Approve","Endorse","Reject proposal"])("stops a late %s before the timer refreshes the proposal", action => {
   const expiresAt = Date.now()+60000;
-  const model = state({detailMode:true,selected:{...detailRow(),expiresAt,status:"pending",supporters:[]}});
+  const selected = {...detailRow(),expiresAt,...(action==="Endorse"?{}:{status:"pending" as const,supporters:[]})};
+  const model = state({detailMode:true,viewerLockHash:hash(9),selected});
   mount(<TipProposalDetail state={model}/>);
-  fireEvent.click(screen.getByRole("button",{name:"Approve"}));
+  if(action!=="Reject proposal")fireEvent.click(screen.getByRole("button",{name:action}));
   const now = jest.spyOn(Date,"now").mockReturnValue(expiresAt);
   try {
-    fireEvent.click(screen.getByRole("button",{name:"Confirm & sign"}));
+    fireEvent.click(screen.getByRole("button",{name:action==="Reject proposal"?action:"Confirm & sign"}));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent("This proposal expired before submission.");
+    expect(screen.getByRole("alert")).toHaveFocus();
+    expect(screen.getByText("Proposal expired")).toBeVisible();
+    expect(screen.getByText(action==="Endorse"?"1 approval recorded":"0 approvals recorded")).toBeVisible();
+    expect(screen.queryByRole("button",{name:/^(Approve|Endorse|Reject proposal|Add funds)$/})).toBeNull();
     expect(model.approve).not.toHaveBeenCalled();
   } finally { now.mockRestore(); }
 });
@@ -575,7 +581,39 @@ test("proposal details abbreviate the ID and wallet addresses but copy each orig
       expect(await screen.findByText(label+" copied.")).toBeInTheDocument();
       expect(writeText).toHaveBeenLastCalledWith(value);
     }
+    expect(screen.getByRole("button",{name:"Copy Proposal type ID"})).toBeEnabled();
+    expect(screen.queryByText("Proposal type ID copied.")).not.toBeInTheDocument();
   } finally {
+    if(descriptor) Object.defineProperty(navigator,"clipboard",descriptor);
+    else Reflect.deleteProperty(navigator,"clipboard");
+  }
+});
+
+test("only the latest proposal copy attempt can report a result and success clears after 1.5s", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(navigator,"clipboard");
+  let finishFirst!:()=>void;
+  const writeText = jest.fn().mockReturnValueOnce(new Promise<void>(resolve=>{finishFirst=resolve;}))
+    .mockRejectedValueOnce(new Error("Denied")).mockResolvedValue(undefined);
+  Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText}});
+  jest.useFakeTimers();
+  try {
+    const selected = detailRow();
+    mount(<TipProposalDetail state={state({detailMode:true,selected})}/>);
+    const clickCopy = (field:string) => fireEvent.click(screen.getByRole("button",{name:"Copy "+field}));
+    clickCopy("Proposal type ID");
+    await act(async()=>{clickCopy("Recipient identity");});
+    expect(screen.getByText("Copy unavailable.")).toBeVisible();
+    await act(async()=>{finishFirst();});
+    expect(screen.queryByText("Proposal type ID copied.")).not.toBeInTheDocument();
+    expect(screen.getByText("Copy unavailable.")).toBeVisible();
+    await act(async()=>{clickCopy("Proposer identity");});
+    expect(screen.queryByText("Copy unavailable.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Proposer identity copied"})).toHaveAttribute("data-copied","true");
+    act(()=>{jest.advanceTimersByTime(1500);});
+    expect(screen.queryByText("Proposer identity copied.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Copy Proposer identity"})).toBeEnabled();
+  } finally {
+    jest.useRealTimers();
     if(descriptor) Object.defineProperty(navigator,"clipboard",descriptor);
     else Reflect.deleteProperty(navigator,"clipboard");
   }

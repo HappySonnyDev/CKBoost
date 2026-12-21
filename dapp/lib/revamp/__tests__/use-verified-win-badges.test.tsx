@@ -1,7 +1,8 @@
 import {act, renderHook, waitFor} from "@testing-library/react";
 import type {ccc} from "@ckb-ccc/connector-react";
 import type {ProfileBadgeResult} from "../profile-badges";
-import {QA_ACHIEVEMENTS_OWNER, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_REGISTRY, QA_TELEGRAM_BADGE_ADDRESS} from "../qa-achievements-pins";
+import {QA_ACHIEVEMENTS_OWNER, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_REGISTRY, QA_TELEGRAM_BADGE_ADDRESS,
+  QA_FIRST_WIN_ADDRESS, QA_FIRST_WIN_LOCK, QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK} from "../qa-achievements-pins";
 import {useBadgeEligibility, useVerifiedWinBadges} from "../use-verified-win-badges";
 
 const mockVerify = jest.fn();
@@ -34,6 +35,41 @@ beforeEach(() => {
 afterEach(() => {
   if (original === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
   else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = original;
+});
+
+it.each([
+  {address:QA_FIRST_WIN_ADDRESS,lockHash:QA_FIRST_WIN_LOCK},
+  {address:QA_D05_WIN_ADDRESS,lockHash:QA_D05_WIN_LOCK},
+])("waits for the matching First Quest Win proof and ends pending on failure or retry for $address", async identity => {
+  mockVerify.mockRejectedValueOnce(Error("offline")).mockResolvedValueOnce(enriched);
+  const {result,rerender} = renderHook(source=>useBadgeEligibility(source,client,cell,identity), {initialProps:initial});
+  expect(result.current.firstWinPending).toBe(true);
+  await waitFor(()=>expect(result.current.firstWinPending).toBe(false));
+  expect(result.current.result).toBe(initial);
+  rerender({...initial});
+  expect(result.current.firstWinPending).toBe(true);
+  await waitFor(()=>expect(result.current.result).toBe(enriched));
+  expect(result.current.firstWinPending).toBe(false);
+});
+
+it("clears the win check on account change and never suggests a pending claim for an existing receipt", async () => {
+  let finish!:(value:ProfileBadgeResult)=>void;
+  mockVerify.mockReturnValueOnce(new Promise<ProfileBadgeResult>(resolve=>{finish=resolve;})).mockResolvedValue(initial);
+  const winner={address:QA_FIRST_WIN_ADDRESS,lockHash:QA_FIRST_WIN_LOCK};
+  const {result,rerender}=renderHook(({source,identity})=>useBadgeEligibility(source,client,cell,identity),
+    {initialProps:{source:initial,identity:winner}});
+  await waitFor(()=>expect(mockVerify).toHaveBeenCalledTimes(1));
+  expect(result.current.firstWinPending).toBe(true);
+  rerender({source:initial,identity:{...winner,lockHash:QA_D05_WIN_LOCK}});
+  expect(result.current.firstWinPending).toBe(false);
+  await act(async()=>finish(enriched));
+  expect(result.current.result).toBe(initial);
+  const claimed={...initial,badges:[{...initial.badges[0],claimed:true,claimedAt:1797591590000,claimable:false}]};
+  mockVerify.mockResolvedValueOnce(claimed);
+  rerender({source:claimed,identity:winner});
+  expect(result.current.firstWinPending).toBe(false);
+  await act(async()=>{});
+  expect(result.current.result).toBe(claimed);
 });
 
 it("keeps historical dates separate from live eligibility and clears them on a wallet change", async () => {

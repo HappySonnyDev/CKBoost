@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { useRevampTheme } from "./theme";
+import controls from "./revamp.module.css";
 import ui from "./reward-workflow-preview.module.css";
 import styles from "./reward-conclusion.module.css";
 
@@ -100,6 +101,9 @@ export function RewardActionDialog({
   );
 }
 
+export const organizerPayoutHint = "Paid separately by the organizer.";
+export const assetMenuPlacement = { align: "start", alignOffset: 6, sideOffset: 2, collisionPadding: 16 } as const;
+
 export function OrganizerPayoutInfo() {
   const { portalContainer } = useRevampTheme();
   const [open, setOpen] = useState(false);
@@ -117,8 +121,9 @@ export function OrganizerPayoutInfo() {
           <span aria-hidden />
         </Tooltip.Trigger>
         <Tooltip.Portal container={portalContainer ?? undefined}>
-          <Tooltip.Content side="right" sideOffset={8} collisionPadding={16} className={styles.tooltip}>
-            Paid separately by the organizer.
+          {/* The trigger adds 2px padding around the 16px icon. Keep an 8px visible gap. */}
+          <Tooltip.Content side="right" sideOffset={6} collisionPadding={16} className={controls.tooltip}>
+            {organizerPayoutHint}
           </Tooltip.Content>
         </Tooltip.Portal>
       </Tooltip.Root>

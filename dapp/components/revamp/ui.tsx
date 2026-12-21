@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import * as SelectPrimitive from "@radix-ui/react-select";
+import * as Tooltip from "@radix-ui/react-tooltip";
 import { cn } from "@/lib/utils";
 import { useRevampTheme } from "./theme";
 import { typography, type TagTone, type TypographyVariant } from "./tokens";
@@ -78,14 +79,15 @@ export const RevampSwitch = forwardRef<React.ElementRef<typeof Switch>, Componen
 });
 
 /** Portals stay inside the themed scope, including when the old site is Light. */
-export function RevampSelect({ label, options, placeholder, triggerClassName, contentClassName, leadingIcon, displayValue, value, defaultValue, onValueChange, ...props }: ComponentProps<typeof SelectPrimitive.Root> & {
+export function RevampSelect({ label, options, placeholder, triggerClassName, contentClassName, placement, leadingIcon, displayValue, value, defaultValue, onValueChange, ...props }: ComponentProps<typeof SelectPrimitive.Root> & {
   label: string;
   placeholder?: string;
   triggerClassName?: string;
   contentClassName?: string;
+  placement?: Pick<ComponentProps<typeof SelectPrimitive.Content>, "align" | "alignOffset" | "sideOffset" | "collisionPadding">;
   leadingIcon?: RevampIconName;
   displayValue?: string;
-  options: readonly {value: string; label: string; disabled?: boolean}[];
+  options: readonly {value: string; label: string; disabled?: boolean; description?: string}[];
 }) {
   const { portalContainer } = useRevampTheme();
   const [internalValue, setInternalValue] = useState(defaultValue ?? "");
@@ -98,13 +100,32 @@ export function RevampSelect({ label, options, placeholder, triggerClassName, co
       <SelectPrimitive.Icon asChild><RevampIcon name="caret-down" /></SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
     <SelectPrimitive.Portal container={portalContainer ?? undefined}>
-      <SelectPrimitive.Content className={cn(styles.selectContent,contentClassName)} position="popper" sideOffset={4}>
+      <SelectPrimitive.Content className={cn(styles.selectContent,contentClassName)} position="popper" sideOffset={4} {...placement}>
         <SelectPrimitive.ScrollUpButton className={styles.scrollButton}>↑</SelectPrimitive.ScrollUpButton>
         <SelectPrimitive.Viewport className={styles.selectViewport}>
-          {options.map(option => <SelectPrimitive.Item key={option.value} value={option.value} disabled={option.disabled} className={styles.selectItem}>
-            <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
-            <SelectPrimitive.ItemIndicator aria-hidden>✓</SelectPrimitive.ItemIndicator>
-          </SelectPrimitive.Item>)}
+          {options.map(option => {
+            const item = (
+              <SelectPrimitive.Item key={option.value} value={option.value} disabled={option.disabled}
+                aria-description={option.description} className={styles.selectItem}>
+                <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
+                {option.description && <span className={styles.optionInfo} aria-hidden />}
+                <SelectPrimitive.ItemIndicator aria-hidden>✓</SelectPrimitive.ItemIndicator>
+              </SelectPrimitive.Item>
+            );
+            if (!option.description) return item;
+            return (
+              <Tooltip.Provider key={option.value} delayDuration={100} disableHoverableContent>
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>{item}</Tooltip.Trigger>
+                  <Tooltip.Portal container={portalContainer ?? undefined}>
+                    <Tooltip.Content className={styles.tooltip} side="top" sideOffset={48} collisionPadding={16}>
+                      {option.description}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              </Tooltip.Provider>
+            );
+          })}
         </SelectPrimitive.Viewport>
         <SelectPrimitive.ScrollDownButton className={styles.scrollButton}>↓</SelectPrimitive.ScrollDownButton>
       </SelectPrimitive.Content>

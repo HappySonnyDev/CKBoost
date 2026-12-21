@@ -35,6 +35,29 @@ it("orders confirmed milestones for display and names the remaining unverified b
   expect(badges.map(b=>b.id)).toEqual(["registry:0","registry:1","registry:2"]);
 });
 
+it("keeps all three confirmed milestones accessible from the empty state and the keyboard", () => {
+  const record = {claimed:true, claimedAt:Date.UTC(2026,10,18), claimable:false, description:null,
+    metadataNeventId:"", image:{kind:"none" as const}};
+  render(<ProfileBadges {...defaults} badges={[
+    {...record,id:"0",classification:"first-submission",title:"First Submission"},
+    {...record,id:"1",classification:"first-quest-win",title:"First Quest Win"},
+    {...record,id:"2",classification:"telegram-verification",title:"Telegram Verification"},
+  ]} />);
+  const empty = screen.getByRole("tab",{name:"Claimable (0)"});
+  const history = screen.getByRole("tab",{name:"Claimed (3)"});
+  fireEvent.click(screen.getByRole("button",{name:"View claimed badges"}));
+  expect(history).toHaveFocus();
+  const panel = screen.getByRole("tabpanel",{name:"Claimed (3)"});
+  expect(panel).toHaveAttribute("tabindex","0");
+  expect(within(panel).getAllByRole("heading").map(h=>h.textContent))
+    .toEqual(["Telegram Verification","First Submission","First Quest Win"]);
+  fireEvent.keyDown(history,{key:"Home"});
+  expect(empty).toHaveFocus();
+  expect(screen.getByRole("heading",{name:"You’re all caught up"})).toBeVisible();
+  fireEvent.keyDown(empty,{key:"End"});
+  expect(history).toHaveFocus();
+});
+
 it("does not turn unknown eligibility into a zero count or caught-up message", () => {
   render(<ProfileBadges {...defaults} eligibilityUnavailableReason="Eligibility service unavailable" badges={[{id:"actual-id", title:"Real badge", claimed:false, claimedAt:null, claimable:null, description:null, metadataNeventId:"", image:{kind:"none"}, classification:"other"}]} />);
   expect(screen.getByRole("tab",{name:"Claimable (—)"})).toBeInTheDocument();

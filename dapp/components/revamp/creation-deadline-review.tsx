@@ -7,6 +7,7 @@ import {submitRewardQaDeadline, type RewardQaDeadlineReview} from "@/lib/revamp/
 import {checkRewardQaDeadlineReceipt, clearRewardQaDeadlineReceipt, readRewardQaDeadlineReceipt,
   type RewardQaDeadlineReceipt} from "@/lib/revamp/reward-qa-receipt";
 import {verifyReviewerCodes} from "@/lib/revamp/reviewer-access-code";
+import {REVIEW_AUTH_TIMEOUT_MS, withReviewDeadline} from "@/lib/revamp/review-request";
 import {CreationModal} from "./creation-modal";
 import {RevampButton} from "./ui";
 import styles from "./creation-workspace.module.css";
@@ -51,7 +52,10 @@ export function CreationDeadlineReview({snapshot, action, zone, onClose, onResol
       if (saved || receipt) {
         const tx = receipt ?? saved!;
         setReceipt(tx);
-        const result = await checkRewardQaDeadlineReceipt(snapshot.client, tx, matches);
+        const result = await withReviewDeadline(
+          active => checkRewardQaDeadlineReceipt(snapshot.client, tx, active),
+          REVIEW_AUTH_TIMEOUT_MS, "The confirmation check timed out. Keep the saved receipt and check again.", matches,
+        );
         if (!matches()) return;
         if (result.status === "confirmed" || result.status === "rejected") {
           clearRewardQaDeadlineReceipt(tx, localStorage);

@@ -1,6 +1,7 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData, ConnectedTypeID} from "ssri-ckboost/types";
 import pools from "@/config/reward-workflow-pools.json";
+import {hasEarlyResultPool} from "./campaign-mutation";
 import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
 import {decodeCampaignReviewers, encodeCampaignReviewers, REVIEWER_QA_PROTOCOL} from "./reviewer-access";
 import {getCreationCapabilities, type CreationAuthorizationSnapshot} from "./creation-authorization";
@@ -142,7 +143,10 @@ async function checkCampaignAndPools(snapshot: CreationAuthorizationSnapshot, is
       "The original QA reviewer campaign or invitations changed.");
   }
   if (ccc.numFrom(data.status) >= 5n) throw new CampaignConcludedError("A concluded campaign cannot be reopened.");
-  check(rights.status === "completed" && ccc.numFrom(data.ending_time) > ccc.numFrom(data.starting_time),
+  // Only a mutation can inspect a dedicated live pool early. Reopening and
+  // the reviewer initialization exception retain the original expiry gate.
+  const earlyCheck = intent === "mutate" && hasEarlyResultPool(id) && rights.status != null;
+  check((rights.status === "completed" || earlyCheck) && ccc.numFrom(data.ending_time) > ccc.numFrom(data.starting_time),
     "Only an expired campaign can be reopened.");
   await withReviewDeadline(async active => {
     const [account, protocol, campaign] = await Promise.all([

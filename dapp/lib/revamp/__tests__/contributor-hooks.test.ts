@@ -52,6 +52,18 @@ beforeEach(()=>{
 });
 
 describe("contributor submission boundaries",()=>{
+  it.each([false,true])("blocks early publication before evidence upload or before wallet entry (editing=%s)",async editing=>{
+    const {result}=renderHook(()=>useContributorSubmit(jest.fn()));
+    const blocked=Error("Results are published. This quest is read-only.");
+    if (editing) mockRefresh.mockResolvedValueOnce(facts());
+    mockRefresh.mockRejectedValueOnce(blocked);
+    await act(async()=>{await result.current.submit({...input(),editing});});
+    expect(mockPublish).toHaveBeenCalledTimes(editing ? 1 : 0);
+    expect(result.current.transaction).toMatchObject({stage:"error",error:blocked.message});
+    expect(mockSigner.signOnlyTransaction).not.toHaveBeenCalled();
+    expect(mockSigner.client.sendTransactionNoCache).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
   it("publishes verified evidence before wallet sending, and confirms only after the real confirmation target",async()=>{
     const confirmed=jest.fn(),commit=deferred<{status:string}>();mockSigner.client.waitTransaction.mockReturnValue(commit.promise);
     const {result}=renderHook(()=>useContributorSubmit(confirmed));

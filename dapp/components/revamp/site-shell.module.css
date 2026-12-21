@@ -1,7 +1,7 @@
 .shell { min-height: 100vh; display: flex; flex-direction: column; }
 .header { display: flex; align-items: center; gap: 72px; height: 56px; padding: 4px max(32px, calc((100% - 1376px) / 2)); background: var(--ckb-background-surface); }
 .brand { display: flex; align-items: center; justify-content: center; flex: 0 0 80px; height: 48px; }
-.wordmark { display: block; position: relative; width: 76px; height: 44px; }
+.wordmark { display: block; position: relative; width: 69px; height: 40px; }
 .wordmark img { position: absolute; left: 0; max-width: none; }
 .blue { top: -1px; }
 .magenta { top: 1px; }

@@ -123,7 +123,7 @@ export function useAdminOverview() {
   // funding. Changing the selected rolling period only reloads this query.
   const metricsQuery = useQuery({
     queryKey: [...key, "period", period, recordsQuery.dataUpdatedAt], enabled: Boolean(allowed && snapshot), retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
-    queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminOverviewMetrics(scope!, snapshot!, period, signal); await guard(captured); return result;}, signal, 20_000),
+    queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminOverviewMetrics(scope!, snapshot!, period, signal); await guard(captured); return result;}, signal, 45_000),
   });
   const metrics = resource(metricsQuery, Boolean(allowed && snapshot));
   const registrations = metrics.data?.registrations;
@@ -179,7 +179,7 @@ export function useAdminOverview() {
   if (allowed && recordsError) metrics.error = recordsError;
   return {access, error, period, onPeriodChange: (value: AdminPeriod) => setPeriod(value), metrics, actions, funding, activity,
     protocolTypeHash: scope?.protocolHash ?? null,
-    metricsDescription: metrics.data?.coverageNote ?? "Rolling 7/90/365-day periods. Only verified registration births and current campaign creation records are counted; complete participant history is unavailable.",
+    metricsDescription: metrics.data?.coverageNote ?? "Rolling 7/90/365-day periods. Registration, campaign creation and verified submission history for current records.",
     currentDataDescription: "Charts show native CKB changes with six confirmations for current campaigns and the tipping pool. Typed-cell storage is excluded. Activity shows up to 20 campaign and tip records, live profile registrations and badge claims for those profiles.",
     onConnect: open, onRetry: () => {setRevision(value => value + 1); void protocol.refreshProtocolData().catch(() => {});},
     onRetryMetrics: () => {if (allowed && snapshot) void metricsQuery.refetch();},

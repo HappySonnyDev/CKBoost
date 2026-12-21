@@ -1,5 +1,12 @@
 .main { flex: 1; min-width: 0; background: var(--ckb-background-canvas); color: var(--ckb-text-primary); }
 .workspace { width: min(100%, 1440px); margin-inline: auto; padding: 16px 72px 32px; display: flex; flex-direction: column; gap: 16px; }
+/* On narrow screens the footer pushes the 38px feedback above the last action. */
+@media (max-width: 799px) {
+  .main:has(button[data-tone]) .workspace { padding-bottom: 80px; }
+  .detailActions button { scroll-margin-block-end: 80px; }
+  /* Leave room for both the empty queue link and the batch result. */
+  .batchButton { scroll-margin-block-end: min(208px, 35vh); }
+}
 .tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--ckb-border-subtle); }
 .tabs a { flex: 0 0 auto; height: 40px; padding: 8px 16px; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid transparent; color: var(--ckb-text-muted); font-size: 14px; line-height: 20px; font-weight: 700; white-space: nowrap; }
 .tabs a[aria-current='page'] { border-color: var(--ckb-action-primary-border); color: var(--ckb-brand-text); }
@@ -92,6 +99,7 @@
 @media (max-width: 799px) { .workspace { padding-inline: 16px; } .tools { margin-left: 0; } .questSelect { flex: 1 1 100%; } .questHeader { gap: 12px; } .questSummary strong { font-size: 18px; line-height: 24px; } .questActions { margin-left: 0; width: 100%; flex-wrap: wrap; } .questActions > *, .questActions .batchButton { flex: 0 1 auto; max-width: 100%; min-width: 0; } .split { grid-template-columns: minmax(0, 1fr); } .queue { max-height: 320px; } .evidence { border-left: 0; border-top: 1px solid var(--ckb-border-subtle); padding: 16px; } .responseHeading .rewards { grid-column: 1 / 3; grid-row: auto; justify-self: start; } }
 @media (max-width: 799px) {
   .tabs a { padding-inline: 8px; }
+  .tabs[data-concluded] a { flex: 1 1 auto; padding-inline: 6px; }
   .empty { padding: 16px; font-size: 18px; line-height: 24px; }
   .responseHeading > span:first-child, .responseHeading strong { grid-column: 1 / -1; }
 }

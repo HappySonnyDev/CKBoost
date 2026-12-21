@@ -111,6 +111,29 @@ it("saves only digests and original ID before a lost response, restores on reloa
   for(const fn of [mockPublish,f.signOnly,f.send])expect(fn).toHaveBeenCalledTimes(1);
 });
 
+it("reports a stalled confirmation as a transaction timeout and ignores late success until manual retry",async()=>{
+  const f=setup(),{result}=f.render();
+  await act(async()=>result.current.submit(f.input));
+  const saved=readSubmissionAttempt(f.scope)!;
+  const read=f.read.getMockImplementation()!;
+  f.tip.number=15n;
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  f.read.mockImplementationOnce(async()=>{await gate;return read();});
+  jest.useFakeTimers();
+  try {
+    await act(async()=>{void result.current.retry();await jest.advanceTimersByTimeAsync(20_001);});
+    expect(result.current.transaction).toMatchObject({stage:"error",txHash:saved.txHash,error:expect.stringMatching(/confirmation.*timed out/i)});
+    await act(async()=>{release();await jest.advanceTimersByTimeAsync(1);});
+    expect(readSubmissionAttempt(f.scope)).toEqual(saved);
+    expect(f.confirmed).not.toHaveBeenCalled();
+    await act(async()=>result.current.retry());
+    expect(result.current.transaction).toMatchObject({stage:"confirmed",txHash:saved.txHash});
+    expect(f.read.mock.calls).toEqual([[saved.txHash],[saved.txHash]]);
+    for (const fn of [mockPublish,f.signOnly,f.send,f.confirmed])expect(fn).toHaveBeenCalledTimes(1);
+  } finally {release();jest.useRealTimers();}
+});
+
 it("drops a stale callback during a wallet switch and restores the original receipt on return",async()=>{
   const f=setup(),{result,rerender}=f.render();
   await act(async()=>result.current.submit(f.input));
