@@ -109,6 +109,40 @@ function setup() {
 beforeEach(()=>{Object.defineProperty(navigator,"locks",{configurable:true,value:{request:(_key:unknown,_options:unknown,run:(lock:object)=>unknown)=>run({})}});jest.clearAllMocks();localStorage.clear();jest.spyOn(Date,"now").mockReturnValue(1_800_000_000_000);});
 afterEach(()=>jest.restoreAllMocks());
 
+function setQaOrigin(origin:string,mode:"development"|"production") {
+  const {hostname,host,port,protocol}=new URL(origin);
+  jest.spyOn(window,"location","get").mockReturnValue({...window.location,origin,hostname,host,port,protocol});
+  jest.replaceProperty(process,"env",{...process.env,NODE_ENV:mode,NEXT_PUBLIC_CKBOOST_ISOLATED_QA:"1"});
+}
+
+it.each([
+  ["http://localhost:9014","production"],
+  ["http://127.0.0.1:9014","production"],
+  ["http://localhost:9005","development"],
+  ["http://127.0.0.1:19014","development"],
+  ["http://localhost.example:9014","development"],
+  ["https://localhost:9014","development"],
+  ["http://[::1]:9014","development"],
+] as const)("blocks deletion on %s in %s before starting a wallet action",async(origin,mode)=>{
+  setQaOrigin(origin,mode);
+  const f=setup(),{result}=f.render();
+  expect(deletionKey(f.input)).toBeNull();
+  expect(result.current.deleteEnabled).toBe(false);
+  await act(async()=>result.current.deleteSubmission(f.input));
+  expect(mockExecutor).not.toHaveBeenCalled();
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+it("still requires the reviewed independent Testnet executor on the development preview",()=>{
+  setQaOrigin("http://localhost:9014","development");
+  const f=setup();
+  expect(deletionKey(f.input)).toBeTruthy();
+  mockRuntime={...mockRuntime,executorUrl:"http://127.0.0.1:9090/"};
+  expect(deletionKey(f.input)).toBeNull();
+  expect(mockExecutor).not.toHaveBeenCalled();
+});
+
 it("deletes only the matching pending record, retains all other fields and returns storage to the owner",async()=>{
   const f=setup(), {result}=f.render();
   expect(result.current.deleteEnabled).toBe(true);
@@ -228,8 +262,15 @@ it.each(["declined","permission","campaign","timestamp","storage","profile","bod
   expect(readDeletion(f.key)).toBeNull();expect(mockPublish).not.toHaveBeenCalled();
 });
 
-it("recovers a lost broadcast response across reload and checks the same hash only, including after six confirmations",async()=>{
+it.each([
+  ["http://localhost:9004","production"],
+  ["http://127.0.0.1:9004","production"],
+  ["http://localhost:9014","development"],
+  ["http://127.0.0.1:9014","development"],
+] as const)("recovers a lost broadcast response on %s in %s across reload and checks only the saved hash",async(origin,mode)=>{
+  setQaOrigin(origin,mode);
   const f=setup(),first=f.render();
+  expect(first.result.current.deleteEnabled).toBe(true);
   f.rawSend.mockImplementation(async tx=>{await f.commit(tx);throw Error("Lost response");});
   f.tip.number=14n;
   await act(async()=>{await Promise.all([first.result.current.deleteSubmission(f.input),first.result.current.deleteSubmission(f.input)]);});
@@ -252,6 +293,37 @@ it("recovers a lost broadcast response across reload and checks the same hash on
   expect(mockExecutor).toHaveBeenCalledTimes(1);expect(f.signOnly).toHaveBeenCalledTimes(1);expect(f.rawSend).toHaveBeenCalledTimes(1);
   act(()=>third.result.current.dismiss());
   expect(readDeletion(f.key)).toBeNull();
+});
+
+it.each(["before signing","after signing","late success"] as const)("bounds deletion reads without repeating wallet or write actions (%s)",async mode=>{
+  const f=setup(),{result}=f.render();
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const facts=jest.mocked(refreshContributorFacts);
+  if(mode==="before signing") facts.mockImplementationOnce(async()=>{await gate;return f.facts;});
+  else {
+    const cycles=jest.mocked(f.client.estimateCycles);
+    cycles.mockImplementationOnce(async()=>{await gate;return 500n;});
+    if(mode==="after signing") cycles.mockImplementationOnce(async()=>{await gate;return 500n;});
+  }
+  jest.useFakeTimers({doNotFake:["Date"]});
+  try {
+    await act(async()=>{void result.current.deleteSubmission(f.input);await jest.advanceTimersByTimeAsync(1);});
+    if(mode!=="before signing")expect(result.current.transaction).toMatchObject({stage:"signing",signatureReceived:true});
+    await act(async()=>{await jest.advanceTimersByTimeAsync(40_001);});
+    const sent=mode==="late success";
+    if(sent) expect(result.current.transaction?.stage).toBe("confirmed");
+    else {
+      expect(result.current.transaction).toMatchObject({stage:"error",error:expect.stringMatching(
+        mode==="before signing"?/deletion.*timed out.*nothing was signed/i:/signed deletion.*timed out.*nothing was sent/i)});
+      expect(readDeletion(f.key)).toBeNull();
+    }
+    await act(async()=>{release();await jest.advanceTimersByTimeAsync(1);});
+    expect(f.signOnly).toHaveBeenCalledTimes(mode==="before signing"?0:1);
+    expect(f.rawSend).toHaveBeenCalledTimes(sent?1:0);
+    expect(f.confirmed).toHaveBeenCalledTimes(sent?1:0);
+    expect(f.client.estimateCycles).toHaveBeenCalledTimes(mode==="before signing"?0:2);
+  } finally {release();jest.useRealTimers();}
 });
 
 it("unblocks a stalled deletion lookup and ignores its late success without a second send",async()=>{
@@ -381,4 +453,29 @@ it.each(["foreign hash","wrong quest","switched and reorg","switched and timeout
   expect(readDeletion(f.key)).not.toBeNull();
   expect(localStorage.getItem(f.key+":confirmed:"+saved.txHash)).toBeNull();
   expect(f.signOnly).toHaveBeenCalledTimes(1);expect(f.rawSend).toHaveBeenCalledTimes(1);
+});
+
+it("does not commit a recovered deletion across a silent account change on the same signer", async () => {
+  const f = setup(), {result} = f.render();
+  f.rawSend.mockImplementation(async tx=>{ await f.commit(tx); throw Error("Lost response"); });
+  await act(async () => result.current.deleteSubmission(f.input));
+  const saved = readDeletion(f.key)!;
+  const original = f.signer.getRecommendedAddressObj;
+  const tip = f.client.getTipHeader;
+  f.tip.number = 15n;
+  Object.assign(f.client, {getTipHeader: async () => {
+    f.signer.getRecommendedAddressObj = async () => ({script:f.campaignCell.cellOutput.lock} as ccc.Address);
+    return tip.call(f.client);
+  }});
+  await act(async () => result.current.retry());
+  expect(result.current.transaction).toMatchObject({stage:"error", txHash:saved.txHash, error:expect.stringMatching(/wallet/i)});
+  expect(readDeletion(f.key)).toEqual(saved);
+  expect(f.confirmed).not.toHaveBeenCalled();
+  f.signer.getRecommendedAddressObj = original;
+  Object.assign(f.client, {getTipHeader: tip});
+  await act(async () => result.current.retry());
+  expect(result.current.transaction?.stage).toBe("confirmed");
+  expect(f.confirmed).toHaveBeenCalledTimes(1);
+  expect(f.signOnly).toHaveBeenCalledTimes(1);
+  expect(f.rawSend).toHaveBeenCalledTimes(1);
 });

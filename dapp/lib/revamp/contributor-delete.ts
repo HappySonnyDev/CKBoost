@@ -5,8 +5,7 @@ import { removeQuestSubmissionRecords } from "@/lib/user-submission-records";
 import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
 import { assertRewardQaRuntime, assertRewardQaScope, REWARD_QA_PROTOCOL } from "./reward-qa-scope";
 import { contributorCapabilities, refreshContributorFacts, type ContributorIdentity } from "./contributor-data";
-import { withProfileDeadline } from "./profile-model";
-import { withReceiptDeadline } from "./contributor-submission-receipt";
+import { checkBeforeSend, withReceiptDeadline } from "./contributor-submission-receipt";
 
 export interface ContributorDeleteScope {campaign: CampaignDisplay | null; identity: ContributorIdentity | null}
 export interface ContributorDeleteInput {campaign: CampaignDisplay; identity: ContributorIdentity; quest: QuestDataLike}
@@ -24,7 +23,12 @@ function check(ok: unknown, message: string): asserts ok {
 }
 
 function qa(client: ccc.Client) {
-  check(typeof window !== "undefined" && ["http://localhost:9004", "http://127.0.0.1:9004"].includes(window.location.origin),
+  // The hosted QA build replaces only the portable app's 9004 origin check.
+  // Keep the separate Next preview local to development builds.
+  check(typeof window !== "undefined" && (
+    ["http://localhost:9004", "http://127.0.0.1:9004"].includes(window.location.origin) ||
+    (process.env.NODE_ENV === "development" &&
+      ["http://localhost:9014", "http://127.0.0.1:9014"].includes(window.location.origin))),
     "Submission deletion is only enabled on local QA.");
   const runtime = assertRewardQaRuntime();
   const code = runtime.current.testnet.ckboostUserType;
@@ -137,31 +141,34 @@ async function buildDeletion(facts: Facts, questId: number) {
 
 const active = new Set<string>();
 export async function deletePendingSubmission(input: ContributorDeleteInput, key: string, current: () => boolean,
-  onSigning: () => void, onAttempt: (receipt: DeletionReceipt) => void) {
+  onSigning: () => void, onAttempt: (receipt: DeletionReceipt) => void, onSigned: () => void) {
   const {identity,campaign,quest} = input, {signer,userCell} = identity;
   const client = signer.client, questId = Number(quest.quest_id);
   check(deletionKey(input) === key && userCell && Number.isSafeInteger(questId) && questId >= 0 &&
     ccc.hexFrom(UserData.encode(identity.user!)) === userCell.outputData, "Reload this submission with the original QA wallet.");
   const reviewedUser = userCell.clone();
   const reviewedCampaign = campaign.cell.clone();
-  const verify = async (previous?: Facts) => {
+  const deletionCheck=<T>(read:()=>Promise<T>,signed=false)=>
+    checkBeforeSend("deletion",read,signed,()=>current() && signer.client===client && !readDeletion(key));
+  const verify = async (previous?: Facts, signed=false) => {
     check(current() && signer.client === client && !readDeletion(key), "The wallet or saved deletion changed.");
     const {code} = qa(client);
-    const facts = await refreshContributorFacts(signer, campaign.typeId as ccc.Hex, identity.protocolHash);
+    const facts = await deletionCheck(() => refreshContributorFacts(signer, campaign.typeId as ccc.Hex, identity.protocolHash),signed);
     const {protocolCell,protocol,identity:fresh} = facts, cell = facts.campaign.cell;
     check(deletionKey(facts) === key && fresh.signer === signer && sameCell(fresh.userCell,reviewedUser) &&
       ccc.hexFrom(UserData.encode(fresh.user!)) === reviewedUser.outputData &&
       sameCell(cell,reviewedCampaign) && (!previous || sameCell(previous.protocolCell,protocolCell)),
       "Your submission, campaign or profile changed. Reload before deleting.");
-    const [userNow,campaignNow,protocolNow,executable] = await Promise.all([
+    const [userNow,campaignNow,protocolNow,executable] = await deletionCheck(() => Promise.all([
       client.getCellLiveNoCache(userCell.outPoint,true,true), client.getCellLiveNoCache(cell.outPoint,true,true),
       client.getCellLiveNoCache(protocolCell.outPoint,true,true),
       client.getCellLiveNoCache({txHash:code.transactionHash,index:code.index},true,true),
-    ]);
+    ]),signed);
     check(sameCell(userNow,reviewedUser) && sameCell(campaignNow,reviewedCampaign) && sameCell(protocolNow,protocolCell) &&
       executable?.cellOutput.type?.hash() === code.typeHash && ccc.hashCkb(executable.outputData) === code.dataHash,
       "A reviewed submission, campaign, or QA code cell changed.");
-    const address = await signer.getRecommendedAddressObj();
+    // Read the active address last, even if a network check had to be retried.
+    const address = await deletionCheck(() => signer.getRecommendedAddressObj(),signed);
     const capabilities = contributorCapabilities(facts.campaign,protocol,fresh,facts.eligibility.eligible,questId,protocolCell);
     const data = CampaignData.decode(cell.outputData);
     assertRewardQaScope({signer,client,lockHash:identity.lockHash,protocolCell,protocolData:protocol,campaignCell:cell,
@@ -179,13 +186,13 @@ export async function deletePendingSubmission(input: ContributorDeleteInput, key
   };
 
   const run = async () => {
-    const facts = await withProfileDeadline(() => verify());
-    const {prepared,expected} = await withProfileDeadline(() => buildDeletion(facts,questId));
+    const facts = await verify();
+    const {prepared,expected} = await deletionCheck(() => buildDeletion(facts,questId));
     const txHash = prepared.hash();
     const receipt = {questId,txHash,signedHash:txHash,confirmed:false};
     window.localStorage.setItem(key+":probe",JSON.stringify(receipt));
     window.localStorage.removeItem(key+":probe");
-    await withProfileDeadline(() => verify(facts));
+    await verify(facts);
     onSigning();
     // CCC byte conversion can normalize undersized capacities. Compare the
     // actual wallet return before making the detached, serialized copy.
@@ -200,8 +207,9 @@ export async function deletePendingSubmission(input: ContributorDeleteInput, key
       witness.outputType === ccc.WitnessArgs.fromBytes(prepared.witnesses[0]).outputType,
       "Your wallet changed the deletion or did not sign it. Nothing was sent.");
     check(current() && signer.client === client, "Your wallet changed. Nothing was sent.");
-    check(await withProfileDeadline(() => client.estimateCycles(signed.clone())) > 0n, "The signed deletion did not validate.");
-    await withProfileDeadline(() => verify(facts));
+    onSigned();
+    check(await deletionCheck(() => client.estimateCycles(signed.clone()),true) > 0n, "The signed deletion did not validate.");
+    await verify(facts,true);
     // The wallet's shared CCC client normally retries failed HTTP requests
     // over fallback transports, including send_transaction. Check the original
     // hash after a lost response without writing to a second endpoint.
@@ -227,8 +235,17 @@ export async function deletePendingSubmission(input: ContributorDeleteInput, key
 
 export async function checkDeletion(scope: ContributorDeleteScope, key: string, saved: DeletionReceipt, current: () => boolean, target: number) {
   check(current() && deletionKey(scope) === key, "Reconnect the QA contributor wallet to check confirmation.");
-  const status = await withReceiptDeadline(() => readDeletionStatus(scope, saved, target));
-  check(current() && deletionKey(scope) === key, "The active QA wallet changed.");
+  // An extension can switch accounts without replacing its signer object.
+  // Keep the stored deletion untouched until the original wallet is verified.
+  const {signer, lockHash} = scope.identity!;
+  const client = signer.client;
+  const status = await withReceiptDeadline(async () => {
+    const result = await readDeletionStatus(scope, saved, target);
+    check(current() && signer.client === client && (await signer.getRecommendedAddressObj()).script.hash() === lockHash,
+      "The wallet changed. Reconnect the original contributor wallet.");
+    return result;
+  });
+  check(current() && signer.client === client && deletionKey(scope) === key, "The active QA wallet changed.");
   check(JSON.stringify(readDeletion(key)) === JSON.stringify(saved), "Deletion receipt changed. Reload before continuing.");
   if (status === "confirmed" && !saved.confirmed) store(key,{...saved,confirmed:true},saved);
   return status;

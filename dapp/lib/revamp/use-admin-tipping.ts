@@ -16,7 +16,7 @@ import {isOverviewAdmin} from "./admin-overview-model";
 import {assertAdminQaScope} from "./admin-campaigns-approval";
 import {createContributorSigner} from "./contributor-transaction";
 import {observeAdminTransactionAttempt} from "./admin-pending-transaction";
-import {readAdminRegistry,readProtocolAdminRegistry,saveAdminTipSettings} from "./admin-registry-service";
+import {checkAdminTipSettings,readAdminRegistry,readPendingAdminTipSettings,readProtocolAdminRegistry,saveAdminTipSettings} from "./admin-registry-service";
 import {readAdminUsers} from "./admin-users-model";
 import {readAdminTipCapability,makeAdminTipExecutionPolicy} from "./admin-tipping-capability";
 import type {AdminTippingExecutionPolicy} from "@/lib/services/tipping-service";
@@ -72,7 +72,7 @@ function clearPendingTip(key:string,saved:Receipt){
 
 export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;historyRequested?:boolean}={}) {
   const signer=ccc.useSigner(),{client:walletClient,signerInfo,open}=ccc.useCcc(),protocol=useProtocol(),queryClient=useQueryClient(),{confirmationTarget,register,remove}=usePendingTransactions();
-  const [revision,setRevision]=useState(0),[operation,setOperation]=useState<{key:string;phase:"preparing"|"signing"|"confirming"|"confirmed"|"invalid"|"error";transactionHash?:string;error?:string}|null>(null);
+  const [revision,setRevision]=useState(0),[operation,setOperation]=useState<{key:string;phase:"preparing"|"signing"|"validating"|"confirming"|"confirmed"|"invalid"|"error";transactionHash?:string;error?:string}|null>(null);
   const [pending,setPending]=useState<{key:string;receipt:Receipt|null;error:string|null}>({key:"",receipt:null,error:null});
   const [capacityArchive,setCapacityArchive]=useState<{key:string;proof:AdminTipInvalidCapacityProof}|null>(null);
   const busy=useRef(false);
@@ -95,6 +95,13 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
   const key=[...rootKey,scope?.protocolHash,scope?.lockHash] as const;
   const mayReadPolicy=Boolean(scope&&(isAdmin||detailMode));
   const registryKey=[...key,"settings"] as const;
+  const settingsReceiptKey=[...key,"settings-receipt"] as const;
+  const canReadReceipt=Boolean(scope?.network==="testnet"&&isAdmin&&!detailMode);
+  const settingsReceipt=useQuery({queryKey:settingsReceiptKey,enabled:canReadReceipt,retry:false,
+    networkMode:"always",refetchOnWindowFocus:false,
+    queryFn:({signal})=>readPendingAdminTipSettings(scope!,signal)});
+  const settingsPendingHash=canReadReceipt?settingsReceipt.data??null:null;
+  const settingsReceiptError=canReadReceipt&&settingsReceipt.error?message(settingsReceipt.error):null;
   const checkApproverOnReturn=detailMode&&!isAdmin;
   const registryQuery=useQuery({queryKey:registryKey,enabled:mayReadPolicy,retry:false,staleTime:30_000,
     refetchOnWindowFocus:checkApproverOnReturn?"always":false,
@@ -164,7 +171,11 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
           if(authorization){const current=await supportAuthorization(latest,step),before=authorization.registry.cell,after=current.registry.cell;if(expiry)assertReviewedExpiration(latest,expiry,current);if(Boolean(before)!==Boolean(after)||before&&after&&(!before.outPoint.eq(after.outPoint)||ccc.hashCkb(before.outputData)!==ccc.hashCkb(after.outputData)))throw new Error("The tip registry changed during transaction preparation. Review again.");}await guard(captured);assertSupportOpen();
         });
         const remember=(actual:ccc.Transaction)=>{const next=makeAdminTipReceipt(action,actual),existing=readPendingTip(receiptKey);if(existing&&!sameReceipt(existing,next)||receipt&&!sameReceipt(receipt,next))throw new Error("Another tipping body or receipt is already saved. Confirm it before another submission.");const first=!receipt;receipt=next;pendingInMemory.set(receiptKey,next);if(current.current.session===captured.session){setPending({key:receiptKey,receipt:next,error:null});setOperation({key:captured.session,phase:"confirming",transactionHash:next.transactionHash});}if(typeof localStorage==="undefined")throw new Error("Public receipt storage is unavailable. Submission was blocked; the actual body remains in memory.");localStorage.setItem(receiptKey,JSON.stringify(next));const stored=localStorage.getItem(receiptKey);if(!stored||!sameReceipt(parseAdminTipReceipt(stored),next))throw new Error("The actual public receipt could not be durably verified. Submission was blocked; inspect the retained body.");if(first)register(next.transactionHash,{description:"Admin tipping update"});};
-        const observed=observeAdminTransactionAttempt(captured.signer!,async actual=>{const exact=ccc.Transaction.fromBytes(actual.toBytes());await check();if(expiry)assertExpirationOutput(fresh,expiry,exact);await assertActorNetCapacitySpend(captured.signer!,exact,fresh.lockHash);await guard(captured);
+        const observed=observeAdminTransactionAttempt(captured.signer!,async actual=>{
+          const exact=ccc.Transaction.fromBytes(actual.toBytes());
+          if(purpose==="support"&&current.current.session===captured.session)
+            setOperation({key:captured.session,phase:"validating"});
+          await check();if(expiry)assertExpirationOutput(fresh,expiry,exact);await assertActorNetCapacitySpend(captured.signer!,exact,fresh.lockHash);await guard(captured);
           // Keep the last wallet/deadline check next to recording and dispatch.
           // An async wait after saving could strand a receipt for an expired vote.
           assertSupportOpen();stage="Saving the public transaction receipt";remember(exact);exact.outputs.forEach((output,index)=>{const required=ccc.CellOutput.from({lock:output.lock,type:output.type},exact.outputsData[index]).capacity;if(output.capacity<required)throw new Error(`Actual signed output ${index} has ${output.capacity} shannons but requires ${required}. Submission stopped without changing the body; inspect and archive the saved diagnostic.`);});if(purpose==="manage")await guard(captured);stage="Transaction broadcast";});
@@ -281,23 +292,50 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
       return tx.hash();
     });
   }
-  async function saveSettings(draft:AdminTipSettingsDraft,reviewed=settings){
+  async function runSettings(draft:AdminTipSettingsDraft|null,reviewed=settings):Promise<string>{
     const captured=current.current;
     await guard(captured,true);
-    if(!reviewed)throw new Error("Reload tip settings before editing.");
-    const fresh=await freshScope(captured);
-    assertTippingAdmin(fresh);
-    assertAdminQaScope(fresh);
-    const registry=await readAdminRegistry(fresh),capability=await readAdminTipCapability(fresh,registry);
-    if(!capability.available)throw new Error(capability.unavailableReason!);
-    if(!registry.available)throw new Error(registry.unavailableReason!);
-    const next=validateTipSettingsDraft(draft,reviewed);
-    await saveAdminTipSettings(fresh,captured.signer!,next,async()=>{await guard(captured,true);},reviewed);
-    await Promise.all([
-      queryClient.invalidateQueries({queryKey:["revamp-admin-tipping"],predicate:query=>query.queryKey[2]===fresh.protocolHash&&query.queryKey.at(-1)==="settings"}),
-      queryClient.invalidateQueries({queryKey:["revamp-public-tipping",fresh.network,fresh.protocolHash],predicate:query=>query.queryKey.at(-1)==="registry"}),
-    ]);
+    if(captured.session!==session||captured.scope?.lockHash!==scope?.lockHash)throw new Error("The wallet or protocol changed.");
+    if(busy.current)throw new Error("A tipping operation is already in progress.");
+    if(!canReadReceipt||settingsReceipt.isPending||settingsReceiptError)throw new Error(settingsReceiptError??"Reload the tip settings receipt first.");
+    if(draft&&settingsPendingHash)throw new Error("Check the saved tip settings transaction before signing again.");
+    if(!draft&&!settingsPendingHash)throw new Error("No saved tip settings transaction to check.");
+    busy.current=true;
+    try {
+      const fresh=await freshScope(captured);
+      assertTippingAdmin(fresh);
+      assertAdminQaScope(fresh);
+      const checkCurrent=async()=>{await guard(captured,true);};
+      let transactionHash:string;
+      if(!draft){
+        const result=await checkAdminTipSettings(fresh,captured.signer!,settingsPendingHash!,checkCurrent);
+        if(result.transactionHash!==settingsPendingHash)throw new Error("The saved tip settings transaction changed. Reload the receipt.");
+        transactionHash=result.transactionHash;
+      }else{
+        if(!reviewed)throw new Error("Reload tip settings before editing.");
+        const registry=await readAdminRegistry(fresh),capability=await readAdminTipCapability(fresh,registry);
+        if(!capability.available)throw new Error(capability.unavailableReason!);
+        if(!registry.available)throw new Error(registry.unavailableReason!);
+        const next=validateTipSettingsDraft(draft,reviewed);
+        const result=await saveAdminTipSettings(fresh,captured.signer!,next,checkCurrent,reviewed,{
+          onPending:hash=>{
+            if(current.current.session===session)queryClient.setQueryData(settingsReceiptKey,hash);
+          },
+        });
+        transactionHash=result.transactionHash;
+      }
+      await checkCurrent();
+      queryClient.setQueryData<ccc.Hex|null>(settingsReceiptKey,hash=>hash===transactionHash?null:hash);
+      await Promise.all([
+        queryClient.invalidateQueries({queryKey:["revamp-admin-tipping"],predicate:query=>query.queryKey[2]===fresh.protocolHash&&query.queryKey.at(-1)==="settings"}),
+        queryClient.invalidateQueries({queryKey:["revamp-public-tipping",fresh.network,fresh.protocolHash],predicate:query=>query.queryKey.at(-1)==="registry"}),
+      ]);
+      await checkCurrent();
+      return transactionHash;
+    } finally {busy.current=false;}
   }
+  const saveSettings=(draft:AdminTipSettingsDraft,reviewed=settings)=>runSettings(draft,reviewed);
+  const checkSettingsConfirmation=()=>runSettings(null);
   async function walletBalance(asset:AdminRewardsAsset){const captured=current.current;await guard(captured,true);if(!captured.scope)throw new Error("Connect your wallet.");asset=canonicalAdminTipAsset(captured.scope,asset);const fresh=captured.scope;
     const cells=(await readProfilePagesLocal(fresh,asset)).filter(cell=>cell.cellOutput.lock.eq(fresh.walletLock));await guard(captured);return cells.reduce((sum,cell)=>asset.kind==="ckb"?sum+(!cell.cellOutput.type&&cell.outputData==="0x"?cell.cellOutput.capacity:0n):sum+(cell.cellOutput.type?.eq(asset.typeScript!)&&ccc.bytesFrom(cell.outputData).length===16?ccc.numLeFromBytes(cell.outputData):0n),0n);}
   const supportUnavailableReason=selected&&!isAdmin&&!selected.supporters.length?"The first approval must be given by a current platform Admin.":!allowed?"This wallet is not a current platform Admin or verified tip approver.":null;
@@ -306,11 +344,12 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
     pool:allowed&&!poolQuery.error?poolQuery.data??null:null,poolLoading:allowed&&(poolQuery.isPending||poolQuery.isFetching),poolError:allowed&&poolQuery.error?message(poolQuery.error):null,
     adminLockHashes:scope&&isAdmin?scope.protocol.protocol_config.admin_lock_hash_vec.map(hash=>ccc.hexFrom(hash)):[],
     canChooseExpiration:Boolean(expirationAuthorization),
-    settingsChecking:canManage&&(registryQuery.isPending||registryQuery.isSuccess&&capabilityQuery.isPending),
+    settingsPendingHash,settingsReceiptError,checkSettingsConfirmation,
+    settingsChecking:canManage&&(registryQuery.isPending||registryQuery.isSuccess&&capabilityQuery.isPending||canReadReceipt&&settingsReceipt.isPending),
     settingsReadError:registryQuery.error?message(registryQuery.error):capabilityQuery.error?message(capabilityQuery.error):null,
     assets:scope?adminTipAssets(scope):[],settings,settingsAvailable:Boolean(canManage&&policyVerified&&registryQuery.data.available&&tipCapability?.available),settingsUnavailableReason:tipCapability?.unavailableReason??registryQuery.data?.unavailableReason??"Loading settings…",
     history:historyRequested&&!historyQuery.error?historyQuery.data??null:null,historyLoading:historyRequested&&(historyQuery.isPending||historyQuery.isFetching),historyError:historyQuery.error?message(historyQuery.error):null,
     scopeKey:`${scope?.network??"pending"}:${scope?.protocolHash??"pending"}:${scope?.lockHash??"disconnected"}:${tipId??"manage"}`,viewerLockHash:scope?.lockHash??null,people:allowed&&isAdmin?peopleQuery.data??new Map():new Map(),operation:operation?.key===session?operation:null,
-    approve,createProposal,fund,saveSettings,walletBalance,resolveApprover:async(method:"address"|"hash",value:string)=>{const captured=current.current;await guard(captured,true);if(method==="hash"){if(!/^0x[0-9a-f]{64}$/i.test(value.trim())||/^0x0{64}$/i.test(value.trim()))throw new Error("Enter a complete nonzero 32-byte lock hash.");return {lockHash:value.trim().toLowerCase(),address:null as string|null};}const address=await ccc.Address.fromString(value.trim(),captured.scope!.client);await guard(captured,true);return {lockHash:address.script.hash(),address:address.toString() as string|null};},onConnect:open,onRetry:()=>{setRevision(value=>value+1);void protocol.refreshProtocolData().catch(()=>{});},onRefresh:()=>{if(allowed){void recordsQuery.refetch();void poolQuery.refetch();}if(mayReadPolicy)void registryQuery.refetch();},onRefreshHistory:()=>{if(allowed&&selected)void historyQuery.refetch();}};
+    approve,createProposal,fund,saveSettings,walletBalance,resolveApprover:async(method:"address"|"hash",value:string)=>{const captured=current.current;await guard(captured,true);if(method==="hash"){if(!/^0x[0-9a-f]{64}$/i.test(value.trim())||/^0x0{64}$/i.test(value.trim()))throw new Error("Enter a complete nonzero 32-byte lock hash.");return {lockHash:value.trim().toLowerCase(),address:null as string|null};}const address=await ccc.Address.fromString(value.trim(),captured.scope!.client);await guard(captured,true);return {lockHash:address.script.hash(),address:address.toString() as string|null};},onConnect:open,onRetry:()=>{setRevision(value=>value+1);void protocol.refreshProtocolData().catch(()=>{});},onRefresh:()=>{if(allowed){void recordsQuery.refetch();void poolQuery.refetch();}if(mayReadPolicy)void registryQuery.refetch();if(canReadReceipt)void settingsReceipt.refetch();},onRefreshHistory:()=>{if(allowed&&selected)void historyQuery.refetch();}};
 }
 async function readProfilePagesLocal(scope:ProfileReadScope,asset:AdminRewardsAsset){const {readProfilePages}=await import("./profile-model");return readProfilePages(scope,{script:scope.walletLock,scriptType:"lock",scriptSearchMode:"exact",withData:true,...(asset.kind!=="ckb"?{filter:{script:asset.typeScript!}}:{})},`admin-tip-wallet:${scope.protocolHash}:${scope.lockHash}:${asset.id}`);}

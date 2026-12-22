@@ -2,12 +2,12 @@
 import { useEffect, useRef, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import type { ProfileReadScope } from "@/lib/revamp/profile-model";
-import { claimWalletDeclined } from "@/lib/revamp/leaderboard-claim-key";
+import { claimWalletDeclined, leaderboardClaimReceiptKey } from "@/lib/revamp/leaderboard-claim-key";
 import { formatRewardAmount, type AdminRewardPeriod } from "@/lib/revamp/admin-rewards-model";
 import {
   prepareLeaderboardClaim, signAndSubmitLeaderboardClaim, submitLeaderboardClaim,
   readLeaderboardClaimReceipt, confirmLeaderboardClaim,
-  type PreparedLeaderboardClaim, type LeaderboardClaimReceipt,
+  type PreparedLeaderboardClaim, type LeaderboardClaimReceipt, type LeaderboardClaimStatus,
 } from "@/lib/revamp/leaderboard-claims";
 import { CommunityModal, shortWallet } from "./community-shared";
 import { RevampButton } from "./ui";
@@ -37,6 +37,13 @@ const labels = {
   submit: "Submitting…", check: "Checking…",
 };
 const submitted = "Submitted. Check confirmation to continue.";
+const claimProgress: Record<LeaderboardClaimStatus, string> = {
+  "not-found": "Transaction not found at this node. Keep the receipt and check again. Do not sign again.",
+  unknown: "The node cannot verify this transaction yet. Check the original transaction again.",
+  pending: "The transaction is waiting for a block. No further signature is needed.",
+  confirming: "Awaiting six canonical confirmations. No further signature is needed.",
+  rejected: "Keep the original receipt. Do not sign a replacement.",
+};
 
 // The public read scope is not a wallet identity. The page keys this dialog
 // by protocol, period and the connected recipient's allocation.
@@ -61,8 +68,12 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [submittedHere, setSubmittedHere] = useState(false);
-  const canSubmit = !allocation.claimed && receipt?.phase === "signed" && !submittedHere;
+  const [lookup, setLookup] = useState<LeaderboardClaimStatus | null>(null);
+  const [submissionSeen, setSubmissionSeen] = useState(false);
+  const [changed, setChanged] = useState(false);
+  // An old "signed" marker can survive a submission made in a different tab.
+  // Require a fresh read before offering to submit that exact signature.
+  const canSubmit = !allocation.claimed && receipt?.phase === "signed" && !submissionSeen && lookup === "not-found";
   const pending = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -70,20 +81,43 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
     return () => { mounted.current = false; };
   }, []);
 
+  function retireReceipt() {
+    setChanged(true);
+    setPrepared(null);
+    setSaved({ receipt: null, blocked: false });
+    setError("The saved claim changed or was cleared. Close this dialog and refresh the reward period.");
+  }
+  const receiptKey = leaderboardClaimReceiptKey(scope, period.id, actor);
+  useEffect(() => {
+    if (confirmed || changed || (!receipt && !prepared)) return;
+    function onStorage(event: StorageEvent) {
+      // The service independently checks the exact receipt during in-flight requests.
+      if (!pending.current && (event.key === null || event.key === receiptKey)) retireReceipt();
+    }
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [receiptKey, confirmed, changed, prepared, receipt]);
+
   async function run(next: Exclude<Action, "revalidate">) {
-    if (pending.current || blocked || confirmed || !signer || (allocation.claimed && next !== "check")) return;
+    if (pending.current || blocked || changed || confirmed || !signer || (allocation.claimed && next !== "check")) return;
     pending.current = true;
     setAction(next === "wallet" ? "revalidate" : next);
     setError(null);
     setNotice(null);
+    setLookup(null);
+    function report(status: LeaderboardClaimStatus) {
+      if (!mounted.current) return;
+      setLookup(status);
+      if (status === "pending" || status === "confirming" || status === "rejected") setSubmissionSeen(true);
+    }
     try {
       if (next === "check" && receipt) {
-        const done = await confirmLeaderboardClaim(scope, receipt);
+        const done = await confirmLeaderboardClaim(scope, receipt, report);
         if (!mounted.current) return;
         if (done) {
           setConfirmed(true);
           onConfirmed(period.asset.kind);
-        } else setNotice("Awaiting six canonical confirmations. No further signature is needed.");
+        }
       } else if (next === "preview" && !receipt) {
         const review = await prepareLeaderboardClaim(scope, signer, period.id);
         if (review.actor !== actor || review.periodId !== period.id ||
@@ -95,23 +129,31 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
       } else {
         let result: LeaderboardClaimReceipt;
         if (next === "submit" && canSubmit) {
-          result = await submitLeaderboardClaim(scope, signer, receipt);
+          result = await submitLeaderboardClaim(scope, signer, receipt, report);
         } else if (next === "wallet" && prepared && !receipt) {
           result = await signAndSubmitLeaderboardClaim(scope, signer, prepared, phase => {
             if (mounted.current) setAction(phase);
-          });
+          }, report);
         } else return;
+        if (!mounted.current) return;
         setSaved({ receipt: result, blocked: false });
         // The service can recognise a transaction already on chain while the
         // original local receipt still has its earlier "signed" marker.
-        setSubmittedHere(true);
+        setSubmissionSeen(true);
         setNotice(submitted);
       }
     } catch (reason) {
       // A failure can occur after saving the signature or recording the
       // broadcast attempt. Never turn that into another wallet request.
+      if (!mounted.current) return;
       const saved = loadReceipt();
-      setSaved({ receipt: saved.receipt ?? receipt, blocked: saved.blocked });
+      if (receipt && !saved.blocked && (!saved.receipt || saved.receipt.transactionHash !== receipt.transactionHash ||
+          saved.receipt.transactionHex !== receipt.transactionHex)) {
+        retireReceipt();
+        return;
+      }
+      if (saved.blocked) setPrepared(null);
+      setSaved(saved);
       if (next === "wallet" && !saved.receipt && !claimWalletDeclined(reason)) setPrepared(null);
       setError(reason instanceof Error ? reason.message : "The reward claim could not be completed.");
     } finally {
@@ -121,9 +163,10 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
   }
 
   const busy = action !== null;
-  const status = action ? messages[action] : confirmed ? "Your reward is now in your wallet." : notice ??
-    (canSubmit ? "Your signature is saved. You can submit it without signing again." :
-      receipt ? "Check the saved transaction. No further signature is needed." : null);
+  const status = action ? messages[action] : confirmed ? "Your reward is now in your wallet." :
+    canSubmit ? "Transaction not found at this node. You can submit your saved signature without signing again." :
+    lookup ? claimProgress[lookup] : notice ??
+      (receipt ? "Check the saved transaction. No further signature is needed." : null);
   return <CommunityModal title={confirmed ? "Reward claimed" : "Claim reward"} busy={busy} onClose={onClose}
     description={progress ? `Reward ${progress.position} of ${progress.total} · ${symbol}` : undefined}>
     <div className={styles.modalText}>
@@ -150,13 +193,20 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
     </div>
     {blocked ? <p className={styles.error} role="alert">Your saved claim could not be verified. Check browser storage before continuing.</p>
       : error && <p className={styles.error} role="alert">{error}</p>}
-    {!blocked && status && <p className={styles.note} role="status">{status}</p>}
+    {!blocked && !changed && status && <p className={styles.note} role="status">{status}</p>}
     {receipt && <a className={styles.textLink} href={`https://pudge.explorer.nervos.org/transaction/${receipt.transactionHash}`}
       target="_blank" rel="noopener noreferrer">Transaction {shortWallet(receipt.transactionHash)}</a>}
     <div className={styles.modalActions}>
       {action ? <RevampButton loading>{labels[action]}</RevampButton> :
         confirmed ? <RevampButton onClick={onNext??onClose}>{onNext?"Review next reward":"Done"}</RevampButton> :
-        blocked ? <RevampButton onClick={() => { setError(null); setSaved(loadReceipt()); }}>Retry saved claim</RevampButton> :
+        changed ? <RevampButton onClick={onClose}>Close</RevampButton> :
+        blocked ? <RevampButton onClick={() => {
+          const saved = loadReceipt();
+          if (!saved.blocked && !saved.receipt) return retireReceipt();
+          setError(null);
+          setLookup(null);
+          setSaved(saved);
+        }}>Retry saved claim</RevampButton> :
         receipt ? <>
           {canSubmit && <RevampButton disabled={!signer}
             onClick={() => void run("submit")}>Submit saved signature</RevampButton>}

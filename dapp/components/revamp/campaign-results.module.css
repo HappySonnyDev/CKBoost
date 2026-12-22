@@ -4,6 +4,7 @@
 }
 .panel,.rankings { border:1px solid var(--ckb-border-subtle); border-radius:8px; background:var(--ckb-background-surface); }
 .panel { padding:24px; }
+.winnerHeading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .results h2 { font-size:24px; line-height:32px; font-weight:700; }
 .results p { margin-top:4px; color:var(--ckb-text-secondary); }
 .results small { display:block; font-size:12px; line-height:16px; color:var(--ckb-text-secondary); }

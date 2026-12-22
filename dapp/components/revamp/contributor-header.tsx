@@ -3,6 +3,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
+import type { CampaignReview } from "@/lib/revamp/use-campaign-review";
 import { formatCampaignDeadline, formatCampaignSchedule, getDiscoveryStatus } from "@/lib/revamp/campaign-discovery";
 import { RevampButton, RevampTag } from "./ui";
 import type { TagTone } from "./tokens";
@@ -10,7 +11,8 @@ import styles from "./contributor.module.css";
 
 const topicTones:Record<string,TagTone>={development:"blue",education:"teal",fiber:"cyan",ai:"violet",agents:"magenta",hackathon:"amber"};
 
-export function CampaignHero({ campaign, now, platformApproved, actions, banner, deadline, editHref, reopened, timeZone, concluded, showSubmissionDeadline }: {
+export function CampaignHero({ campaign, now, platformApproved, review, actions, banner, deadline, editHref, reopened, timeZone, concluded, showSubmissionDeadline }: {
+  review?: CampaignReview;
   concluded?: boolean;
   showSubmissionDeadline?: boolean;
   campaign: Pick<CampaignDisplay, "title" | "shortDescription" | "categories" | "difficulty" | "startDate" | "endDate" | "endorserName">;
@@ -29,7 +31,8 @@ export function CampaignHero({ campaign, now, platformApproved, actions, banner,
   const difficultyTone:TagTone=difficulty==="hard"?"rose":difficulty==="medium" || difficulty==="intermediate"?"amber":difficulty==="easy"?"green":"neutral";
   const difficultyLabel=difficulty==="medium" || difficulty==="intermediate"?"Intermediate":difficulty==="easy"?"Easy":difficulty==="hard"?"Hard":campaign.difficulty;
   const closed = platformApproved && status === "completed" && Boolean(editHref || showSubmissionDeadline);
-  const label = concluded ? "Concluded" : !platformApproved ? "Under review" : closed ? "Submissions closed" : {active:"Active", "ending-soon":"Ending soon", upcoming:"Upcoming", completed:"Completed"}[status];
+  const reviewLabel = review?.status === "rejected" ? "Rejected" : review?.status === "checking" ? "Checking status" : review ? "Status unavailable" : "Under review";
+  const label = !platformApproved ? reviewLabel : concluded ? "Concluded" : closed ? "Submissions closed" : {active:"Active", "ending-soon":"Ending soon", upcoming:"Upcoming", completed:"Completed"}[status];
   const upcoming = platformApproved && status === "upcoming";
   const bannerTone = banner ? styles.bannerCustom : open ? styles.bannerOpen : upcoming ? styles.bannerUpcoming : styles.bannerClosed;
   return <header className={styles.hero}>
@@ -42,13 +45,13 @@ export function CampaignHero({ campaign, now, platformApproved, actions, banner,
       </nav>
       <img className={styles.rabbit} src="/assets/revamp/contributor-logo.svg" alt="" />
       <div className={styles.intro}>
-        <RevampTag pill tone={!platformApproved ? "amber" : closed ? "neutral" : status === "ending-soon" ? "rose" : status === "upcoming" ? "cyan" : open ? "green" : "violet"}>{label}</RevampTag>
+        <RevampTag pill tone={!platformApproved ? review?.status === "rejected" ? "rose" : "amber" : closed ? "neutral" : status === "ending-soon" ? "rose" : status === "upcoming" ? "cyan" : open ? "green" : "violet"}>{label}</RevampTag>
         <div className={styles.introCopy}><h1>{campaign.title}</h1><p className={styles.shortDescription}>{campaign.shortDescription}</p></div>
         <div className={styles.tags}>{campaign.difficulty && <RevampTag tone={difficultyTone} className={styles.topicTag}>{difficultyLabel}</RevampTag>}{campaign.categories.map((category,index) => <RevampTag key={`${category}:${index}`} tone={topicTones[category.toLowerCase()] ?? "blue"} className={styles.topicTag}>{category}</RevampTag>)}</div>
       </div>
       <div className={closed || (open && editHref) ? styles.deadlineRow : undefined}>
       <div className={`${styles.banner} ${bannerTone}`} role="status">
-        {banner ?? <>
+        {!platformApproved && review ? <CampaignReviewBanner review={review}/> : banner ?? <>
         <strong>{open ? "Quest submissions are open" : !platformApproved ? "This campaign is under review" : upcoming ? "Quest submissions open soon" : "Quest submissions are closed"}</strong>
         <span>{closed ? `The deadline was ${formatCampaignDeadline(campaign.endDate,timeZone)}.`
           : (reopened || editHref) && open ? `Submit each quest by ${formatCampaignDeadline(campaign.endDate,timeZone)}.`
@@ -66,4 +69,13 @@ export function CampaignHero({ campaign, now, platformApproved, actions, banner,
       {actions && <div className={styles.management}>{actions}</div>}
     </div>
   </header>;
+}
+
+function CampaignReviewBanner({review}:{review:CampaignReview}) {
+  if (review.status === "checking") return <strong>Checking campaign review…</strong>;
+  if (review.status === "unavailable") return <>
+    <strong>Campaign review unavailable</strong>
+    <RevampButton variant="secondary" size="small" onClick={review.retry}>Retry</RevampButton>
+  </>;
+  return <><strong>This campaign was rejected</strong><span>{review.reason}</span></>;
 }

@@ -2,7 +2,10 @@ import "@testing-library/jest-dom";
 import type {ReactNode} from "react";
 import {fireEvent, render, screen} from "@testing-library/react";
 import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
+import {ccc} from "@ckb-ccc/connector-react";
+import {ConnectedTypeID, ProtocolData, UserData} from "ssri-ckboost/types";
 import {adminUsersFixture, userHash as h} from "@/lib/revamp/__tests__/admin-users-fixtures";
+import {adminCampaignsFixture} from "@/lib/revamp/__tests__/admin-campaigns-fixtures";
 import {readLeaderboardEvidence, readPublicContributors} from "@/lib/revamp/public-leaderboard-model";
 import {readProfileIdentity} from "@/lib/revamp/profile-model";
 import {resolvePublicWallet} from "@/lib/revamp/public-wallet";
@@ -23,15 +26,14 @@ jest.mock("@/lib/revamp/use-profile-tip-grants", () => ({useProfileTipGrants: je
 jest.mock("@/lib/revamp/profile-model", () => ({
   ...jest.requireActual("@/lib/revamp/profile-model"), readProfileIdentity: jest.fn(),
   readProfilePoints: async () => 1n, readProfileRewards: async () => [],
-  readProfileCampaigns: async () => ({participated: [], created: [], activities: []}),
 }));
 jest.mock("@/lib/revamp/profile-badges", () => ({readProfileBadges: async () => ({badges: [], definitionsStatus: "ready"})}));
 jest.mock("@/lib/revamp/personal-tip-transactions", () => ({personalTipAssets: () => [], readPersonalTipHistory: async () => []}));
 
 const explorerUrl = `https://testnet.explorer.nervos.org/transaction/${h("d")}`;
 
-function showProfile(registered = true) {
-  const {scope, targetLock: lock, targetAddress} = adminUsersFixture();
+function showProfile(registered = true, fixture = adminUsersFixture()) {
+  const {scope, targetLock: lock, targetAddress} = fixture;
   const lockHash = lock.hash(), address = targetAddress.toString(), name = registered ? "Translator" : null;
   const userTypeId = registered ? h("c") : null;
   jest.mocked(usePublicProtocol).mockReturnValue({scope, loading: false, error: null, refresh: jest.fn()});
@@ -42,7 +44,8 @@ function showProfile(registered = true) {
     people: new Map(), anchor: 1n, at: 123, accepted: new Set(),
   });
   jest.mocked(readProfileIdentity).mockImplementation(async viewed => ({
-    address: viewed.address, lockHash: viewed.lockHash, displayName: name, userTypeId, user: null, userCell: null,
+    address: viewed.address, lockHash: viewed.lockHash, displayName: name, userTypeId,
+    user: registered ? UserData.decode(fixture.userCell().outputData) : null, userCell: null,
     lastActiveAt: null, verifiedTelegram: false,
   }));
   const onTabChange = jest.fn();
@@ -60,6 +63,31 @@ function showProfile(registered = true) {
 }
 
 beforeEach(() => { jest.resetAllMocks(); });
+
+it("keeps only the approved namesake in both tabs, totals and quest history without changing wallet Points", async () => {
+  const f = adminCampaignsFixture(), hidden = h("e");
+  f.scope.protocol.campaigns_approved = [f.campaignId];
+  f.protocolCell.outputData = ccc.hexFrom(ProtocolData.encode(f.scope.protocol));
+  f.data.submission_records.push({...f.data.submission_records[0], campaign_type_id: hidden});
+  const other = f.campaignCell.clone();
+  other.cellOutput.type!.args = ccc.hexFrom(ConnectedTypeID.encode({type_id: hidden, connected_key: f.scope.protocolHash}));
+  other.outPoint.txHash = h("f");
+  f.client.findCellsPaged = jest.fn().mockResolvedValue({cells: [other, f.campaignCell], lastCursor: "done"});
+  jest.mocked(readLeaderboardEvidence).mockResolvedValue({mints: [], people: new Map(), anchor: 1n, at: 123, accepted: new Set()});
+  showProfile(true, f);
+  expect(await screen.findByRole("button", {name: "Participated (1)"})).toBeVisible();
+  const approvedUrl = `/revamp/campaign/${f.campaignId}`;
+  expect(screen.getByRole("link", {name: "Actual Campaign"})).toHaveAttribute("href", approvedUrl);
+  fireEvent.click(screen.getByRole("button", {name: "Created (1)"}));
+  expect(screen.getByRole("link", {name: "Actual Campaign"})).toHaveAttribute("href", approvedUrl);
+  for (const label of ["Created", "Participated", "Quests"]) {
+    expect(screen.getByText(label, {selector: "dt"}).nextElementSibling).toHaveTextContent("1");
+  }
+  expect(screen.getByLabelText("Total points: 1")).toBeVisible();
+  fireEvent.click(screen.getByRole("tab", {name: "Activities"}));
+  expect(screen.getByRole("button", {name: /Quest submitted.*Actual Campaign/})).toBeVisible();
+  expect(screen.getByRole("button", {name: /Tip received.*Community translation/})).toBeVisible();
+});
 
 it("opens a registered contributor's Rewards without scanning the leaderboard", async () => {
   const {onTabChange} = showProfile();

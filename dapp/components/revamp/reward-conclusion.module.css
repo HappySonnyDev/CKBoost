@@ -7,14 +7,15 @@
 .dialog > * { flex-shrink: 0; }
 .dialog a { color: var(--ckb-text-link); }
 .split { display: inline-flex; max-width: 100%; }
-.split > button:first-child { border-radius: 8px 0 0 8px; padding-right: 4px; }
-.split > button:last-child { border-radius: 0 8px 8px 0; padding: 0 16px 0 4px; }
+.split > button:first-child:not(:only-child) { border-radius: 8px 0 0 8px; padding-right: 4px; }
+.split > button:last-child:not(:only-child) { border-radius: 0 8px 8px 0; padding: 0 16px 0 4px; }
 .split [data-icon] { width: 18px; height: 18px; }
 .split:has(button:hover) > button { background: var(--ckb-action-primary-hover); }
 .menu {
   z-index: 99;
   display: grid;
-  padding: 6px 8px;
+  padding: 8px;
+  gap: 4px;
   width: min(256px, calc(100vw - 32px));
   border: 1px solid var(--ckb-border-subtle);
   border-radius: 8px;
@@ -23,7 +24,7 @@
   font-size: 14px;
   line-height: 20px;
 }
-.menu [role=menuitem] { cursor: pointer; border-radius: 8px; padding: 12px 16px; }
+.menu [role=menuitem] { cursor: pointer; border-radius: 8px; padding: 10px 8px 10px 16px; overflow-wrap: anywhere; }
 .menu [data-highlighted] { background: var(--ckb-background-hover); outline: none; }
 .cost,.unavailable { color: var(--ckb-text-secondary); overflow-wrap: anywhere; }
 .dialog .cost { margin-right: auto; font-size: 13px; }

@@ -73,7 +73,14 @@ function Modal({title,description,children,onClose,busy=false}:{title:string;des
       if(invoker.current?.isConnected && document.activeElement===document.body)invoker.current.focus({preventScroll:true});
     }}
     onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{if(busy)event.preventDefault();}}><div className={styles.dialogTitle}><Dialog.Title>{title}</Dialog.Title><Dialog.Close disabled={busy} aria-label="Close dialog" className={styles.close}><Glyph name="close" size={24}/></Dialog.Close></div><Dialog.Description>{description}</Dialog.Description>{children}</Dialog.Content></Dialog.Portal></Dialog.Root>;}
-function Operation({state}:{state:AdminTippingState}) {const operation=state.operation;if(!operation)return null;return operation.phase==="error"?<Alert>{operation.error}</Alert>:<p className={styles.note} role="status">{operation.phase==="preparing"?"Preparing the transaction and verifying current protocol permissions…":operation.phase==="signing"?"Wallet preparation, signing or submission is in progress. Follow any wallet prompts.":operation.phase==="confirming"?"Checking the transaction. No additional signature is requested.":operation.phase==="invalid"?"Invalid transaction archived locally. No new transaction was signed or submitted.":"Transaction confirmed. Current records refreshed."}{operation.transactionHash&&<> <a href={`https://pudge.explorer.nervos.org/transaction/${operation.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a></>}</p>;}
+function Operation({state}:{state:AdminTippingState}) {
+  const operation=state.operation;
+  if(!operation)return null;
+  if(operation.phase==="error")return <Alert>{operation.error}</Alert>;
+  if(operation.phase==="validating")
+    return <p className={styles.note} role="status">Checking your signed vote before submission. No further signature is needed.</p>;
+  return <p className={styles.note} role="status">{operation.phase==="preparing"?"Preparing the transaction and verifying current protocol permissions…":operation.phase==="signing"?"Wallet preparation, signing or submission is in progress. Follow any wallet prompts.":operation.phase==="confirming"?"Checking the transaction. No additional signature is requested.":operation.phase==="invalid"?"Invalid transaction archived locally. No new transaction was signed or submitted.":"Transaction confirmed. Current records refreshed."}{operation.transactionHash&&<> <a href={`https://pudge.explorer.nervos.org/transaction/${operation.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a></>}</p>;
+}
 function OperationFeedback({state,error}:{state:AdminTippingState;error:string|null}){return <>{error&&!(state.operation?.phase==="error"&&state.operation.error===error)&&<Alert>{error}</Alert>}<Operation state={state}/></>;}
 export function TipPendingConfirmation({state}:{state:AdminTippingState}) {
   if(!state.pendingReceipt&&!state.pendingReceiptError&&!state.archivedCapacityDiagnostic)return state.access!=="allowed"&&state.operation?.phase==="confirmed"?<Operation state={state}/>:null;
@@ -446,7 +453,8 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
   const proposal = row?.cell.outPoint, protocol = state.scope?.protocolCell.outPoint;
   const version = [protocol?.txHash,protocol?.index,proposal?.txHash,proposal?.index,
     row?.status,row?.supporters.length,row?.requiredApprovals,row?.expiresAt].join(":");
-  const processing = state.operation?.phase==="preparing" || state.operation?.phase==="signing" || state.operation?.phase==="confirming";
+  const validating = state.operation?.phase==="validating";
+  const processing = state.operation?.phase==="preparing" || state.operation?.phase==="signing" || validating || state.operation?.phase==="confirming";
   const blocked = busy || processing || Boolean(state.pendingReceipt || state.pendingReceiptError);
   const refreshing = state.recordsLoading || state.poolLoading || state.settingsChecking;
   const allowRejection = state.canManage && row?.status === "pending";
@@ -510,7 +518,7 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
     </>}
     {canCheckRejection && !rejectionOpen && state.viewerLockHash &&
       <CheckSavedRejection id={row.id} actor={state.viewerLockHash} onOpen={()=>openDialog("receipt")}/>}
-    </div></section>{state.canManage&&shortages&&shortages.length>0&&["pending","endorsing"].includes(row.status)&&<button className={styles.textLink} type="button" onClick={()=>setFunding(true)}><Glyph name="plus"/>Add funds</button>}{!reviewOpen&&!funding&&<OperationFeedback state={state} error={error}/>}</div></article><aside className={styles.proposalHistory}><h2>Proposal history</h2>{state.historyLoading&&<p className={styles.note} role="status">Loading confirmed history…</p>}{state.historyError&&<Alert onRetry={state.onRefreshHistory}>{state.historyError}</Alert>}{state.history?.map(event=><div key={event.id} className={styles.historyEvent}><span className={styles.eventIcon} data-kind={event.kind} aria-hidden="true">
+    </div></section>{state.canManage&&shortages&&shortages.length>0&&["pending","endorsing"].includes(row.status)&&<button className={styles.textLink} type="button" disabled={blocked} onClick={()=>setFunding(true)}><Glyph name="plus"/>Add funds</button>}{!reviewOpen&&!funding&&<OperationFeedback state={state} error={error}/>}</div></article><aside className={styles.proposalHistory}><h2>Proposal history</h2>{state.historyLoading&&<p className={styles.note} role="status">Loading confirmed history…</p>}{state.historyError&&<Alert onRetry={state.onRefreshHistory}>{state.historyError}</Alert>}{state.history?.map(event=><div key={event.id} className={styles.historyEvent}><span className={styles.eventIcon} data-kind={event.kind} aria-hidden="true">
       {event.kind==="created" ? <Glyph name="plus"/> :
        event.kind==="rejected" ? <Glyph name="close" size={18}/> :
        event.kind==="resubmitted" ? <Glyph name="edit" size={18}/> :
@@ -518,26 +526,42 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
     </span><span><strong>{event.kind==="created"?"Proposal created":event.kind==="approved"?"Approved by admin":event.kind==="endorsed"?"Endorsement recorded":event.kind==="rejected"?"Proposal rejected":event.kind==="resubmitted"?"Proposal resubmitted":"Rewards granted"}</strong><small title={event.actorLockHash??undefined}>{event.actorLockHash?state.people.get(event.actorLockHash)?.name??short(event.actorLockHash):"Actor unavailable"}</small></span><a href={`https://pudge.explorer.nervos.org/transaction/${event.transactionHash}`} target="_blank" rel="noopener noreferrer" title={event.transactionHash}>{mounted?<time dateTime={new Date(event.at).toISOString()} title={utcDate(event.at)}>
       {new Date(event.at).toLocaleString("en-US",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})}
     </time>:"Loading local time…"}</a></div>)}{state.history&&!state.history.length&&<p className={styles.note}>No confirmed proposal events are available.</p>}</aside></div>}
-    {rejectionOpen&&row&&state.scope&&<TipRejectionModal scope={state.scope} row={row} onClose={()=>setDialog(null)} onConfirmed={state.onRefresh}/>} {funding&&state.canManage&&<TipFundingModal key={state.scopeKey} state={state} onClose={()=>setFunding(false)}/>} {reviewOpen&&row&&<Modal title={row.supporters.length?"Endorse proposal":"Approve proposal"} description="Review the recipient, rewards and approval progress before signing." busy={busy} onClose={()=>setDialog(null)}>
+    {rejectionOpen&&row&&state.scope&&<TipRejectionModal scope={state.scope} row={row} onClose={()=>setDialog(null)} onConfirmed={state.onRefresh}/>} {funding&&state.canManage&&<TipFundingModal key={state.scopeKey} state={state} onClose={()=>setFunding(false)}/>} {reviewOpen&&row&&<Modal title={row.supporters.length?"Endorse proposal":"Approve proposal"} description={validating?"Your wallet returned the signed vote.":"Review the recipient, rewards and approval progress before signing."} busy={busy} onClose={()=>setDialog(null)}>
       <ApprovalSummary row={row}/>
       <OperationFeedback state={state} error={error}/>
       <div className={styles.formActions}>
         <RevampButton variant="secondary" disabled={busy} onClick={()=>setDialog(null)}>Cancel</RevampButton>
-        <RevampButton loading={busy} disabled={blocked || refreshing} onClick={confirmApproval}>Confirm &amp; sign</RevampButton>
+        <RevampButton loading={busy} disabled={blocked || refreshing} onClick={confirmApproval}>{validating?"Checking vote…":"Confirm & sign"}</RevampButton>
       </div>
     </Modal>}
   </Access>;
 }
+function TipSettingsReceipt({hash,busy,onCheck}:{hash:string;busy?:boolean;onCheck?:()=>void}){
+  const confirmed=!onCheck;
+  const notice=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    // Saving removes both the review dialog and its trigger.
+    if(document.activeElement===document.body)notice.current?.focus();
+  },[hash,confirmed]);
+  return <div ref={notice} tabIndex={-1} className={styles.settingsReceipt} data-confirmed={confirmed}>
+    <p role="status">{confirmed?"Tip settings update confirmed.":busy?"Checking the saved transaction…":"Your signature is saved. Check confirmation before making another change."}</p>
+    <a href={`https://pudge.explorer.nervos.org/transaction/${hash}`} title={hash} target="_blank" rel="noopener noreferrer">View transaction {short(hash)} <Glyph name="external"/></a>
+    {onCheck&&!busy&&<RevampButton variant="secondary" onClick={onCheck}>Check confirmation</RevampButton>}
+  </div>;
+}
 export function TipSettingsForm({state}:{state:AdminTippingState}){
   const [draft,setDraft]=useState<{value:AdminTipSettingsDraft;original:NonNullable<AdminTippingState["settings"]>}|null>(null);
+  const [confirmedHash,setConfirmedHash]=useState<string|null>(null);
   const [method,setMethod]=useState("address"),[approver,setApprover]=useState(""),[addresses,setAddresses]=useState<Record<string,string>>({}),[editing,setEditing]=useState<number|null>(null),[rule,setRule]=useState(""),[error,setError]=useState<string|null>(null),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false);
   // React may batch multiple activations before disabled reaches the DOM.
   const inFlight=useRef(false);
   const settings=draft?.original??state.settings;
-  const disabled=busy||!state.settingsAvailable||!settings;
+  const disabled=busy||!state.settingsAvailable||!settings||!!state.settingsPendingHash||!!state.settingsReceiptError;
   const source:AdminTipSettingsDraft=settings?{expirationDays:BigInt(settings.expirationSeconds)===0n?"never":["259200","604800","1209600","2592000"].includes(settings.expirationSeconds)?String(BigInt(settings.expirationSeconds)/86400n):`current:${settings.expirationSeconds}`,approverLockHashes:settings.approverLockHashes,thresholdsCkb:settings.thresholdsShannons.map(value=>formatRewardAmount(value,8))}:{expirationDays:"30",approverLockHashes:[],thresholdsCkb:[]};
   const value=draft?.value??source;
   const removed=source.approverLockHashes.filter(hash=>!value.approverLockHashes.includes(hash));
+  const addedRules=value.thresholdsCkb.filter(amount=>!source.thresholdsCkb.includes(amount));
+  const removedRules=source.thresholdsCkb.filter(amount=>!value.thresholdsCkb.includes(amount));
   const signerCount=new Set([...state.adminLockHashes,...value.approverLockHashes]).size;
   // Rule 1 requires two distinct wallets. An admin named in both lists still
   // contributes only one vote.
@@ -574,6 +598,23 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
     setEditing(null);
     setError(null);
   }
+  async function runSettings(request:()=>Promise<string>){
+    if(inFlight.current)return;
+    inFlight.current=true;
+    setBusy(true);
+    setError(null);
+    try {
+      const hash=await request();
+      setConfirmedHash(hash);
+      setConfirm(false);
+      cancelChanges();
+    }catch(cause){
+      setError(errorText(cause));
+    }finally{
+      inFlight.current=false;
+      setBusy(false);
+    }
+  }
   function reviewChanges(){
     if(disabled||stale||editing!==null||!changed)return;
     try{
@@ -597,6 +638,7 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
   }
   function edit(update:Partial<AdminTipSettingsDraft>,keepEditing=editing!==null){
     if(disabled||!settings)return;
+    setConfirmedHash(null);
     const next={...value,...update};
     // Pin the reviewed policy only while there are edits to protect.
     setDraft(keepEditing||policyChanged(next)||next.expirationDays!==source.expirationDays
@@ -604,9 +646,16 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
     setError(null);
     setConfirm(false);
   }
-  if(state.settingsChecking)return <Access state={state}><p role="status">Checking tip settings…</p></Access>;
-  if(state.settingsReadError)return <Access state={state}><Alert onRetry={state.onRefresh}>{state.settingsReadError}</Alert></Access>;
-  return <Access state={state}><CopyGroup><div className={styles.settings}>
+  if(state.settingsReceiptError)return <Access state={state}><Alert onRetry={state.onRefresh}>{state.settingsReceiptError}</Alert></Access>;
+  if(state.settingsPendingHash)return <Access state={state}><div className={styles.settings}>
+    <TipSettingsReceipt hash={state.settingsPendingHash} busy={busy} onCheck={()=>void runSettings(state.checkSettingsConfirmation)}/>
+    {error&&<Alert>{error}</Alert>}
+  </div></Access>;
+  const success=confirmedHash&&<TipSettingsReceipt hash={confirmedHash}/>;
+  if(state.settingsChecking)return <Access state={state}>{success}<p role="status">Checking tip settings…</p></Access>;
+  if(state.settingsReadError)return <Access state={state}>{success}<Alert onRetry={state.onRefresh}>{state.settingsReadError}</Alert></Access>;
+  return <Access state={state}><CopyGroup><div className={styles.settings} data-show-role={editing!==null||expiryChanged||!value.thresholdsCkb.length}>
+    {success}
     {!state.settingsAvailable&&<p className={styles.note}>{state.settingsUnavailableReason} The values below describe the current legacy settings; tip approver edits do not change Organizer access.</p>}
     <div className={styles.expiry}>
       <label className={styles.field}><span>Proposal expires after</span><RevampSelect disabled={disabled} label="Proposal expires after" value={value.expirationDays} onValueChange={expirationDays=>{if(expirationDays)edit({expirationDays});}} options={[...(value.expirationDays.startsWith("current:")?[{value:value.expirationDays,label:`Current: ${settings?.expirationSeconds??"—"} seconds`,disabled:true}]:[]),{value:"3",label:"3 days"},{value:"7",label:"7 days"},{value:"14",label:"14 days"},{value:"30",label:"30 days"},{value:"never",label:"Never",disabled:!state.settingsAvailable}]}/></label>
@@ -615,12 +664,12 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
         <button type="button" className={styles.textLink} aria-label="Cancel changes" disabled={busy} onClick={cancelChanges}>Cancel</button>
       </div>}
     </div>
-    <section className={styles.settingsCard}><header><h2>Tip approvers</h2><p>Choose who gives additional approvals before a community tip is granted.</p></header><div className={styles.approverList}>{value.approverLockHashes.map(hash=><div key={hash}><span title={addresses[hash]??hash}>{short(addresses[hash]??hash)}</span><Copy value={addresses[hash]??hash} label="Tip approver identity"/><span className={styles.flex}/><button type="button" className={styles.remove} aria-label={`Remove approver ${hash}`} disabled={disabled} onClick={()=>edit({approverLockHashes:value.approverLockHashes.filter(item=>item!==hash)})}><Glyph name="trash"/></button></div>)}{!value.approverLockHashes.length&&<p className={styles.note}>No additional tip approvers are configured.</p>}</div><div className={styles.addApprover}><label className={styles.field}><span>Input method</span><RevampSelect disabled={disabled} label="Approver input method" value={method} onValueChange={setMethod} options={[{value:"address",label:"CKB address"},{value:"hash",label:"Lock hash"}]}/></label><label className={styles.field}><span>{method==="address"?"CKB address":"Lock hash"}</span><RevampInput aria-label="New tip approver" placeholder={method==="address"?"ckt1…":"0x…"} value={approver} onChange={event=>setApprover(event.target.value)} disabled={disabled}/></label><button type="button" className={styles.textLink} disabled={!approver.trim()||disabled} onClick={addApprover}>Add approver</button></div></section>
+    <section className={styles.settingsCard}><header><h2>Tip approvers</h2><p>Choose who gives additional approvals before a community tip is granted.</p></header><div className={styles.approverList}>{value.approverLockHashes.map(hash=><div key={hash}><span title={addresses[hash]??hash}>{short(addresses[hash]??hash)}</span><Copy value={addresses[hash]??hash} label="Tip approver identity"/><span className={styles.flex}/><span className={styles.approverRole}>Tip approver</span><button type="button" className={styles.remove} aria-label={`Remove approver ${hash}`} disabled={disabled} onClick={()=>edit({approverLockHashes:value.approverLockHashes.filter(item=>item!==hash)})}><Glyph name="trash"/></button></div>)}{!value.approverLockHashes.length&&<p className={styles.note}>No additional tip approvers are configured.</p>}</div><div className={styles.addApprover}><label className={styles.field}><span>Input method</span><RevampSelect disabled={disabled} label="Approver input method" value={method} onValueChange={setMethod} options={[{value:"address",label:"CKB address"},{value:"hash",label:"Lock hash"}]}/></label><label className={styles.field}><span>{method==="address"?"CKB address":"Lock hash"}</span><RevampInput aria-label="New tip approver" placeholder={method==="address"?"ckt1…":"0x…"} value={approver} onChange={event=>setApprover(event.target.value)} disabled={disabled}/></label><button type="button" className={styles.textLink} disabled={!approver.trim()||disabled} onClick={addApprover}>Add approver</button></div></section>
     <section className={styles.settingsCard}>
       {value.thresholdsCkb.length ? <>
         <header>
           <h2>Approval rules</h2>
-          <p>Larger CKB tips need more people to approve them. Changes apply to open proposals.</p>
+          <p>Larger CKB tips need more people to approve them.</p>
         </header>
         <table className={styles.ruleTable} aria-label="Approval rules">
           <colgroup><col style={{width:"43.66%"}}/><col style={{width:"37.08%"}}/><col/></colgroup>
@@ -642,7 +691,7 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
               <button type="button" className={styles.textLink} aria-label="Save rule" disabled={disabled} onClick={()=>saveRule(index)}>Save</button>
             </> : <>
               <button type="button" className={styles.iconLink} aria-label={`Edit rule ${index+1}`} disabled={disabled||editing!==null} onClick={()=>{edit({},true);setEditing(index);setRule(threshold);}}><Glyph name="edit"/></button>
-              <button type="button" className={styles.iconLink} aria-label={`Remove rule ${index+1}`} disabled={disabled||editing!==null} onClick={()=>edit({thresholdsCkb:value.thresholdsCkb.filter((_,i)=>i!==index)})}><Glyph name="trash"/></button>
+              <button type="button" className={`${styles.iconLink} ${styles.removeRule}`} aria-label={`Remove rule ${index+1}`} disabled={disabled||editing!==null} onClick={()=>edit({thresholdsCkb:value.thresholdsCkb.filter((_,i)=>i!==index)})}><Glyph name="trash"/></button>
             </>}</td>
           </tr>)}</tbody>
         </table>
@@ -655,21 +704,20 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
       <RevampButton variant="secondary" disabled={busy} onClick={cancelChanges}>Cancel changes</RevampButton>
       <RevampButton disabled={disabled||!!stale||editing!==null} onClick={reviewChanges}>Save changes</RevampButton>
     </div>}
-    {confirm&&draft&&<Modal title="Confirm tip settings" description="This signed change applies to this protocol's tip approval policy. Organizer and platform roles are unchanged." busy={busy} onClose={()=>setConfirm(false)}>
+    {confirm&&draft&&<Modal title="Confirm tip settings" description="Changes apply to open and new proposals in this protocol. Organizer and platform roles are unchanged." busy={busy} onClose={()=>setConfirm(false)}>
       <dl className={styles.preview}>
         <dt>Expiry</dt><dd>{value.expirationDays==="never"?"Never":value.expirationDays.startsWith("current:")?`Keep current ${settings?.expirationSeconds} seconds`:`${value.expirationDays} days`}</dd>
         {removed.length>0&&<><dt>Removing</dt><dd>{removed.map(hash=><p key={hash}>{hash}</p>)}</dd></>}
         <dt>Tip approvers</dt><dd>{value.approverLockHashes.length?value.approverLockHashes.map(hash=><p key={hash}>{hash}</p>):"None"}</dd>
+        {removedRules.length>0&&<><dt>Rules removed</dt><dd>{removedRules.map(amount=><p key={amount}>{amount} CKB</p>)}</dd></>}
+        {addedRules.length>0&&<><dt>Rules added</dt><dd>{addedRules.map(amount=><p key={amount}>{amount} CKB · {value.thresholdsCkb.indexOf(amount)+2} approvals</p>)}</dd></>}
         <dt>CKB thresholds</dt><dd>{value.thresholdsCkb.join(", ")||"None. Only the first platform admin approval is required when no thresholds apply."}</dd>
       </dl>
       {firstBlockedRule&&<p className={styles.note} role="status">New tips of {firstBlockedRule} CKB or more need at least {signerCount+1} approvals. Only {signerCount} {signerCount===1?"wallet can":"wallets can"} approve them with these settings.</p>}
       {error&&<Alert>{error}</Alert>}
       {refreshNotice}
       <div className={styles.formActions}><RevampButton disabled={disabled||!!stale} loading={busy} onClick={()=>{
-        if(inFlight.current||disabled||stale)return;
-        inFlight.current=true;
-        setBusy(true);
-        void state.saveSettings(value,draft.original).then(()=>{setConfirm(false);setDraft(null);},error=>setError(errorText(error))).finally(()=>{inFlight.current=false;setBusy(false);});
+        if(!disabled&&!stale)void runSettings(()=>state.saveSettings(value,draft.original));
       }}>Confirm & sign</RevampButton></div>
     </Modal>}
   </div></CopyGroup></Access>;

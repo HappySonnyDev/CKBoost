@@ -14,6 +14,7 @@ export interface ProfileBadgesProps {
   error: string | null;
   eligibilityUnavailableReason: string | null;
   telegramPending?: boolean;
+  restrictedTelegramBadgeId?: string;
   firstSubmissionPending?: boolean;
   firstWinPending?: boolean;
   definitionsStatus: "not-configured" | "ready" | null;
@@ -67,10 +68,15 @@ function ScopedBadges(props: ProfileBadgesProps) {
   }, [refresh, uid]);
   const claimed = claimedMilestones(props.badges);
   const claimable = props.badges.filter(badge => !badge.claimed && badge.claimable === true);
-  const pending = props.badges.filter(badge => !badge.claimed && badge.claimable === null);
+  const unresolved = props.badges.filter(badge => !badge.claimed && badge.claimable === null);
+  // Keep the count unknown when no claims are verified, but never offer
+  // a retry for an eligibility check that is unavailable to this QA wallet.
+  const pending = unresolved.filter(badge =>
+    badge.id !== props.restrictedTelegramBadgeId || badge.classification !== "telegram-verification");
+  const onlyRestricted = unresolved.length > 0 && !pending.length;
   const rows = tab === "claimed" ? claimed : claimable;
   const ready = props.connected && !props.loading && !props.error && props.definitionsStatus === "ready";
-  const unknown = Boolean(props.eligibilityUnavailableReason || pending.length);
+  const unknown = Boolean(props.eligibilityUnavailableReason || unresolved.length);
   const claimableCount = unknown && !claimable.length ? "—" : claimable.length;
   return <main id="revamp-main" className={styles.main}>
     <div className={styles.container}>
@@ -112,6 +118,7 @@ function ScopedBadges(props: ProfileBadgesProps) {
               <p className={styles.notice} role="status">Checking Telegram badge eligibility…</p> :
               props.firstSubmissionPending ? <p className={styles.notice} role="status">Checking First Submission eligibility…</p> :
               props.firstWinPending ? <p className={styles.notice} role="status">Checking First Quest Win eligibility…</p> :
+              onlyRestricted ? (!claimable.length && <p className={styles.notice} role="status">Telegram Verification is available only to the designated QA wallet.</p>) :
               <div className={styles.notice} role="status">
               {props.firstSubmissionReviewHref && pending.some(badge => badge.classification === "first-submission") ?
                 <><p>First Submission eligibility is checked during claim review. This QA claim requires administrator approval and your wallet signature.</p><Link prefetch={false} href={props.firstSubmissionReviewHref} className={styles.textLink}>Review First Submission</Link></> :

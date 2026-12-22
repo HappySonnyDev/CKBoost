@@ -3,7 +3,8 @@ import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import {
   makeLeaderboardClaimLock, leaderboardClaimRecipient, readPublicLeaderboardSettlement,
   verifyLeaderboardClaimCode, prepareLeaderboardClaim, signAndSubmitLeaderboardClaim,
-  readLeaderboardClaimReceipt, confirmLeaderboardClaim, type LeaderboardClaimPin,
+  readLeaderboardClaimReceipt, confirmLeaderboardClaim, submitLeaderboardClaim, leaderboardClaimReceiptKey,
+  type LeaderboardClaimPin, type LeaderboardClaimReceipt,
 } from "../leaderboard-claims";
 import {makeProfileReadScope,readProfilePages,type ProfileReadScope} from "../profile-model";
 import {adminUsersFixture} from "./admin-users-fixtures";
@@ -119,7 +120,7 @@ function dualAllocation() {
     getKnownScript:jest.fn(async()=>({codeHash:h("e"),hashType:"type",cellDeps:[]})),
     getCellLiveNoCache:getLive,getCell:jest.fn(async(point:ccc.OutPointLike)=>find(point)),
     getTransaction:readParent,getTransactionNoCache:readParent,sendTransaction:send,
-    getHeaderByNumberNoCache: jest.fn(async () => ({hash: h("d")})),
+    getHeaderByNumberNoCache: jest.fn(async (number: bigint) => ({hash: h("d"), number})),
     getTipHeader: jest.fn(async () => ({number: 17n})),
   });
   const runtime = {schema: "ckboost-isolated-testnet-runtime/v6", network:"testnet",profileHash: pin.profileHash, protocol: {typeHash: protocolHash}, leaderboardClaim: deployedPin};
@@ -152,6 +153,113 @@ function dualAllocation() {
 
 afterEach(()=>{localStorage.clear();jest.restoreAllMocks();});
 const canLeave=()=>window.dispatchEvent(new Event("beforeunload",{cancelable:true}));
+
+async function savedClaim() {
+  const {first,send,periodId,payout}=dualAllocation();
+  const {scope,signer,sign,saved}=first;
+  const tx=(await first.prepare()).transaction.clone();
+  tx.witnesses=["0x","0x1234"];
+  const receipt:LeaderboardClaimReceipt={
+    schema:"ckboost-leaderboard-claim-receipt/v1",protocolHash:scope.protocolHash,periodId,actor:scope.lockHash,
+    pool:{txHash:payout.outPoint.txHash,index:ccc.numToHex(payout.outPoint.index)},
+    transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes()),phase:"signed",
+  };
+  const key=leaderboardClaimReceiptKey(scope,periodId,scope.lockHash);
+  localStorage.setItem(key,JSON.stringify(receipt));
+  return {scope,signer,sign,send,saved,key,receipt,tx};
+}
+
+it.each([
+  [undefined,"not-found"],["unknown","unknown"],["pending","pending"],["proposed","pending"],
+  ["sent","pending"],["committed","confirming"],["rejected","rejected"],
+] as const)("distinguishes a %s lookup without signing, submitting or clearing a receipt",async(status,expected)=>{
+  const {scope,signer,sign,send,saved,receipt,tx}=await savedClaim();
+  Object.assign(scope.client,{getTransactionNoCache:async()=>status?
+    {status,transaction:tx,blockHash:h("d"),blockNumber:13n}:undefined});
+  const report=jest.fn();
+  const checking=confirmLeaderboardClaim(scope,receipt,report);
+  if(status==="rejected")await expect(checking).rejects.toThrow(/rejected/);
+  else await expect(checking).resolves.toBe(false);
+  expect(report.mock.calls).toEqual([[expected]]);
+  if(status){
+    report.mockClear();
+    const submitting=submitLeaderboardClaim(scope,signer,receipt,report);
+    if(status==="rejected"||status==="unknown")await expect(submitting).rejects.toThrow(/rejected|unknown/);
+    else await expect(submitting).resolves.toEqual(receipt);
+    expect(report.mock.calls).toEqual([[expected]]);
+  }
+  expect(saved()).toEqual(receipt);
+  expect(send).not.toHaveBeenCalled();
+  expect(sign).not.toHaveBeenCalled();
+});
+
+it("ignores an in-flight response with different witnesses even when its transaction hash matches",async()=>{
+  const {scope,signer,sign,send,saved,receipt,tx}=await savedClaim();
+  tx.witnesses=["0x","0xabcd"];
+  expect(tx.hash()).toBe(receipt.transactionHash);
+  Object.assign(scope.client,{getTransactionNoCache:async()=>({status:"pending",transaction:tx})});
+  const report=jest.fn();
+  await expect(confirmLeaderboardClaim(scope,receipt,report)).rejects.toThrow(/body/);
+  await expect(submitLeaderboardClaim(scope,signer,receipt,report)).rejects.toThrow(/body/);
+  expect(report).not.toHaveBeenCalled();
+  expect(saved()).toEqual(receipt);
+  expect(send).not.toHaveBeenCalled();
+  expect(sign).not.toHaveBeenCalled();
+});
+
+it("reports an absent attempted transaction without treating it as permission to send",async()=>{
+  const {scope,signer,sign,send,saved,key,receipt}=await savedClaim();
+  const attempted={...receipt,phase:"broadcast-attempted" as const};
+  localStorage.setItem(key,JSON.stringify(attempted));
+  const report=jest.fn();
+  await expect(submitLeaderboardClaim(scope,signer,attempted,report)).rejects.toThrow(/outcome is unknown/);
+  expect(report.mock.calls).toEqual([["not-found"]]);
+  expect(saved()).toEqual(attempted);
+  expect(send).not.toHaveBeenCalled();
+  expect(sign).not.toHaveBeenCalled();
+});
+
+it.each(["check","submit"])("discards a late %s status if another tab updates the receipt",async action=>{
+  const {scope,signer,sign,send,saved,key,receipt,tx}=await savedClaim();
+  const attempted={...receipt,phase:"broadcast-attempted" as const};
+  Object.assign(scope.client,{getTransactionNoCache:async()=>{
+    localStorage.setItem(key,JSON.stringify(attempted));
+    return {status:"pending",transaction:tx};
+  }});
+  const report=jest.fn();
+  const result=action==="check"?confirmLeaderboardClaim(scope,receipt,report):submitLeaderboardClaim(scope,signer,receipt,report);
+  await expect(result).rejects.toThrow(/receipt changed/);
+  expect(report).not.toHaveBeenCalled();
+  expect(saved()).toEqual(attempted);
+  expect(send).not.toHaveBeenCalled();
+  expect(sign).not.toHaveBeenCalled();
+});
+
+it("cannot broadcast after a submission check times out, even when its final wallet read returns late",async()=>{
+  const {scope,signer,sign,send,saved,receipt}=await savedClaim();
+  const actor=await signer.getRecommendedAddressObj();
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  jest.mocked(signer.getRecommendedAddressObj).mockResolvedValueOnce(actor).mockImplementationOnce(async()=>{
+    await gate;
+    return actor;
+  });
+  const report=jest.fn();
+  jest.useFakeTimers();
+  try{
+    const pending=expect(submitLeaderboardClaim(scope,signer,receipt,report)).rejects.toThrow(/timed out/);
+    await jest.advanceTimersByTimeAsync(20_000);
+    await pending;
+    release();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(saved()).toEqual(receipt);
+    expect(report).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    await expect(submitLeaderboardClaim(scope,signer,receipt)).resolves.toMatchObject({phase:"broadcast-attempted"});
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sign).not.toHaveBeenCalled();
+  }finally{release();jest.useRealTimers();}
+});
 
 it("marks an allocation claimed only when the payout output is spent on chain", async () => {
   const {first:{scope},periodId,payout,reserved,spent,getLive}=dualAllocation();
@@ -325,4 +433,60 @@ it("does not ask for a signature when another tab owns the claim lock",async()=>
     if(descriptor)Object.defineProperty(navigator,"locks",descriptor);
     else Reflect.deleteProperty(navigator,"locks");
   }
+});
+
+it.each(["missing block", "rejection", "wrong height", "wrong output", "changed receipt"])(
+  "keeps the saved reward claim when confirmation has %s", async kind => {
+    const {first, parents, send} = dualAllocation();
+    const receipt = await signAndSubmitLeaderboardClaim(first.scope, first.signer, await first.prepare());
+    const tx = ccc.Transaction.fromBytes(receipt.transactionHex);
+    parents.set(receipt.transactionHash, tx);
+    const key = leaderboardClaimReceiptKey(first.scope, receipt.periodId, receipt.actor);
+    if (kind === "missing block") Object.assign(first.scope.client, {
+      getTransactionNoCache: async () => ({status:"committed", blockNumber:11n, transaction:tx}),
+      getHeaderByNumberNoCache: async () => undefined,
+    });
+    if (kind === "rejection") Object.assign(first.scope.client, {
+      getTransactionNoCache: async () => ({status:"rejected"}),
+    });
+    if (kind === "wrong height") Object.assign(first.scope.client, {
+      getHeaderByNumberNoCache: async () => ({hash:h("d"),number:10n}),
+    });
+    if (kind === "wrong output") localStorage.setItem(key,JSON.stringify({...receipt,pool:{...receipt.pool,index:"0x2"}}));
+    if (kind === "changed receipt") Object.assign(first.scope.client, {
+      getTipHeader: async () => {
+        localStorage.setItem(key,JSON.stringify({...receipt, phase:"signed"}));
+        return {number:17n};
+      },
+    });
+    await expect(confirmLeaderboardClaim(first.scope, receipt)).rejects.toThrow(/canonical|receipt/i);
+    expect(localStorage.getItem(key)).toBeTruthy();
+    expect(first.sign).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  }
+);
+
+it("ignores a late confirmation after timeout and allows a read-only retry", async () => {
+  const {first, parents, send} = dualAllocation();
+  const receipt = await signAndSubmitLeaderboardClaim(first.scope, first.signer, await first.prepare());
+  parents.set(receipt.transactionHash, ccc.Transaction.fromBytes(receipt.transactionHex));
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const read = first.scope.client.getTransactionNoCache;
+  Object.assign(first.scope.client, {
+    getTransactionNoCache: async (hash: ccc.Hex) => { await waiting; return read(hash); },
+  });
+  jest.useFakeTimers();
+  try {
+    const attempt = expect(confirmLeaderboardClaim(first.scope, receipt)).rejects.toThrow("Claim confirmation timed out");
+    await jest.advanceTimersByTimeAsync(20_000);
+    await attempt;
+    release();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(first.saved()).toEqual(receipt);
+    await expect(confirmLeaderboardClaim(first.scope, receipt)).resolves.toBe(true);
+    expect(first.saved()).toBeNull();
+    expect(first.sign).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally { release(); jest.useRealTimers(); }
 });

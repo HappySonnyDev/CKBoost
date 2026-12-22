@@ -100,7 +100,9 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
   const reference=state.submission?.submission_content ? unwrapStorageReference(state.submission.submission_content) : "";
   const showEvidence=!editable && reference.startsWith("nevent1");
   const showingConfirmation=submission.transaction?.stage==="confirmed" && !submission.transaction.operation && submission.transaction.questId===questId;
-  const busy=submission.busy || fileLoading;
+  const pendingReceipt=submission.transaction?.stage==="error" && submission.transaction.txHash
+    ? submission.transaction : null;
+  const busy=submission.busy || fileLoading || Boolean(pendingReceipt);
   const sending=submission.busy && submission.transaction?.questId===questId && !submission.transaction.operation;
   // The dialog belongs only to the exact record and wallet that opened it.
   const deadline = Number(quest.completion_deadline ?? 0);
@@ -217,7 +219,9 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
             onClick={()=>setDeleteReview({campaign,identity:data.identity,record:state.submission})}>
             <span className={styles.deleteIcon} aria-hidden="true"/>Delete submission
           </RevampButton>}
-          {editable ? <>
+          {pendingReceipt && submissionsOpen && !state.accepted
+            ? <p role="status" className={styles.message}>Check the transaction for Quest #{pendingReceipt.questId} in the progress panel before making changes.</p>
+            : editable ? <>
             {!sending && (state.submission
               ? <RevampButton variant="secondary" disabled={busy} onClick={cancel}>Cancel</RevampButton>
               : <RevampButton variant="secondary" disabled={busy} onClick={saveProgress}>Save progress</RevampButton>)}

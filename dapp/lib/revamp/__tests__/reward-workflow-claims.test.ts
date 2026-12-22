@@ -84,5 +84,11 @@ test("six canonical confirmations finalize a claim; confirmation removes only it
   const live=ccc.Cell.from({outPoint:{txHash:r.transactionHash,index:0},cellOutput:tx.outputs[0],outputData:tx.outputsData[0]});f.lives.set(f.point(live.outPoint),live);
   f.client.getTipHeader=jest.fn(async()=>({number:104n}))as never;expect(await checkWorkflowClaim(f.client,r,()=>true,f.storage)).toEqual({status:"pending",confirmations:5});expect(readLatestWorkflowClaimReceipt(f.campaignId,p.actorLockHash,f.storage)).not.toBeNull();
   f.client.getTipHeader=jest.fn(async()=>({number:105n}))as never;f.client.getHeaderByNumberNoCache=jest.fn(async()=>({hash:h(91)}))as never;expect(await checkWorkflowClaim(f.client,r)).toEqual({status:"unknown",confirmations:0});
-  f.client.getHeaderByNumberNoCache=jest.fn(async()=>({hash:h(90)}))as never;expect(await checkWorkflowClaim(f.client,r,()=>true,f.storage)).toEqual({status:"confirmed",confirmations:6});expect(readLatestWorkflowClaimReceipt(f.campaignId,p.actorLockHash,f.storage)).toBeNull();f.lives.delete(f.point(live.outPoint));expect(await checkWorkflowClaim(f.client,r)).toEqual({status:"confirmed",confirmations:6});
+  f.client.getHeaderByNumberNoCache=jest.fn(async()=>({hash:h(90)}))as never;
+  await expect(checkWorkflowClaim(f.client,r,()=>true,f.storage,async()=>{throw Error("Wallet disconnected");})).rejects.toThrow("Wallet disconnected");
+  expect(readLatestWorkflowClaimReceipt(f.campaignId,p.actorLockHash,f.storage)?.transactionHash).toBe(r.transactionHash);
+  expect(await checkWorkflowClaim(f.client,r,()=>true,f.storage)).toEqual({status:"confirmed",confirmations:6});
+  expect(readLatestWorkflowClaimReceipt(f.campaignId,p.actorLockHash,f.storage)).toBeNull();
+  f.lives.delete(f.point(live.outPoint));
+  expect(await checkWorkflowClaim(f.client,r)).toEqual({status:"confirmed",confirmations:6});
 });

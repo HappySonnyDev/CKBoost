@@ -1,7 +1,7 @@
 import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
 import {ReviewerPoolPendingError} from "@/lib/revamp/campaign-mutation";
 import {StrictMode} from "react";
-import {fireEvent,render,screen} from "@testing-library/react";
+import {act,fireEvent,render,screen} from "@testing-library/react";
 import {RewardWorkflowConclusion} from "../reward-workflow-conclusion";
 import {RevampThemeProvider} from "../theme";
 import {readWorkflowConclusion,prepareWorkflowConclusion,signWorkflowConclusion,broadcastWorkflowConclusion,checkWorkflowConclusion,type WorkflowConclusionReceipt} from "@/lib/revamp/reward-workflow-conclusion";
@@ -17,6 +17,30 @@ const receipt={...prepared,schema:"ckboost-workflow-conclude-native-receipt/v1",
 beforeEach(()=>{jest.clearAllMocks();mockReceipt=null;mockSigner={client:mockClient,getRecommendedAddressObj:async()=>({script:{hash:()=>actor}})};jest.mocked(readWorkflowConclusion).mockResolvedValue(data as never);jest.mocked(prepareWorkflowConclusion).mockResolvedValue(prepared as never);});
 function mount(strict=false){const content=<RevampThemeProvider><RewardWorkflowConclusion campaignTypeId={id}/></RevampThemeProvider>;return render(strict?<StrictMode>{content}</StrictMode>:content);}
 async function preview(){fireEvent.click(await screen.findByRole("button",{name:"Review final results"}));await screen.findByRole("button",{name:"Sign & publish results"});}
+test("clears native publication consent and the previous receipt when a wallet reuses its signer", async () => {
+  let replaced = () => {};
+  const unsubscribe = jest.fn();
+  mockSigner = {...mockSigner as object, onReplaced: (listener: () => void) => {
+    replaced = listener;
+    return unsubscribe;
+  }};
+  const {unmount} = mount();
+  await preview();
+  fireEvent.click(screen.getByRole("checkbox"));
+  mockReceipt = receipt;
+  await act(async () => replaced());
+  expect(screen.queryByRole("button", {name:"Sign & publish results"})).toBeNull();
+  expect(await screen.findByText(receipt.transactionHash)).toBeInTheDocument();
+  mockReceipt = null;
+  await act(async () => replaced());
+  expect(screen.queryByText(receipt.transactionHash)).toBeNull();
+  await preview();
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(signWorkflowConclusion).not.toHaveBeenCalled();
+  expect(broadcastWorkflowConclusion).not.toHaveBeenCalled();
+  unmount();
+  expect(unsubscribe).toHaveBeenCalled();
+});
 test("loads accepted candidates without preparing/signing and reviews storage separately from existing reserved rewards",async()=>{
   mount();await screen.findByRole("button",{name:"Review final results"});expect(prepareWorkflowConclusion).not.toHaveBeenCalled();expect(screen.getByLabelText("Winner 1 contributor")).toHaveValue(user);await preview();expect(screen.getByText("156 tCKB")).toBeInTheDocument();expect(screen.getByText("156.001 tCKB")).toBeInTheDocument();expect(screen.getByRole("button",{name:"Sign & publish results"})).toBeDisabled();expect(signWorkflowConclusion).not.toHaveBeenCalled();expect(broadcastWorkflowConclusion).not.toHaveBeenCalled();
 });
@@ -57,6 +81,24 @@ test("a claimed Testnet bonus does not confirm the separate organizer declaratio
 });
 test("saved uncertain results survive a current-pool read failure without another signature",async()=>{mockReceipt=receipt;jest.mocked(readWorkflowConclusion).mockRejectedValue(Error("Latest pool needs six confirmations"));mount();await screen.findByRole("alert");expect(screen.getByRole("button",{name:"Check results confirmation"})).toBeInTheDocument();expect(prepareWorkflowConclusion).not.toHaveBeenCalled();expect(signWorkflowConclusion).not.toHaveBeenCalled();});
 test("a saved signature appearing after preview must be reviewed before submission",async()=>{mount();await preview();fireEvent.click(screen.getByRole("checkbox"));mockReceipt={...receipt,phase:"signed"};fireEvent.click(screen.getByRole("button",{name:"Sign & publish results"}));expect(await screen.findByRole("alert")).toHaveTextContent("saved result transaction appeared");expect(broadcastWorkflowConclusion).not.toHaveBeenCalled();});
+test("keeps the original native receipt checkable after a stalled confirmation", async () => {
+  mockReceipt = receipt;
+  jest.mocked(checkWorkflowConclusion).mockImplementationOnce(() => new Promise(() => {}));
+  mount();
+  const check = await screen.findByRole("button", {name:"Check results confirmation"});
+  jest.useFakeTimers();
+  try {
+    fireEvent.click(check);
+    await act(async () => { await jest.advanceTimersByTimeAsync(30_001); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/timed out/);
+    expect(screen.getByText(receipt.transactionHash)).toBeInTheDocument();
+    expect(check).toBeEnabled();
+    expect(signWorkflowConclusion).not.toHaveBeenCalled();
+    expect(broadcastWorkflowConclusion).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});
 test("confirmation refreshes the concluded state and frozen winners",async()=>{
   mockReceipt=receipt;jest.mocked(checkWorkflowConclusion).mockResolvedValue({status:"confirmed",confirmations:6});mount();await screen.findByRole("button",{name:"Check results confirmation"});jest.mocked(readWorkflowConclusion).mockResolvedValue({...data,canPublish:false,state:{...data.state,concluded:true,awards:[{quest:1,user,rank:1,amounts:[100000000n,0n],claimed:false}]}}as never);fireEvent.click(screen.getByRole("button",{name:"Check results confirmation"}));await screen.findByText(/Results confirmed/);expect(screen.getByRole("heading",{name:"Published winners"})).toBeInTheDocument();expect(screen.getByText("1 tCKB · Unclaimed")).toBeInTheDocument();expect(signWorkflowConclusion).not.toHaveBeenCalled();
 });

@@ -4,6 +4,7 @@ import Results from "@/app/revamp/rewards/qa/[campaignTypeId]/token-results/page
 import {StrictMode} from "react";
 import {act,fireEvent,render,screen,waitFor} from "@testing-library/react";
 import {REVIEW_SCAN_TIMEOUT_MS} from "@/lib/revamp/review-request";
+import {trackWinnerSignature} from "@/lib/revamp/profile-winner-signing";
 import {RewardWorkflowQaudt} from "../reward-workflow-qaudt";
 import {RevampThemeProvider} from "../theme";
 import {readWorkflowQaudt,prepareWorkflowQaudt,workflowQaudtAction,type WorkflowQaudtReceipt} from "@/lib/revamp/reward-workflow-qaudt";
@@ -207,6 +208,39 @@ describe("mixed winner claim on the Points route", () => {
     jest.mocked(prepareWorkflowQaudt).mockResolvedValue(value as never);
     return value;
   }
+  test.each([1n,0n])("Claim all confirms a frozen mixed winner with %s Points and exactly one tCKB", async units => {
+    const saved = {...mixed(units),phase:"broadcast-attempted"} as unknown as WorkflowQaudtReceipt;
+    jest.mocked(workflowQaudtAction.sign).mockImplementationOnce(async () => mockReceipt = {...saved,phase:"signed"});
+    jest.mocked(workflowQaudtAction.broadcast).mockImplementationOnce(async () => mockReceipt = saved);
+    jest.mocked(workflowQaudtAction.confirmation).mockResolvedValueOnce({status:"confirmed",confirmations:5})
+      .mockResolvedValueOnce({status:"confirmed",confirmations:6});
+    jest.mocked(workflowQaudtAction.archiveConfirmed).mockImplementationOnce(async () => { mockReceipt = null; });
+    const onConfirmed = jest.fn(), onBusyChange = jest.fn();
+    const {container} = render(<RevampThemeProvider>
+      <RewardWorkflowQaudt campaignTypeId={id} mode="claims" tokenKind="points"
+        inlineClaim={{actorLockHash:actor, native:100000000n, units, onConfirmed, onBusyChange}} />
+    </RevampThemeProvider>);
+    fireEvent.click(await screen.findByRole("button",{name:"Review winner claim"}));
+    const sign = await screen.findByRole("button",{name:"Confirm & sign winner claim"});
+    expect(workflowQaudtAction.sign).not.toHaveBeenCalled();
+    fireEvent.click(sign);
+    await screen.findByText(/Transaction submitted/);
+    expect(container.querySelector("main,h1,nav,a,#revamp-main")).toBeNull();
+    expect(onBusyChange).toHaveBeenCalledWith(true);
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
+    const check = screen.getByRole("button",{name:"Check action confirmation"});
+    fireEvent.click(check);
+    await screen.findByRole("alert");
+    expect(workflowQaudtAction.archiveConfirmed).not.toHaveBeenCalled();
+    expect(onConfirmed).not.toHaveBeenCalled();
+    fireEvent.click(check);
+    fireEvent.click(check);
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    expect(workflowQaudtAction.sign).toHaveBeenCalledTimes(1);
+    expect(workflowQaudtAction.broadcast).toHaveBeenCalledTimes(1);
+    expect(workflowQaudtAction.archiveConfirmed).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
   test.each([1n,0n])("the wallet gets 1 tCKB and %s Points, separate from storage", async amount => {
     mixed(amount);
     render(pointsPage(true));
@@ -310,5 +344,151 @@ describe("mixed winner claim on the Points route", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Awaiting six confirmations.");
     expect(screen.getByText(mockReceipt.transactionHash)).toBeInTheDocument();
     expect(workflowQaudtAction.archiveConfirmed).not.toHaveBeenCalled();
+  });
+});
+
+test.each(["preview", "saved"])("changing accounts on the same signer drops the previous Points %s", async stage => {
+  const other = `0x${"b".repeat(64)}`;
+  let currentActor: string = actor;
+  const listeners = new Set<() => void>();
+  mockSigner = {
+    client: mockClient,
+    getRecommendedAddressObj: async () => ({script:{hash: () => currentActor}}),
+    onReplaced(callback: () => void) {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    },
+  };
+  jest.mocked(readWorkflowQaudt).mockImplementation(async () => {
+    const hash = currentActor;
+    return {...claimData, actor:{hash: () => hash}, tokenKind:"points",
+      claimable:hash === actor ? 5n : 0n, canClaim:hash === actor} as never;
+  });
+  const claim = {...claimPrepared,tokenKind:"points"} as const;
+  const pending = stage === "saved" ? {...receipt, ...claim} : null;
+  mockReceipt = pending;
+  jest.mocked(prepareWorkflowQaudt).mockResolvedValue(claim as never);
+  const component = render(<StrictMode>{pointsPage(true)}</StrictMode>);
+  await screen.findByText("Claimable now: 5 Points");
+  if (stage === "preview") fireEvent.click(screen.getByRole("button",{name:"Review Points winner claim"}));
+  await screen.findByLabelText("Points action review");
+  const changeTo = (hash: string) => act(() => {
+    currentActor = hash;
+    mockReceipt = hash === actor ? pending : null;
+    listeners.forEach(callback => callback());
+  });
+  changeTo(other);
+  expect(screen.queryByLabelText("Points action review")).not.toBeInTheDocument();
+  await screen.findByText("No unclaimed Points winner bonus remains for this wallet.");
+  changeTo(actor);
+  await screen.findByText("Claimable now: 5 Points");
+  if (pending) await screen.findByRole("button",{name:"Check action confirmation"});
+  else expect(screen.queryByLabelText("Points action review")).not.toBeInTheDocument();
+  expect(workflowQaudtAction.sign).not.toHaveBeenCalled();
+  expect(workflowQaudtAction.broadcast).not.toHaveBeenCalled();
+  component.unmount();
+  expect(listeners.size).toBe(0);
+});
+
+test("returning to the token claim page waits for a wallet prompt from the previous page", async () => {
+  let release!: () => void;
+  const pending = trackWinnerSignature(actor,()=>new Promise<void>(resolve => { release = resolve; }));
+  jest.mocked(readWorkflowQaudt).mockResolvedValue(claimData as never);
+  await act(async () => { mount(false,true); });
+  const earlyReads = jest.mocked(readWorkflowQaudt).mock.calls.length;
+  await act(async () => { mockReceipt={...receipt,...claimPrepared}; release(); await pending; });
+  expect(earlyReads).toBe(0);
+  expect(await screen.findByRole("button",{name:"Check action confirmation"})).toBeEnabled();
+  expect(workflowQaudtAction.sign).not.toHaveBeenCalled();
+  expect(workflowQaudtAction.broadcast).not.toHaveBeenCalled();
+});
+describe("Profile Claim all · token winner", () => {
+  const onConfirmed = jest.fn();
+  function inline(mode: "claims" | "actions" = "claims") {
+    return render(<RevampThemeProvider><RewardWorkflowQaudt campaignTypeId={id} mode={mode}
+      inlineClaim={{actorLockHash:actor, native:0n, units:5n, onConfirmed}} /></RevampThemeProvider>);
+  }
+  test("an organizer action page cannot run embedded", () => {
+    inline("actions");
+    expect(screen.getByRole("alert")).toHaveTextContent("Exit Claim all");
+    expect(readWorkflowQaudt).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+  test.each([{amountUnits:"6"},{tokenKind:"points"},{nativeClaimShannons:"1"},{operation:"fund"},
+    {campaignTypeId:"other"},{actorLockHash:"other"}])("a changed preview cannot reach signing %j", async fields => {
+    jest.mocked(readWorkflowQaudt).mockResolvedValue(claimData as never);
+    jest.mocked(prepareWorkflowQaudt).mockResolvedValue({...claimPrepared,...fields} as never);
+    inline();
+    fireEvent.click(await screen.findByRole("button",{name:"Review QAUDT winner claim"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Exit Claim all");
+    expect(screen.queryByText(/Confirm & sign/)).toBeNull();
+    expect(workflowQaudtAction.sign).not.toHaveBeenCalled();
+    expect(workflowQaudtAction.broadcast).not.toHaveBeenCalled();
+  });
+  test("a wrong-operation signature cannot be submitted, archived or counted as a claim", async () => {
+    mockReceipt = {...receipt,phase:"signed"};
+    jest.mocked(workflowQaudtAction.confirmation).mockResolvedValueOnce({status:"confirmed",confirmations:6});
+    inline();
+    const check = await screen.findByRole("button",{name:"Check action confirmation"});
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByText("Submit saved signature")).toBeNull();
+    await act(async () => { fireEvent.click(check); });
+    expect(screen.getByText(/Saved action: confirmed/)).toBeVisible();
+    expect(workflowQaudtAction.archiveConfirmed).not.toHaveBeenCalled();
+    expect(onConfirmed).not.toHaveBeenCalled();
+  });
+  test("a recovered legacy QAUDT winner receipt can advance without a live pool or a new signature", async () => {
+    mockReceipt = {...receipt,...claimPrepared};
+    jest.mocked(readWorkflowQaudt).mockRejectedValueOnce(Error("Pool already spent"));
+    jest.mocked(workflowQaudtAction.confirmation).mockResolvedValueOnce({status:"confirmed",confirmations:6});
+    jest.mocked(workflowQaudtAction.archiveConfirmed).mockImplementationOnce(async () => { mockReceipt = null; });
+    inline();
+    fireEvent.click(await screen.findByRole("button",{name:"Check action confirmation"}));
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    expect(workflowQaudtAction.sign).not.toHaveBeenCalled();
+    expect(workflowQaudtAction.broadcast).not.toHaveBeenCalled();
+  });
+  test("a wallet failure during the last confirmation read leaves the same claim recoverable", async () => {
+    let connected = true;
+    mockSigner = {client:mockClient,getRecommendedAddressObj:async () => {
+      if (!connected) throw Error("Wallet disconnected");
+      return {script:{hash:() => actor}};
+    }};
+    const saved = {...receipt,...claimPrepared};
+    mockReceipt = saved;
+    jest.mocked(workflowQaudtAction.confirmation).mockResolvedValue({status:"confirmed",confirmations:6});
+    jest.mocked(workflowQaudtAction.archiveConfirmed).mockImplementationOnce(async (_client,_value,_guard,_storage,beforeArchive) => {
+      connected = false;
+      await beforeArchive?.();
+      mockReceipt = null;
+    });
+    inline();
+    const check = await screen.findByRole("button",{name:"Check action confirmation"});
+    fireEvent.click(check);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wallet disconnected");
+    expect(mockReceipt).toBe(saved);
+    expect(onConfirmed).not.toHaveBeenCalled();
+    connected = true;
+    jest.mocked(workflowQaudtAction.archiveConfirmed).mockImplementationOnce(async (_client,_value,_guard,_storage,beforeArchive) => {
+      await beforeArchive?.();
+      mockReceipt = null;
+      connected = false;
+    });
+    fireEvent.click(check);
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    expect(workflowQaudtAction.sign).not.toHaveBeenCalled();
+  });
+  test("a silent account change cannot advance the saved claim", async () => {
+    let active: string = actor;
+    mockSigner = {client:mockClient,getRecommendedAddressObj:async () => ({script:{hash:() => active}})};
+    mockReceipt = {...receipt,...claimPrepared};
+    jest.mocked(workflowQaudtAction.confirmation).mockResolvedValueOnce({status:"confirmed",confirmations:6});
+    inline();
+    const check = await screen.findByRole("button",{name:"Check action confirmation"});
+    active = id;
+    fireEvent.click(check);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Exit Claim all");
+    expect(workflowQaudtAction.archiveConfirmed).not.toHaveBeenCalled();
+    expect(onConfirmed).not.toHaveBeenCalled();
   });
 });

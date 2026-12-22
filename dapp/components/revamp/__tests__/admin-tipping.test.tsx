@@ -125,6 +125,9 @@ test("editing one threshold previews the unchanged approvers, expiry and other r
   fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
   const preview=within(await screen.findByRole("dialog"));
   expect(preview.getByText("100, 5000, 10000")).toBeInTheDocument();
+  expect(preview.getByText("1000 CKB")).toBeInTheDocument();
+  expect(preview.getByText("100 CKB · 2 approvals")).toBeInTheDocument();
+  expect(preview.getByText(/open and new proposals/)).toBeInTheDocument();
   expect(preview.getByText("30 days")).toBeInTheDocument();
   expect(preview.getByText(hash(3))).toBeInTheDocument();
   expect(saveSettings).not.toHaveBeenCalled();
@@ -242,7 +245,7 @@ test("a policy refresh blocks a stale confirmation and cancel returns to the new
 
 test("a same-frame double activation submits the reviewed policy only once",async()=>{
   const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000"],approverLockHashes:[hash(3)]};
-  const saveSettings=jest.fn().mockResolvedValue(undefined);
+  const saveSettings=jest.fn().mockResolvedValue(hash(7));
   mount(<TipSettingsForm state={state({settingsAvailable:true,settings,saveSettings})}/>);
   fireEvent.click(screen.getByRole("button",{name:"Remove rule 1"}));
   fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
@@ -250,6 +253,59 @@ test("a same-frame double activation submits the reviewed policy only once",asyn
   await act(async()=>{confirm.click();confirm.click();});
   expect(saveSettings).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent("Tip settings update confirmed.");
+  expect(screen.getByRole("link",{name:/View transaction/})).toHaveAttribute("href","https://pudge.explorer.nervos.org/transaction/"+hash(7));
+  fireEvent.click(screen.getByRole("button",{name:"Add rule"}));
+  expect(screen.queryByText("Tip settings update confirmed.")).toBeNull();
+});
+
+test("a restored settings receipt has only a hash-bound check, including while policy reads are offline",async()=>{
+  const checkSettingsConfirmation=jest.fn().mockRejectedValueOnce(new Error("Still awaiting confirmation.")).mockResolvedValueOnce(hash(8));
+  const model=state({settingsAvailable:true,settingsPendingHash:hash(8),settingsReadError:"Offline",checkSettingsConfirmation});
+  const view=mount(<TipSettingsForm state={model}/>);
+  expect(screen.getByRole("link",{name:/View transaction/})).toHaveAttribute("title",hash(8));
+  expect(screen.queryByRole("button",{name:"Add rule"})).toBeNull();
+  const check=screen.getByRole("button",{name:"Check confirmation"});
+  await act(async()=>{check.click();check.click();});
+  expect(checkSettingsConfirmation).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("alert")).toHaveTextContent("Still awaiting confirmation.");
+  expect(screen.queryByRole("button",{name:/sign/i})).toBeNull();
+  await act(async()=>fireEvent.click(screen.getByRole("button",{name:"Check confirmation"})));
+  view.rerender(<RevampThemeProvider><TipSettingsForm state={{...model,settingsPendingHash:null,settingsReadError:null}}/></RevampThemeProvider>);
+  expect(screen.getByRole("status")).toHaveTextContent("Tip settings update confirmed.");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(model.saveSettings).not.toHaveBeenCalled();
+});
+
+test("a receipt saved during wallet review replaces the signing action even if the registry has advanced",async()=>{
+  const settings={expirationSeconds:"2592000",thresholdsShannons:["100000000000"],approverLockHashes:[hash(3)]};
+  let reject!: (error:Error)=>void;
+  const saveSettings=jest.fn(()=>new Promise<string>((_,fail)=>{reject=fail;}));
+  const model=state({settingsAvailable:true,settings,saveSettings,checkSettingsConfirmation:jest.fn()});
+  const view=mount(<TipSettingsForm state={model}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Remove rule 1"}));
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Confirm & sign"}));
+  const signed={...model,settings:{...settings,thresholdsShannons:[]},settingsPendingHash:hash(8)};
+  view.rerender(<RevampThemeProvider><TipSettingsForm state={signed}/></RevampThemeProvider>);
+  expect(screen.queryByRole("button",{name:"Confirm & sign"})).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent("Checking the saved transaction");
+  expect(screen.queryByRole("button",{name:"Check confirmation"})).toBeNull();
+  await act(async()=>reject(new Error("Confirmation timed out.")));
+  expect(screen.getByRole("button",{name:"Check confirmation"})).toBeEnabled();
+  expect(screen.getByRole("alert")).toHaveTextContent("Confirmation timed out.");
+  expect(saveSettings).toHaveBeenCalledTimes(1);
+  expect(model.checkSettingsConfirmation).not.toHaveBeenCalled();
+});
+
+test("an unreadable settings receipt blocks a replacement and offers a read-only refresh",()=>{
+  const model=state({settingsAvailable:true,settingsReceiptError:"The receipt is unavailable."});
+  mount(<TipSettingsForm state={model}/>);
+  expect(screen.getByRole("alert")).toHaveTextContent("The receipt is unavailable.");
+  fireEvent.click(screen.getByRole("button",{name:"Retry"}));
+  expect(screen.queryByRole("button",{name:"Add rule"})).toBeNull();
+  expect(model.onRefresh).toHaveBeenCalledTimes(1);
+  expect(model.saveSettings).not.toHaveBeenCalled();
 });
 
 test("completed proposals show recorded votes without implying a historical threshold",()=>{
@@ -347,6 +403,27 @@ test.each(["outpoint","threshold","expiration","permission"])("a change to the p
   expect(screen.queryByRole("dialog")).toBeNull();
   page.rerender(<RevampThemeProvider><TipProposalDetail state={model}/></RevampThemeProvider>);
   expect(screen.queryByRole("dialog")).toBeNull();
+  expect(model.approve).not.toHaveBeenCalled();
+});
+
+test("a signed vote under validation stays blocked without another signing prompt or a confirmation",()=>{
+  const selected={...detailRow(),status:"pending" as const,supporters:[]};
+  const model=state({detailMode:true,selected,pool:{ckb:0n,udts:[],cells:[]}});
+  const page=mount(<TipProposalDetail state={model}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Approve"}));
+  const validating={...model,operation:{key:"session",phase:"validating" as const}};
+  page.rerender(<RevampThemeProvider><TipProposalDetail state={validating}/></RevampThemeProvider>);
+  expect(screen.getByText(/Checking your signed vote before submission. No further signature is needed/)).toBeVisible();
+  expect(screen.getByRole("button",{name:"Checking vote…"})).toBeDisabled();
+  expect(screen.queryByText(/Follow any wallet prompts|before signing|Confirm & sign|Transaction confirmed/i)).toBeNull();
+  expect(screen.queryByRole("link",{name:"View transaction"})).toBeNull();
+  page.rerender(<RevampThemeProvider><TipProposalDetail state={{...validating,selected:null,recordsLoading:true}}/></RevampThemeProvider>);
+  page.rerender(<RevampThemeProvider><TipProposalDetail state={validating}/></RevampThemeProvider>);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button",{name:"Approve"})).toBeDisabled();
+  expect(screen.getByRole("button",{name:"Reject proposal"})).toBeDisabled();
+  expect(screen.getByRole("button",{name:"Add funds"})).toBeDisabled();
+  expect(screen.getByText(/Checking your signed vote/)).toBeVisible();
   expect(model.approve).not.toHaveBeenCalled();
 });
 

@@ -16,6 +16,8 @@
 }
 .heading, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .heading { width: 100%; justify-content: space-between; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.review h3 { font-size: 16px; line-height: 24px; color: var(--ckb-text-primary); }
 .heading button { min-width: 76px; }
 .empty { display: grid; gap: 4px; }
 .heading h2, .empty h2 { font-size: 24px; line-height: 32px; font-weight: 700; color: var(--ckb-text-primary); }
@@ -35,6 +37,7 @@
 .amounts { display: flex; width: fit-content; flex-wrap: wrap; gap: 4px; padding: 4px 8px; border-radius: 4px; background: var(--ckb-accent-subtle); color: var(--ckb-accent-text); }
 .amounts span { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .amounts svg { color: var(--ckb-status-warning-text); }
+.outside { display: block; margin-top: 4px; font-size: 12px; line-height: 18px; color: var(--ckb-text-muted); }
 .claim { margin-left: 12px; margin-right: 8px; font-size: 16px; line-height: 24px; color: var(--ckb-text-link); }
 .claim:hover:not(:disabled) { text-decoration: underline; }
 .claim:disabled { opacity: .5; cursor: default; }

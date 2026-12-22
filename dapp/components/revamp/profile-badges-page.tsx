@@ -39,6 +39,7 @@ export function ProfileBadgesPage() {
     void refreshProtocolData().catch(() => {});
   }, [refreshAccount, retryBadges, refreshProtocolData]);
   let firstSubmissionReviewHref: string | undefined;
+  let restrictedTelegramBadgeId: string | undefined;
   const claimActions: NonNullable<ProfileBadgesProps["claimActions"]> = [];
   try {
     const runtime = getIsolatedRuntime();
@@ -46,6 +47,9 @@ export function ProfileBadgesPage() {
       runtime.protocol?.typeHash === QA_ACHIEVEMENTS_PROTOCOL &&
       protocol.protocolCell?.cellOutput.type?.hash() === QA_ACHIEVEMENTS_PROTOCOL && identity &&
       badges.definitionsStatus === "ready") {
+      // Only the designated QA account has a Telegram proof to check.
+      if (identity.address !== QA_TELEGRAM_BADGE_ADDRESS)
+        restrictedTelegramBadgeId = `${QA_FIRST_WIN_REGISTRY}:2`;
       if (identity.lockHash !== QA_ACHIEVEMENTS_OWNER && badges.badges.some(badge => !badge.claimed && badge.classification === "first-submission"))
         firstSubmissionReviewHref = `/revamp/profile/badges/first-submission?address=${encodeURIComponent(identity.address)}`;
       for (const badge of badges.badges) {
@@ -78,6 +82,7 @@ export function ProfileBadgesPage() {
     error={protocol.error ?? badges.error ?? (!identity && account.isConnected && !account.isLoading ? account.error ?? "The current wallet could not be loaded." : null)}
     badges={badges.badges} definitionsStatus={badges.definitionsStatus} eligibilityUnavailableReason={badges.eligibilityUnavailableReason}
     telegramPending={badges.telegramPending}
+    restrictedTelegramBadgeId={restrictedTelegramBadgeId}
     firstSubmissionPending={badges.firstSubmissionPending}
     firstWinPending={badges.firstWinPending}
     firstSubmissionReviewHref={firstSubmissionReviewHref}

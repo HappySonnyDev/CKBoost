@@ -28,14 +28,19 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
   },[tx?.stage,tx?.txHash,tx?.checking,tx?.minimized]);
   if (!tx) return null;
   const unverified=Boolean(tx.txHash && (tx.stage==="error" || tx.checking || tx.unknown));
-  const progress=tx.stage==="confirmed" ? 4 : tx.stage==="broadcasting" || unverified ? 2 : tx.txHash ? 3 : tx.walletStarted ? 1 : 0;
   const deleting=tx.operation==="delete";
-  const labels=[deleting ? "Check current submission" : "Upload and verify Nostr content","Sign in your wallet","Submit transaction to CKB","Confirm on CKB"] as const;
+  const preparing=!deleting && tx.stage==="signing" && !tx.walletStarted;
+  const checkingSigned=!deleting && tx.stage==="signing" && tx.signatureReceived;
+  const progress=tx.stage==="confirmed" ? 4 : tx.stage==="broadcasting" || unverified ? 2 : tx.txHash ? 3 : tx.signatureReceived ? 2 : tx.walletStarted || (!deleting && tx.neventId) ? 1 : 0;
+  const labels=[deleting ? "Check current submission" : "Upload and verify Nostr content",preparing ? "Prepare transaction" : "Sign in your wallet",checkingSigned ? "Check signed transaction" : "Submit transaction to CKB","Confirm on CKB"] as const;
   const canCancel=!deleting && !tx.cancelling && !tx.txHash && (tx.stage==="uploading" || tx.stage==="signing");
-  const subtitle=tx.cancelling ? (tx.walletStarted ? "Cancelling… Reject any open request in your wallet." : "Cancelling submission… An upload already in progress may still finish.") :
+  const subtitle=tx.cancelling ? (checkingSigned || preparing ? "Cancelling submission… Nothing will be sent." : tx.walletStarted ? "Cancelling… Reject any open request in your wallet." : "Cancelling submission… An upload already in progress may still finish.") :
     deleting && tx.stage==="confirmed" ? "Submission deleted" :
     deleting && tx.stage==="error" ? "Check submission deletion" :
+    deleting && tx.stage==="signing" && tx.signatureReceived ? "Checking your signed deletion…" :
     deleting && tx.stage==="signing" && !tx.walletStarted ? "Checking your current submission…" :
+    checkingSigned ? "Checking your signed submission…" :
+    preparing ? "Preparing your submission…" :
     tx.stage==="uploading" ? "Uploading quest response…" : tx.stage==="signing" ? "Waiting for wallet signature" : tx.stage==="broadcasting" ? "Sending transaction to CKB…" : tx.stage==="submitted" ? "Waiting for CKB confirmation" : tx.stage==="confirmed" ? "Quest submitted · Pending review" : "Submission needs attention.";
   return <aside data-operation={tx.operation} className={`${styles.dock} ${tx.stage==="confirmed"?styles.dockConfirmed:""}`} aria-label={`Quest #${tx.questId} submission${deleting ? " deletion" : ""} progress`} aria-live="polite">
     <div className={styles.dockHeader}>
@@ -43,7 +48,7 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
       <div className={styles.dockHeading}><h2>{deleting ? "Delete submission" : "Quest submission"}</h2><p className={styles.dockSummary}>{subtitle}</p></div><div className={styles.dockControls}>
       {canCancel && <button type="button" onClick={submission.cancel}>Cancel</button>}
       {(tx.minimized || tx.stage!=="confirmed") && <button onClick={submission.minimize} aria-expanded={!tx.minimized} aria-label={tx.minimized ? "Expand submission progress" : "Minimize submission progress"}>{tx.minimized ? "+" : <img src="/assets/revamp/contributor-minimize.svg" alt="" width="16" height="16"/>}</button>}
-      {(tx.stage==="confirmed" || tx.stage==="error") && <button ref={close} onClick={submission.dismiss} aria-label="Close submission progress"><img src="/assets/revamp/contributor-close.svg" alt="" width="16" height="16"/></button>}
+      {(tx.stage==="confirmed" || (tx.stage==="error" && !tx.txHash)) && <button ref={close} onClick={submission.dismiss} aria-label="Close submission progress"><img src="/assets/revamp/contributor-close.svg" alt="" width="16" height="16"/></button>}
     </div></div>
     {!tx.minimized && <div className={styles.dockBody}>{tx.stage!=="confirmed" && <ol className={styles.steps}>{labels.map((label,index)=>{
       const done=index<progress, active=!done && !unverified && tx.stage!=="error" && tx.stage!=="confirmed" && index===progress;
@@ -71,7 +76,8 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
         </div>}
       {tx.message && <p role="status" className={styles.dockSummary}>{tx.message}</p>}
       {tx.error && <p className={styles.error} role="alert">{tx.error}</p>}
-      {(tx.stage==="error" || (tx.stage==="submitted" && (deleting || tx.checking!=null))) && tx.txHash && (
+      {tx.receiptChanged ? <RevampButton variant="secondary" size="small" onClick={()=>window.location.reload()}>Refresh campaign</RevampButton>
+      : (tx.stage==="error" || (tx.stage==="submitted" && (deleting || tx.checking!=null))) && tx.txHash && (
         <RevampButton variant="secondary" size="small" aria-disabled={tx.checking || undefined}
           onBlur={()=>{checkingFrom.current=null;}}
           onClick={event=>{

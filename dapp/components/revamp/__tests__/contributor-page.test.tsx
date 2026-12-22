@@ -34,7 +34,7 @@ jest.mock("@/lib/services/user-service", () => ({}));
 jest.mock("@/lib/utils/campaign-utils", () => ({}));
 jest.mock("@/lib/utils/endorser-resolver", () => ({}));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: React.ReactNode}) => <>{children}</>}));
-jest.mock("../contributor-transaction", () => ({ContributorTransactionDock: () => null}));
+jest.mock("../contributor-transaction", () => ({ContributorTransactionDock: () => <div data-testid="transaction-dock"/>}));
 jest.mock("../contributor-rich-text", () => ({ContributorRichText: () => null}));
 jest.mock("../contributor-quest", () => ({
   ContributorQuest: ({quest, expanded, onToggle, resultGuard}: {resultGuard?:string;quest:{quest_id:number};expanded:boolean;onToggle:()=>void}) =>
@@ -94,6 +94,105 @@ it("opens only confirmed results, preserves query filters and keeps owner action
   expect(screen.queryByText("Winner list")).toBeNull();
 });
 const action = () => within(screen.getByRole("complementary", {name: "Campaign details"})).getByRole("button");
+
+it("keeps a direct Results link on its own loading view through wallet changes, without mounting Overview or Quests",()=>{
+  mockSearch.set("tab","results");
+  const member=snapshot("completed",[0],[0]);
+  const query=jest.mocked(useCampaignResults);
+  const loading={results:undefined,failed:undefined,loading:true};
+  const confirmed={results:{groups:[],rankings:[{name:"Player",id:viewerId,points:3n}]},failed:false,loading:false};
+  function expectChecking(){
+    expect(screen.getByRole("heading",{name:"Test"})).toBeVisible();
+    expect(screen.getByText("Completed")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Checking campaign results…");
+    expect(screen.getByRole("button",{name:"Overview"})).not.toHaveAttribute("aria-current");
+    expect(screen.queryByRole("region",{name:"Campaign overview"})).toBeNull();
+    expect(screen.queryByRole("complementary",{name:"Campaign details"})).toBeNull();
+    expect(screen.queryByRole("button",{name:/^View quests$|^View my submissions$|^Quest 0$|^Results$/})).toBeNull();
+    expect(screen.queryByRole("table",{name:"Campaign rankings"})).toBeNull();
+  }
+  try {
+    jest.mocked(useContributorCampaign).mockReturnValue({...member,identity:null,accountLoading:true});
+    query.mockReturnValue(loading);
+    const view=render(page);
+    const dock=screen.getByTestId("transaction-dock");
+    expectChecking();
+    jest.mocked(useContributorCampaign).mockReturnValue(member);
+    query.mockReturnValue(confirmed);
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("button",{name:"Results"})).toHaveAttribute("aria-current","page");
+    expect(screen.getByRole("table",{name:"Campaign rankings"})).toHaveTextContent("PlayerYou");
+    expect(screen.getByTestId("transaction-dock")).toBe(dock);
+    jest.mocked(useContributorCampaign).mockReturnValue({...member,identity:null,accountLoading:true});
+    query.mockReturnValue(loading);
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expectChecking();
+    expect(screen.getByTestId("transaction-dock")).toBe(dock);
+    expect(mockPush).not.toHaveBeenCalled();
+    query.mockReturnValue({results:null,failed:false,loading:false});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("region",{name:"Campaign overview"})).toBeVisible();
+    expect(action()).toHaveAccessibleName("View quests");
+  } finally {query.mockReturnValue({results:null,failed:false,loading:false});}
+});
+
+it("refreshes unverified claims on a published Results tab without navigating or exposing another winner's link",()=>{
+  mockSearch.set("tab","results");
+  const query=jest.mocked(useCampaignResults),reload=jest.fn();
+  const member=snapshot("completed",[0],[0],{reload});
+  const own={id:viewerId,name:"Member",rank:1,awards:["1 Point"],claimed:false};
+  const other={...own,id:"0x"+"d".repeat(64),name:"Other",rank:2};
+  const group={id:0,title:"Quest 1",winners:[own,other]};
+  try {
+    query.mockReturnValue({results:{groups:[group],rankings:[]},loading:false,failed:false});
+    const view=render(page);
+    expect(screen.queryByRole("link",{name:"Claim Points"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Refresh results"}));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(mockPush).not.toHaveBeenCalled();
+    query.mockReturnValue({results:undefined,loading:true,failed:undefined});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(screen.queryByRole("button",{name:"Refresh results"})).toBeNull();
+    const winners=[{...own,pointsClaim:{campaignId,lockHash:member.identity!.lockHash}},
+      {...other,pointsClaim:{campaignId,lockHash:"0x"+"e".repeat(64)}}];
+    query.mockReturnValue({results:{groups:[{...group,winners}],rankings:[]},loading:false,failed:false});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("link",{name:"Claim Points"})).toHaveAttribute("href",`/revamp/rewards/qa/${campaignId}/token-claims?asset=points`);
+    expect(screen.queryByRole("button",{name:"Refresh results"})).toBeNull();
+    expect(screen.getByRole("button",{name:"Results"})).toHaveAttribute("aria-current","page");
+  } finally {query.mockReturnValue({results:null,failed:false,loading:false});}
+});
+
+it("keeps owner funding hidden until results are verified and allows a read-only retry",()=>{
+  const previous=process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+  const query=jest.mocked(useCampaignResults),reload=jest.fn();
+  try {
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
+    mockSearch.set("tab","results");
+    const owner=organizerCampaign("completed",REWARD_QA_PROTOCOL,"0x"+"a".repeat(64));
+    jest.mocked(useContributorCampaign).mockReturnValue({...owner,reload});
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+    query.mockReturnValue({results:undefined,loading:true,failed:undefined});
+    const view=render(page);
+    const funding=()=>screen.queryByRole("region",{name:"Unused quest funding"});
+    expect(funding()).toBeNull();
+    expect(screen.queryByRole("complementary",{name:"Campaign details"})).toBeNull();
+    query.mockReturnValue({results:null,loading:false,failed:true});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(funding()).toBeNull();
+    expect(screen.queryByRole("region",{name:"Campaign overview"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Retry"}));
+    expect(reload).toHaveBeenCalledTimes(1);
+    query.mockReturnValue({results:{groups:[],rankings:[]},loading:false,failed:false});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(funding()).toBeVisible();
+  } finally {
+    if(previous===undefined)delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=previous;
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+    query.mockReturnValue({results:null,failed:false,loading:false});
+  }
+});
 
 it.each(["checking","failed","published"] as const)("prevents new quest actions on an active schedule while results are %s", guard => {
   snapshot("active",[0]);

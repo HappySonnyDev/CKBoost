@@ -6,7 +6,9 @@ import {
   type CompletionClaimReceipt,
 } from "@/lib/revamp/completion-claims";
 import type {ProfileReadScope} from "@/lib/revamp/profile-model";
-import {claimSteps, readProfileMixedWinner, readTaskRewards, type TaskReward} from "@/lib/revamp/profile-task-rewards";
+import {readProfileWinnerBonuses, type ProfileWinnerBonus} from "@/lib/revamp/profile-winner-bonuses";
+import {pendingWinnerSignature, trackWinnerSignature} from "@/lib/revamp/profile-winner-signing";
+import {claimSteps, readTaskRewards, type TaskReward} from "@/lib/revamp/profile-task-rewards";
 
 const mockClient = {};
 const lock = ccc.Script.from({codeHash: "0x" + "12".repeat(32), hashType:"type", args:"0x11"});
@@ -21,7 +23,17 @@ jest.mock("@/lib/revamp/completion-claims", () => ({
   broadcastCompletionClaim: jest.fn(), checkCompletionClaim: jest.fn(), describeCompletionClaim: () => ({address: "ckt1-test"}),
 }));
 jest.mock("@/lib/revamp/profile-task-rewards", () => ({
-  ...jest.requireActual("@/lib/revamp/profile-task-rewards"), readTaskRewards: jest.fn(), readProfileMixedWinner: jest.fn(),
+  ...jest.requireActual("@/lib/revamp/profile-task-rewards"), readTaskRewards: jest.fn(),
+}));
+
+jest.mock("@/lib/revamp/profile-winner-bonuses", () => ({readProfileWinnerBonuses: jest.fn()}));
+jest.mock("../reward-workflow-claims", () => ({
+  RewardWorkflowClaims: ({inlineClaim, campaignTypeId}: {inlineClaim: {onConfirmed: () => void}; campaignTypeId: string}) =>
+    <button onClick={inlineClaim.onConfirmed}>Confirm native {campaignTypeId}</button>,
+}));
+jest.mock("../reward-workflow-qaudt", () => ({
+  RewardWorkflowQaudt: ({inlineClaim, tokenKind}: {inlineClaim: {onConfirmed: () => void}; tokenKind: string}) =>
+    <button onClick={inlineClaim.onConfirmed}>Confirm {tokenKind}</button>,
 }));
 
 const scope = {lockHash: lock.hash(), walletLock: lock} as ProfileReadScope;
@@ -60,17 +72,279 @@ test("shows the empty task panel only after a successful read and never offers a
   expect(count).toHaveBeenLastCalledWith(0);
   expect(screen.queryByRole("button", {name: /claim/i})).toBeNull();
   expect(signCompletionClaim).not.toHaveBeenCalled();
-  expect(readProfileMixedWinner).not.toHaveBeenCalled();
+  expect(readProfileWinnerBonuses).not.toHaveBeenCalled();
 });
 
-const prize = {id:hash, title:"Two answers", rank:1, pending:false, native:100_000_000n, points:1n};
+const campaigns = [hash];
+const prize: ProfileWinnerBonus = {id:hash, title:"Two answers", rank:1, pending:false, native:100_000_000n, points:1n,
+  qaudt:0n, href:"/revamp/rewards/qa/" + hash + "/token-claims?asset=points"};
+const readBonuses = jest.mocked(readProfileWinnerBonuses);
+const bonuses = (...items:ProfileWinnerBonus[]) => ({bonuses:items, incomplete:false});
+const otherId = "0x" + "22".repeat(32);
+const otherPrize: ProfileWinnerBonus = {...prize, id:otherId, title:"Unranked campaign", rank:0, native:0n, points:0n,
+  qaudt:1000n, href:"/revamp/rewards/qa/" + otherId + "/token-claims?asset=qaudt"};
+const both = [hash, otherId];
+const panel = {scope, userId:"test", onCount:count, onConfirmed:confirmed};
+test("lists the verified winner bonuses separately and uses each pool's claim route", async () => {
+  jest.mocked(readTaskRewards).mockResolvedValue([]);
+  const native = {...prize,rank:3,points:0n,href:"/revamp/rewards/qa/" + hash + "/claims"};
+  readBonuses.mockResolvedValue(bonuses(native, otherPrize));
+  render(<ProfileTaskClaims {...panel} campaignIds={both}/>);
+  const [first, second] = await screen.findAllByRole("link", {name:"Claim winner bonus"});
+  expect(first).toHaveAttribute("href", native.href);
+  expect(second).toHaveAttribute("href", otherPrize.href);
+  expect(first).toHaveAccessibleDescription(native.title);
+  expect(second).toHaveAccessibleDescription(otherPrize.title);
+  expect(first).toHaveTextContent(/^Claim$/);
+  expect(screen.getByText("Winner bonus · 3rd place")).toBeVisible();
+  expect(screen.getByText("Winner bonus")).toBeVisible();
+  expect(screen.getByText("1 tCKB")).toBeVisible();
+  expect(screen.getByText("1,000 QAUDT")).toBeVisible();
+  expect(screen.queryByText("0 tCKB")).toBeNull();
+  expect(screen.getByRole("button", {name:"Claim all"})).toBeEnabled();
+  expect(readBonuses).toHaveBeenCalledWith(mockSigner, scope, "test", both, expect.any(Function));
+  expect(count).toHaveBeenLastCalledWith(2);
+  expect(prepareCompletionClaim).not.toHaveBeenCalled();
+});
+test("lists the organizer's Mainnet amount separately without including it in a claim", async () => {
+  jest.mocked(readTaskRewards).mockResolvedValue([]);
+  readBonuses.mockResolvedValue(bonuses({...prize,native:0n,mainnetCkb:12500000000n}));
+  render(<ProfileTaskClaims {...panel} campaignIds={campaigns}/>);
+  expect(await screen.findByText("125 CKB (Mainnet)")).toBeVisible();
+  expect(screen.getByRole("link",{name:/Claim points/})).toHaveAttribute("href",prize.href);
+  expect(screen.getByText(/paid separately by the organizer/i)).toBeVisible();
+  expect(count).toHaveBeenLastCalledWith(1);
+  expect(prepareCompletionClaim).not.toHaveBeenCalled();
+});
+test("Claim all reviews each verified campaign separately and rechecks the next bonus", async () => {
+  const refresh = jest.fn();
+  jest.mocked(readTaskRewards).mockResolvedValue([]);
+  const native = {...prize,points:0n,href:"/revamp/rewards/qa/"+hash+"/claims"};
+  readBonuses.mockResolvedValueOnce(bonuses(native,otherPrize))
+    .mockResolvedValueOnce(bonuses(otherPrize)).mockResolvedValue(bonuses());
+  render(<ProfileTaskClaims {...panel} campaignIds={both} onWinnerConfirmed={refresh}/>);
+  await click("Claim all");
+  expect(refresh).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button",{name:"Confirm qaudt"})).toBeNull();
+  await click("Confirm native "+hash);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await click("Review next bonus");
+  await click("Confirm qaudt");
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(confirmed).not.toHaveBeenCalled();
+  expect(await screen.findByText(/caught up/)).toBeVisible();
+  expect(screen.getByText("Winner bonuses confirmed.")).toHaveFocus();
+  expect(count).toHaveBeenLastCalledWith(0);
+  expect(prepareCompletionClaim).not.toHaveBeenCalled();
+});
+test("after a winner claim the queue does not steal focus from outside Rewards", async () => {
+  jest.mocked(readTaskRewards).mockResolvedValue([]);
+  readBonuses.mockResolvedValueOnce(bonuses(prize,otherPrize)).mockResolvedValue(bonuses(otherPrize));
+  render(<><button>Other section</button><ProfileTaskClaims {...panel} campaignIds={both}/></>);
+  await click("Claim all");
+  await screen.findByText("Confirm points");
+  const outside = screen.getByText("Other section");
+  outside.focus();
+  fireEvent.click(screen.getByText("Confirm points"));
+  await screen.findByText("Review next bonus");
+  expect(outside).toHaveFocus();
+});
+test("a previous task shortcut cannot start a second review during a winner queue", async () => {
+  readBonuses.mockResolvedValueOnce(bonuses(prize)).mockResolvedValue(bonuses());
+  render(<ProfileTaskClaims {...panel} campaignIds={campaigns}/>);
+  await click("Claim all task rewards");
+  await click("Continue to wallet");
+  await finishClaim([{...row,pools:row.pools.slice(1)}]);
+  expect(screen.getByText("Review next claim · 1 point")).toBeEnabled();
+  await click(/^Claim all$/);
+  await screen.findByText("Confirm points");
+  expect(screen.queryByText(/Review next claim/)).toBeNull();
+  await click("Confirm points");
+  await screen.findByText("Review task rewards");
+  expect(screen.queryByText(/Review next claim/)).toBeNull();
+  expect(prepareCompletionClaim).toHaveBeenCalledTimes(1);
+  jest.mocked(hasArchivedCompletionClaim).mockReturnValue(true);
+  await click("Close review");
+  expect(await screen.findByText("Review next claim · 1 point")).toBeEnabled();
+  expect(signCompletionClaim).toHaveBeenCalledTimes(1);
+  expect(broadcastCompletionClaim).toHaveBeenCalledTimes(1);
+});
+test.each(["signed","saved-before-scope-change","cancelled"])("a remount waits for a winner signature before offering any actions (%s)", async outcome => {
+  let release!: () => void;
+  const saved = outcome !== "cancelled";
+  const sign = jest.fn(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    readBonuses.mockResolvedValue(bonuses({...prize,pending:saved}));
+    if (outcome !== "signed") throw Error(outcome);
+    return "signed";
+  });
+  const request = trackWinnerSignature(scope.lockHash, sign).catch(error => error.message);
+  const waiting = pendingWinnerSignature(scope.lockHash);
+  const duplicate = jest.fn();
+  readBonuses.mockResolvedValue(bonuses(prize));
+  try {
+    await expect(trackWinnerSignature(scope.lockHash.toUpperCase(), duplicate)).rejects.toThrow(/already open/);
+    expect(duplicate).not.toHaveBeenCalled();
+    expect(pendingWinnerSignature(otherId)).toBeUndefined();
+    render(<ProfileTaskClaims {...panel} campaignIds={campaigns}/>);
+    await act(async () => {});
+    expect(screen.getByText(/Waiting for the previous wallet request/)).toBeVisible();
+    expect(readBonuses).not.toHaveBeenCalled();
+    expect(readTaskRewards).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+  } finally {
+    await act(async () => { release(); await request; });
+  }
+  await expect(waiting).resolves.toBeUndefined();
+  await expect(request).resolves.toBe(outcome);
+  expect(pendingWinnerSignature(scope.lockHash)).toBeUndefined();
+  expect(await screen.findByRole("link",{name:saved ? "Check confirmation" : "Claim winner bonus"})).toHaveAttribute("href",prize.href);
+  expect(readTaskRewards).toHaveBeenCalledTimes(1);
+  expect(readBonuses).toHaveBeenCalledTimes(1);
+  expect(sign).toHaveBeenCalledTimes(1);
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+  expect(broadcastCompletionClaim).not.toHaveBeenCalled();
+});
+test("a late winner prompt cannot block a different wallet or replace its rewards", async () => {
+  let release!: () => void;
+  const request = trackWinnerSignature(scope.lockHash, () => new Promise<void>(resolve => {release = resolve;}));
+  const nextLock = ccc.Script.from({...lock,args:"0x22"});
+  const nextScope = {...scope,walletLock:nextLock,lockHash:nextLock.hash()};
+  readBonuses.mockResolvedValue(bonuses(otherPrize));
+  try {
+    const view = render(<ProfileTaskClaims {...panel} campaignIds={both}/>);
+    expect(screen.getByText(/Waiting for the previous wallet request/)).toBeVisible();
+    view.rerender(<ProfileTaskClaims {...panel} scope={nextScope} userId="other" campaignIds={both}/>);
+    expect(await screen.findByRole("link",{name:"Claim winner bonus"})).toHaveAttribute("href",otherPrize.href);
+    readBonuses.mockResolvedValue(bonuses({...prize,pending:true}));
+  } finally {
+    await act(async () => {release(); await request;});
+  }
+  expect(screen.getByRole("link",{name:"Claim winner bonus"})).toHaveAttribute("href",otherPrize.href);
+  expect(screen.queryByText(/Check confirmation/)).toBeNull();
+  expect(readTaskRewards).toHaveBeenCalledTimes(1);
+  expect(readBonuses).toHaveBeenCalledTimes(1);
+});
+test("a native-only share of a mixed pool retains the verified Points claim route", async () => {
+  jest.mocked(readTaskRewards).mockResolvedValue([]);
+  readBonuses.mockResolvedValue(bonuses({...prize,points:0n}));
+  render(<ProfileTaskClaims {...panel} campaignIds={campaigns}/>);
+  await click("Claim all");
+  expect(await screen.findByText("Confirm points")).toBeVisible();
+  expect(screen.queryByText("Confirm native "+hash)).toBeNull();
+});
+test("Claim all stops when the second allocation changes, without signing or preparing a task", async () => {
+  readBonuses.mockResolvedValueOnce(bonuses(prize,otherPrize))
+    .mockResolvedValue(bonuses({...otherPrize,qaudt:999n}));
+  render(<ProfileTaskClaims {...panel} campaignIds={both}/>);
+  await screen.findByText("Winner bonus · 1st place");
+  await click(/^Claim all$/);
+  await click("Confirm points");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your rewards changed");
+  expect(screen.queryByText("Review next bonus")).toBeNull();
+  expect(prepareCompletionClaim).not.toHaveBeenCalled();
+  await click("Close review");
+  expect(screen.queryByRole("region",{name:"Claim all rewards"})).toBeNull();
+});
+test("a profile switch clears the winner queue and a pending winner is never batched", async () => {
+  readBonuses.mockResolvedValueOnce(bonuses(prize,otherPrize)).mockResolvedValue(bonuses({...otherPrize,pending:true}));
+  const view = render(<ProfileTaskClaims {...panel} campaignIds={both}/>);
+  await screen.findByText("Winner bonus · 1st place");
+  await click(/^Claim all$/);
+  await screen.findByText("Confirm points");
+  view.rerender(<ProfileTaskClaims {...panel} scope={{...scope,lockHash:ccc.hexFrom(otherId)}} campaignIds={both}/>);
+  expect(screen.queryByText("Confirm points")).toBeNull();
+  await screen.findByRole("link",{name:"Check confirmation"});
+  expect(screen.queryByRole("button",{name:"Claim all"})).toBeNull();
+});
+test("a mixed queue hands off to the original task selection only after a separate review", async () => {
+  readBonuses.mockResolvedValueOnce(bonuses(prize)).mockResolvedValue(bonuses());
+  render(<ProfileTaskClaims {...panel} campaignIds={campaigns}/>);
+  await screen.findByText("Winner bonus · 1st place");
+  await click(/^Claim all$/);
+  await click("Confirm points");
+  await screen.findByText("Review task rewards");
+  expect(prepareCompletionClaim).not.toHaveBeenCalled();
+  await click("Review task rewards");
+  expect(prepareCompletionClaim).toHaveBeenCalledWith(mockSigner,"ckb",expect.any(Function),[row.pools[0].outPoint]);
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+});
+test("a partial read keeps verified links, retries only bonuses and leaves task batches separate", async () => {
+  readBonuses.mockResolvedValueOnce({bonuses:[prize], incomplete:true}).mockResolvedValueOnce(bonuses(prize,otherPrize));
+  render(<ProfileTaskClaims {...panel} campaignIds={both}/>);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Some winner bonuses could not be verified");
+  expect(screen.queryByRole("button",{name:"Claim all"})).toBeNull();
+  expect(screen.getByRole("link", {name:"Claim winner bonus"})).toHaveAttribute("href", prize.href);
+  expect(count).toHaveBeenLastCalledWith(2);
+  await click("Refresh winner bonuses");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getAllByRole("link",{name:"Claim winner bonus"})).toHaveLength(2);
+  expect(count).toHaveBeenLastCalledWith(3);
+  expect(readTaskRewards).toHaveBeenCalledTimes(1);
+  await click("Claim all task rewards");
+  expect(prepareCompletionClaim).toHaveBeenCalledWith(mockSigner,"ckb",expect.any(Function),[row.pools[0].outPoint]);
+  expect(screen.queryByRole("link",{name:"Claim winner bonus"})).toBeNull();
+});
+test("a campaign discovery error cannot produce an empty state and retries discovery first", async () => {
+  const retryCampaigns = jest.fn();
+  jest.mocked(readTaskRewards).mockResolvedValue([]);
+  const view = render(<ProfileTaskClaims {...panel} retryCampaigns={retryCampaigns}/>);
+  await click("Refresh winner bonuses");
+  expect(retryCampaigns).toHaveBeenCalledTimes(1);
+  expect(readBonuses).not.toHaveBeenCalled();
+  expect(screen.queryByText(/caught up/)).toBeNull();
+  view.rerender(<ProfileTaskClaims {...panel} loadingCampaigns/>);
+  expect(screen.getByRole("status")).toHaveTextContent("Checking your rewards");
+  readBonuses.mockRejectedValueOnce(Error("timeout")).mockResolvedValueOnce(bonuses());
+  view.rerender(<ProfileTaskClaims {...panel} campaignIds={both}/>);
+  await screen.findByRole("alert");
+  expect(screen.queryByText(/caught up/)).toBeNull();
+  await click("Refresh winner bonuses");
+  expect(screen.getByText(/caught up with your task rewards and winner bonuses/)).toBeVisible();
+});
+test("a pending winner receipt remains recoverable alongside a task receipt without exposing another claim", async () => {
+  mockReceipt = sent;
+  readBonuses.mockResolvedValue(bonuses({...prize,rank:null,points:0n,native:0n,pending:true},otherPrize));
+  render(<ProfileTaskClaims {...panel} campaignIds={both}/>);
+  expect(await screen.findByRole("link",{name:"Check winner confirmation"})).toHaveAttribute("href",prize.href);
+  expect(screen.getByText("Pending confirmation")).toBeVisible();
+  expect(screen.queryByRole("link",{name:"Claim winner bonus"})).toBeNull();
+  expect(count).toHaveBeenLastCalledWith(0);
+  await finishClaim([]);
+  expect(screen.getByRole("link",{name:"Check confirmation"})).toHaveAttribute("href",prize.href);
+  expect(screen.getByRole("link",{name:"Claim winner bonus"})).toHaveAttribute("href",otherPrize.href);
+  expect(count).toHaveBeenLastCalledWith(1);
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+});
+test("a late wallet or campaign read cannot replace the current profile's bonuses", async () => {
+  jest.mocked(readTaskRewards).mockResolvedValue([]);
+  let release!: () => void;
+  readBonuses.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve(bonuses(prize));
+  })).mockResolvedValueOnce(bonuses(otherPrize));
+  const view = render(<ProfileTaskClaims {...panel} campaignIds={both}/>);
+  const stillCurrent = readBonuses.mock.calls[0][4];
+  const nextLock = ccc.Script.from({...lock,args:"0x22"});
+  const nextScope = {...scope,walletLock:nextLock,lockHash:nextLock.hash()};
+  view.rerender(<ProfileTaskClaims {...panel} scope={nextScope} userId="other" campaignIds={both}/>);
+  expect(await screen.findByRole("link",{name:"Claim winner bonus"})).toHaveAttribute("href",otherPrize.href);
+  expect(stillCurrent()).toBe(false);
+  await act(async () => release());
+  expect(screen.queryByText(prize.title)).toBeNull();
+  expect(screen.getByRole("link",{name:"Claim winner bonus"})).toHaveAttribute("href",otherPrize.href);
+  view.rerender(<ProfileTaskClaims {...panel} scope={nextScope} userId="other" campaignIds={[]}/>);
+  expect(screen.queryByText(otherPrize.title)).toBeNull();
+  expect(count).toHaveBeenLastCalledWith(0);
+  expect(readBonuses).toHaveBeenCalledTimes(2);
+});
 test.each([1, 2])("a mixed winner in place %i can open their personal claim even without task rewards", async rank => {
   jest.mocked(readTaskRewards).mockResolvedValue([]);
-  jest.mocked(readProfileMixedWinner).mockResolvedValue({...prize, rank, points:rank === 1 ? 1n : 0n});
-  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
+  readBonuses.mockResolvedValue(bonuses({...prize, rank, points:rank === 1 ? 1n : 0n}));
+  render(<ProfileTaskClaims scope={scope} campaignIds={campaigns} userId="test" onCount={count} onConfirmed={confirmed}/>);
   expect(await screen.findByRole("link", {name:"Claim winner bonus"}))
     .toHaveAttribute("href", "/revamp/rewards/qa/" + hash + "/token-claims?asset=points");
-  expect(screen.getByText("Winner bonus · Place " + rank)).toBeVisible();
+  expect(screen.getByText(rank === 1 ? "Winner bonus · 1st place" : "Winner bonus · 2nd place")).toBeVisible();
   expect(screen.getByText("1 tCKB")).toBeVisible();
   expect(screen.queryAllByText("1 point")).toHaveLength(rank === 1 ? 1 : 0);
   expect(screen.queryByText(/caught up/)).toBeNull();
@@ -78,9 +352,9 @@ test.each([1, 2])("a mixed winner in place %i can open their personal claim even
   expect(prepareCompletionClaim).not.toHaveBeenCalled();
 });
 test("the winner and task share column headers, but task claims never include the separate winner pool", async () => {
-  jest.mocked(readProfileMixedWinner).mockResolvedValue(prize);
-  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
-  await screen.findByText("Winner bonus · Place 1");
+  readBonuses.mockResolvedValue(bonuses(prize));
+  render(<ProfileTaskClaims scope={scope} campaignIds={campaigns} userId="test" onCount={count} onConfirmed={confirmed}/>);
+  await screen.findByText("Winner bonus · 1st place");
   const table = within(screen.getByRole("table", {name:"Available rewards"}));
   const [header, winner, task] = table.getAllByRole("row");
   expect(within(header).getAllByRole("columnheader")).toHaveLength(3);
@@ -136,8 +410,8 @@ test("a late preview never steals focus from another control", async () => {
 });
 
 test("claim all excludes the separate winner payout and pending winner claims are check-only", async () => {
-  jest.mocked(readProfileMixedWinner).mockResolvedValue({...prize,pending:true});
-  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
+  readBonuses.mockResolvedValue(bonuses({...prize,pending:true}));
+  render(<ProfileTaskClaims scope={scope} campaignIds={campaigns} userId="test" onCount={count} onConfirmed={confirmed}/>);
   expect(await screen.findByRole("link", {name:"Check confirmation"})).toHaveAttribute("href", "/revamp/rewards/qa/" + hash + "/token-claims?asset=points");
   expect(screen.queryByText("Claim winner bonus")).toBeNull();
   expect(count).toHaveBeenLastCalledWith(1);
@@ -149,8 +423,8 @@ test("claim all excludes the separate winner payout and pending winner claims ar
 
 test("restores both receipts without enabling a new winner or task claim", async () => {
   mockReceipt = sent;
-  jest.mocked(readProfileMixedWinner).mockResolvedValue({...prize,pending:true});
-  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
+  readBonuses.mockResolvedValue(bonuses({...prize,pending:true}));
+  render(<ProfileTaskClaims scope={scope} campaignIds={campaigns} userId="test" onCount={count} onConfirmed={confirmed}/>);
   const winner = {name:"Check winner confirmation"};
   expect(await screen.findByRole("link",winner)).toHaveAttribute("href", "/revamp/rewards/qa/" + hash + "/token-claims?asset=points");
   expect(screen.getByRole("button",{name:"Check confirmation"})).toBeEnabled();
@@ -166,9 +440,9 @@ test("restores both receipts without enabling a new winner or task claim", async
 });
 test("a fresh winner claim still waits for the pending task receipt", async () => {
   mockReceipt = sent;
-  jest.mocked(readProfileMixedWinner).mockResolvedValue(prize);
-  render(<ProfileTaskClaims scope={scope} mixedParticipant userId="test" onCount={count} onConfirmed={confirmed}/>);
-  await screen.findByText("Winner bonus · Place 1");
+  readBonuses.mockResolvedValue(bonuses(prize));
+  render(<ProfileTaskClaims scope={scope} campaignIds={campaigns} userId="test" onCount={count} onConfirmed={confirmed}/>);
+  await screen.findByText("Winner bonus · 1st place");
   expect(screen.queryByRole("link",{name:/Claim winner bonus|Check winner confirmation/})).toBeNull();
   expect(count).toHaveBeenLastCalledWith(0);
   await finishClaim([]);
@@ -498,6 +772,26 @@ test("Claim selects only its source while Claim all includes both sources", asyn
   expect(signCompletionClaim).not.toHaveBeenCalled();
   expect(broadcastCompletionClaim).not.toHaveBeenCalled();
 });
+test("keeps actions visibly locked across a wallet switch until the old request finishes", async () => {
+  const app = mount();
+  let release!: () => void;
+  jest.mocked(prepareCompletionClaim).mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve(prepared as never);
+  }));
+  await click("Claim all");
+  await screen.findByText("Preparing your claim…");
+  const nextLock = ccc.Script.from({codeHash:lock.codeHash, hashType:"type", args:"0x22"});
+  const nextScope = {...scope, walletLock:nextLock, lockHash:nextLock.hash()};
+  mockSigner.getRecommendedAddressObj.mockResolvedValue({script:nextLock});
+  app.rerender(<ProfileTaskClaims {...panel} scope={nextScope} userId="other"/>);
+  expect(await screen.findByRole("button", {name:"Claim all"})).toBeDisabled();
+  expect(screen.getByText(/Waiting for the previous wallet request/)).toBeVisible();
+  await act(async () => release());
+  expect(await screen.findByRole("button", {name:"Claim all"})).toBeEnabled();
+  expect(screen.queryByText("Continue to wallet")).toBeNull();
+  expect(signCompletionClaim).not.toHaveBeenCalled();
+});
+
 test("a wallet switch before signing closes the stale review", async () => {
   mount();
   await click(/Claim rewards for Test campaign/);

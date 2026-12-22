@@ -6,6 +6,7 @@ import {useHeaderAccount} from "@/lib/revamp/use-header-account";
 import {readPublicContributors, type PublicContributor} from "@/lib/revamp/public-leaderboard-model";
 import {readPublicTips} from "@/lib/revamp/admin-tipping-model";
 import {readProtocolAdminRegistry,type AdminRegistrySnapshot} from "@/lib/revamp/admin-registry-service";
+import {resolvePublicWallet} from "@/lib/revamp/public-wallet";
 import {PublicTippingPage} from "../public-tipping";
 
 const mockOpen = jest.fn();
@@ -34,7 +35,7 @@ jest.mock("@/lib/revamp/admin-tipping-model", () => ({
 }));
 jest.mock("@/lib/revamp/admin-registry-service", () => ({readProtocolAdminRegistry:jest.fn(async()=>null)}));
 jest.mock("@/lib/revamp/personal-tip-transactions", () => ({personalTipAssets:()=>[]}));
-jest.mock("@/lib/revamp/public-wallet", () => ({}));
+jest.mock("@/lib/revamp/public-wallet", () => ({resolvePublicWallet:jest.fn()}));
 jest.mock("@/lib/revamp/admin-rewards-model", () => ({formatRewardAmount:String}));
 jest.mock("@/lib/revamp/profile-model", () => ({
   withProfileDeadline:(read:(s:AbortSignal)=>unknown,signal:AbortSignal)=>read(signal),
@@ -44,7 +45,7 @@ let mockVerificationHref:string|null;
 jest.mock("@/lib/revamp/qa-telegram", () => ({tippingVerificationHref:()=>mockVerificationHref}));
 jest.mock("../site-shell", () => ({RevampSiteShell:({children}:{children:ReactNode})=>children}));
 jest.mock("../community-shared", () => ({CommunityHero:()=>null}));
-jest.mock("../personal-tip", () => ({}));
+jest.mock("../personal-tip", () => ({DirectTipModal:()=> <div role="dialog">Tip review</div>}));
 jest.mock("../tipping-pool-chart", () => ({TippingPoolChart:()=>null}));
 jest.mock("../ui", () => ({
   RevampButton:({asChild,children,...props}:ComponentProps<"button">&{asChild?:boolean})=>
@@ -343,4 +344,41 @@ test("the public list waits for expiration policy and lets the visitor retry a f
   rejectPolicy(new Error("Policy unavailable"));
   fireEvent.click(await screen.findByRole("button",{name:"Retry proposals"}));
   expect(await screen.findByRole("link",{name:"Public builder"})).toBeVisible();
+});
+
+test.each(["account switch","expiry","recipient mismatch","duplicate click"])(
+  "keeps proposal consent bound to the original action during recipient lookup: %s", async kind => {
+    let finish!: (person: PublicContributor) => void;
+    const pending = new Promise<PublicContributor>(resolve => {finish=resolve;});
+    jest.mocked(resolvePublicWallet).mockReturnValue(pending);
+    mockRows[0].expiresAt=Date.now()+60_000;
+    try {
+      const app=mount();
+      const add=await screen.findByRole("button",{name:"Add tip"});
+      fireEvent.click(add);
+      if (kind==="duplicate click") fireEvent.click(add);
+      if (kind==="account switch") {app.change("two");app.change("one");}
+      if (kind==="expiry") jest.spyOn(Date,"now").mockReturnValue(mockRows[0].expiresAt);
+      const id=kind==="recipient mismatch" ? "another" : "other";
+      await act(async () => {finish({lockHash:id,lock:{hash:()=>id}} as unknown as PublicContributor);await pending;});
+      expect(resolvePublicWallet).toHaveBeenCalledTimes(1);
+      if (kind==="expiry") expect(link("Public builder")).toBeNull();
+      if (kind==="duplicate click") expect(screen.getByRole("dialog")).toBeVisible();
+      else expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {mockRows[0].expiresAt=null;jest.restoreAllMocks();}
+  }
+);
+
+test("an overdue tip click removes the expired proposal before resolving a recipient or opening a wallet", async () => {
+  mockRows[0].expiresAt=Date.now()+60_000;
+  try {
+    mount();
+    const add=await screen.findByRole("button",{name:"Add tip"});
+    jest.spyOn(Date,"now").mockReturnValue(mockRows[0].expiresAt);
+    fireEvent.click(add);
+    expect(link("Public builder")).toBeNull();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(resolvePublicWallet).not.toHaveBeenCalled();
+    expect(mockOpen).not.toHaveBeenCalled();
+  } finally {mockRows[0].expiresAt=null;jest.restoreAllMocks();}
 });

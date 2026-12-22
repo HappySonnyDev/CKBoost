@@ -2,7 +2,7 @@ import "@testing-library/jest-dom";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import {
   QA_ACHIEVEMENTS_OWNER, QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_ADDRESS, QA_FIRST_WIN_REGISTRY, QA_TELEGRAM_BADGE_ADDRESS,
-  QA_FIRST_WIN_LOCK, QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK,
+  QA_FIRST_WIN_LOCK, QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK, QA_D08_WIN_ADDRESS, QA_D08_WIN_LOCK,
 } from "@/lib/revamp/qa-achievements-pins";
 import { ProfileBadgesPage } from "../profile-badges-page";
 
@@ -55,15 +55,18 @@ it("refreshes only badges without resetting the wallet scope on confirmation and
   expect(screen.queryByText(QA_FIRST_WIN_ADDRESS)).toBeNull();
 });
 
-it("offers the D05 winner's verified badge only under their own profile and lock", async () => {
+it.each([
+  {label:"D05", winner:QA_D05_WIN_ADDRESS, lock:QA_D05_WIN_LOCK},
+  {label:"D08", winner:QA_D08_WIN_ADDRESS, lock:QA_D08_WIN_LOCK},
+])("offers the $label winner's verified badge only under their own profile and lock", async ({winner,lock}) => {
   const view = render(<ProfileBadgesPage />);
   expect(await screen.findByRole("button", { name: QA_FIRST_WIN_ADDRESS })).toBeVisible();
-  mockAccount.mockReturnValue({ ...account, address: QA_D05_WIN_ADDRESS });
+  mockAccount.mockReturnValue({ ...account, address: winner });
   view.rerender(<ProfileBadgesPage />);
   expect(screen.queryByRole("button", { name: /^ckt1/ })).toBeNull();
-  mockAccount.mockReturnValue({ ...account, address: QA_D05_WIN_ADDRESS, lockHash: QA_D05_WIN_LOCK });
+  mockAccount.mockReturnValue({ ...account, address: winner, lockHash: lock });
   view.rerender(<ProfileBadgesPage />);
-  expect(await screen.findByRole("button", { name: QA_D05_WIN_ADDRESS })).toBeVisible();
+  expect(await screen.findByRole("button", { name: winner })).toBeVisible();
   expect(screen.queryByText(QA_FIRST_WIN_ADDRESS)).toBeNull();
   mockData.mockReturnValue({ ...data, badges: [{ ...badge, claimed: true, claimable: false }] });
   view.rerender(<ProfileBadgesPage />);
@@ -155,6 +158,73 @@ describe("First Submission", () => {
     mockRuntime.mockReturnValue(null);
     page.rerender(<ProfileBadgesPage />);
     expect(screen.getByRole("button", {name: "Claim badge"})).toBeDisabled();
+  });
+});
+
+describe("Telegram availability on other QA wallets", () => {
+  const first = { ...badge, id: QA_FIRST_WIN_REGISTRY + ":0", title: "First Submission", classification: "first-submission" };
+  const telegram = { ...badge, id: QA_FIRST_WIN_REGISTRY + ":2", title: "Telegram Verification",
+    classification: "telegram-verification", claimable: null, earnedAt: undefined };
+  const unknown = { ...data, eligibilityUnavailableReason: "Pending" };
+  const retry = () => screen.queryByRole("button", { name: "Retry badges" });
+  beforeEach(() => {
+    mockAccount.mockReturnValue({ ...account, address: QA_D08_WIN_ADDRESS, lockHash: QA_D08_WIN_LOCK });
+  });
+
+  it("keeps both D08 claims visible without a Telegram failure and retains the claimed count", async () => {
+    mockData.mockReturnValue({ ...unknown, badges: [first, badge, telegram] });
+    const page = render(<ProfileBadgesPage />);
+    const cards = screen.getAllByRole("article");
+    expect(cards).toHaveLength(2);
+    for (const card of cards)
+      expect(await within(card).findByRole("button", { name: QA_D08_WIN_ADDRESS })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Claimable (2)" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Claimed (0)" })).toBeVisible();
+    expect(screen.queryByText(/Telegram/)).toBeNull();
+    expect(retry()).toBeNull();
+
+    const won = { ...badge, claimed: true, claimable: false, claimedAt: 1797410000000 };
+    mockData.mockReturnValue({ ...unknown, badges: [first, won, telegram] });
+    page.rerender(<ProfileBadgesPage />);
+    expect(screen.getByRole("tab", { name: "Claimable (1)" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Claimed (1)" })).toBeVisible();
+    expect(screen.queryByText(/Telegram/)).toBeNull();
+    expect(retry()).toBeNull();
+
+    mockData.mockReturnValue({ ...unknown, badges: [{ ...first, claimed: true, claimable: false }, won, telegram] });
+    page.rerender(<ProfileBadgesPage />);
+    expect(screen.getByRole("tab", { name: "Claimable (—)" })).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("designated QA wallet");
+    expect(screen.queryByText(/caught up/)).toBeNull();
+    expect(retry()).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Claimed (2)" }));
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    expect(screen.queryByText(/Telegram/)).toBeNull();
+  });
+
+  it("keeps actual proof and registry errors retryable", () => {
+    mockData.mockReturnValue({ ...unknown, badges: [{ ...badge, claimable: null }, telegram] });
+    const page = render(<ProfileBadgesPage />);
+    expect(screen.getByText("Eligibility for First Quest Win could not be verified.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Retry badges" }));
+    expect(data.retry).toHaveBeenCalledTimes(1);
+    mockData.mockReturnValue({ ...unknown, error: "Registry timeout", badges: [telegram] });
+    page.rerender(<ProfileBadgesPage />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Registry timeout");
+    expect(retry()).toBeVisible();
+  });
+
+  it.each([
+    ["the designated wallet", () => mockAccount.mockReturnValue({ ...account, address: QA_TELEGRAM_BADGE_ADDRESS })],
+    ["a non-QA build", () => mockRuntime.mockReturnValue(null)],
+    ["a different registry", () => mockData.mockReturnValue({ ...unknown, badges: [{ ...telegram, id: "other:2" }] })],
+    ["another classification", () => mockData.mockReturnValue({ ...unknown, badges: [{ ...telegram, classification: "other" }] })],
+  ] as const)("keeps the normal verification notice for %s", (_, change) => {
+    mockData.mockReturnValue({ ...unknown, badges: [telegram] });
+    change();
+    render(<ProfileBadgesPage />);
+    expect(screen.getByText("Eligibility for Telegram Verification could not be verified.")).toBeVisible();
+    expect(retry()).toBeVisible();
   });
 });
 

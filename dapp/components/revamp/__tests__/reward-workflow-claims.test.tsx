@@ -1,7 +1,8 @@
 import React,{StrictMode} from "react";
-import {render,screen,fireEvent,waitFor} from "@testing-library/react";
+import {act,render,screen,fireEvent,waitFor} from "@testing-library/react";
 import {RevampThemeProvider} from "../theme";
 import {RewardWorkflowClaims} from "../reward-workflow-claims";
+import {trackWinnerSignature} from "@/lib/revamp/profile-winner-signing";
 import {readWorkflowClaims,prepareWorkflowClaim,signWorkflowClaim,broadcastWorkflowClaim,checkWorkflowClaim,type WorkflowClaimReceipt} from "@/lib/revamp/reward-workflow-claims";
 const id=`0x${"5".repeat(64)}`,actor=`0x${"6".repeat(64)}`,user=`0x${"7".repeat(64)}`,mockClient={},mockOpen=jest.fn();let mockSigner:unknown,mockReceipt:WorkflowClaimReceipt|null=null;
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{...jest.requireActual("@ckb-ccc/core"),useSigner:()=>mockSigner,useCcc:()=>({client:mockClient,open:mockOpen})}}));
@@ -40,4 +41,115 @@ test("switching account while preparing cannot expose the previous wallet's sign
 });
 test("StrictMode and disconnected loading never sign automatically",async()=>{
   const view=mount(true);await screen.findByRole("button",{name:"Review reward claim"});view.unmount();mockSigner=undefined;mount();fireEvent.click(screen.getByRole("button",{name:"Connect wallet"}));expect(mockOpen).toHaveBeenCalledTimes(1);expect(signWorkflowClaim).not.toHaveBeenCalled();
+});
+
+test("returning to the native claim page waits for a wallet prompt from the previous page", async () => {
+  let release!: () => void;
+  const pending = trackWinnerSignature(actor,()=>new Promise<void>(resolve => { release = resolve; }));
+  await act(async () => { mount(); });
+  const earlyReads = jest.mocked(readWorkflowClaims).mock.calls.length;
+  await act(async () => { mockReceipt=receipt; release(); await pending; });
+  expect(earlyReads).toBe(0);
+  expect(await screen.findByRole("button",{name:"Check claim confirmation"})).toBeEnabled();
+  expect(signWorkflowClaim).not.toHaveBeenCalled();
+  expect(broadcastWorkflowClaim).not.toHaveBeenCalled();
+});
+describe("Profile Claim all · native winner", () => {
+  const onConfirmed = jest.fn(), onBusyChange = jest.fn();
+  function inline(native = 100000000n, units = 0n) {
+    return render(<RevampThemeProvider><RewardWorkflowClaims campaignTypeId={id}
+      inlineClaim={{actorLockHash:actor, native, units, onConfirmed, onBusyChange}} /></RevampThemeProvider>);
+  }
+  test("stays inline and advances only after explicit review, signature, submission and six confirmations", async () => {
+    jest.mocked(signWorkflowClaim).mockImplementationOnce(async () => mockReceipt = {...receipt,phase:"signed"});
+    jest.mocked(broadcastWorkflowClaim).mockImplementationOnce(async () => mockReceipt = receipt);
+    jest.mocked(checkWorkflowClaim).mockResolvedValueOnce({status:"confirmed",confirmations:5})
+      .mockResolvedValueOnce({status:"confirmed",confirmations:6});
+    const {container} = inline();
+    await review();
+    expect(signWorkflowClaim).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button",{name:"Sign & claim rewards"}));
+    await screen.findByText(/Claim submitted/);
+    expect(container.querySelector("main,h1,nav,a,#revamp-main")).toBeNull();
+    const check = screen.getByRole("button",{name:"Check claim confirmation"});
+    fireEvent.click(check);
+    await screen.findByRole("alert");
+    expect(onConfirmed).not.toHaveBeenCalled();
+    fireEvent.click(check);
+    fireEvent.click(check);
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    expect(signWorkflowClaim).toHaveBeenCalledTimes(1);
+    expect(broadcastWorkflowClaim).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+  test.each([[999n,0n],[100000000n,1n]])("rejects a stale allocation %s + %s", async (native, units) => {
+    inline(native, units);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Exit Claim all");
+    expect(screen.queryByText("Review reward claim")).toBeNull();
+    expect(prepareWorkflowClaim).not.toHaveBeenCalled();
+  });
+  test("rechecks the actual signer immediately before signing", async () => {
+    let active = actor;
+    mockSigner = {client:mockClient,getRecommendedAddressObj:async () => ({script:{hash:() => active}})};
+    inline();
+    await review();
+    active = user;
+    fireEvent.click(screen.getByRole("button",{name:"Sign & claim rewards"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Exit Claim all");
+    expect(signWorkflowClaim).not.toHaveBeenCalled();
+    expect(broadcastWorkflowClaim).not.toHaveBeenCalled();
+  });
+  test.each([{campaignTypeId:user},{actorLockHash:user},{amountShannons:"90000000"}])("mismatched unsigned preview %j is blocked", async patch => {
+    jest.mocked(prepareWorkflowClaim).mockResolvedValueOnce({...prepared,...patch} as never);
+    inline();
+    fireEvent.click(await screen.findByRole("button",{name:"Review reward claim"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Exit Claim all");
+    expect(screen.queryByText("Sign & claim rewards")).toBeNull();
+    expect(signWorkflowClaim).not.toHaveBeenCalled();
+  });
+  test("a replacement receipt for the same amount cannot advance the old step", async () => {
+    mockReceipt = receipt;
+    inline();
+    const check = await screen.findByRole("button",{name:"Check claim confirmation"});
+    mockReceipt = {...receipt,transactionHash:`0x${"8".repeat(64)}`};
+    fireEvent.click(check);
+    expect(await screen.findByRole("alert")).toHaveTextContent("saved claim changed");
+    expect(checkWorkflowClaim).not.toHaveBeenCalled();
+    expect(onConfirmed).not.toHaveBeenCalled();
+  });
+  test("a different saved amount remains inspectable but never submitted or counted", async () => {
+    mockReceipt = {...receipt,phase:"signed",amountShannons:"90000000"};
+    jest.mocked(checkWorkflowClaim).mockResolvedValueOnce({status:"confirmed",confirmations:6});
+    inline();
+    const check = await screen.findByRole("button",{name:"Check claim confirmation"});
+    expect(screen.queryByText("Submit saved claim")).toBeNull();
+    await act(async () => { fireEvent.click(check); });
+    expect(checkWorkflowClaim).toHaveBeenCalledWith(mockClient,mockReceipt,expect.any(Function),undefined);
+    expect(screen.getByText(/Saved claim: confirmed/)).toBeVisible();
+    expect(onConfirmed).not.toHaveBeenCalled();
+    expect(broadcastWorkflowClaim).not.toHaveBeenCalled();
+  });
+  test("a matching saved claim can finish after the live allocation has been spent", async () => {
+    mockReceipt = receipt;
+    jest.mocked(readWorkflowClaims).mockResolvedValue({...data,amount:0n,canClaim:false} as never);
+    jest.mocked(checkWorkflowClaim).mockResolvedValueOnce({status:"confirmed",confirmations:6});
+    inline();
+    fireEvent.click(await screen.findByRole("button",{name:"Check claim confirmation"}));
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    expect(signWorkflowClaim).not.toHaveBeenCalled();
+  });
+  test("closing the step while confirmation is pending suppresses the callback", async () => {
+    mockReceipt = receipt;
+    let finish!: () => void;
+    jest.mocked(checkWorkflowClaim).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({status:"confirmed",confirmations:6});
+    }));
+    const step = inline();
+    fireEvent.click(await screen.findByRole("button",{name:"Check claim confirmation"}));
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+    step.unmount();
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
+    await act(async () => finish());
+    expect(onConfirmed).not.toHaveBeenCalled();
+  });
 });

@@ -141,7 +141,58 @@ describe("rejection cut-off", () => {
     await act(async () => pending.resolve(stored = {...signed, expiresAt}));
     expect(await screen.findByRole("button", {name: "Check confirmation"})).toBeEnabled();
     expect(screen.queryByRole("button", {name: "Submit saved signature"})).toBeNull();
+    fireEvent.click(button("Check confirmation"));
+    expect(await screen.findByRole("status")).toHaveTextContent(/No broadcast attempt is recorded/);
+    expect(screen.queryByText(/Awaiting six canonical/)).toBeNull();
+    expect(stored?.phase).toBe("signed");
+    expect(transport.archiveConfirmed).not.toHaveBeenCalled();
+    expect(transport.sign).toHaveBeenCalledTimes(1);
     expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test.each([true, false])("a late wallet result after expiry restores only an actual same-page receipt (saved %s)", async saved => {
+    const pending = deferred<void>();
+    transport.sign.mockImplementationOnce(async () => {
+      await pending.promise;
+      // The transport can save the signature before its final session check fails.
+      if (saved) stored = {...signed, expiresAt};
+      throw new Error("Session closed");
+    });
+    const page = mount(proposal);
+    fireEvent.click(await preview());
+    await waitFor(() => expect(transport.sign).toHaveBeenCalledTimes(1));
+    jest.setSystemTime(expiresAt);
+    page.unmount();
+    const open = jest.fn();
+    render(<RevampThemeProvider>
+      <CheckSavedRejection id={row.id} actor={actor} onOpen={open} />
+      <CheckSavedRejection id={row.id} actor={other} onOpen={open} />
+    </RevampThemeProvider>);
+    expect(screen.queryByRole("button")).toBeNull();
+    await act(async () => {pending.resolve();});
+    if (saved) {
+      fireEvent.click(button("Check saved rejection"));
+      expect(open).toHaveBeenCalledTimes(1);
+    } else {
+      expect(screen.queryByRole("button")).toBeNull();
+    }
+    expect(transport.sign).toHaveBeenCalledTimes(1);
+    expect(transport.broadcast).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  test("a signed receipt that advances during the check reports the recorded attempt", async () => {
+    stored = signed;
+    const pending = deferred<boolean>();
+    confirm.mockReturnValueOnce(pending.promise);
+    mount({...proposal, status:"expired"});
+    fireEvent.click(await screen.findByRole("button", {name:"Check confirmation"}));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    stored = attempted;
+    await act(async () => pending.resolve(false));
+    expect(screen.getByRole("status")).toHaveTextContent(/Awaiting six canonical/);
+    expect(transport.broadcast).not.toHaveBeenCalled();
+    expect(transport.sign).not.toHaveBeenCalled();
   });
 
   test("an old unsent signature cannot be sent from a suspended tab", async () => {

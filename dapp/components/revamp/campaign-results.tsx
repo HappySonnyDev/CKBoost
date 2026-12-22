@@ -48,10 +48,16 @@ function Participant({person,me,avatar=false,unranked=false}:{person:Person;me?:
   </div>;
 }
 
+// Results can be published even when the escrow or recipient could not be
+// verified. A public claim status and this viewer's right to claim are distinct.
+function verifiedClaim(winner:Winner) {
+  if (winner.claimed || !winner.awards.length || (winner.pointsClaim && winner.payoutClaim)) return;
+  return winner.pointsClaim ?? winner.payoutClaim;
+}
+
 function winnerClaimHref(winner:Winner, me?:string|null, meLock?:string|null) {
-  const claim = winner.pointsClaim ?? winner.payoutClaim;
-  if (!claim || (winner.pointsClaim && winner.payoutClaim) || winner.claimed || !winner.awards.length ||
-    winner.id!==me?.toLowerCase() || claim.lockHash!==meLock?.toLowerCase()) return;
+  const claim = verifiedClaim(winner);
+  if (!claim || winner.id!==me?.toLowerCase() || claim.lockHash!==meLock?.toLowerCase()) return;
   const base=`/revamp/rewards/qa/${claim.campaignId}`;
   if (winner.pointsClaim) return base+"/token-claims?asset=points";
   if (winner.payoutClaim?.asset==="native") return base+"/claims";
@@ -61,6 +67,7 @@ function winnerClaimHref(winner:Winner, me?:string|null, meLock?:string|null) {
 function awardStatus(winner: Winner, unavailable = false) {
   if (!winner.awards.length) return winner.outside ? "Off-platform" : "Placement only";
   if (unavailable) return "Claim unavailable";
+  if (!winner.claimed && !verifiedClaim(winner)) return "Unclaimed";
   if (winner.outside) {
     const asset=winner.awards.length>1 ? "Testnet rewards" : / Points?$/.test(winner.awards[0]) ? "Points"
       : winner.awards[0].endsWith(" tCKB") ? "tCKB" : "QAUDT";
@@ -100,14 +107,17 @@ function WinnerCelebration({winner,title,claimHref}:{winner:Winner;title:string;
 }
 
 const countText=(count:number)=>count+(count===1?" winner":" winners");
-export function CampaignResultsPanel({results,me,meLock,reviewPath,timeZone}:{
+export function CampaignResultsPanel({results,me,meLock,reviewPath,timeZone,onRefresh}:{
   results:CampaignResults; me?:string|null; meLock?:string|null; reviewPath?:string; timeZone?:string;
+  onRefresh?:()=>void;
 }) {
   const groups=results.groups.filter(g=>g.winners.length);
   const count=new Set(groups.flatMap(g=>g.winners.map(w=>w.id))).size;
   const contributor = !reviewPath && me && meLock;
   const myIndex=results.rankings.findIndex(row=>row.id===me?.toLowerCase());
   const standing=results.rankings[myIndex];
+  const needsRefresh=groups.some(group=>group.winners.some(w=>!w.claimed && w.awards.length>0 &&
+    (!verifiedClaim(w) || (w.id===me?.toLowerCase() && !winnerClaimHref(w,me,meLock)))));
   return <div className={styles.results}>
     {contributor && groups.map(group=>{
       const winner=group.winners.find(w=>w.id===me.toLowerCase());
@@ -117,7 +127,10 @@ export function CampaignResultsPanel({results,me,meLock,reviewPath,timeZone}:{
         claimHref={winnerClaimHref(winner, me, meLock)}/>;
     })}
     <section className={styles.panel} aria-labelledby="winner-list">
-      <h2 id="winner-list">Winner list</h2>
+      <header className={styles.winnerHeading}>
+        <h2 id="winner-list">Winner list</h2>
+        {needsRefresh && onRefresh && <RevampButton variant="secondary" size="small" onClick={onRefresh}>Refresh results</RevampButton>}
+      </header>
       <p>{count ? results.publishedAt ? <time dateTime={new Date(results.publishedAt).toISOString()}>
         Published {new Intl.DateTimeFormat("en-US", {month:"short",day:"numeric",year:"numeric",timeZone}).format(results.publishedAt)}
       </time> : countText(count)+" · Results published" : results.rankings.length

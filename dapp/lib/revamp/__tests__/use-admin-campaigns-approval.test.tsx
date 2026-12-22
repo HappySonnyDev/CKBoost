@@ -6,6 +6,7 @@ import {useAdminCampaignsApproval} from "../use-admin-campaigns-approval";
 import type {useAdminCampaigns} from "../use-admin-campaigns";
 import {readDiscoveryProtocol,readDiscoveryCampaignExact} from "../discovery-cells";
 import {adminCampaignRows,readCampaignReviewRegistry} from "../admin-campaigns-model";
+import {rejectionDecision,rejectionTarget} from "../admin-registry-model";
 import {adminCampaignApprovalFixture} from "./admin-campaigns-fixtures";
 import {qaApprovalFixture} from "./qa-approval-fixtures";
 import type {AdminCampaignApprovalPlan} from "../admin-campaigns-approval";
@@ -32,6 +33,42 @@ function setup(){const f=mockFixture;let current=true,committed=false;const tx=m
  const hook=renderHook(({value})=>useAdminCampaignsApproval(value),{initialProps:{value:data}});return{...hook,data,address,send,noCache,client,tx,reload,replaceData:(value:ReturnType<typeof useAdminCampaigns>)=>hook.rerender({value}),setCurrent:(value:boolean)=>{current=value;}};
 }
 beforeEach(()=>{mockConfirmationTarget=1;localStorage.clear();jest.clearAllMocks();mockFixture=adminCampaignApprovalFixture();jest.spyOn(Date,"now").mockReturnValue(mockFixture.now);mockRuntime={network:"testnet",protocol:{typeHash:mockFixture.scope.protocolHash}};mockWritten=undefined;});
+it("waits for CCC preparation before prompting and stops prompting during signed transaction checks",async()=>{
+ const h=setup();
+ let finishPrepare!:()=>void, finishSigning!:()=>void, finishCheck!:()=>void;
+ const preparing=new Promise<void>(resolve=>{finishPrepare=resolve;});
+ const signing=new Promise<void>(resolve=>{finishSigning=resolve;});
+ const checking=new Promise<void>(resolve=>{finishCheck=resolve;});
+ const prepare=jest.fn(async(tx:ccc.TransactionLike)=>{await preparing;return ccc.Transaction.from(tx);});
+ const sign=jest.fn(async(tx:ccc.TransactionLike)=>{await signing;return ccc.Transaction.from(tx);});
+ Object.assign(h.data.signer!,{
+  sendTransaction:ccc.Signer.prototype.sendTransaction, signTransaction:ccc.Signer.prototype.signTransaction,
+  prepareTransaction:prepare,signOnlyTransaction:sign,
+ });
+ const send=h.send.getMockImplementation()!;
+ h.send.mockImplementation(async function(this:ccc.Client,value:ccc.TransactionLike){
+  await checking;
+  return send.call(this,value);
+ });
+ await act(async()=>{await h.result.current.preview(mockFixture.campaign);});
+ let approval!:Promise<void>;
+ act(()=>{approval=h.result.current.approve();});
+ await waitFor(()=>expect(prepare).toHaveBeenCalledTimes(1));
+ expect(h.result.current.operation?.phase).toBe("preparing");
+ expect(sign).not.toHaveBeenCalled();
+ await act(async()=>{finishPrepare();});
+ await waitFor(()=>expect(sign).toHaveBeenCalledTimes(1));
+ expect(h.result.current.operation?.phase).toBe("signing");
+ expect(h.send).not.toHaveBeenCalled();
+ await act(async()=>{finishSigning();});
+ await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(1));
+ expect(h.result.current.operation?.phase).toBe("verifying");
+ expect(h.noCache).not.toHaveBeenCalled();
+ await act(async()=>{finishCheck();await approval;});
+ expect(sign).toHaveBeenCalledTimes(1);
+ expect(h.noCache).toHaveBeenCalledTimes(1);
+ expect(h.result.current.operation?.phase).toBe("confirmed");
+});
 describe("isolated R142 approval",()=>{
  function campaign(){
   const f=qaApprovalFixture();
@@ -98,6 +135,16 @@ it("blocks a stale approve button after another administrator rejected the same 
  expect(h.result.current.operation?.error).toMatch(/was rejected/);
  expect(h.result.current.plan).toBeNull();
  expect(h.send).not.toHaveBeenCalled();
+});
+it("blocks a pending rejection recorded after the approval preview without treating it as a final review",async()=>{
+ const h=setup();
+ const entry={outPoint:ccc.OutPoint.from({txHash:mockHash("f"),index:0}),rejections:[]};
+ const pending={target:rejectionTarget(rejectionDecision(mockFixture.campaign,mockFixture.scope.lockHash,"")),transactionHash:mockHash("c")};
+ jest.mocked(readCampaignReviewRegistry).mockResolvedValueOnce(entry).mockResolvedValueOnce({...entry,pending});
+ await act(async()=>{const plan=await h.result.current.preview(mockFixture.campaign);await h.result.current.approve(plan);});
+ expect(h.result.current.operation?.error).toMatch(/rejection.*awaiting confirmation/);
+ expect(h.send).not.toHaveBeenCalled();
+ expect(h.noCache).not.toHaveBeenCalled();
 });
 it("does not broadcast when the reviewed registry is replaced during approval",async()=>{
  const h=setup();

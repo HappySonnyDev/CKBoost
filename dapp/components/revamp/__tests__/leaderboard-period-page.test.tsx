@@ -97,6 +97,7 @@ test("switching between a paid runner-up and an unpaid winner never shares their
     expect(screen.queryByText("Claimed")).toBeNull();
   };
   openWinner();
+  expect(screen.getByText("Review and sign each reward separately.")).toBeVisible();
   fireEvent.click(screen.getByRole("button",{name:"Claim all"}));
   expect(screen.getByRole("button",{name:"Confirm receipt"})).toBeVisible();
   mockOwner="0x11";
@@ -171,6 +172,24 @@ test("Points confirmations refresh the header and switching wallets does not mov
   expect(screen.queryByRole("button",{name:"Close receipt"})).toBeNull();
   expect(mockBoard.refreshClaim).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("heading",{name:"Your standing"})).not.toHaveFocus();
+});
+
+test("when every outstanding asset has a receipt, the batch checks existing claims without prompting for another signature",()=>{
+  const points={...period,id:"one_asset2",asset:{kind:"points",symbol:"Points",decimals:0}};
+  const paid={...period,id:"one_asset3",asset:{kind:"udt",symbol:"QAUDT",id:"token",decimals:0}};
+  mockBoard.poolResults=[period,points,paid].map(p=>({
+    period:p,settlement:{claims:[{...board.claimAllocations[0],claimed:p!==period,payout:{amount:4n}}]},
+  }));
+  for(const p of [period,points])localStorage.setItem(leaderboardClaimReceiptKey(scope,p.id,mockOwner),"receipt to validate");
+  render(<LeaderboardPage selectedPeriod="one"/>);
+  fireEvent.click(screen.getByRole("button",{name:"Check claim"}));
+  expect(screen.getByText("Check each saved transaction. No new signature is needed.")).toBeVisible();
+  expect(screen.queryByRole("button",{name:"Claim all"})).toBeNull();
+  expect(screen.getByRole("button",{name:"Check Points confirmation"})).toBeEnabled();
+  expect(screen.getByRole("button",{name:"Check CKB confirmation"})).toBeEnabled();
+  expect(screen.getByText("Claimed")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"Check all"}));
+  expect(screen.getByRole("button",{name:"Confirm receipt"})).toBeVisible();
 });
 
 test("after a reload a spent second asset keeps its receipt reachable for only its wallet and period",()=>{

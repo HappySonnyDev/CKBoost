@@ -128,7 +128,7 @@ async function readResultDetails(
   const pending=state.awards.filter(a=>!a.claimed && a.amounts.some(n=>n>0n));
   if (!pending.length) return results;
   try {
-    const route=await verifiedClaimRoute(client,protocol,campaign.cell,pool,state,tokenScript,current);
+    const route=await verifiedClaimRoute(client,protocol,campaign.cell,pool,state,current);
     if (!current()) return null;
     if (!route) return results;
     const {workflowRewardActor}=await import("./reward-workflow-funding");
@@ -161,9 +161,9 @@ function coversStorage(cell:ccc.Cell, reserved=0n) {
 
 // Use the confirmed pool's entire liability, never the displayed award label
 // or the organizer's separate Mainnet declaration, to select a claim builder.
-async function verifiedClaimRoute(
+export async function verifiedClaimRoute(
   client:ccc.Client, protocol:ccc.Cell, campaign:ccc.Cell, pool:ccc.Cell,
-  state:WorkflowState, tokenScript:ccc.Hex, current:()=>boolean,
+  state:WorkflowState, current:()=>boolean,
 ) {
   const {isMixedV2Campaign,isReviewerV2Campaign}=await import("./reward-workflow-code");
   if (!campaign.cellOutput.type || isReviewerV2Campaign(campaign.cellOutput.type)) return null;
@@ -175,14 +175,15 @@ async function verifiedClaimRoute(
   if (!mixed && totals[0]>0n) {
     if (totals.slice(1).some(n=>n!==0n) || state.awards.some(a=>a.amounts.slice(1).some(n=>n!==0n))) return null;
     if (await readEmptyWorkflowTokenKind(client,pool,current)) return null;
-    return {asset:"native"} as const;
+    return {asset:"native",index:0} as const;
   }
   // Even after the last Point is collected, V2 must preserve the empty
   // Points escrow. Its native-only recipient cannot use the V1 builder.
-  const {workflowTokenSlot}=await import("./reward-workflow-token");
+  const {workflowTokenScript,workflowTokenSlot}=await import("./reward-workflow-token");
+  const tokenScript=ccc.hexFrom(workflowTokenScript("qaudt").toBytes());
   const asset=!mixed && totals[state.assets.indexOf(tokenScript)]>0n ? "qaudt" : "points";
   const {index}=workflowTokenSlot(state,protocol,asset,campaign);
   if (!mixed && totals[index]<=0n) return null;
   const escrow=await readWorkflowQaudtEscrow(client,pool,totals[index],current,asset);
-  return escrow && coversStorage(escrow) ? {asset,mixed} as const : null;
+  return escrow && coversStorage(escrow) ? {asset,mixed,index} as const : null;
 }

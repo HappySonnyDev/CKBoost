@@ -43,7 +43,9 @@ export function AdminCampaignApprovalStatus({approval, network, approvedCampaign
       </CreationModal>}
     {op && <section role={op.phase === "error" ? "alert" : "status"} className={op.phase === "error" ? styles.error : styles.transaction}>
       <strong>{op.phase === "checking" ? "Checking the current protocol and campaign…" :
+        op.phase === "preparing" ? "Preparing approval. No signature is needed yet." :
         op.phase === "signing" ? "Confirm campaign approval in your wallet" :
+        op.phase === "verifying" ? "Checking the signed approval. No further signature is needed." :
         op.phase === "broadcasting" ? "Broadcasting the signed approval…" :
         op.phase === "confirming" ? "Approval submitted · checking confirmation" :
         op.phase === "waiting" ? "Awaiting confirmation" :

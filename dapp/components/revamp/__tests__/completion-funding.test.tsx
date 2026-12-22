@@ -32,6 +32,82 @@ beforeEach(()=>{jest.clearAllMocks();mockSigner={client:{},getRecommendedAddress
 async function ready(){const rendered=render(<CompletionFundingWorkspace campaignTypeId={id}/>);await screen.findByLabelText("Add QAUDT");return rendered;}
 async function review(){fireEvent.change(screen.getByLabelText("Add QAUDT"),{target:{value:"100"}});fireEvent.click(screen.getByRole("button",{name:"Review reward deposit"}));await screen.findByRole("button",{name:"Confirm & sign"});}
 const dismiss=()=>screen.queryByRole("button",{name:/Dismiss notification/});
+describe("deposit wallet handoff",()=>{
+ afterEach(()=>sessionStorage.clear());
+ const begin=async()=>{
+  const page=await ready();await review();
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Confirm & sign"}));});
+  return page;
+ };
+ test("separates preflight, wallet dispatch, durable signature and submission",async()=>{
+  let dispatch!:()=>void,sign!:()=>void,submit!:()=>void;
+  jest.mocked(completionFundingAction.sign).mockImplementationOnce(async(_signer,_value,_guard,_store,request)=>{
+   dispatch=request!;
+   await new Promise<void>(resolve=>{sign=resolve;});
+   return {...receipt,phase:"signed"};
+  });
+  jest.mocked(completionFundingAction.broadcast).mockImplementationOnce(async()=>{
+   await new Promise<void>(resolve=>{submit=resolve;});
+   return receipt;
+  });
+  await begin();
+  expect(await screen.findByText(/Checking permissions and balances/)).toBeVisible();
+  await waitFor(()=>expect(dispatch).toBeDefined());
+  expect(screen.queryByText(/Waiting for your wallet/)).toBeNull();
+  act(()=>dispatch());
+  expect(screen.getByText(/Waiting for your wallet/)).toBeVisible();
+  expect(screen.getByRole("button",{name:"Confirm & sign"})).toBeDisabled();
+  await act(async()=>sign());
+  expect(await screen.findByText(/Signature saved\. Checking/)).toBeVisible();
+  expect(screen.queryByText(/Waiting for your wallet/)).toBeNull();
+  await act(async()=>submit());
+  expect(await screen.findByText(/Deposit submitted/)).toBeVisible();
+  expect(screen.queryByText(/Signature saved\. Checking/)).toBeNull();
+  expect(completionFundingAction.sign).toHaveBeenCalledTimes(1);
+  expect(completionFundingAction.broadcast).toHaveBeenCalledTimes(1);
+ });
+ test("an interrupted wallet response leaves only a hash for this tab, campaign and wallet",async()=>{
+  jest.mocked(completionFundingAction.sign).mockImplementationOnce(async(_s,_v,_g,_store,request)=>{
+   request!();throw Error("Wallet disconnected");
+  });
+  const page=await begin();
+  expect(await screen.findByText(/No signed receipt was found/)).toBeVisible();
+  expect(screen.queryByRole("button",{name:"Confirm & sign"})).toBeNull();
+  page.unmount();
+  const other=render(<CompletionFundingWorkspace campaignTypeId={hash}/>);
+  await screen.findByLabelText("Add QAUDT");
+  expect(screen.queryByText(/No signed receipt/)).toBeNull();
+  other.unmount();
+  const first=mockSigner;
+  mockSigner={client:{},getRecommendedAddressObj:async()=>({script:{hash:()=>id}})};
+  const switched=await ready();
+  expect(screen.queryByText(/No signed receipt/)).toBeNull();
+  switched.unmount();
+  mockSigner=first;
+  const resumed=render(<CompletionFundingWorkspace campaignTypeId={id} initialToken="100"/>);
+  expect(await screen.findByLabelText("Add QAUDT")).toHaveValue("");
+  expect(screen.getByText(hash).closest("a")).toHaveAttribute("href","https://pudge.explorer.nervos.org/transaction/"+hash);
+  expect(screen.queryByRole("button",{name:"Submit saved signature"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"Check confirmation"})).toBeNull();
+  expect(completionFundingAction.sign).toHaveBeenCalledTimes(1);
+  expect(completionFundingAction.broadcast).not.toHaveBeenCalled();
+  resumed.unmount();
+  jest.mocked(completionFundingAction.read).mockReturnValue(receipt);
+  render(<CompletionFundingWorkspace campaignTypeId={id}/>);
+  expect(await screen.findByRole("button",{name:"Check confirmation"})).toBeEnabled();
+  expect(screen.queryByText(/No signed receipt/)).toBeNull();
+ });
+ test("explicit rejection does not leave a request hint",async()=>{
+  jest.mocked(completionFundingAction.sign).mockImplementationOnce(async(_s,_v,_g,_store,request)=>{
+   request!();throw Object.assign(Error("Denied"),{code:4001});
+  });
+  const page=await begin();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Denied");
+  page.unmount();await ready();
+  expect(screen.queryByText(/No signed receipt/)).toBeNull();
+  expect(completionFundingAction.broadcast).not.toHaveBeenCalled();
+ });
+});
 test.each([
  ["balance","Insufficient funds in wallet."],
  ["fee","Not enough CKB for fees."],
@@ -79,6 +155,36 @@ test.each(["unknown","pending","rejected"] as const)("shows a failure only for a
  expect(check).toBeEnabled();
  expect(completionFundingAction.sign).not.toHaveBeenCalled();
  expect(completionFundingAction.archiveConfirmed).not.toHaveBeenCalled();
+});
+
+test("exposes the mobile receipt action on rejection once without resubmitting",async()=>{
+ const original=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"scrollIntoView");
+ const width=window.innerWidth;
+ const scrolled=jest.fn();
+ Object.defineProperty(HTMLElement.prototype,"scrollIntoView",{configurable:true,value:scrolled});
+ try{
+  Object.defineProperty(window,"innerWidth",{configurable:true,value:375});
+  jest.mocked(completionFundingAction.read).mockReturnValue(receipt);
+  jest.mocked(completionFundingAction.confirmation)
+    .mockResolvedValueOnce({status:"pending",confirmations:0})
+    .mockResolvedValue({status:"rejected",confirmations:0});
+  render(<CompletionFundingWorkspace campaignTypeId={id}/>);
+  const check=await screen.findByRole("button",{name:"Check confirmation"});
+  const save=screen.getByRole("button",{name:"Save transaction receipt"});
+  fireEvent.click(check);await screen.findByText(/Deposit pending/);
+  expect(scrolled).not.toHaveBeenCalled();
+  fireEvent.click(check);await screen.findByText(/Deposit rejected/);
+  expect(scrolled.mock.contexts).toContain(save);
+  expect(scrolled).toHaveBeenCalledWith({block:"nearest"});
+  fireEvent.click(check);await waitFor(()=>expect(check).toBeEnabled());
+  expect(scrolled).toHaveBeenCalledTimes(1);
+  expect(completionFundingAction.sign).not.toHaveBeenCalled();
+  expect(completionFundingAction.broadcast).not.toHaveBeenCalled();
+ }finally{
+  Object.defineProperty(window,"innerWidth",{configurable:true,value:width});
+  if(original)Object.defineProperty(HTMLElement.prototype,"scrollIntoView",original);
+  else Reflect.deleteProperty(HTMLElement.prototype,"scrollIntoView");
+ }
 });
 
 test("does not mistake a lost submission acknowledgement for wallet cancellation or rejection",async()=>{

@@ -54,10 +54,18 @@ export function useProfileWorkspace() {
   const scopeEnabled = Boolean(signer && protocolCell && !protocolLoading && !protocolError && configuration.client);
   const scopeQuery = useQuery<ProfileReadScope, Error>({
     queryKey: [...rootKey, "scope"], enabled: scopeEnabled, staleTime: 30_000, retry: false, refetchOnWindowFocus: true,
-    queryFn: ({signal}) => withProfileDeadline(async () => {
+    queryFn: ({signal, queryKey}) => withProfileDeadline(async () => {
       if (!signer || !protocolCell || !configuration.client || !configuration.network) throw new Error("Connect the wallet and load the current protocol.");
       const address = await signer.getRecommendedAddressObj();
       if (currentSession.current !== sessionKey) throw new Error("The wallet or protocol changed.");
+      // Rechecking focus can return a fresh CCC Script for the same address.
+      // Preserve an in-flight claim only within this signer and protocol session.
+      const previous = queryClient.getQueryData<ProfileReadScope>(queryKey);
+      if (previous && previous.client === configuration.client && previous.network === configuration.network &&
+          previous.protocolCell === protocolCell && previous.address === address.toString() &&
+          previous.lockHash === address.script.hash() && previous.walletLock.eq(address.script)) {
+        return previous;
+      }
       return makeProfileReadScope(configuration.client, protocolCell, address, configuration.network);
     }, signal, 12_000),
   });
@@ -120,6 +128,18 @@ export function useProfileWorkspace() {
     }, signal, 45_000),
   });
   const winnerClaimHistory = includeTaskClaims ? resource(winnerClaimsQuery, true) : undefined;
+  function onWinnerConfirmed() {
+    if (!includeTaskClaims || currentScope.current.scopeKey !== scopeKey) return;
+    // The transport can share an unfinished physical read even after cancellation.
+    // Refresh each affected query after its current read settles, independently.
+    for (const resource of ["points", "rewards", "winner-claims"]) {
+      const filters = {queryKey: [...key, resource], exact: true};
+      const query = queryClient.getQueryCache().find(filters);
+      const refresh = () => queryClient.invalidateQueries(filters, {cancelRefetch:false});
+      if (query?.state.fetchStatus === "fetching" && query.promise) void query.promise.then(refresh, refresh);
+      else void refresh();
+    }
+  }
   const points = resource(pointsQuery, Boolean(scope));
   const campaignResource = resource(campaignsQuery, campaignsEnabled);
   const campaigns: ProfileResource<{participated: ProfileCampaignRow[];created: ProfileCampaignRow[]}> = {...campaignResource, data: campaignResource.data ? {participated: campaignResource.data.participated, created: campaignResource.data.created} : null};
@@ -174,7 +194,7 @@ export function useProfileWorkspace() {
     onConnect: open, onRetry: () => {setRevision(value => value + 1); void refreshProtocolData().catch(() => {});},
     onRetryPoints: () => {void pointsQuery.refetch();}, onRetryCampaigns: () => {void campaignsQuery.refetch();}, onRetryActivities: () => {void campaignsQuery.refetch();},
     onRetryRewards: () => {setRewardsRequested(true); void rewardsQuery.refetch(); if (includeTaskClaims) void taskClaimsQuery.refetch();},
-    onRetryWinnerHistory: () => {if (includeTaskClaims) void winnerClaimsQuery.refetch();},
+    onRetryWinnerHistory: () => {if (includeTaskClaims) void winnerClaimsQuery.refetch();}, onWinnerConfirmed,
     onTabChange: (tab: "campaigns" | "activities" | "rewards") => {if (tab === "rewards") setRewardsRequested(true);}, onSaveName,
   };
 }

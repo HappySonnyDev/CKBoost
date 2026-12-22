@@ -1,10 +1,10 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {adminUsersRegistryAdapter, readAdminRegistry, readProtocolAdminRegistry, saveAdminTipSettings,saveAdminRewardPeriod,AdminRegistryPreviousUpdateConfirmedError} from "../admin-registry-service";
-import {decodeAdminRegistry, encodeAdminRegistry, registryCanonical, type AdminRegistryData} from "../admin-registry-model";
+import {decodeAdminRegistry, encodeAdminRegistry, registryCanonical, rejectionTarget, type AdminRegistryData} from "../admin-registry-model";
 import {adminUserFromCell, makeAdminVerificationPayload, readAdminUser} from "../admin-users-model";
 import {adminUsersFixture, userHash as h} from "./admin-users-fixtures";
 import {readDiscoveryCampaignExact, readDiscoveryProtocol} from "../discovery-cells";
-import {saveAdminCampaignRejection} from "../admin-registry-service";
+import {checkAdminTipSettings,readPendingAdminTipSettings,readPendingCampaignRejection,saveAdminCampaignRejection} from "../admin-registry-service";
 import {adminCampaignsFixture} from "./admin-campaigns-fixtures";
 import {qaApprovalFixture} from "./qa-approval-fixtures";
 import {adminCampaignRows, parseAdminCampaignQuery, readCampaignReviewRegistry, selectAdminCampaignRows} from "../admin-campaigns-model";
@@ -123,6 +123,64 @@ describe("isolated campaign decisions", () => {
     expect(f.client.sendTransaction).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(f.receiptKey)).toBeNull();
   });
+  it("restores only the exact pending campaign version without storing the reason or requiring the node to be online",async()=>{
+    const f=review(), previous=f.current(), reason="Private draft until recorded";
+    jest.mocked(f.client.waitTransaction).mockResolvedValueOnce(undefined);
+    await expect(f.reject(reason)).rejects.toThrow(/Pending transaction/);
+    const tx=f.captured()!, committed=f.current();
+    f.setCurrent(previous);
+    const receipt=localStorage.getItem(f.receiptKey)!;
+    expect(receipt).not.toContain(reason);
+    const read=jest.mocked(f.client.getTransactionNoCache);
+    read.mockRejectedValueOnce(Error("offline")).mockResolvedValueOnce(undefined);
+    const reviewRegistry=await readCampaignReviewRegistry(f.scope,undefined,true);
+    const pending=reviewRegistry?.pending;
+    expect(pending?.transactionHash).toBe(tx.hash());
+    expect(read).not.toHaveBeenCalled();
+    const row=(campaign=f.campaign)=>adminCampaignRows(f.scope,[campaign],Date.now(),reviewRegistry?.rejections,pending)[0];
+    expect(row()).toMatchObject({status:"under-review",pendingRejection:tx.hash()});
+    const edited={...f.campaign,cell:ccc.Cell.from({...f.campaign.cell,outPoint:{txHash:h("7"),index:0}})};
+    expect(row(edited).pendingRejection).toBeUndefined();
+    await expect(saveAdminCampaignRejection(f.scope,f.signer,edited,"",async()=>{},{confirmOnly:tx.hash()})).rejects.toThrow(/missing or changed/);
+    await expect(f.reject("",tx.hash())).rejects.toThrow(/offline/);
+    await expect(f.reject("",tx.hash())).rejects.toThrow(/could not be verified/);
+    expect(localStorage.getItem(f.receiptKey)).toBe(receipt);
+    expect(f.client.sendTransaction).toHaveBeenCalledTimes(1);
+    f.setCurrent(committed);
+    await expect(f.reject("",tx.hash())).resolves.toEqual({transactionHash:tx.hash()});
+    expect(f.client.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(f.receiptKey)).toBeNull();
+  });
+  it("matches legacy receipts against the original rejection body and ignores other registry updates",async()=>{
+    const f=review();
+    await f.reject();
+    const tx=f.captured()!, decision=decodeAdminRegistry(tx.outputsData[0]).campaignRejections![0];
+    f.seedReceipt(tx);
+    jest.mocked(f.client.getTransactionNoCache).mockRejectedValueOnce(Error("offline"));
+    await expect(readPendingCampaignRejection(f.scope)).resolves.toBeUndefined();
+    await expect(readPendingCampaignRejection(f.scope)).resolves.toBeUndefined();
+    f.seedReceipt(tx,tx.hash(),ccc.hashCkb(tx.outputsData[0]),{kind:"campaign-rejection",decision});
+    const raw=localStorage.getItem(f.receiptKey)!;
+    localStorage.setItem(f.receiptKey,JSON.stringify({...JSON.parse(raw),rejectionTarget:rejectionTarget(decision)}));
+    await expect(readPendingCampaignRejection(f.scope)).resolves.toMatchObject({transactionHash:tx.hash()});
+    expect(f.client.getTransactionNoCache).not.toHaveBeenCalled();
+    localStorage.setItem(f.receiptKey,raw);
+    await expect(readPendingCampaignRejection(f.scope)).resolves.toMatchObject({transactionHash:tx.hash()});
+    await expect(f.reject("",tx.hash())).resolves.toEqual({transactionHash:tx.hash()});
+    expect(f.client.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+  it("does not allow a forged hint or another action hash to verify a saved rejection",async()=>{
+    const f=review();
+    await f.reject();
+    const tx=f.captured()!;
+    f.seedReceipt(tx);
+    const unrelated=JSON.parse(localStorage.getItem(f.receiptKey)!);
+    localStorage.setItem(f.receiptKey,JSON.stringify({...unrelated,rejectionTarget:h("e")}));
+    await expect(f.reject("",tx.hash())).rejects.toThrow(/missing or changed/);
+    expect(localStorage.getItem(f.receiptKey)).toContain(tx.hash());
+    expect(f.client.sendTransaction).toHaveBeenCalledTimes(1);
+  });
   it("aborts if the campaign version changes during wallet preparation",async () => {
     const f=review();
     mockBeforeSend=()=>jest.mocked(readDiscoveryCampaignExact).mockResolvedValue(undefined);
@@ -204,6 +262,107 @@ describe("Admin registry deployment and manual proof", () => {
   it("applies the same exact action readback rule to tip settings", async () => {
     const f = fixture(), settings = {...f.data.tipping, expirationSeconds: "43200"};
     await expect(saveAdminTipSettings(f.scope, f.signer, settings, async () => {}, f.data.tipping)).resolves.toMatchObject({transactionHash: expect.any(String)}); expect(decodeAdminRegistry(f.current().outputData).tipping).toEqual(settings);
+  });
+  it("recovers a signed settings update offline and checks only its exact receipt without sending or waiting again",async()=>{
+    const f=fixture(),settings={...f.data.tipping,expirationSeconds:"43200",approverLockHashes:[h("f")]};
+    const onPending=jest.fn(),check=async()=>{};
+    jest.mocked(f.client.waitTransaction).mockResolvedValueOnce(undefined);
+    await expect(saveAdminTipSettings(f.scope,f.signer,settings,check,f.data.tipping,{onPending})).rejects.toThrow(/Pending transaction/);
+    const hash=f.captured()!.hash(),saved=localStorage.getItem(f.receiptKey)!;
+    expect(onPending).toHaveBeenCalledTimes(1);
+    expect(onPending).toHaveBeenCalledWith(hash);
+    expect(saved).not.toContain(h("f"));
+    expect(saved).not.toContain("expirationSeconds");
+    const read=jest.mocked(f.client.getTransactionNoCache);
+    read.mockRejectedValueOnce(Error("offline")).mockResolvedValueOnce(undefined);
+    await expect(readPendingAdminTipSettings(f.scope)).resolves.toBe(hash);
+    await expect(readPendingCampaignRejection(f.scope)).resolves.toBeUndefined();
+    await expect(checkAdminTipSettings(f.scope,f.signer,h("f"),check)).rejects.toThrow(/missing or changed/);
+    await expect(saveAdminTipSettings(f.scope,f.signer,settings,check,f.data.tipping)).rejects.toThrow(/Check the saved/);
+    await expect(saveAdminTipSettings(f.scope,f.signer,f.data.tipping,check,settings)).rejects.toThrow(/Check the saved/);
+    expect(read).not.toHaveBeenCalled();
+    const confirm=()=>checkAdminTipSettings(f.scope,f.signer,hash,check);
+    await expect(confirm()).rejects.toThrow(/offline/);
+    await expect(confirm()).rejects.toThrow(/not yet independently confirmed/);
+    jest.mocked(f.client.getTipHeader).mockResolvedValueOnce({number:15n} as Awaited<ReturnType<ccc.Client["getTipHeader"]>>);
+    await expect(confirm()).rejects.toThrow(/six confirmations/);
+    expect(localStorage.getItem(f.receiptKey)).toBe(saved);
+    await expect(confirm()).resolves.toEqual({transactionHash:hash});
+    expect(localStorage.getItem(f.receiptKey)).toBeNull();
+    await expect(confirm()).rejects.toThrow(/missing or changed/);
+    await expect(saveAdminTipSettings(f.scope,f.signer,settings,check,settings)).rejects.toThrow(/have not changed/);
+    expect(read.mock.calls.every(([id])=>id===hash)).toBe(true);
+    expect(f.client.waitTransaction).toHaveBeenCalledTimes(1);
+    expect(f.client.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+  it("recovers legacy settings only from a matching body and rejects other actions and replaced receipts",async()=>{
+    const f=fixture(),settings={...f.data.tipping,expirationSeconds:"43200"},check=async()=>{};
+    await saveAdminTipSettings(f.scope,f.signer,settings,check,f.data.tipping);
+    const tx=f.captured()!,hash=tx.hash(),confirm=()=>checkAdminTipSettings(f.scope,f.signer,hash,check);
+    f.seedReceipt(tx);
+    await expect(readPendingAdminTipSettings(f.scope)).resolves.toBeNull();
+    await expect(confirm()).rejects.toThrow(/does not contain/);
+    f.seedReceipt(tx,hash,ccc.hashCkb(tx.outputsData[0]),{kind:"tip-settings",settings});
+    const saved=localStorage.getItem(f.receiptKey)!;
+    localStorage.setItem(f.receiptKey,JSON.stringify({...JSON.parse(saved),settingsTarget:h("e")}));
+    await expect(readPendingAdminTipSettings(f.scope)).rejects.toThrow(/different wallet/);
+    localStorage.setItem(f.receiptKey,saved);
+    await expect(readPendingAdminTipSettings(f.scope)).resolves.toBe(hash);
+    localStorage.setItem(f.receiptKey,JSON.stringify({...JSON.parse(saved),transactionHash:h("e")}));
+    jest.mocked(f.client.getTransactionNoCache).mockClear();
+    await expect(confirm()).rejects.toThrow(/missing or changed/);
+    expect(f.client.getTransactionNoCache).not.toHaveBeenCalled();
+    localStorage.setItem(f.receiptKey,saved);
+    jest.mocked(f.signer.getRecommendedAddressObj).mockResolvedValueOnce(ccc.Address.fromScript({...f.lock,args:"0x99"},f.client));
+    await expect(confirm()).rejects.toThrow(/wallet or network changed/i);
+    expect(localStorage.getItem(f.receiptKey)).toBe(saved);
+    await expect(confirm()).resolves.toEqual({transactionHash:hash});
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+  it("restores a persisted settings receipt without memory or RPC and leaves replacement receipts untouched",async()=>{
+    const f=fixture(),settings={...f.data.tipping,expirationSeconds:"43200"};
+    let raw="";
+    const {transactionHash}=await saveAdminTipSettings(f.scope,f.signer,settings,async()=>{},f.data.tipping,{
+      onPending:()=>{raw=localStorage.getItem(f.receiptKey)!;},
+    });
+    expect(localStorage.getItem(f.receiptKey)).toBeNull();
+    localStorage.setItem(f.receiptKey,raw);
+    jest.mocked(f.client.getTransactionNoCache).mockClear();
+    const hash=await readPendingAdminTipSettings(f.scope);
+    expect(hash).toBe(transactionHash);
+    expect(f.client.getTransactionNoCache).not.toHaveBeenCalled();
+    const replacement=JSON.stringify({...JSON.parse(raw),transactionHash:h("e"),settingsTarget:undefined});
+    await expect(checkAdminTipSettings(f.scope,f.signer,hash!,async()=>{
+      localStorage.setItem(f.receiptKey,replacement);
+    })).rejects.toThrow(/receipt changed/);
+    expect(localStorage.getItem(f.receiptKey)).toBe(replacement);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+  it("records the public hash before a lost broadcast response and never retries a submission",async()=>{
+    const f=fixture(),settings={...f.data.tipping,expirationSeconds:"43200"},onPending=jest.fn();
+    const send=f.client.sendTransaction;
+    f.client.sendTransaction=jest.fn(async tx=>{
+      const hash=await send(tx);
+      expect(onPending).toHaveBeenCalledWith(hash);
+      throw Error("Lost acknowledgement");
+    });
+    await expect(saveAdminTipSettings(f.scope,f.signer,settings,async()=>{},f.data.tipping,{onPending})).rejects.toThrow(/Lost acknowledgement/);
+    const hash=await readPendingAdminTipSettings(f.scope);
+    expect(hash).toBe(f.captured()!.hash());
+    await expect(checkAdminTipSettings(f.scope,f.signer,hash!,async()=>{})).resolves.toEqual({transactionHash:hash});
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(f.client.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(f.client.waitTransaction).not.toHaveBeenCalled();
+  });
+  it("does not accept an unrelated registry edit disguised as an unchanged policy",async()=>{
+    const f=fixture();
+    await adminUsersRegistryAdapter.save(f.scope,f.signer,f.payload,async()=>{});
+    const tx=f.captured()!;
+    f.seedReceipt(tx,tx.hash(),ccc.hashCkb(tx.outputsData[0]),{kind:"tip-settings",settings:f.data.tipping});
+    await expect(checkAdminTipSettings(f.scope,f.signer,tx.hash(),async()=>{})).rejects.toThrow(/does not match a tip settings change/);
+    expect(localStorage.getItem(f.receiptKey)).toContain(tx.hash());
+    expect(mockSend).toHaveBeenCalledTimes(1);
   });
   it("keeps a stale threshold draft from overwriting a concurrent approver change",async()=>{
     const f=fixture(),reviewed={...f.data.tipping,approverLockHashes:[h("f")]};

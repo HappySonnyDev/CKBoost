@@ -66,6 +66,9 @@ export function usePublicTipping(tipId?:string){
    else await people.refetch({cancelRefetch:false});
  }
  return {scope,account,now,rows,selected,people:contributors,pool:pool.data??null,poolLoading:pool.isPending,poolError:pool.error,registry:registry.data??null,
+  // A click can arrive before an overdue background timer runs. Re-evaluate the
+  // same rows locally without requesting fresh data or reopening a wallet.
+  recheckDeadlines:()=>setNow(Date.now()),
   verificationHref,verificationStatus,retryVerification,
   isAdmin,verifiedTelegram:verificationStatus==="verified",assets:scope?personalTipAssets(scope):[],
   loading:protocol.loading||enabled&&(records.isPending||registry.isPending),error:protocol.error??records.error??registry.error??built.error,peopleError:people.error??resolved.error,settingsError:registry.error,

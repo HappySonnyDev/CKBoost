@@ -97,7 +97,12 @@
 .modal:not([data-wide], [data-funding]) { font-size: 14px; line-height: 20px; }
 .modal[data-layout="template"] input { margin: 0; }
 .modal[data-layout="template"] .modalActions > button { flex: none; }
-.modal[data-layout="compact"] { width: min(560px, calc(100% - 32px)); border-radius: 16px; }
+.modal[data-layout="compact"] {
+  width: min(560px, calc(100% - 32px));
+  border-radius: 16px;
+  border-color: var(--ckb-border-subtle);
+}
+.modal[data-layout="compact"] .modalHeading { column-gap: 16px; }
 .modal[data-layout="compact"] .suggested { background: var(--ckb-background-surface); border: none; }
 .modal[data-layout="compact"] .suggested p { color: var(--ckb-text-secondary); }
 .modal[data-layout="deadline"] .field > span:first-child { font-size: 14px; line-height: 20px; }

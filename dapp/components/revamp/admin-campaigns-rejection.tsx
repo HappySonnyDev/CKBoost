@@ -16,7 +16,7 @@ export function AdminCampaignRejection({data, row, disabled, onPending}: {
   onPending: () => void;
 }) {
   const [open, setOpen] = useState(false), [reason, setReason] = useState("");
-  const [pending, setPending] = useState<ccc.Hex | null>(null);
+  const [pending, setPending] = useState<ccc.Hex | null>(row.pendingRejection ?? null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const sending = useRef(false);
   const {scope, signer} = data;
@@ -24,7 +24,7 @@ export function AdminCampaignRejection({data, row, disabled, onPending}: {
   const triggerId = `reject-campaign-${row.id}`;
 
   const submit = async () => {
-    if (busy || sending.current || disabled || !reason.trim() || !data.isCurrent()) return;
+    if (busy || sending.current || disabled || (!pending && !reason.trim()) || !data.isCurrent()) return;
     sending.current = true;
     setBusy(true);
     setError(null);
@@ -55,15 +55,15 @@ export function AdminCampaignRejection({data, row, disabled, onPending}: {
         <div><dt>Administrator lock hash</dt><dd><code>{scope.lockHash}</code></dd></div>
         {pending && <div><dt>Transaction</dt><dd><code>{pending}</code></dd></div>}
       </dl>
-      <label className={styles.rejectionReason}>Reason for rejection
+      {(!pending || reason) && <label className={styles.rejectionReason}>Reason for rejection
         <textarea required rows={3} maxLength={MAX_CAMPAIGN_REJECTION_LENGTH} disabled={busy || !!pending}
           value={reason} onChange={event => setReason(event.target.value)} />
-      </label>
+      </label>}
       {pending && <p role="status" className={styles.notice}>Waiting for confirmation. No further signature is needed.</p>}
       {error && <p role="alert" className={styles.error}>{error}</p>}
       <div className={styles.reviewButtons}>
         <RevampButton variant="secondary" disabled={busy} onClick={() => setOpen(false)}>{pending ? "Close" : "Cancel"}</RevampButton>
-        <RevampButton intent={pending ? "standard" : "danger"} loading={busy} disabled={disabled || !reason.trim()}
+        <RevampButton intent={pending ? "standard" : "danger"} loading={busy} disabled={disabled || (!pending && !reason.trim())}
           onClick={() => void submit()}>{pending ? "Check confirmation" : "Continue to wallet"}</RevampButton>
       </div>
     </CreationModal>}

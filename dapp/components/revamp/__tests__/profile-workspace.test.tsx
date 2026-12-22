@@ -189,12 +189,40 @@ describe("pure profile workspace", () => {
       const history = within(screen.getByRole("table", {name: "Reward history"}));
       expect(history.getAllByRole("row")).toHaveLength(4);
       expect(history.getAllByText("Mixed rewards")).toHaveLength(3);
-      for (const label of ["+100 tCKB", "+1 point", "+1 QAUDT"]) expect(history.getByText(label)).toBeInTheDocument();
+      for (const label of ["+100 tCKB", "+1 Point", "+1 QAUDT"]) expect(history.getByText(label)).toBeInTheDocument();
     }
     checkRows();
     unmount();
     render(<ProfileWorkspace {...props} confirmedClaims={undefined} />);
     checkRows();
+  });
+
+  it("reconciles delayed winner and task histories with Points and session receipts by transaction", () => {
+    const props = fixture();
+    const taskHash = "0x" + "42".repeat(32);
+    const point = (hash: string) => ({
+      id: hash, transactionHash: hash, campaignId: null, campaignTitle: "Points received",
+      amount: 1n, explorerUrl: "https://pudge.explorer.nervos.org/transaction/" + hash, occurredAt: 123000,
+    });
+    const task = {...point(taskHash), campaignId: id, campaignTitle: "First quest", assetLabel: "points"};
+    const winner = {...point(id), campaignId: id, campaignTitle: "Monthly results",
+      amountLabel: "1 tCKB + 1 Point", rewardLabel: "1st place · Winner reward"};
+    props.rewards = resource([point(id), point(taskHash)]);
+    const {rerender} = render(<ProfileWorkspace {...props} confirmedClaims={[task]} />);
+    fireEvent.click(screen.getByRole("tab", {name: /Rewards/}));
+    const history = within(screen.getByRole("table", {name: "Reward history"}));
+    expect(history.getAllByText("+1 Point")).toHaveLength(2);
+    for (const local of [[task], undefined]) {
+      rerender(<ProfileWorkspace {...props} confirmedClaims={local}
+        taskClaimHistory={resource([task])} winnerClaimHistory={resource([winner])} />);
+      expect(history.getAllByRole("row")).toHaveLength(3);
+      expect(history.getByText("+1 tCKB + 1 Point").closest("tr")).toHaveTextContent("1st place");
+      expect(history.getByText("+1 Point").closest("tr")).toHaveTextContent("Quest reward");
+      for (const entry of [task, winner]) {
+        expect(history.getByRole("link", {name: "View on explorer · " + entry.campaignTitle}))
+          .toHaveAttribute("href", entry.explorerUrl);
+      }
+    }
   });
 
   it("keeps ranked and unranked winner rewards separate from task claims, including on partial failures", () => {
@@ -232,7 +260,7 @@ describe("pure profile workspace", () => {
   it("renders supplied rewards and claim actions but never promotes unsafe explorer links", () => {
     const props = fixture(); props.rewards = resource([{id: "reward-one", campaignId: null, campaignTitle: "Points received", amount: 1n, transactionHash: id, explorerUrl: "javascript:alert(1)", occurredAt: Date.parse("2026-11-18T01:18:00Z")}]); props.rewardsActions = <button>Open actual claims</button>;
     const {rerender} = render(<ProfileWorkspace {...props} />); fireEvent.click(screen.getByRole("tab", {name: "Rewards"}));
-    expect(screen.getByText("+1 point")).toBeInTheDocument(); expect(screen.getByText("Points received")).toBeInTheDocument(); expect(screen.getByRole("button", {name: "Open actual claims"})).toBeInTheDocument(); expect(screen.queryByRole("link", {name: /View on explorer/})).not.toBeInTheDocument();
+    expect(screen.getByText("+1 Point")).toBeInTheDocument(); expect(screen.getByText("Points received")).toBeInTheDocument(); expect(screen.getByRole("button", {name: "Open actual claims"})).toBeInTheDocument(); expect(screen.queryByRole("link", {name: /View on explorer/})).not.toBeInTheDocument();
     const safe = {...props, rewards: resource([{...props.rewards.data![0], explorerUrl: `https://pudge.explorer.nervos.org/transaction/${id}`}])}; rerender(<ProfileWorkspace {...safe} />);
     expect(screen.getByRole("link", {name: /View on explorer/})).toHaveAttribute("rel", "noopener noreferrer");
   });
@@ -262,13 +290,13 @@ describe("pure profile workspace", () => {
     expect(list[0]).toHaveTextContent("+1 QAUDT");
     expect(within(list[0]).getByRole("link")).toHaveAttribute("href", url(id));
     expect(list[1]).toHaveTextContent("Token payout");
-    expect(list[2]).toHaveTextContent("+9 points");
+    expect(list[2]).toHaveTextContent("+9 Points");
     expect(list[3]).toHaveTextContent("+100 CKB");
     rerender(<ProfileWorkspace {...props} rewards={{loading: false, data: null, error: "Points unavailable"}} />);
     expect(screen.getByText("+1 Point")).toBeInTheDocument();
     expect(screen.getByText("Points unavailable")).toBeInTheDocument();
     rerender(<ProfileWorkspace {...props} tipHistory={{...props.tipHistory, payments: [], error: "Could not load tips"}} />);
-    expect(screen.getByText("+1 point")).toBeInTheDocument();
+    expect(screen.getByText("+1 Point")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", {name: "Retry community tips"}));
     expect(props.tipHistory.retry).toHaveBeenCalledTimes(1);
   });
@@ -294,7 +322,7 @@ describe("pure profile workspace", () => {
     expect(history.getAllByRole("columnheader").map(h => h.textContent)).toEqual(["Source", "Rewards", "Transaction ID"]);
     expect(history.queryByRole("link", {name: "Points received"})).not.toBeInTheDocument();
     expect(history.getByRole("link", {name: "Build on CKB"})).toHaveAttribute("href", "/revamp/campaign/a%2Fb");
-    expect(history.getByText("+9,007,199,254,740,993 points")).toBeInTheDocument();
+    expect(history.getByText("+9,007,199,254,740,993 Points")).toBeInTheDocument();
     expect(history.getByText(/UTC[+-]/)).toBeInTheDocument();
     expect(history.getAllByRole("link", {name: /View on explorer/})).toHaveLength(1);
     expect(history.getByTitle(tx)).toHaveTextContent("0x4b4b4b…4b4b4b");
@@ -318,7 +346,7 @@ describe("pure profile workspace", () => {
     expect(screen.getByText("Source unavailable")).toBeInTheDocument();
     expect(screen.getByText("Time unavailable")).toBeInTheDocument();
     expect(screen.getByText("Transaction reference unavailable")).toBeInTheDocument();
-    expect(screen.getByText("-1 points")).toBeInTheDocument();
+    expect(screen.getByText("-1 Point")).toBeInTheDocument();
     expect(screen.queryByRole("button", {name: /Copy transaction ID/})).not.toBeInTheDocument();
     rerender(<ProfileWorkspace {...props} rewards={resource([])} />);
     expect(screen.getByText("No reward transactions yet.")).toBeInTheDocument();
