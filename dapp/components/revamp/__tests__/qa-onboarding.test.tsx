@@ -37,12 +37,14 @@ jest.mock("@/lib/revamp/qa-onboarding-transactions", () => ({
   prepareQaOnboarding: jest.fn(),
   restoreQaOnboarding: jest.fn(),
   signQaOnboarding: jest.fn(),
+  cosignQaOnboarding: jest.fn(),
   submitQaOnboarding: jest.fn(),
   confirmQaOnboarding: jest.fn(),
 }));
 const prepare = jest.mocked(tx.prepareQaOnboarding);
 const verify = jest.mocked(tx.restoreQaOnboarding);
 const sign = jest.mocked(tx.signQaOnboarding);
+const cosign = jest.mocked(tx.cosignQaOnboarding);
 const submit = jest.mocked(tx.submitQaOnboarding);
 const confirm = jest.mocked(tx.confirmQaOnboarding);
 const address = (actor: string) => (actor === member ? "ckt1member" : actor === admin ? "ckt1admin" : "ckt1other");
@@ -123,6 +125,12 @@ beforeEach(() => {
   });
   sign.mockImplementation(async (_signer, p, guard) => {
     expect(guard()).toBe(true);
+    return signed(p);
+  });
+  cosign.mockImplementation(async (_signer, p, guard) => {
+    expect(guard()).toBe(true);
+    expect(p.phase).toBe("owner-signed");
+    expect(savedOnboarding(p.lockHash, localStorage)).toEqual(p);
     return signed(p);
   });
   submit.mockImplementation(async (_signer, p, guard, save) => {
@@ -544,4 +552,102 @@ it("shows a verified external submission as ready to check instead of inviting a
   expect(savedOnboarding(member,localStorage)).toEqual(submitted);
   expect(submit).not.toHaveBeenCalled();
   expect(sign).not.toHaveBeenCalled();
+});
+
+describe("hosted QA profile service", () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, "env", {...process.env, NEXT_PUBLIC_QA_PROFILE_AUTO: "1"});
+  });
+
+  it("uses one member wallet signature and submits only after persisting both signatures", async () => {
+    render(page(member));
+    await requestReview();
+    expect(screen.queryByText(/QA Account 1|administrator|receipt/i)).toBeNull();
+    expect(cosign).not.toHaveBeenCalled();
+    submit.mockImplementationOnce(async (_signer, p, guard, save) => {
+      expect(guard()).toBe(true);
+      expect(p).toEqual(signed(signed(preview(member))));
+      expect(savedOnboarding(member, localStorage)).toEqual(p);
+      save(attempted(p));
+      return attempted(p);
+    });
+    await click("Sign and submit");
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(cosign).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(savedOnboarding(member, localStorage)?.phase).toBe("broadcast-attempted");
+    await click("Check confirmation");
+    expect(await screen.findByRole("status")).toHaveTextContent(/your display name and avatar have been saved/i);
+    expect(savedOnboarding(member, localStorage)).toBeUndefined();
+  });
+
+  it("retains the member signature on a service failure and retries only on request, even after reload", async () => {
+    cosign.mockRejectedValueOnce(Error("Profile verification timed out."));
+    const view = render(page(member));
+    await requestReview();
+    await click("Sign and submit");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Profile verification timed out.");
+    expect(screen.getByText(/without signing again/i)).toBeVisible();
+    expect(savedOnboarding(member, localStorage)).toEqual(signed(preview(member)));
+    view.unmount();
+    const next = render(page(admin, "profile", true));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(verify).not.toHaveBeenCalled();
+    next.rerender(page(member, "profile"));
+    await screen.findByRole("button", {name:"Verify and submit"});
+    expect(cosign).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
+    await click("Verify and submit");
+    expect(cosign).toHaveBeenCalledTimes(2);
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(button("Check confirmation")).toBeEnabled();
+  });
+
+  it("never submits for a different account if the service responds after a switch", async () => {
+    let finish!: (p: Plan) => void;
+    cosign.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
+    const view = render(page(member));
+    await requestReview();
+    await click("Sign and submit");
+    expect(button("Verify and submit")).toBeDisabled();
+    expect(cosign.mock.calls[0][2]()).toBe(true);
+    view.rerender(page(admin, "profile"));
+    expect(cosign.mock.calls[0][2]()).toBe(false);
+    await act(async () => finish(signed(signed(preview(member)))));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(savedOnboarding(admin, localStorage)).toBeUndefined();
+    expect(submit).not.toHaveBeenCalled();
+    view.rerender(page(member, "profile"));
+    await click("Submit signed profile");
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(cosign).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a legacy receipt until the protocol conflict can be verified", async () => {
+    const owner = signed(preview(member));
+    saveReceipt(preview(member), owner, localStorage);
+    verify.mockRejectedValueOnce(new Error("Legacy profile receipt."));
+    render(page(member, "profile"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Legacy profile receipt.");
+    expect(savedOnboarding(member, localStorage)).toEqual(owner);
+    expect(button("Verify and submit")).toBeNull();
+    verify.mockResolvedValue({conflict:hash("7"), role:"QA protocol reference"});
+    await click("Retry verification");
+    await click("Archive and edit");
+    expect(await screen.findByRole("textbox")).toHaveValue("Yuqi");
+    expect(sign).not.toHaveBeenCalled();
+    expect(cosign).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("skips the service for a self-authorized administrator", async () => {
+    render(page(admin));
+    await requestReview();
+    await click("Sign and submit");
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(cosign).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
 });

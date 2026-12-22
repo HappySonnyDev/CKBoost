@@ -38,7 +38,7 @@ if (preview) {
   // to application components or contracts from another worktree task.
   mkdirSync(source,{recursive:true});
   if(existsSync(join(here,"storage/proposal.mjs"))) {mkdirSync(join(source,"storage"),{recursive:true});copyFileSync(join(here,"storage/proposal.mjs"),join(source,"storage/proposal.mjs"));}
-  for (const file of ["app.jsx","onboarding-receipt.jsx","history.mjs","resolve.mjs","storage/avatar.mjs","navigation.jsx","site.css","index.html","runtime.mjs","public-runtime.json","storage/client.mjs","storage/event.mjs","storage/function.mjs"]) {
+  for (const file of ["app.jsx","history.mjs","resolve.mjs","storage/avatar.mjs","navigation.jsx","site.css","index.html","runtime.mjs","public-runtime.json","storage/client.mjs","storage/event.mjs","storage/function.mjs"]) {
     mkdirSync(dirname(join(source,file)),{recursive:true});
     copyFileSync(join(here,file),join(source,file));
   }
@@ -65,6 +65,7 @@ const app = await build({
   jsx:"automatic",target:"es2022",outfile:"app.js",external:["/assets/*","/placeholder*"],
   nodePaths:[join(dapp,"node_modules"),join(sdk,"node_modules")],
   define:{"process.env.NODE_ENV":'"production"',"process.env":"{}","global":"globalThis",
+    "process.env.NEXT_PUBLIC_QA_PROFILE_AUTO":'"1"',
     ...Object.fromEntries(Object.entries(env).map(([k,v])=>["process.env."+k,JSON.stringify(v)]))},
   alias:{"next/navigation":hosted("navigation.jsx"),"ssri-ckboost/types":join(sdk,"src/generated"),
     "ssri-ckboost":join(sdk,"src"),"ckb-claimable-pool-lock":join(tmp,"contracts/contracts/claimable-pool-lock/ts/src")},
@@ -138,6 +139,7 @@ for (const [file,name] of [["function","content"],["avatar","avatar"],["proposal
   writeFileSync(join(functions,"qa-"+name+".mjs"),data);
 }
 copyFileSync(hosted("resolve.mjs"),join(functions,"qa-resolve.mjs"));
+copyFileSync(join(here,"profile-proxy.mjs"),join(functions,"qa-profile.mjs"));
 if (!preview) {
   const {bundleExecutor}=await import(pathToFileURL(hosted("executor/export.mjs")).href);
   await bundleExecutor({build,functions});

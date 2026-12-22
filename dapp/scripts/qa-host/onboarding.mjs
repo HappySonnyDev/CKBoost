@@ -32,15 +32,6 @@ const changes = {
       'The cropped image will be publicly accessible by its ID on QA before signing, even if you cancel.'],
     ['The cropped photo is stored on this local QA server.',
       'Anyone with the image ID can view this publicly stored QA photo.'],
-    ['const transactions =', 'import {ImportProfile, ExportProfile} from "@/scripts/qa-host/onboarding-receipt";\nconst transactions ='],
-    ['if (success === "self")', `if (!open && signer && isAdmin && !home && !success && qaNameEnabled(location.host))
-      return <ImportProfile signer={signer} onLoaded={() => setRetry(n => n + 1)} />;
-    if (success === "self")`],
-    ['Your signature is saved. Switch to QA Account 1 in this browser to review and co-sign.',
-      'Your signature is saved in this browser. Downloading the receipt does not submit your changes. Share it privately with the QA administrator for a second signature, then select Check status after submission.'],
-    ['QA Account 1 must co-sign after you sign.', 'The QA administrator must co-sign. Use a preset avatar if photo storage is unavailable.'],
-    ['<code>{plan.transactionHash}</code>', `<code>{plan.transactionHash}</code>
-      {waiting && own && plan.phase === "owner-signed" && <ExportProfile plan={plan} signer={signer} />}`],
   ],
 };
 

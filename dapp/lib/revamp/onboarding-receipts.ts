@@ -22,9 +22,9 @@ export function savedOnboarding(actor: string, storage: Storage): Plan | undefin
           .every(amount => typeof amount === "string" && /^\d{1,20}$/.test(amount))) throw new Error(invalid);
     return value;
   }
-  // An administrator reviews one explicit handoff at a time in this browser.
-  // Never offer another member's transaction to an unrelated connected wallet.
-  if (actor === QA_ACHIEVEMENTS_OWNER) {
+  // Only the local, manual co-signing workflow hands receipts to Account 1.
+  // The hosted signing service never needs to scan other wallets' receipts.
+  if (process.env.NEXT_PUBLIC_QA_PROFILE_AUTO !== "1" && actor === QA_ACHIEVEMENTS_OWNER) {
     for (let i=0; i<storage.length; ++i) {
       const k = storage.key(i);
       if (k?.startsWith(prefix) && validHash(k.slice(prefix.length)) && k !== key(actor)) {

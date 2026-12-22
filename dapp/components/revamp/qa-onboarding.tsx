@@ -87,11 +87,12 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
   const processing = useRef(false);
   const name = getLatestDisplayName(identity.user?.profile_data) ?? "";
   const missing = !name || !identity.avatar;
-  const isAdmin = actor === QA_ACHIEVEMENTS_OWNER;
+  const automatic = process.env.NEXT_PUBLIC_QA_PROFILE_AUTO === "1";
+  const manualAdmin = !automatic && actor === QA_ACHIEVEMENTS_OWNER;
   const prompted = useRef(false);
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!manualAdmin) return;
     // A wallet may switch before its previous signature resolves. Only
     // refresh the handoff when it cannot replace an active review.
     function findHandoff() {
@@ -99,7 +100,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     }
     window.addEventListener(handoff, findHandoff);
     return () => window.removeEventListener(handoff, findHandoff);
-  }, [isAdmin, open, plan, editing]);
+  }, [manualAdmin, open, plan, editing]);
 
   useEffect(() => {
     if (!signer || !qaNameEnabled(location.host)) return;
@@ -122,7 +123,8 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
         }
         if (id !== session.current) return;
         setBlocked(false); setError(""); setConflict(provenConflict); setPlan(saved); setOpen(true);
-        setMessage(retry && !provenConflict && saved?.phase === "owner-signed" && actor === saved.lockHash
+        // Keep local handoff instructions out of the hosted bundle entirely.
+        setMessage(process.env.NEXT_PUBLIC_QA_PROFILE_AUTO !== "1" && retry && !provenConflict && saved?.phase === "owner-signed" && actor === saved.lockHash
           ? "Waiting for the QA administrator to co-sign and submit. No new member signature is needed." : "");
       } catch (reason) {
         if (id !== session.current) return;
@@ -179,6 +181,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
       await exclusiveProfile(plan, async () => {
         if (!active()) return;
         let current = plan;
+        if (automatic && current.lockHash !== actor) throw new Error(walletError);
         if (current.phase === "broadcast-attempted") {
           const result = await api.confirmQaOnboarding(signer.client, current);
           if (!active()) return;
@@ -212,14 +215,28 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
           if (!active()) return;
           if (!guard()) throw new Error("The saved profile changed. Reopen My profile before continuing.");
         }
-        if (current.phase !== "signed") {
+        if (current.phase === "preview" || (!automatic && current.phase === "owner-signed")) {
           const signed = await api.signQaOnboarding(signer, current, guard);
           saveReceipt(current, signed, localStorage);
-          if (signed.phase === "owner-signed") window.dispatchEvent(new Event(handoff));
+          if (!automatic && signed.phase === "owner-signed") window.dispatchEvent(new Event(handoff));
           current = signed;
           if (!active()) return;
           setPlan(signed);
-          if (signed.phase === "owner-signed") return;
+        }
+        if (current.phase === "owner-signed") {
+          if (!automatic) return;
+          // A fresh user signature and an explicit retry share this path.
+          // Restoring a saved receipt only verifies it, never posts it.
+          setMessage("Verifying your signed profile…");
+          try {
+            const signed = await api.cosignQaOnboarding(signer, current, guard);
+            saveReceipt(current, signed, localStorage);
+            current = signed;
+            if (!active()) return;
+            setPlan(signed);
+          } finally {
+            if (active()) setMessage("");
+          }
         }
         await api.submitQaOnboarding(signer, current, guard, attempt => {
           saveReceipt(current, attempt, localStorage);
@@ -255,10 +272,11 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     return success === "member" ? <div role="status" className={styles.success}>The member’s profile update has been confirmed.</div> : null;
   }
   const check = plan?.phase === "broadcast-attempted";
-  const waiting = plan?.requiresAdmin && plan.phase !== "preview" && !check && !isAdmin;
+  const waiting = !automatic && plan?.requiresAdmin && plan.phase !== "preview" && !check && !manualAdmin;
   const own = plan?.lockHash === actor;
   const action = check ? "Check confirmation" : plan?.phase === "signed" ? "Submit signed profile"
-    : plan?.phase === "preview" && plan.requiresAdmin ? "Sign profile" : "Sign and submit";
+    : automatic && plan?.phase === "owner-signed" ? "Verify and submit"
+    : !automatic && plan?.phase === "preview" && plan.requiresAdmin ? "Sign profile" : "Sign and submit";
   const content = checking ? <p role="status">Checking your saved receipt on Testnet…</p> : blocked ? <>
     <p role="alert">{error}</p>
     <RevampButton onClick={() => setRetry(n => n + 1)}>Retry verification</RevampButton>
@@ -287,7 +305,8 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
       {isPhoto(plan.avatar) && <p>{plan.phase === "preview" && photo
         ? "The local QA server saves the cropped photo before the wallet opens, even if you cancel."
         : "The cropped photo is stored on this local QA server."} Only its fingerprint and the display name go on Testnet.</p>}
-      {plan.requiresAdmin && <p>{waiting ? "Your signature is saved. Switch to QA Account 1 in this browser to review and co-sign." :
+      {automatic && plan.phase === "owner-signed" && !busy && <p>Your signature is saved. Continue without signing again.</p>}
+      {process.env.NEXT_PUBLIC_QA_PROFILE_AUTO !== "1" && plan.requiresAdmin && <p>{waiting ? "Your signature is saved. Switch to QA Account 1 in this browser to review and co-sign." :
         own ? "QA Account 1 must co-sign after you sign." :
         "You are reviewing another member’s profile. The member pays storage and fees. The full administrator input of " + amount(plan.adminRefundShannons) + " is returned."}</p>}
       <code>{plan.transactionHash}</code>

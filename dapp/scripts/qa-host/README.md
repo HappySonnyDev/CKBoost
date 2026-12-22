@@ -39,6 +39,6 @@ The currently published deploy remains available.
 
 ## Test boundaries
 
-Use dedicated Testnet wallets. The site grants no roles. The protocol admin list, campaign permissions and contributor status are read from the isolated protocol. The onboarding flow can export a member-signed profile receipt for a QA administrator to review in My profile. Transfer that file privately. Review the wallet prompt before every signature.
+Use dedicated Testnet wallets. The site grants no roles automatically. The protocol admin list, campaign permissions and contributor status are read from the isolated protocol. The member approves one profile transaction in their wallet. A [separately deployed profile verifier](../qa-profile-signer/README.md) checks that signature and returns a witness. The browser verifies the witness, simulates and submits the transaction, then checks confirmation. Review the wallet prompt before every signature. Do not send signed receipt files to anyone.
 
 Treat campaign content, cropped photos, task responses and proposal descriptions as public test data. Receiving an event ID can allow another person to fetch it even when the subsequent wallet request was cancelled. No production Nostr relays, Telegram tokens, signing keys or local storage archives belong in this deploy. Local-only content previously created on a workstation is not migrated. File attachments, new Telegram verifications, deployment and contract upgrades are excluded.

@@ -87,6 +87,18 @@ it("lets Account 1 recover its own receipt after a member handoff and ignores un
   expect(savedOnboarding(admin, localStorage)).toEqual(selfSigned);
 });
 
+it("isolates the hosted administrator from all other accounts' saved receipts and broken data", () => {
+  jest.replaceProperty(process, "env", {...process.env, NEXT_PUBLIC_QA_PROFILE_AUTO: "1"});
+  saveReceipt(preview, owner, localStorage);
+  localStorage.setItem(key(other), "{");
+  expect(savedOnboarding(admin, localStorage)).toBeUndefined();
+  const self: QaOnboardingPlan = {...preview, lockHash:admin, requiresAdmin:false, adminRefundShannons:"0"};
+  const selfSigned = {...self, phase:"signed"} as const;
+  saveReceipt(self, selfSigned, localStorage);
+  expect(savedOnboarding(admin, localStorage)).toEqual(selfSigned);
+  expect(savedOnboarding(member, localStorage)).toEqual(owner);
+});
+
 it.each([
   "{",
   "null",

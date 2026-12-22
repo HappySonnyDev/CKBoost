@@ -22,6 +22,8 @@ import { workflowOperatorLock, workflowWalletDeps } from "./reward-workflow-code
 
 export const QA_ONBOARDING_ADMIN_HASH = QA_ACHIEVEMENTS_OWNER;
 const ADMIN = workflowOperatorLock();
+const automatic = () => process.env.NEXT_PUBLIC_QA_PROFILE_AUTO === "1";
+const servicePath = "/api/qa/profile-signer";
 const PROTOCOL = QA_ACHIEVEMENTS_PROTOCOL;
 const GENESIS = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606";
 const USER_CODE = "0xecc4b989dc3bfc2f80e22226d14b4b04257e8f4bf3d8298f80619b798e12cb2c";
@@ -60,7 +62,8 @@ function check(ok: unknown, message: string): asserts ok {
 }
 function scope(client: ccc.Client) {
   check(
-    typeof window !== "undefined" && window.location.origin === "http://localhost:9014" && qaNameEnabled(window.location.host),
+    (typeof window !== "undefined" && window.location.origin === "http://localhost:9014" && qaNameEnabled(window.location.host)) ||
+      (typeof window === "undefined" && process.env.QA_PROFILE_SIGNER_RUNTIME === "1" && automatic()),
     "Open the independent Testnet QA on localhost:9014."
   );
   const r = getIsolatedRuntime();
@@ -188,6 +191,27 @@ function requiresAdmin(client: ccc.Client, protocol: ccc.Cell, owner: ccc.Script
   );
   return !admins.includes(owner.hash());
 }
+
+// Only the dedicated Testnet service can supply this public identity. It must
+// also be independently authorized by the current QA protocol. Never send a
+// member signature to the service on behalf of the original manual signer.
+function serviceLock(args: unknown, protocol: ccc.Cell) {
+  check(automatic() && typeof args === "string" && /^0x12[0-9a-f]{40}00$/.test(args) && args !== ADMIN.args,
+    "Unexpected QA profile signer.");
+  const lock = ccc.Script.from({codeHash: ADMIN.codeHash, hashType: ADMIN.hashType, args});
+  check(ProtocolData.decode(protocol.outputData).protocol_config.admin_lock_hash_vec.some(h => ccc.hexFrom(h) === lock.hash()),
+    "The QA profile service is waiting for authorization. No signature was requested.");
+  return lock;
+}
+
+async function profileSigner(protocol: ccc.Cell) {
+  if (!automatic()) return ADMIN;
+  const response = await fetch(servicePath, {
+    method: "GET", mode: "same-origin", credentials: "omit", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000),
+  });
+  check(response.ok, "The QA profile service is unavailable. Try again later. No signature was requested.");
+  return serviceLock((await response.json()).args, protocol);
+}
 function witness(i: number, lock = EMPTY) {
   return ccc.hexFrom(ccc.WitnessArgs.from({ lock, outputType: i === 0 ? RECIPE : undefined }).toBytes());
 }
@@ -211,7 +235,10 @@ function compose(
   validFields(name, avatar);
   const dual = requiresAdmin(client, protocol, owner);
   const wallet = profileWallet(owner);
-  check(plain(funds, owner) && (dual ? admin && plain(admin, ADMIN) : !admin), "Invalid QA funding or administrator input.");
+  // Old receipts retain Account 1's exact input. Keep verifying them against
+  // their original protocol, even after the protocol cell has been replaced.
+  const authorizer = admin && !admin.cellOutput.lock.eq(ADMIN) ? serviceLock(admin.cellOutput.lock.args, protocol) : ADMIN;
+  check(plain(funds, owner) && (dual ? admin && plain(admin, authorizer) : !admin), "Invalid QA funding or administrator input.");
   const first = user ?? funds;
   const inputs = [first, ...(admin ? [admin] : []), ...(user ? [funds] : [])];
   const old = user && UserData.decode(user.outputData);
@@ -347,7 +374,7 @@ function parse(value: QaOnboardingPlan) {
 async function signatures(value: QaOnboardingPlan, tx: ccc.Transaction, inputs: ccc.Cell[]) {
   if (value.phase !== "preview") await profileWallet(tx.outputs[0].lock).verify(tx, inputs, tx.outputs[0].lock, 0);
   if (value.requiresAdmin && (value.phase === "signed" || value.phase === "broadcast-attempted")) {
-    await verifyQaAchievementClaimSignature(tx, inputs, ADMIN, 1);
+    await verifyQaAchievementClaimSignature(tx, inputs, inputs[1].cellOutput.lock, 1);
   }
 }
 class UnavailableInput extends Error {
@@ -450,7 +477,10 @@ export async function restoreQaOnboarding(client: ccc.Client, plan: QaOnboarding
   const saved = { ...plan };
   return withProfileDeadline(async () => {
     try {
-      await validate(client, saved);
+      const { inputs } = await validate(client, saved);
+      if (automatic() && saved.phase === "owner-signed" && inputs[1].cellOutput.lock.eq(ADMIN)) {
+        throw Error("This signature is tied to the previous QA administrator. Keep it and check again after the service upgrade. Do not sign again yet.");
+      }
       return;
     } catch (reason) {
       if (!(reason instanceof TransactionSeen || reason instanceof UnavailableInput) ||
@@ -528,7 +558,7 @@ export async function prepareQaOnboarding(signer: ccc.Signer, name: string, avat
           ).capacity;
       const [funds, admin] = await step("funding", () => Promise.all([
         funding(client, owner, extra + MAX_FEE),
-        dual ? funding(client, ADMIN, 0n, owner) : undefined,
+        dual ? profileSigner(cells[0]).then(lock => funding(client, lock, 0n, owner)) : undefined,
       ]));
       const { plan } = compose(client, cells[0], owner, user, funds, admin, name, avatar, entry);
       await step("verification", () => validate(client, plan));
@@ -545,7 +575,10 @@ export async function signQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPla
   const client = signer.client;
   const { tx, owner, inputs } = await withProfileDeadline(() => validate(client, value), undefined, 45_000);
   const admin = value.phase === "owner-signed";
-  const actor = admin ? ADMIN : owner;
+  const actor = admin ? inputs[1].cellOutput.lock : owner;
+  if (automatic() && value.requiresAdmin) {
+    check(!inputs[1].cellOutput.lock.eq(ADMIN), "This receipt requires the previous QA administrator.");
+  }
   await account(signer, client, actor, guard);
   if (isJoyId(actor)) await assertJoyIdOwner(signer);
   const request = tx.clone();
@@ -572,6 +605,32 @@ export async function signQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPla
   return next;
 }
 
+// The service may fill only the administrator witness. It receives no
+// broadcast capability from the client. A failed request leaves owner-signed
+// intact so that the member can continue without another wallet signature.
+export async function cosignQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPlan, guard: Guard): Promise<QaOnboardingPlan> {
+  const value = { ...plan };
+  check(automatic() && value.phase === "owner-signed" && value.requiresAdmin, "A signed member profile is required.");
+  const client = signer.client;
+  const { tx, inputs, owner } = await withProfileDeadline(() => validate(client, value), undefined, 45_000);
+  check(!inputs[1].cellOutput.lock.eq(ADMIN), "This receipt requires the previous QA administrator.");
+  await account(signer, client, owner, guard);
+  const error = "Profile verification could not finish. Your signature is saved. Try again without signing again.";
+  const response = await fetch(servicePath, {
+    method: "POST", mode: "same-origin", credentials: "omit", cache: "no-store", redirect: "error",
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify(value), signal: AbortSignal.timeout(50_000),
+  }).catch(() => { throw Error(error); });
+  check(response.ok, error);
+  const {witness: proof} = await response.json();
+  check(typeof proof === "string" && /^0x[0-9a-f]+$/.test(proof) && proof.length === tx.witnesses[1].length,
+    "Invalid QA profile witness.");
+  tx.witnesses[1] = ccc.hexFrom(proof);
+  const next = {...value, transactionHex: ccc.hexFrom(tx.toBytes()), phase: "signed"} as const;
+  await signatures(next, parse(next), inputs);
+  await account(signer, client, owner, guard);
+  return next;
+}
+
 export async function submitQaOnboarding(
   signer: ccc.Signer,
   plan: QaOnboardingPlan,
@@ -583,7 +642,7 @@ export async function submitQaOnboarding(
   const client = signer.client;
   const { tx, owner } = await withProfileDeadline(() => validate(client, value), undefined, 45_000);
   check((await withProfileDeadline(() => client.estimateCycles(tx.clone()))) > 0n, "The signed profile did not pass the dry run.");
-  await account(signer, client, value.requiresAdmin ? ADMIN : owner, guard);
+  await account(signer, client, value.requiresAdmin && !automatic() ? ADMIN : owner, guard);
   const attempt = { ...value, phase: "broadcast-attempted" } as const;
   // Persist synchronously BEFORE the only broadcast. Any network ambiguity
   // is handled by confirmQaOnboarding, never by obtaining a new signature.

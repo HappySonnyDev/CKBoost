@@ -42,7 +42,7 @@ if (build.preview || build.commit !== commit || version.branch !== branch || ver
   throw Error("Unexpected QA release identity.");
 }
 const functions = readdirSync(join(build.out,"functions")).sort();
-if (functions.join(",") !== "qa-avatar.mjs,qa-content.mjs,qa-proposal.mjs,qa-resolve.mjs,qa-ssri.mjs") {
+if (functions.join(",") !== "qa-avatar.mjs,qa-content.mjs,qa-profile.mjs,qa-proposal.mjs,qa-resolve.mjs,qa-ssri.mjs") {
   throw Error("Unexpected QA function set.");
 }
 for (const dir of ["public","functions"]) {

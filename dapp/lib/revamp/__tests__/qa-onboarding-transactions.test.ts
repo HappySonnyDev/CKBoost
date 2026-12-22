@@ -14,6 +14,7 @@ import { createDisplayNameRecord } from "@/lib/profile/profile-data";
 import {
   prepareQaOnboarding,
   signQaOnboarding,
+  cosignQaOnboarding,
   submitQaOnboarding,
   verifyQaOnboarding,
   restoreQaOnboarding,
@@ -45,14 +46,15 @@ const admin = ccc.Script.from({
   args: "0x1270de01d042a23bfab1dc06375138b48ea03d006900",
 });
 const member = ccc.Script.from({ ...admin, args: "0x1298a7d8efdabd15c93705384295ffc81e62b4dda800" });
+const serviceLock = ccc.Script.from({ ...admin, args: "0x12" + "56".repeat(20) + "00" });
 const connected = (type_id: ccc.Hex) => ConnectedTypeID.encode({ type_id, connected_key: publicQa.protocol.typeHash });
 
 const ok = () => true;
 const genesis = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606";
-function fixture(mode: "create" | "update" = "create", self = false, memberScript = member) {
+function fixture(mode: "create" | "update" = "create", self = false, memberScript = member, service?: ccc.Script) {
   const owner = self ? admin : memberScript;
   const { protocol } = adminUsersFixture();
-  protocol.protocol_config.admin_lock_hash_vec = [admin.hash()];
+  protocol.protocol_config.admin_lock_hash_vec = [admin.hash(), ...(service ? [service.hash()] : [])];
   protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash = ccc.hexFrom(code.typeHash);
   const transactions = new Map<string, ccc.Transaction>();
   const output = (tx: ccc.Transaction, index = 0) => {
@@ -73,6 +75,7 @@ function fixture(mode: "create" | "update" = "create", self = false, memberScrip
 
   const adminCell = cell(admin),
     memberCell = cell(memberScript);
+  const serviceCell = service && cell(service);
   const old = {
     total_points_earned: 42n,
     last_bonus_streak_at: 0n,
@@ -99,7 +102,7 @@ function fixture(mode: "create" | "update" = "create", self = false, memberScrip
     cellOutput: { lock: admin, capacity: 100_000_000_000n, type: { ...code.typeScript, hashType: "type" } },
   });
   const users = mode === "update" ? [user] : [];
-  const live = [protocolCell, adminCell, memberCell, executable];
+  const live = [protocolCell, adminCell, memberCell, executable, ...(serviceCell ? [serviceCell] : [])];
   const header = { number: 20n, hash: userHash("8") };
   const getTipHeader = jest.fn(async () => ({ number: 25n }));
   const send = jest.fn(async (tx: ccc.Transaction) => tx.hash());
@@ -112,8 +115,8 @@ function fixture(mode: "create" | "update" = "create", self = false, memberScrip
     findCellsPagedNoCache: async (key: ccc.ClientIndexerSearchKeyLike) => {
       const script = ccc.Script.from(key.script);
       if (key.scriptType === "type") return { cells: script.hash() === publicQa.protocol.typeHash ? [protocolCell] : users };
-      if (key.filter?.script) return { cells: users };
-      return { cells: script.eq(admin) ? [adminCell] : [memberCell] };
+      if (key.filter?.script) return { cells: users.filter(c => c.cellOutput.lock.eq(script)) };
+      return { cells: live.filter(c => !c.cellOutput.type && c.cellOutput.lock.eq(script)) };
     },
     getTransactionNoCache: async (hash: string) => {
       const transaction = transactions.get(hash);
@@ -151,6 +154,9 @@ function fixture(mode: "create" | "update" = "create", self = false, memberScrip
   return {
     a,
     b,
+    service: service && wallet(service, 1),
+    serviceCell,
+    protocolCell,
     client,
     review,
     own,
@@ -421,6 +427,150 @@ it("only offers recovery for a competing spend proven six blocks deep, never a p
   await expect(signQaOnboarding(f.a.signer, owner, ok)).rejects.toThrow(/unavailable/);
   expect(f.a.sign).not.toHaveBeenCalled();
   expect(f.send).not.toHaveBeenCalled();
+});
+
+describe("hosted QA profile service", () => {
+  const servicePath = "/api/qa/profile-signer";
+  const originalFetch = global.fetch;
+  const timeout = Object.getOwnPropertyDescriptor(AbortSignal, "timeout");
+  const response = (data: unknown, ok = true) => ({ ok, json: async () => data } as Response);
+  const http = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>(async () => response({args:serviceLock.args}));
+
+  beforeEach(() => {
+    jest.replaceProperty(process, "env", {...process.env, NEXT_PUBLIC_QA_PROFILE_AUTO: "1"});
+    if (!timeout) Object.defineProperty(AbortSignal, "timeout", {
+      configurable:true, value: () => new AbortController().signal,
+    });
+    global.fetch = http;
+  });
+  afterEach(() => {
+    global.fetch = originalFetch;
+    if (!timeout) Reflect.deleteProperty(AbortSignal, "timeout");
+    jest.restoreAllMocks();
+  });
+
+  it.each(["create","update"] as const)("co-signs %s in the service and submits only from the member", async mode => {
+    const f = fixture(mode, false, member, serviceLock);
+    const owner = await f.own();
+    const first = ccc.Transaction.fromBytes(owner.transactionHex);
+    expect(http).toHaveBeenCalledWith(servicePath, expect.objectContaining({method:"GET", mode:"same-origin", redirect:"error"}));
+    expect(first.inputs[1].previousOutput.eq(f.serviceCell!.outPoint)).toBe(true);
+    expect(first.outputs[1].eq(f.serviceCell!.cellOutput)).toBe(true);
+    expect(owner.phase).toBe("owner-signed");
+    await expect(restoreQaOnboarding(f.client, owner)).resolves.toBeUndefined();
+    expect(http).toHaveBeenCalledTimes(1);
+    http.mockImplementationOnce(async (_url, request) => {
+      const signed = await signQaOnboarding(f.service!.signer, JSON.parse(String(request?.body)), ok);
+      return response({witness:ccc.Transaction.fromBytes(signed.transactionHex).witnesses[1]});
+    });
+    const full = await cosignQaOnboarding(f.b.signer, owner, ok);
+    expect(http).toHaveBeenLastCalledWith(servicePath, expect.objectContaining({
+      method:"POST", mode:"same-origin", credentials:"omit", redirect:"error", body:JSON.stringify(owner),
+    }));
+    expect(full.phase).toBe("signed");
+    const final = ccc.Transaction.fromBytes(full.transactionHex);
+    expect(final.hash()).toBe(first.hash());
+    expect(final.witnesses[0]).toBe(first.witnesses[0]);
+    expect(final.witnesses[1]).not.toBe(first.witnesses[1]);
+    expect(verifyQaAchievementClaimSignature).toHaveBeenLastCalledWith(expect.anything(),expect.anything(),serviceLock,1);
+    expect(f.a.sign).not.toHaveBeenCalled();
+    expect(f.b.sign).toHaveBeenCalledTimes(1);
+    expect(f.service!.sign).toHaveBeenCalledTimes(1);
+    const save = jest.fn();
+    await expect(submitQaOnboarding(f.service!.signer, full, ok, save)).rejects.toThrow();
+    expect(save).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    const sent = await submitQaOnboarding(f.b.signer, full, ok, save);
+    expect(save).toHaveBeenCalledWith(sent);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    f.users.splice(0, f.users.length, f.output(final));
+    expect((await confirmQaOnboarding(f.client, sent)).status).toBe("confirmed");
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not call the service when the editor already has admin rights", async () => {
+    const f = fixture("update", true, member, serviceLock);
+    const plan = await f.own();
+    await submitQaOnboarding(f.b.signer, plan, ok, jest.fn());
+    expect(f.b.sign).toHaveBeenCalledTimes(1);
+    expect(http).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([admin.args, serviceLock.args, "0x12"])("requires an authorized, dedicated co-signer before signing (%s)", async args => {
+    const f = fixture();
+    http.mockResolvedValueOnce(response({args}));
+    await expect(f.review()).rejects.toThrow(/signer|authorization/i);
+    expect(f.b.sign).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("never relays an unsigned, changed or cross-account receipt", async () => {
+    const f = fixture("create", false, member, serviceLock);
+    const preview = await f.review();
+    const owner = await signQaOnboarding(f.b.signer, preview, ok);
+    await expect(cosignQaOnboarding(f.b.signer, preview, ok)).rejects.toThrow();
+    await expect(cosignQaOnboarding(f.b.signer, {...owner, name:"Different"}, ok)).rejects.toThrow();
+    await expect(cosignQaOnboarding(f.a.signer, owner, ok)).rejects.toThrow();
+    await expect(cosignQaOnboarding(f.b.signer, owner, () => false)).rejects.toThrow();
+    await expect(signQaOnboarding(f.a.signer, owner, ok)).rejects.toThrow();
+    jest.mocked(verifyQaAchievementClaimSignature).mockRejectedValueOnce(Error("wrong member signature"));
+    await expect(signQaOnboarding(f.service!.signer, owner, ok)).rejects.toThrow("wrong member signature");
+    expect(f.service!.sign).not.toHaveBeenCalled();
+    expect(f.a.sign).not.toHaveBeenCalled();
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("preserves the member signature through failed requests, invalid witnesses and a wallet switch", async () => {
+    const f = fixture("update", false, member, serviceLock);
+    const owner = await f.own();
+    const snapshot = {...owner};
+    const full = await signQaOnboarding(f.service!.signer, owner, ok);
+    const witness = ccc.Transaction.fromBytes(full.transactionHex).witnesses[1];
+    const retry = () => cosignQaOnboarding(f.b.signer, owner, ok);
+    http.mockRejectedValueOnce(Error("timeout"));
+    await expect(retry()).rejects.toThrow(/signature is saved/);
+    http.mockResolvedValueOnce(response({}, false));
+    await expect(retry()).rejects.toThrow(/signature is saved/);
+    http.mockResolvedValueOnce(response({witness:"0x00"}));
+    await expect(retry()).rejects.toThrow(/witness/i);
+    http.mockResolvedValueOnce(response({witness:ccc.Transaction.fromBytes(owner.transactionHex).witnesses[1]}));
+    await expect(retry()).rejects.toThrow(/witness/i);
+    http.mockImplementationOnce(async () => {
+      jest.mocked(verifyQaAchievementClaimSignature).mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(Error("wrong service signature"));
+      return response({witness});
+    });
+    await expect(retry()).rejects.toThrow("wrong service signature");
+    let active = true;
+    http.mockImplementationOnce(async () => {active = false; return response({witness});});
+    await expect(cosignQaOnboarding(f.b.signer, owner, () => active)).rejects.toThrow(/wallet/i);
+    http.mockResolvedValueOnce(response({witness}));
+    await expect(retry()).resolves.toEqual(full);
+    expect(owner).toEqual(snapshot);
+    expect(f.b.sign).toHaveBeenCalledTimes(1);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps a legacy receipt under its original lock until a confirmed protocol replacement", async () => {
+    process.env.NEXT_PUBLIC_QA_PROFILE_AUTO = "0";
+    const f = fixture();
+    const owner = await f.own();
+    process.env.NEXT_PUBLIC_QA_PROFILE_AUTO = "1";
+    await expect(restoreQaOnboarding(f.client, owner)).rejects.toThrow(/previous QA/);
+    await expect(cosignQaOnboarding(f.b.signer, owner, ok)).rejects.toThrow(/previous QA/);
+    f.live.splice(f.live.indexOf(f.protocolCell), 1);
+    const upgrade = ccc.Transaction.from({
+      inputs:[{previousOutput:f.protocolCell.outPoint, since:0}],
+      outputs:[f.protocolCell.cellOutput], outputsData:[f.protocolCell.outputData],
+    });
+    f.output(upgrade);
+    f.rpc.findTransactionsPaged.mockResolvedValue({transactions:[{txHash:upgrade.hash(), cells:[{isInput:true}]}]});
+    await expect(restoreQaOnboarding(f.client, owner)).resolves.toEqual({conflict:upgrade.hash(),role:"QA protocol reference"});
+    expect(http).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
 });
 
 describe("QA preview reads", () => {
