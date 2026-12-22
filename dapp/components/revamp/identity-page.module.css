@@ -1,3 +1,6 @@
+main > .content { padding-block: 24px 32px; }
+.heading h1 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 700; }
+.heading p { margin: 8px 0 0; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; }
 .panel {
   min-width: 0;
   padding: 24px;
@@ -8,20 +11,21 @@
   border: 1px solid var(--ckb-border-subtle);
   border-radius: 8px;
 }
-.panel h2 { font-size: 20px; line-height: 28px; font-weight: 700; }
+.panel h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 700; }
 .telegram { display: flex; align-items: center; gap: 24px; }
 .telegram > img { flex: none; }
 .title, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .actions { max-width: 100%; }
+.actions > button, .actions > a { min-width: min(156px, 100%); }
 .actions:empty { display: none; }
 .actions iframe { max-width: 100%; }
-.groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
-.benefit h3 { font-size: 16px; line-height: 24px; font-weight: 600; }
-.benefit p { margin-top: 4px; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; }
+.groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; }
+.benefit h3 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 700; }
+.benefit p { margin: 4px 0 0; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; }
 .groups h2 { font-size: 18px; line-height: 24px; }
-.groups ul { list-style: none; margin: 0; padding: 0; }
-.groups li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-block: 16px; border-top: 1px solid var(--ckb-border-subtle); font-size: 14px; line-height: 20px; }
-.groups li:last-child { padding-bottom: 0; }
+.groups ul { display: grid; gap: 16px; list-style: none; margin: 0; padding: 0; }
+.groups li { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding-block: 12px; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; }
+.groups li > span { flex-shrink: 0; font-size: 12px; line-height: 16px; }
 @media (max-width: 799px) {
   .groups { grid-template-columns: 1fr; gap: 16px; }
   .panel { padding: 16px; }

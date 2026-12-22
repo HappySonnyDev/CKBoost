@@ -265,6 +265,22 @@ it("cancels obsolete identity reads and never links a replacement wallet to the 
   expect(result.current.profileName).toBe("Second");
 });
 
+it("refreshes just verification on the identity page without loading menu claims", async () => {
+  connected(wallet().signer, client());
+  const queries = new QueryClient();
+  clients.push(queries);
+  const scope = {protocolCell:protocol()};
+  mockIdentity.mockResolvedValueOnce({verifiedTelegram:false, displayName:"Contributor"})
+    .mockResolvedValueOnce({verifiedTelegram:true, displayName:"Contributor"});
+  const {result} = renderHook(() => useHeaderAccount(scope, "verification"), {
+    wrapper:({children}:{children:ReactNode}) => <QueryClientProvider client={queries}>{children}</QueryClientProvider>,
+  });
+  await waitFor(() => expect(result.current.verified).toBe(false));
+  await act(async () => { await result.current.refreshVerification!(); });
+  await waitFor(() => expect(result.current.verified).toBe(true));
+  expect(mockClaims).not.toHaveBeenCalled();
+});
+
 it("still verifies the wallet if the protocol lacks a Points token", async()=>{
   const cell=protocol(protocolHash,null);
   connected(wallet().signer,client());

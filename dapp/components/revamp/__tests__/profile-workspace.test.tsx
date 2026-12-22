@@ -421,6 +421,23 @@ describe("confirmed badge history", () => {
   });
 });
 
+it("keeps the owner's verification link inside isolated QA and removes it once verified", () => {
+  jest.replaceProperty(process, "env", {...process.env, NEXT_PUBLIC_CKBOOST_ISOLATED_QA:"1"});
+  const props = fixture();
+  const unverified = {...props.identity!, verifiedTelegram:false};
+  const show = (identity:typeof unverified, publicView=false) => <RevampThemeProvider>
+    <ProfileWorkspace {...props} identity={identity} publicView={publicView}/>
+  </RevampThemeProvider>;
+  try {
+    const view = render(show(unverified));
+    expect(screen.getByRole("link", {name:"Verify identity"})).toHaveAttribute("href", "/revamp/profile/identity");
+    view.rerender(show(unverified, true));
+    expect(screen.queryByRole("link", {name:"Verify identity"})).toBeNull();
+    view.rerender(show({...unverified,verifiedTelegram:true}));
+    expect(screen.queryByRole("link", {name:"Verify identity"})).toBeNull();
+  } finally { jest.restoreAllMocks(); }
+});
+
 it("edits only the current wallet avatar and offers verification only to the owner", async () => {
   const props = fixture();
   const identity = {...props.identity!,verifiedTelegram:false};

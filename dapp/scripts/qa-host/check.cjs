@@ -55,6 +55,10 @@ const reads=new Set(["get_cells","get_cells_capacity","get_transactions","get_tr
       await page.locator("article[data-campaign-status]").first().waitFor().catch(()=>{});
       report.cards=await page.locator("article[data-campaign-status]").count();
     }
+    await visit("/profile/identity");
+    await page.getByRole("heading",{level:1,name:"Verify identity"}).waitFor();
+    await page.reload({waitUntil:"domcontentloaded"});
+    await page.getByRole("region",{name:"Telegram",exact:true}).getByRole("button",{name:"Connect wallet"}).waitFor();
     for (const name of ["/admin","/admin/users","/admin/tipping","/profile","/leaderboard","/tipping","/campaigns/new","/testnet-setup"]) await visit(name);
     await page.setViewportSize({width:390,height:844});
     await visit("/leaderboard");

@@ -67,7 +67,7 @@ interface AccountIdentity {
   error: string | null;
 }
 
-export function useHeaderAccount({protocolCell, protocolLoading = false, protocolError = null}: HeaderAccountScope, menuOpen = false) {
+export function useHeaderAccount({protocolCell, protocolLoading = false, protocolError = null}: HeaderAccountScope, detailsMode: boolean | "verification" = false) {
   const signer = ccc.useSigner();
   const {client} = ccc.useCcc();
   const queryClient = useQueryClient();
@@ -141,7 +141,7 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
 
   const menuScope = [scope, protocol.hash, identity?.lockHash, revision];
   // Verification does not depend on the Points token being configured.
-  const profileEnabled = Boolean(menuOpen && identity?.lock && protocolCell && !protocolLoading && !protocolError);
+  const profileEnabled = Boolean(detailsMode && identity?.lock && protocolCell && !protocolLoading && !protocolError);
   const profile = useQuery({
     queryKey: ["revamp-wallet-profile", ...menuScope, protocolCell?.outPoint?.txHash, protocolCell?.outPoint?.index?.toString()],
     enabled: profileEnabled,
@@ -164,7 +164,7 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
   const details = profileEnabled && profile.isSuccess ? profile.data : undefined;
   const claims = useQuery({
     queryKey: ["revamp-wallet-claims", ...menuScope],
-    enabled: menuOpen && enabled,
+    enabled: detailsMode === true && enabled,
     retry: false,
     queryFn: async () => {
       if (!identity?.lock) throw new Error("Wallet unavailable");
@@ -187,7 +187,7 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
   else pointsStatus = balance.isSuccess ? "ready" : "loading";
 
   return {
-    ...(menuOpen ? {
+    ...(detailsMode ? {
       verified: details?.verified,
       verificationHref: details?.href,
       refreshVerification: profileEnabled ? profile.refetch : refresh,

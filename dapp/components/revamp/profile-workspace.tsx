@@ -380,7 +380,11 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
               {props.publicView&&<small className={styles.roleCaption}>Role</small>}<p className={styles.role}>{props.roleLabel ?? (status === "loading" ? <LoadingSkeleton label="Checking role…"/> : "Role unavailable")}</p>
             </div>
             {!props.publicView && identity.verifiedTelegram===false
-              ? <div className={styles.sidebarAction}><RevampButton asChild><Link prefetch={false} href="/identity">Verify identity</Link></RevampButton></div>
+              ? <div className={styles.sidebarAction}><RevampButton asChild>
+                <Link prefetch={false} href={process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" ? "/revamp/profile/identity" : "/identity"}>
+                  Verify identity
+                </Link>
+              </RevampButton></div>
               : props.sidebarAction&&<div className={styles.sidebarAction}>{props.sidebarAction}</div>}
             <div className={styles.totals}>
               <div className={styles.totalPoints}><p title="Spendable Points currently held by this wallet.">Total points</p><strong aria-label={`Total points: ${number(points.data)}`}>{number(points.data)}</strong><ResourceNotice resource={points} label="points" retry={props.onRetryPoints} /></div>

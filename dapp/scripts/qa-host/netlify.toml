@@ -25,6 +25,10 @@
   to = "/revamp"
   status = 302
 [[redirects]]
+  from = "/identity"
+  to = "/revamp/profile/identity"
+  status = 302
+[[redirects]]
   from = "/revamp"
   to = "/index.html"
   status = 200
