@@ -79,6 +79,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
   const [success, setSuccess] = useState<"member" | "self">();
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [conflict, setConflict] = useState<{conflict: string; role: string}>();
   const [recoveredDraft, setRecoveredDraft] = useState<OnboardingDraft>();
   const [retry, setRetry] = useState(0);
@@ -110,18 +111,24 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
         if (!saved && !editing && (!home || !missing || sessionStorage.getItem(dismissal(actor)))) return;
         let provenConflict;
         if (saved) {
+          setChecking(true);
           const result = await (await transactions()).restoreQaOnboarding(signer.client, saved);
-          if (session.current !== id || !unchanged(saved, localStorage)) return;
+          if (session.current !== id) return;
+          if (!unchanged(saved, localStorage)) throw new Error("Another tab updated this receipt. Check its current status.");
           if (result && "submitted" in result) {
             saveReceipt(saved, result.submitted, localStorage);
             saved = result.submitted;
           } else if (result) provenConflict = result;
         }
         if (id !== session.current) return;
-        setBlocked(false); setError(""); setMessage(""); setConflict(provenConflict); setPlan(saved); setOpen(true);
+        setBlocked(false); setError(""); setConflict(provenConflict); setPlan(saved); setOpen(true);
+        setMessage(retry && !provenConflict && saved?.phase === "owner-signed" && actor === saved.lockHash
+          ? "Waiting for the QA administrator to co-sign and submit. No new member signature is needed." : "");
       } catch (reason) {
         if (id !== session.current) return;
         setError(feedback(reason)); setBlocked(true); setOpen(true);
+      } finally {
+        if (id === session.current) setChecking(false);
       }
     };
     void restore();
@@ -252,7 +259,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
   const own = plan?.lockHash === actor;
   const action = check ? "Check confirmation" : plan?.phase === "signed" ? "Submit signed profile"
     : plan?.phase === "preview" && plan.requiresAdmin ? "Sign profile" : "Sign and submit";
-  const content = blocked ? <>
+  const content = checking ? <p role="status">Checking your saved receipt on Testnet…</p> : blocked ? <>
     <p role="alert">{error}</p>
     <RevampButton onClick={() => setRetry(n => n + 1)}>Retry verification</RevampButton>
   </> : plan && conflict ? <>

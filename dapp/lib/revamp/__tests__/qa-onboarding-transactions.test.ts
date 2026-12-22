@@ -392,6 +392,17 @@ it("recovers a remote co-signature before classifying consumed inputs and reject
   expect(f.send).not.toHaveBeenCalled();
 });
 
+it("does not retire a receipt when the input is locked in the pool and still live in its block", async () => {
+  const f = fixture();
+  const owner = await f.own();
+  const original = f.client.getCellLiveNoCache;
+  jest.spyOn(f.client, "getCellLiveNoCache").mockImplementation(async (p, data, pool) =>
+    pool && f.adminCell.outPoint.eq(p) ? undefined : original(p, data, pool));
+  await expect(restoreQaOnboarding(f.client, owner)).rejects.toThrow(/temporarily unavailable/);
+  expect(f.rpc.findTransactionsPaged).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
 it("only offers recovery for a competing spend proven six blocks deep, never a pool miss or an unrelated transfer", async () => {
   const f = fixture();
   const owner = await f.own();

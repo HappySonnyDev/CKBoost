@@ -335,7 +335,8 @@ function parse(value: QaOnboardingPlan) {
     const lock = ccc.WitnessArgs.fromBytes(tx.witnesses[i]).lock;
     const empty = i === 0 ? profileWallet(tx.outputs[0].lock).empty : EMPTY;
     check(
-      lock && (signed ? lock !== empty && lock !== "0x" && lock.length <= empty.length : lock === empty) &&
+      lock && (signed ? lock !== empty && lock !== "0x" &&
+        (empty === JOY_ID_EMPTY ? lock.length <= empty.length : lock.length === empty.length) : lock === empty) &&
         tx.witnesses[i] === witness(i, lock),
       "Unexpected wallet witness or verification recipe."
     );
@@ -399,7 +400,7 @@ async function validate(client: ccc.Client, value: QaOnboardingPlan) {
   }
   await signatures(value, tx, inputs);
   if (available) {
-    if (known && known.status !== "unknown") throw new TransactionSeen();
+    if (known && known.status !== "unknown" && known.status !== "rejected") throw new TransactionSeen();
     const expected = [protocol, ...inputs];
     // A missing pool-aware read can be transient. It is not proof of a spend.
     for (let i = 0; i < expected.length; i++) {
@@ -411,6 +412,7 @@ async function validate(client: ccc.Client, value: QaOnboardingPlan) {
         : i === 2 && value.requiresAdmin ? "QA administrator input" : "wallet funding input";
       throw new UnavailableInput(expected[i], role);
     }
+    if (known?.status === "rejected") throw new Error("The node rejected this profile. Keep the receipt for review.");
     check(user ? same(indexed, user) : !indexed, "This wallet's profile has changed.");
   }
   return { tx, inputs, owner, protocol };
@@ -554,7 +556,8 @@ export async function signQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPla
   const prepared = await signer.prepareTransaction(request);
   check(ccc.hexFrom(prepared.toBytes()) === value.transactionHex, "Wallet preparation changed the reviewed profile.");
   await account(signer, client, actor, guard);
-  const signed = await signer.signOnlyTransaction(prepared);
+  // Some browser providers serialize the CCC transaction back to plain data.
+  const signed = ccc.Transaction.from(await signer.signOnlyTransaction(prepared));
   check(
     ccc.hexFrom(signed.rawToBytes()) === ccc.hexFrom(tx.rawToBytes()) &&
       signed.witnesses.length === tx.witnesses.length && signed.witnesses.every((w, i) => i === Number(admin) || w === tx.witnesses[i]),

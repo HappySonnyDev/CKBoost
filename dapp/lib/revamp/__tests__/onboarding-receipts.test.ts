@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  * @jest-environment-options {"url": "http://localhost:9014"}
  */
-import { exclusiveProfile, savedOnboarding, saveReceipt, unchanged } from "../onboarding-receipts";
+import { archiveConflictedReceipt, exclusiveProfile, savedOnboarding, saveReceipt, unchanged } from "../onboarding-receipts";
 import type { QaOnboardingPlan } from "../qa-onboarding-transactions";
 import { QA_ACHIEVEMENTS_OWNER as admin, QA_ACHIEVEMENTS_PROTOCOL as protocol } from "../qa-achievements-pins";
 
@@ -38,6 +38,17 @@ afterEach(() => {
   localStorage.clear();
   if (locks) Object.defineProperty(navigator, "locks", locks);
   else Reflect.deleteProperty(navigator, "locks");
+});
+
+it("preserves the original if archiving fails and never retires a broadcast attempt", () => {
+  saveReceipt(preview, owner, localStorage);
+  const write = jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw Error("quota"); });
+  expect(() => archiveConflictedReceipt(owner, hash("7"), localStorage)).toThrow("quota");
+  expect(savedOnboarding(member, localStorage)).toEqual(owner);
+  write.mockRestore();
+  saveReceipt(owner, attempt, localStorage);
+  expect(() => archiveConflictedReceipt(attempt, hash("7"), localStorage)).toThrow();
+  expect(savedOnboarding(member, localStorage)).toEqual(attempt);
 });
 
 it("isolates protocol and wallet receipts and keeps the same owner through co-sign and confirmation", () => {

@@ -37,7 +37,7 @@ const changes = {
       return <ImportProfile signer={signer} onLoaded={() => setRetry(n => n + 1)} />;
     if (success === "self")`],
     ['Your signature is saved. Switch to QA Account 1 in this browser to review and co-sign.',
-      'Your signature is saved in this browser. Download the receipt and share it privately with the QA administrator for a second signature. After submission, select Check status.'],
+      'Your signature is saved in this browser. Downloading the receipt does not submit your changes. Share it privately with the QA administrator for a second signature, then select Check status after submission.'],
     ['QA Account 1 must co-sign after you sign.', 'The QA administrator must co-sign. Use a preset avatar if photo storage is unavailable.'],
     ['<code>{plan.transactionHash}</code>', `<code>{plan.transactionHash}</code>
       {waiting && own && plan.phase === "owner-signed" && <ExportProfile plan={plan} signer={signer} />}`],
