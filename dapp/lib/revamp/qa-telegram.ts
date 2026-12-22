@@ -37,7 +37,11 @@ export function tippingVerificationHref(
         !["9004", "9005", "9014"].includes(new URL(origin).port) ? "/identity" : null;
     }
     if (!matchesQaRelease(runtime) || scope.network !== "testnet" ||
-        scope.protocolHash !== COMMUNITY_RELEASE.protocolHash || lockHash !== MEMBER_LOCK) return null;
+        scope.protocolHash !== COMMUNITY_RELEASE.protocolHash) return null;
+    if (origin === "https://ckboost-revamp-qa.netlify.app" && /^0x[0-9a-f]{64}$/.test(lockHash)) {
+      return "/revamp/profile/identity";
+    }
+    if (lockHash !== MEMBER_LOCK) return null;
     switch (origin) {
       case "http://localhost:9004":
       case "http://127.0.0.1:9004":

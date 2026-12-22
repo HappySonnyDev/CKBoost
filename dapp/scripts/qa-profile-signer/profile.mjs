@@ -10,7 +10,7 @@ const headers = {"Cache-Control":"private, no-store", "X-Content-Type-Options":"
   "Cross-Origin-Resource-Policy":"same-origin", "X-Robots-Tag":"noindex"};
 const reply = (status, data = {}) => Response.json(data, {status, headers});
 
-class ProfileSigner extends ccc.SignerEvm {
+export class ProfileSigner extends ccc.SignerEvm {
   #wallet;
   constructor(key) {
     super(new ccc.ClientPublicTestnet({url:"https://testnet.ckbapp.dev/", fallbacks:[], timeout:12_000}));
@@ -25,12 +25,14 @@ class ProfileSigner extends ccc.SignerEvm {
 
 const fields = ["mode","address","lockHash","name","avatar","previousName","requiresAdmin",
   "transactionHash","transactionHex","feeShannons","storageShannons","adminRefundShannons","phase"];
-function memberPlan(plan) {
-  return plan && typeof plan === "object" && Object.keys(plan).length === fields.length &&
+export function memberPlan(plan, telegram = false) {
+  return plan && typeof plan === "object" && Object.keys(plan).length === fields.length + Number(telegram) &&
+    (!telegram || (Object.hasOwn(plan, "telegramTag") && typeof plan.telegramTag === "string" &&
+      /^[1-9][0-9]{18}$/.test(plan.telegramTag) && plan.name === "" && plan.avatar === "" && plan.previousName === null)) &&
     fields.every(k => Object.hasOwn(plan,k) && (k === "requiresAdmin" || k === "previousName" && plan[k] === null ||
       typeof plan[k] === "string")) && plan.requiresAdmin === true && plan.phase === "owner-signed" &&
     /^0x[a-f0-9]{64}$/.test(plan.transactionHash) && /^0x[a-f0-9]{64}$/.test(plan.lockHash) &&
-    plan.lockHash !== QA_ACHIEVEMENTS_OWNER && /^0x[a-f0-9]+$/.test(plan.transactionHex) &&
+    (telegram || plan.lockHash !== QA_ACHIEVEMENTS_OWNER) && /^0x[a-f0-9]+$/.test(plan.transactionHex) &&
     plan.transactionHex.length <= 100000;
 }
 

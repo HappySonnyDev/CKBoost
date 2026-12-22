@@ -17,6 +17,7 @@ console.log("Building independent Testnet QA",branch,commit);
 const run = (bin,args) => execFileSync(bin,args,{cwd:here,stdio:"inherit"});
 const tools = join(here,"ci-tools");
 run("npm",["ci","--prefix",tools,"--ignore-scripts","--no-audit","--no-fund"]);
+run("npm",["ci","--prefix",join(here,"../qa-profile-signer"),"--ignore-scripts","--no-audit","--no-fund"]);
 for (const project of ["packages/ssri-ckboost","dapp"]) {
   run(join(tools,"node_modules/.bin/pnpm"),["--dir",join(root,project),"install",
     "--frozen-lockfile","--ignore-scripts","--reporter=append-only"]);
@@ -29,7 +30,8 @@ run(join(tools,"node_modules/.bin/esbuild"),[join(sdk,"src/generated/ckboost.ts"
 run(process.execPath,["--test","release-scope.test.mjs","runtime.test.mjs",
   ...["storage","executor"].flatMap(dir => readdirSync(join(here,dir))
     .filter(name => name.endsWith(".test.mjs")).map(name => join(dir,name))),
-  "../ssri-compat-bridge.test.cjs","../qa-profile-signer/e2e.test.mjs"]);
+  "../ssri-compat-bridge.test.cjs","../qa-profile-signer/e2e.test.mjs","../qa-profile-signer/telegram.test.mjs",
+  "../qa-profile-signer/bundle.test.mjs"]);
 
 const build = JSON.parse(execFileSync(process.execPath,["build.mjs"],{
   cwd:here,encoding:"utf8",stdio:["ignore","pipe","inherit"],
@@ -42,7 +44,7 @@ if (build.preview || build.commit !== commit || version.branch !== branch || ver
   throw Error("Unexpected QA release identity.");
 }
 const functions = readdirSync(join(build.out,"functions")).sort();
-if (functions.join(",") !== "qa-avatar.mjs,qa-content.mjs,qa-profile.mjs,qa-proposal.mjs,qa-resolve.mjs,qa-ssri.mjs") {
+if (functions.join(",") !== "qa-avatar.mjs,qa-content.mjs,qa-profile.mjs,qa-proposal.mjs,qa-resolve.mjs,qa-ssri.mjs,qa-telegram.mjs") {
   throw Error("Unexpected QA function set.");
 }
 for (const dir of ["public","functions"]) {

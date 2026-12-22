@@ -24,6 +24,8 @@ export const QA_ONBOARDING_ADMIN_HASH = QA_ACHIEVEMENTS_OWNER;
 const ADMIN = workflowOperatorLock();
 const automatic = () => process.env.NEXT_PUBLIC_QA_PROFILE_AUTO === "1";
 const servicePath = "/api/qa/profile-signer";
+const telegramPath = "/api/qa/telegram/sign";
+const TELEGRAM_SIGNER = "0x27b20519661fd3eb61287c49dddc3b0987ee2887a31a3d7b6b8a062ab243f31c";
 const PROTOCOL = QA_ACHIEVEMENTS_PROTOCOL;
 const GENESIS = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606";
 const USER_CODE = "0xecc4b989dc3bfc2f80e22226d14b4b04257e8f4bf3d8298f80619b798e12cb2c";
@@ -47,6 +49,8 @@ export interface QaOnboardingPlan {
   name: string;
   avatar: string;
   previousName: string | null;
+  // Only an opaque QA tag goes in the receipt. The login proof stays in memory.
+  telegramTag?: string;
   requiresAdmin: boolean;
   transactionHash: ccc.Hex;
   transactionHex: ccc.Hex;
@@ -219,8 +223,50 @@ function validFields(name: string, avatar: string) {
   check(validOnboardingName(name) && isProfileAvatar(avatar), "Invalid display name or avatar.");
 }
 
+function validTelegramTag(tag: string) {
+  check(automatic() && typeof tag === "string" && /^[1-9][0-9]{18}$/.test(tag) &&
+    BigInt(tag) >= (1n << 62n) && BigInt(tag) < (1n << 63n), "Invalid QA Telegram verification tag.");
+}
+
+type Change = { kind: "profile"; name: string; avatar: string; entry: ccc.Hex } | { kind: "telegram"; tag: string };
+
+function profileBytes(change: Change, old?: ReturnType<typeof UserData.decode>) {
+  const data = old ?? {
+    verification_data: { telegram_personal_chat_id: 0n, identity_verification_data: "0x" },
+    total_points_earned: 0n,
+    submission_records: [],
+    last_bonus_streak_at: 0n,
+    last_activity_timestamp: 0n,
+    profile_data: [],
+  };
+  if (change.kind === "telegram") {
+    validTelegramTag(change.tag);
+    check(data.verification_data.telegram_personal_chat_id === 0n, "This Testnet wallet already has a linked Telegram account.");
+    return ccc.hexFrom(UserData.encode({
+      ...data,
+      verification_data: { ...data.verification_data, telegram_personal_chat_id: BigInt(change.tag) },
+    }));
+  }
+  const {name, avatar, entry} = change;
+  validFields(name, avatar);
+  const createdAt = decodeProfileRecords([entry])[0]?.createdAt;
+  check(
+    Number.isSafeInteger(createdAt) &&
+      createdAt > 0 &&
+      createdAt <= Date.now() + 300_000 &&
+      ccc.hexFrom(
+        ccc.bytesFrom(JSON.stringify({ kind: "display_name", version: 1, createdAt, payload: { value: name, avatar } }), "utf8")
+      ) === entry,
+    "The reviewed name, avatar or timestamp changed."
+  );
+  const profile_data = [...data.profile_data, entry];
+  check(getLatestDisplayName(profile_data) === name && getLatestProfileAvatar(profile_data) === avatar, "Stale profile record.");
+  return ccc.hexFrom(UserData.encode({ ...data, profile_data, last_activity_timestamp: old ? BigInt(createdAt) : 0n }));
+}
+
 // Reconstruct the entire update_verification_data recipe from canonical input cells.
-// Only one versioned display record is appended. Never trust a draft's other fields.
+// The two operations are exclusive. A profile edit cannot introduce a Telegram
+// tag and a Telegram binding cannot append a record or change the existing data.
 function compose(
   client: ccc.Client,
   protocol: ccc.Cell,
@@ -228,21 +274,21 @@ function compose(
   user: ccc.Cell | undefined,
   funds: ccc.Cell,
   admin: ccc.Cell | undefined,
-  name: string,
-  avatar: string,
-  entry: ccc.Hex
+  change: Change
 ) {
-  validFields(name, avatar);
-  const dual = requiresAdmin(client, protocol, owner);
+  // Always validate the protocol, even for an owner with admin rights.
+  const dual = requiresAdmin(client, protocol, owner) || change.kind === "telegram";
   const wallet = profileWallet(owner);
   // Old receipts retain Account 1's exact input. Keep verifying them against
   // their original protocol, even after the protocol cell has been replaced.
   const authorizer = admin && !admin.cellOutput.lock.eq(ADMIN) ? serviceLock(admin.cellOutput.lock.args, protocol) : ADMIN;
+  if (change.kind === "telegram") {
+    check(authorizer.hash() === TELEGRAM_SIGNER && !owner.eq(authorizer), "Unexpected Telegram verification signer.");
+  }
   check(plain(funds, owner) && (dual ? admin && plain(admin, authorizer) : !admin), "Invalid QA funding or administrator input.");
   const first = user ?? funds;
   const inputs = [first, ...(admin ? [admin] : []), ...(user ? [funds] : [])];
   const old = user && UserData.decode(user.outputData);
-  const previousName = getLatestDisplayName(old?.profile_data);
   const previous = user?.cellOutput.type;
   check(
     !user ||
@@ -255,30 +301,7 @@ function compose(
         ccc.hexFrom(UserData.encode(old)) === user.outputData),
     "Unexpected previous profile."
   );
-  const createdAt = decodeProfileRecords([entry])[0]?.createdAt;
-  check(
-    Number.isSafeInteger(createdAt) &&
-      createdAt > 0 &&
-      createdAt <= Date.now() + 300_000 &&
-      ccc.hexFrom(
-        ccc.bytesFrom(JSON.stringify({ kind: "display_name", version: 1, createdAt, payload: { value: name, avatar } }), "utf8")
-      ) === entry,
-    "The reviewed name, avatar or timestamp changed."
-  );
-  const profile_data = [...(old?.profile_data ?? []), entry];
-  check(getLatestDisplayName(profile_data) === name && getLatestProfileAvatar(profile_data) === avatar, "Stale profile record.");
-  const bytes = ccc.hexFrom(
-    UserData.encode({
-      ...(old ?? {
-        verification_data: { telegram_personal_chat_id: 0n, identity_verification_data: "0x" },
-        total_points_earned: 0n,
-        submission_records: [],
-        last_bonus_streak_at: 0n,
-      }),
-      profile_data,
-      last_activity_timestamp: old ? BigInt(createdAt) : 0n,
-    })
-  );
+  const bytes = profileBytes(change, old);
   const type =
     previous ??
     ccc.Script.from({
@@ -316,9 +339,9 @@ function compose(
     mode: user ? "update" : "create",
     address: ccc.Address.fromScript(owner, client).toString(),
     lockHash: owner.hash(),
-    name,
-    avatar,
-    previousName,
+    ...(change.kind === "telegram"
+      ? { telegramTag: change.tag, name: "", avatar: "", previousName: null }
+      : { name: change.name, avatar: change.avatar, previousName: getLatestDisplayName(old?.profile_data) }),
     requiresAdmin: dual,
     transactionHash: tx.hash(),
     transactionHex: ccc.hexFrom(tx.toBytes()),
@@ -341,7 +364,13 @@ function parse(value: QaOnboardingPlan) {
       value.transactionHex.length <= 100_000,
     "Invalid QA onboarding receipt."
   );
-  validFields(value.name, value.avatar);
+  if (value.telegramTag === undefined) {
+    validFields(value.name, value.avatar);
+  } else {
+    validTelegramTag(value.telegramTag);
+    check(value.requiresAdmin && value.name === "" && value.avatar === "" && value.previousName === null,
+      "A Telegram binding cannot edit your profile.");
+  }
   const tx = ccc.Transaction.fromBytes(value.transactionHex);
   check(
     tx.hash() === value.transactionHash &&
@@ -409,8 +438,14 @@ async function validate(client: ccc.Client, value: QaOnboardingPlan) {
     "The QA chain or UserType changed."
   );
   const user = value.mode === "update" ? inputs[0] : undefined;
-  const records = UserData.decode(tx.outputsData[0]).profile_data;
-  check(records.length > 0, "Missing profile record.");
+  let change: Change;
+  if (value.telegramTag === undefined) {
+    const records = UserData.decode(tx.outputsData[0]).profile_data;
+    check(records.length > 0, "Missing profile record.");
+    change = { kind: "profile", name: value.name, avatar: value.avatar, entry: ccc.hexFrom(records[records.length - 1]) };
+  } else {
+    change = { kind: "telegram", tag: value.telegramTag };
+  }
   const { plan } = compose(
     client,
     protocol,
@@ -418,9 +453,7 @@ async function validate(client: ccc.Client, value: QaOnboardingPlan) {
     user,
     user ? inputs[inputs.length - 1] : inputs[0],
     value.requiresAdmin ? inputs[1] : undefined,
-    value.name,
-    value.avatar,
-    ccc.hexFrom(records[records.length - 1])
+    change
   );
   for (const k of Object.keys(plan) as (keyof QaOnboardingPlan)[]) {
     if (k !== "phase" && k !== "transactionHex") check(plan[k] === value[k], "The reviewed profile, transaction or costs changed.");
@@ -516,10 +549,20 @@ async function account(signer: ccc.Signer, client: ccc.Client, actor: ccc.Script
 }
 
 export async function prepareQaOnboarding(signer: ccc.Signer, name: string, avatar: string, guard: Guard): Promise<QaOnboardingPlan> {
+  validFields(name, avatar);
+  return prepare(signer, { kind: "profile", name, avatar, entry: ccc.hexFrom(createDisplayNameRecord(name, avatar)) }, guard);
+}
+
+export async function prepareQaTelegramBinding(signer: ccc.Signer, chatTag: string, guard: Guard): Promise<QaOnboardingPlan> {
+  validTelegramTag(chatTag);
+  return prepare(signer, { kind: "telegram", tag: chatTag }, guard);
+}
+
+async function prepare(signer: ccc.Signer, change: Change, guard: Guard): Promise<QaOnboardingPlan> {
   const walletClient = signer.client;
   scope(walletClient);
-  validFields(name, avatar);
   const owner = (await readPreviewAccount(() => signer.getRecommendedAddressObj())).script;
+  if (change.kind === "telegram") check(owner.hash() !== TELEGRAM_SIGNER, "Use a personal Testnet wallet.");
   profileWallet(owner);
   if (isJoyId(owner)) await readPreviewAccount(() => assertJoyIdOwner(signer));
   const preview = await readOnboardingPreview(
@@ -532,12 +575,11 @@ export async function prepareQaOnboarding(signer: ccc.Signer, name: string, avat
         currentUser(client, owner),
       ]));
       check(cells.length === 1, "Missing or ambiguous QA protocol.");
-      const dual = requiresAdmin(client, cells[0], owner);
-      const entry = ccc.hexFrom(createDisplayNameRecord(name, avatar));
+      const dual = requiresAdmin(client, cells[0], owner) || change.kind === "telegram";
       // For creation, the output's Type ID depends on the first input, but its
       // occupied capacity does not. Size the candidate using the same codec.
       const extra = user
-        ? BigInt(ccc.bytesFrom(entry).length + 8) * 100_000_000n
+        ? change.kind === "telegram" ? 0n : BigInt(ccc.bytesFrom(change.entry).length + 8) * 100_000_000n
         : ccc.CellOutput.from(
             {
               lock: owner,
@@ -547,20 +589,13 @@ export async function prepareQaOnboarding(signer: ccc.Signer, name: string, avat
                 args: ConnectedTypeID.encode({ type_id: PROTOCOL, connected_key: PROTOCOL }),
               },
             },
-            UserData.encode({
-              verification_data: { telegram_personal_chat_id: 0n, identity_verification_data: "0x" },
-              total_points_earned: 0n,
-              submission_records: [],
-              last_bonus_streak_at: 0n,
-              last_activity_timestamp: 0n,
-              profile_data: [entry],
-            })
+            profileBytes(change)
           ).capacity;
       const [funds, admin] = await step("funding", () => Promise.all([
         funding(client, owner, extra + MAX_FEE),
         dual ? profileSigner(cells[0]).then(lock => funding(client, lock, 0n, owner)) : undefined,
       ]));
-      const { plan } = compose(client, cells[0], owner, user, funds, admin, name, avatar, entry);
+      const { plan } = compose(client, cells[0], owner, user, funds, admin, change);
       await step("verification", () => validate(client, plan));
       return plan;
     }
@@ -611,16 +646,32 @@ export async function signQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPla
 // broadcast capability from the client. A failed request leaves owner-signed
 // intact so that the member can continue without another wallet signature.
 export async function cosignQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPlan, guard: Guard): Promise<QaOnboardingPlan> {
+  check(plan.telegramTag === undefined, "Telegram verification requires a login proof.");
+  return cosign(signer, plan, guard);
+}
+
+export async function cosignQaTelegramBinding(
+  signer: ccc.Signer, plan: QaOnboardingPlan, proof: string, guard: Guard
+): Promise<QaOnboardingPlan> {
+  check(plan.telegramTag !== undefined && typeof proof === "string" && proof.length > 0 && proof.length <= 4096,
+    "A valid Telegram login proof is required.");
+  return cosign(signer, plan, guard, proof);
+}
+
+async function cosign(signer: ccc.Signer, plan: QaOnboardingPlan, guard: Guard, loginProof?: string): Promise<QaOnboardingPlan> {
   const value = { ...plan };
   check(automatic() && value.phase === "owner-signed" && value.requiresAdmin, "A signed member profile is required.");
   const client = signer.client;
   const { tx, inputs, owner } = await withProfileDeadline(() => validate(client, value), undefined, 45_000);
   check(!inputs[1].cellOutput.lock.eq(ADMIN), "This receipt requires the previous QA administrator.");
   await account(signer, client, owner, guard);
-  const error = "Profile verification could not finish. Your signature is saved. Try again without signing again.";
-  const response = await fetch(servicePath, {
+  const error = loginProof
+    ? "Telegram verification could not finish. Your signature is saved. Check your Telegram login and try again."
+    : "Profile verification could not finish. Your signature is saved. Try again without signing again.";
+  const response = await fetch(loginProof ? telegramPath : servicePath, {
     method: "POST", mode: "same-origin", credentials: "omit", cache: "no-store", redirect: "error",
-    headers: {"Content-Type": "application/json"}, body: JSON.stringify(value), signal: AbortSignal.timeout(50_000),
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify(loginProof ? {plan:value, proof:loginProof} : value),
+    signal: AbortSignal.timeout(50_000),
   }).catch(() => { throw Error(error); });
   check(response.ok, error);
   const {witness: proof} = await response.json();
@@ -686,6 +737,12 @@ export async function confirmQaOnboarding(client: ccc.Client, plan: QaOnboarding
       ]);
       if (!same(indexed, output) || !same(identity.userCell ?? undefined, output))
         return { status: "pending", message: "Waiting for the profile index." };
+      if (value.telegramTag !== undefined) {
+        check(same(live, output) && identity.verifiedTelegram &&
+          identity.user?.verification_data.telegram_personal_chat_id === BigInt(value.telegramTag),
+          "The current QA Telegram verification differs from your signed update.");
+        return { status: "confirmed", message: "Six confirmations verified. Telegram is linked to your Testnet wallet." };
+      }
       check(
         same(live, output) &&
           identity.displayName === value.name &&

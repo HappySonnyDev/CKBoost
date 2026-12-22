@@ -9,7 +9,8 @@ type VerificationState = Pick<ReturnType<typeof usePublicTipping>, "verification
 export function TippingVerification({state, inline = false}: {state: VerificationState; inline?: boolean}) {
   const href = state.verificationHref;
   const onCheck = () => void state.retryVerification();
-  const message = href === "/identity" ? "Link your Telegram account to your wallet before submitting a proposal."
+  const identity = href === "/identity" || href === "/revamp/profile/identity";
+  const message = identity ? "Link your Telegram account to your wallet before submitting a proposal."
     : href ? <>
       <a className={common.textLink} href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
         Open local QA verification on port 9004
@@ -18,7 +19,7 @@ export function TippingVerification({state, inline = false}: {state: Verificatio
 
   if (inline) return <p className={common.note}>
     Telegram verification is required.{" "}
-    {href === "/identity" ? <Link prefetch={false} href={href}>Verify identity →</Link> : <>
+    {identity ? <Link prefetch={false} href={href}>Verify identity →</Link> : <>
       {message}{" "}
       <button type="button" className={common.textLink} onClick={onCheck}>Check verification</button>
     </>}
@@ -28,7 +29,7 @@ export function TippingVerification({state, inline = false}: {state: Verificatio
       <h2>Verify Telegram to add a proposal</h2>
       <p>{message}</p>
     </div>
-    {href === "/identity"
+    {identity
       ? <RevampButton asChild><Link prefetch={false} href={href}>Verify identity</Link></RevampButton>
       : <RevampButton type="button" onClick={onCheck}>Check verification</RevampButton>}
   </div>;

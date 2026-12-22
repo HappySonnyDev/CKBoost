@@ -41,6 +41,18 @@ test("reads only a current verification bound to the exact QA contributor",async
 });
 
 const qaScope = {network:"testnet",protocolHash:COMMUNITY_RELEASE.protocolHash};
+test("the dedicated hosted site opens verification for any QA wallet only on the pinned protocol",()=>{
+  const site = "https://ckboost-revamp-qa.netlify.app";
+  const wallet = "0x" + "e".repeat(64);
+  for (const hash of [MEMBER_LOCK,wallet]) {
+    expect(tippingVerificationHref(site,hash,qaScope)).toBe("/revamp/profile/identity");
+    expect(tippingVerificationHref(site,hash,{...qaScope,network:"mainnet"})).toBeNull();
+    expect(tippingVerificationHref(site,hash,{...qaScope,protocolHash:"other"})).toBeNull();
+    expect(tippingVerificationHref(site+".invalid",hash,qaScope)).toBeNull();
+  }
+  expect(tippingVerificationHref(site,"bad",qaScope)).toBeNull();
+  expect(tippingVerificationHref("http://localhost:9004",wallet,qaScope)).toBeNull();
+});
 test.each(["localhost","127.0.0.1"])("the %s preview only links to the existing isolated workspace",host=>{
   expect(tippingVerificationHref(`http://${host}:9004`, MEMBER_LOCK,qaScope)).toBe("/revamp/qa/telegram");
   expect(tippingVerificationHref(`http://${host}:9014`, MEMBER_LOCK,qaScope)).toBe(`http://${host}:9004/revamp/qa/telegram`);

@@ -110,7 +110,7 @@ const app = await build({
 });
 const inputs = Object.keys(app.metafile.inputs);
 const javascript = app.outputFiles.find(file=>file.path.endsWith(".js"))?.text;
-if (!javascript?.includes("/api/qa/profile-signer") ||
+if (!javascript?.includes("/api/qa/profile-signer") || !javascript.includes("/api/qa/telegram/sign") ||
     /Save QA receipt|Review a member.s signed profile receipt|Switch to QA Account 1 in this browser|QA_PROFILE_SIGNING_KEY/.test(javascript) ||
     inputs.some(path=>path.includes("scripts/qa-profile-signer/"))) {
   throw Error("The QA profile flow must use the isolated verifier without a file handoff or a client-side key.");
@@ -146,6 +146,7 @@ for (const [file,name] of [["function","content"],["avatar","avatar"],["proposal
 }
 copyFileSync(hosted("resolve.mjs"),join(functions,"qa-resolve.mjs"));
 copyFileSync(join(here,"profile-proxy.mjs"),join(functions,"qa-profile.mjs"));
+copyFileSync(join(here,"telegram-proxy.mjs"),join(functions,"qa-telegram.mjs"));
 if (!preview) {
   const {bundleExecutor}=await import(pathToFileURL(hosted("executor/export.mjs")).href);
   await bundleExecutor({build,functions});

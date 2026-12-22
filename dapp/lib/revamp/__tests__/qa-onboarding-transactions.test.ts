@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  * @jest-environment-options {"url": "http://localhost:9014"}
  */
-import { createHash, generateKeyPairSync, sign, webcrypto } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign, webcrypto } from "node:crypto";
 import { ccc } from "@ckb-ccc/connector-react";
 import { ConnectedTypeID, ProtocolData, UserData } from "ssri-ckboost/types";
 import publicQa from "@/config/qa/ckboost-testnet-admin-v4.json";
@@ -13,8 +13,10 @@ import { joyIdDeps, JOY_ID_EMPTY } from "../qa-joyid";
 import { createDisplayNameRecord } from "@/lib/profile/profile-data";
 import {
   prepareQaOnboarding,
+  prepareQaTelegramBinding,
   signQaOnboarding,
   cosignQaOnboarding,
+  cosignQaTelegramBinding,
   submitQaOnboarding,
   verifyQaOnboarding,
   restoreQaOnboarding,
@@ -431,6 +433,8 @@ it("only offers recovery for a competing spend proven six blocks deep, never a p
 
 describe("hosted QA profile service", () => {
   const servicePath = "/api/qa/profile-signer";
+  const telegramSigner = ccc.Script.from({ ...admin, args: "0x12774369f64a7d5c9c8df5ed098e6d308ddfbbf71d00" });
+  const tag = "4611686018427387904";
   const originalFetch = global.fetch;
   const timeout = Object.getOwnPropertyDescriptor(AbortSignal, "timeout");
   const response = (data: unknown, ok = true) => ({ ok, json: async () => data } as Response);
@@ -447,6 +451,133 @@ describe("hosted QA profile service", () => {
     global.fetch = originalFetch;
     if (!timeout) Reflect.deleteProperty(AbortSignal, "timeout");
     jest.restoreAllMocks();
+  });
+
+  it.each([
+    ["create", false], ["update", false], ["create", true], ["update", true],
+  ] as const)("binds Telegram on %s for an admin %s only through the dedicated service", async (mode, self) => {
+    const f = fixture(mode, self, member, telegramSigner);
+    http.mockResolvedValueOnce(response({args:telegramSigner.args}));
+    const draft = await prepareQaTelegramBinding(f.b.signer, tag, ok);
+    expect(draft).toMatchObject({
+      mode, phase:"preview", requiresAdmin:true, telegramTag:tag, name:"", avatar:"", previousName:null,
+      lockHash: (self ? admin : member).hash(), adminRefundShannons:String(f.serviceCell!.cellOutput.capacity),
+    });
+    const preview = ccc.Transaction.fromBytes(draft.transactionHex);
+    const data = UserData.decode(preview.outputsData[0]);
+    expect(data.verification_data.telegram_personal_chat_id).toBe(BigInt(tag));
+    if (mode === "create") {
+      expect(data.profile_data).toEqual([]);
+      expect(data.last_activity_timestamp).toBe(0n);
+      expect(BigInt(draft.storageShannons)).toBe(preview.outputs[0].capacity);
+    } else {
+      expect(draft.storageShannons).toBe("0");
+      expect(preview.outputs[0].eq(f.user.cellOutput)).toBe(true);
+      data.verification_data.telegram_personal_chat_id = 0n;
+      expect(ccc.hexFrom(UserData.encode(data))).toBe(f.user.outputData);
+    }
+    expect(preview.outputs[1].eq(f.serviceCell!.cellOutput)).toBe(true);
+    const owner = await signQaOnboarding(f.b.signer, draft, ok);
+    expect(owner.phase).toBe("owner-signed");
+    await expect(restoreQaOnboarding(f.client, owner)).resolves.toBeUndefined();
+    await expect(cosignQaOnboarding(f.b.signer, owner, ok)).rejects.toThrow(/login proof/);
+    await expect(cosignQaTelegramBinding(f.b.signer, owner, "", ok)).rejects.toThrow(/login proof/);
+    expect(http).toHaveBeenCalledTimes(1);
+    http.mockResolvedValueOnce(response({}, false));
+    await expect(cosignQaTelegramBinding(f.b.signer, owner, "expired", ok)).rejects.toThrow(/signature is saved/);
+    http.mockImplementationOnce(async (_url, request) => {
+      const {plan,proof} = JSON.parse(String(request?.body));
+      expect(proof).toBe("fresh-login");
+      expect(plan).toEqual(owner);
+      const signed = await signQaOnboarding(f.service!.signer, plan, ok);
+      return response({witness:ccc.Transaction.fromBytes(signed.transactionHex).witnesses[1]});
+    });
+    const signed = await cosignQaTelegramBinding(f.b.signer, owner, "fresh-login", ok);
+    expect(http).toHaveBeenLastCalledWith("/api/qa/telegram/sign", expect.objectContaining({
+      method:"POST", mode:"same-origin", credentials:"omit", redirect:"error",
+    }));
+    expect(JSON.stringify(signed)).not.toContain("fresh-login");
+    expect(f.b.sign).toHaveBeenCalledTimes(1);
+    expect(f.service!.sign).toHaveBeenCalledTimes(1);
+    const save = jest.fn();
+    const sent = await submitQaOnboarding(f.b.signer, signed, ok, save);
+    expect(save).toHaveBeenCalledWith(sent);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    f.users.splice(0, f.users.length, f.output(ccc.Transaction.fromBytes(sent.transactionHex)));
+    await expect(restoreQaOnboarding(f.client, owner)).resolves.toEqual({submitted:sent});
+    f.getTipHeader.mockResolvedValueOnce({number:24n});
+    expect((await confirmQaOnboarding(f.client, sent)).status).toBe("pending");
+    expect((await confirmQaOnboarding(f.client, sent)).status).toBe("confirmed");
+    http.mockResolvedValueOnce(response({args:telegramSigner.args}));
+    await expect(prepareQaTelegramBinding(f.b.signer, String(BigInt(tag)+1n), ok)).rejects.toThrow(/already/);
+    if (!self) http.mockResolvedValueOnce(response({args:telegramSigner.args}));
+    const edit = await f.review();
+    expect(UserData.decode(ccc.Transaction.fromBytes(edit.transactionHex).outputsData[0])
+      .verification_data.telegram_personal_chat_id).toBe(BigInt(tag));
+  });
+
+  it("checks a real offline CKB owner signature and blocks tampering before Telegram co-signing", async () => {
+    const key = new ccc.SignerCkbPrivateKey(new ccc.ClientPublicTestnet({url:"http://127.0.0.1:1", fallbacks:[]}), randomBytes(32));
+    const f = fixture("update", false, (await key.getRecommendedAddressObj()).script, telegramSigner);
+    f.b.prepare.mockImplementationOnce(tx => key.prepareTransaction(tx));
+    f.b.sign.mockImplementationOnce(tx => key.signOnlyTransaction(tx));
+    http.mockResolvedValueOnce(response({args:telegramSigner.args}));
+    const preview = await prepareQaTelegramBinding(f.b.signer, "9223372036854775807", ok);
+    const receipt = await signQaOnboarding(f.b.signer, preview, ok);
+    const forged = ccc.Transaction.fromBytes(receipt.transactionHex);
+    const witness = forged.getWitnessArgsAt(0)!;
+    const bytes = ccc.bytesFrom(witness.lock!);
+    bytes[0] ^= 1;
+    forged.setWitnessArgsAt(0, {...witness, lock:ccc.hexFrom(bytes)});
+    await expect(signQaOnboarding(f.service!.signer, {
+      ...receipt, transactionHex:ccc.hexFrom(forged.toBytes()),
+    }, ok)).rejects.toThrow(/CKB signature/);
+    expect(f.service!.sign).not.toHaveBeenCalled();
+    const signed = await signQaOnboarding(f.service!.signer, receipt, ok);
+    expect(signed.phase).toBe("signed");
+    expect(f.service!.sign).toHaveBeenCalledTimes(1);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on incorrect verification limits, service identity or an attempted self-verification", async () => {
+    const f = fixture("update", false, member, serviceLock);
+    for (const invalid of ["12345", "", "4611686018427387903", "9223372036854775808", "0000000000000000000"]) {
+      await expect(prepareQaTelegramBinding(f.b.signer, invalid, ok)).rejects.toThrow(/tag/);
+    }
+    const ownService = fixture("create", false, telegramSigner, telegramSigner);
+    await expect(prepareQaTelegramBinding(ownService.b.signer, tag, ok)).rejects.toThrow(/personal/);
+    expect(http).not.toHaveBeenCalled();
+    await expect(prepareQaTelegramBinding(f.b.signer, tag, ok)).rejects.toThrow(/signer/);
+    const ordinary = await f.own();
+    await expect(cosignQaTelegramBinding(f.b.signer, ordinary, "fake", ok)).rejects.toThrow(/proof/);
+    process.env.NEXT_PUBLIC_QA_PROFILE_AUTO = "0";
+    await expect(prepareQaTelegramBinding(f.b.signer, tag, ok)).rejects.toThrow(/tag/);
+    expect(f.service!.sign).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("rejects forged review fields, injected profile edits and attempts to add a tag through normal profile signing", async () => {
+    const f = fixture("update", false, member, telegramSigner);
+    http.mockResolvedValueOnce(response({args:telegramSigner.args}));
+    const draft = await prepareQaTelegramBinding(f.b.signer, tag, ok);
+    const signed = await signQaOnboarding(f.b.signer, draft, ok);
+    for (const patch of [
+      {name:"name"}, {avatar:"kai"}, {previousName:"someone"}, {requiresAdmin:false},
+      {telegramTag:undefined}, {telegramTag:String(BigInt(tag)+1n)}, {lockHash:admin.hash()},
+    ]) await expect(signQaOnboarding(f.service!.signer, {...signed, ...patch}, ok)).rejects.toThrow();
+    http.mockResolvedValueOnce(response({args:telegramSigner.args}));
+    const edit = await f.own();
+    const both = ccc.Transaction.fromBytes(edit.transactionHex);
+    const data = UserData.decode(both.outputsData[0]);
+    data.verification_data.telegram_personal_chat_id = BigInt(tag);
+    both.outputsData[0] = ccc.hexFrom(UserData.encode(data));
+    for (const plan of [edit, signed]) {
+      await expect(signQaOnboarding(f.service!.signer, {
+        ...plan, transactionHash:both.hash(), transactionHex:ccc.hexFrom(both.toBytes()),
+      }, ok)).rejects.toThrow(/reviewed/);
+    }
+    expect(f.service!.sign).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
   });
 
   it.each(["create","update"] as const)("co-signs %s in the service and submits only from the member", async mode => {

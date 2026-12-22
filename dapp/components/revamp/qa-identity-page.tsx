@@ -7,6 +7,8 @@ import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useProtocol} from "@/lib/providers/protocol-provider";
 import {useHeaderAccount} from "@/lib/revamp/use-header-account";
 import {IdentityView} from "./identity-view";
+import {QaTelegramLogin} from "./qa-telegram-login";
+import {hasTelegramReceipt} from "./qa-telegram-login-receipts";
 import {RevampSiteShell} from "./site-shell";
 import {RevampButton, RevampTag} from "./ui";
 
@@ -19,7 +21,7 @@ export function QaIdentityPage() {
   const {isConnected, verified, verificationHref, lockHash} = account;
   const [checked, setChecked] = useState<string | null>(null);
   const loading = isConnected && account.identityLoading && !protocol.error;
-  // Only the existing local QA flow may start a binding. Never open the live bot.
+  // Never fall through to the legacy bot from either QA environment.
   const href = verificationHref === "/identity" ? null : verificationHref;
   async function check() {
     if (protocol.error || !protocol.protocolCell) {
@@ -30,6 +32,14 @@ export function QaIdentityPage() {
     setChecked(lockHash);
   }
 
+  // A background account refresh can observe the first block before the
+  // confirmation threshold. Keep the saved transaction available for checks.
+  if (isConnected && lockHash && verified != null && !protocol.error &&
+    ((!verified && href === "/revamp/profile/identity") || (verified && hasTelegramReceipt(lockHash)))) {
+    return <RevampSiteShell>
+      <QaTelegramLogin key={lockHash} actor={lockHash} verified={verified} onConfirmed={check} />
+    </RevampSiteShell>;
+  }
   return <RevampSiteShell>
     <IdentityView
       tag={isConnected && !loading && verified != null && <RevampTag pill tone={verified ? "green" : "amber"}>
