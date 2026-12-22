@@ -7,7 +7,7 @@ import { ccc } from "@ckb-ccc/connector-react";
 import { getIsolatedRuntime } from "@/lib/ckb/isolated-runtime.mjs";
 import {
   QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_REGISTRY,
-  QA_FIRST_WIN_ADDRESS, QA_FIRST_WIN_LOCK, QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK,
+  QA_WIN_TARGETS,
   QA_TELEGRAM_BADGE_ADDRESS,
 } from "@/lib/revamp/qa-achievements-pins";
 import {
@@ -21,12 +21,11 @@ import {
 import { RevampButton } from "./ui";
 import styles from "./first-win-claim-action.module.css";
 
-const firstWin = {
-  title: "First Quest Win", address: QA_FIRST_WIN_ADDRESS, lockHash: QA_FIRST_WIN_LOCK, key: qaFirstWinClaimReceiptKey,
+const firstWins = Object.values(QA_WIN_TARGETS).map(target => ({
+  ...target, title: "First Quest Win", key: qaFirstWinClaimReceiptKey,
   read: readQaFirstWinClaimReceipt, check: checkQaFirstWinClaim,
   sign: signQaFirstWinClaimContributor, broadcast: broadcastQaFirstWinClaim,
-};
-const d05Win = { ...firstWin, address: QA_D05_WIN_ADDRESS, lockHash: QA_D05_WIN_LOCK };
+}));
 const telegram = {
   title: "Telegram Verification", address: QA_TELEGRAM_BADGE_ADDRESS, key: qaTelegramBadgeClaimReceiptKey,
   read: readQaTelegramBadgeClaimReceipt, check: checkQaTelegramBadgeClaim,
@@ -40,7 +39,7 @@ const submission = (address: string) => ({
   sign: signQaAchievementClaimContributor, broadcast: broadcastQaAchievementClaim,
   reviewHref: "/revamp/profile/badges/first-submission?address=" + encodeURIComponent(address),
 });
-type Claim = typeof firstWin | typeof telegram | ReturnType<typeof submission>;
+type Claim = typeof firstWins[number] | typeof telegram | ReturnType<typeof submission>;
 type Receipt = QaFirstWinClaimReceipt | QaTelegramBadgeClaimReceipt | QaAchievementClaimReceipt;
 type Action = "load" | "refresh" | "review" | "sign" | "submit";
 type View =
@@ -86,7 +85,8 @@ function saved(claim: Claim) {
 const amount = (shannons: string) => ccc.fixedPointToString(BigInt(shannons)) + "\u00a0tCKB";
 
 export function FirstWinClaimAction(props: Props) {
-  const claim = props.address === QA_D05_WIN_ADDRESS ? d05Win : firstWin;
+  const claim = firstWins.find(target => target.address === props.address);
+  if (!claim) return props.renderInfo?.("Connect the eligible wallet to check your claim.") ?? null;
   return <ClaimAction key={claim.address} {...props} claim={claim} />;
 }
 
@@ -118,16 +118,23 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
   const reviewId = useId();
   const description = `${reviewId}-title ${reviewId}-fees`;
   const focusTarget = useRef<HTMLButtonElement>(null);
-  const focusRequest = useRef<"ready" | "review" | null>(null);
+  const statusTarget = useRef<HTMLElement>(null);
+  const focusRequest = useRef<"ready" | "review" | "result" | null>(null);
   // Only follow the user's own navigation. A restored approval must not steal focus.
   useLayoutEffect(() => {
     const requested = focusRequest.current;
+    if (view.kind === "checking") return;
     focusRequest.current = null;
     if (requested === view.kind) focusTarget.current?.focus();
+    // The trigger was removed while checking. Leave focus alone if the user
+    // moved on, and never put them directly on a signature or submit button.
+    if (requested === "result" && document.activeElement === document.body)
+      (statusTarget.current ?? focusTarget.current)?.focus();
   }, [view]);
 
-  const run = useCallback(async (action: Action, reviewed?: Receipt) => {
+  const run = useCallback(async (action: Action, trigger?: HTMLButtonElement, reviewed?: Receipt) => {
     if (active.current) return;
+    focusRequest.current = trigger === document.activeElement ? "result" : null;
     const token = {};
     active.current = token;
     const current = () => active.current === token && signer.client === client && isolated();
@@ -219,7 +226,7 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
   }, [address, claim, run]);
 
   const info = renderInfo?.(claimDetail(view));
-  if (view.kind === "unapproved") return <>{info}<RevampButton onClick={() => void run("review")}>Claim badge</RevampButton></>;
+  if (view.kind === "unapproved") return <>{info}<RevampButton onClick={event => void run("review", event.currentTarget)}>Claim badge</RevampButton></>;
   if (view.kind === "ready") return <>{info}<RevampButton ref={focusTarget} onClick={() => {
     focusRequest.current = "review";
     setView({ ...view, kind: "review" });
@@ -227,29 +234,29 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
   const signing = view.kind === "review" && view.receipt.phase === "admin-signed";
   return <>{info}<div className={styles.action}>
     {view.kind === "waiting" && <>
-      <strong>Awaiting admin approval</strong>
+      <strong ref={statusTarget} tabIndex={-1}>Awaiting admin approval</strong>
       {"reviewHref" in claim && <Link prefetch={false} href={claim.reviewHref}>Review First Submission</Link>}
       <span>Refresh after approval on this device.</span>
     </>}
     {view.kind === "confirmed" && <span role="status">Badge claimed</span>}
     {view.kind === "checking" && stage ? <SigningProgress title={claim.title + " claim"} stage={stage}
       detail={stage === "preparing" ? undefined : view.message}/> :
-      "message" in view && <span role={view.kind === "error" ? "alert" : "status"}>{view.message}</span>}
+      "message" in view && <span ref={statusTarget} tabIndex={-1} role={view.kind === "error" ? "alert" : "status"}>{view.message}</span>}
     {view.kind === "review" && <>
-      <strong id={`${reviewId}-title`}>{signing ? "Review " + claim.title : "Signature saved"}</strong>
+      <strong ref={statusTarget} tabIndex={-1} id={`${reviewId}-title`}>{signing ? "Review " + claim.title : "Signature saved"}</strong>
       <span id={`${reviewId}-fees`}>Storage {amount(view.receipt.storageIncreaseShannons)} · Network fee {amount(view.receipt.feeShannons)}</span>
       <div className={styles.controls}>
         {signing && <RevampButton ref={focusTarget} aria-describedby={description} size="small" variant="secondary" onClick={() => {
           focusRequest.current = "ready";
           setView({ ...view, kind: "ready" });
         }}>Cancel</RevampButton>}
-        <RevampButton aria-describedby={description} onClick={() => void run(signing ? "sign" : "submit", view.receipt)}>
+        <RevampButton aria-describedby={description} onClick={event => void run(signing ? "sign" : "submit", event.currentTarget, view.receipt)}>
           {signing ? "Confirm & sign" : "Submit signed claim"}
         </RevampButton>
       </div>
     </>}
     {(view.kind === "waiting" || view.kind === "tracking" || view.kind === "error") &&
-      <RevampButton variant="secondary" size="small" onClick={() => void run("refresh")}>
+      <RevampButton variant="secondary" size="small" onClick={event => void run("refresh", event.currentTarget)}>
         {view.kind === "tracking" ? "Check confirmation" : "Refresh approval"}
       </RevampButton>}
   </div></>;

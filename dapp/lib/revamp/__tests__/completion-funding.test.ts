@@ -1,4 +1,5 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import {cccA} from "@ckb-ccc/core/advanced";
 import {CampaignData,ProtocolData} from "ssri-ckboost/types";
 import {rewardQaFixture,CKB,h} from "./reward-qa.fixture";
 import {readCreationAuthorization} from "../creation-authorization";
@@ -145,6 +146,68 @@ test("an older signature without a funding baseline stays available for confirma
  await expect(completionFundingAction.confirmation(f.client,restored)).resolves.toEqual({status:"unknown",confirmations:0});
  expect(f.rawSend).not.toHaveBeenCalled();
  expect(completionFundingAction.read(f.campaignId,f.actorHash,storage)).toEqual(restored);
+});
+const rpc=cccA.JsonRpcTransformers;
+function decodeFundingResponse(raw:Parameters<typeof rpc.transactionResponseTo>[0]){
+ const decoded=rpc.transactionResponseTo(raw);
+ // Core and the React connector pin different CCC versions. Keep the exact
+ // transaction bytes when crossing their client response types.
+ return decoded && ccc.ClientTransactionResponse.from({
+  ...decoded,transaction:ccc.Transaction.fromBytes(decoded.transaction.toBytes()),
+ });
+}
+test.each(["missing transaction","RPC transaction:null","different hash","different witnesses"] as const)(
+ "keeps a funding rejection unverified with %s and accepts the exact receipt later",async mismatch=>{
+  const f=fixture(),prepared=await f.prepare("200","0");
+  const receipt=await completionFundingAction.sign(f.signer,prepared,()=>true,f.storage);
+  const original=ccc.Transaction.fromBytes(receipt.transactionHex),other=original.clone();
+  if(mismatch==="different hash")other.outputs[0].capacity+=1n;
+  if(mismatch==="different witnesses"){
+   other.witnesses.push("0xabcd");
+   expect(other.hash()).toBe(original.hash());
+   expect(other.hashFull()).not.toBe(original.hashFull());
+  }
+  // Exercise the same RPC decoder as getTransactionNoCache. A raw rejected
+  // status without the transaction is lost during decoding, not proof of failure.
+  const rejected=(tx:ccc.Transaction|null)=>decodeFundingResponse({
+   tx_status:{status:"rejected",reason:"offline fixture"},
+   transaction:tx && rpc.transactionFrom(tx),
+  });
+  const first=mismatch==="missing transaction" ? {status:"rejected"} as ccc.ClientTransactionResponse
+   : rejected(mismatch==="RPC transaction:null" ? null : other);
+  if(mismatch==="RPC transaction:null")expect(first).toBeUndefined();
+  jest.mocked(f.client.getTransactionNoCache).mockResolvedValueOnce(first).mockResolvedValueOnce(rejected(original));
+  await expect(completionFundingAction.confirmation(f.client,receipt)).resolves.toEqual({status:"unknown",confirmations:0});
+  expect(completionFundingAction.read(f.campaignId,f.actorHash,f.storage)).toEqual(receipt);
+  await expect(completionFundingAction.confirmation(f.client,receipt)).resolves.toEqual({status:"rejected",confirmations:0});
+  expect(completionFundingAction.read(f.campaignId,f.actorHash,f.storage)).toEqual(receipt);
+  expect(f.signOnly).toHaveBeenCalledTimes(1);
+  expect(f.rawSend).not.toHaveBeenCalled();
+ });
+test("rechecks an unproven RPC rejection through five and six canonical funding confirmations",async()=>{
+ const f=fixture(),prepared=await f.prepare("200","0");
+ const receipt=await completionFundingAction.sign(f.signer,prepared,()=>true,f.storage);
+ const transaction=rpc.transactionFrom(ccc.Transaction.fromBytes(receipt.transactionHex));
+ const committed=decodeFundingResponse({transaction,tx_status:{status:"committed",block_hash:h(90),block_number:"0x6a"}});
+ let tip=110n;
+ Object.assign(f.client,{getHeaderByNumberNoCache:async()=>({hash:h(90)}),getTipHeader:async()=>({number:tip})});
+ jest.mocked(f.client.getTransactionNoCache)
+  .mockResolvedValueOnce(decodeFundingResponse({transaction:null,tx_status:{status:"rejected"}}))
+  .mockResolvedValueOnce(decodeFundingResponse({transaction,tx_status:{status:"pending"}}))
+  .mockResolvedValue(committed);
+ const confirm=()=>completionFundingAction.confirmation(f.client,receipt);
+ await expect(confirm()).resolves.toEqual({status:"unknown",confirmations:0});
+ await expect(confirm()).resolves.toEqual({status:"pending",confirmations:0});
+ await expect(confirm()).resolves.toEqual({status:"pending",confirmations:5});
+ const archive=()=>completionFundingAction.archiveConfirmed(f.client,receipt,()=>true,f.storage);
+ await expect(archive()).rejects.toThrow(/six canonical confirmations/);
+ expect(completionFundingAction.read(f.campaignId,f.actorHash,f.storage)).toEqual(receipt);
+ tip=111n;
+ await expect(confirm()).resolves.toEqual({status:"confirmed",confirmations:6});
+ await archive();
+ expect(completionFundingAction.read(f.campaignId,f.actorHash,f.storage)).toBeNull();
+ expect(f.signOnly).toHaveBeenCalledTimes(1);
+ expect(f.rawSend).not.toHaveBeenCalled();
 });
 test("separates unavailable reward amounts from a fee-only shortfall",async()=>{
  const f=fixture();

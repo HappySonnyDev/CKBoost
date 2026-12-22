@@ -101,6 +101,7 @@ function approvalProgress(review: ReturnType<typeof useAdminTipping>, expired: b
   if (phase === "confirming")
     return "Waiting for network confirmation. Stay on this page and do not sign again.";
   if (expired) return "The approval deadline has passed. Do not sign while the final check is in progress.";
+  if (phase === "validating") return "Wallet response received. Checking the transaction before submission. Do not sign again.";
   if (phase === "signing") return "Stay on this page and check your wallet for a request.";
   return "Checking the proposal and your approval permissions…";
 }
@@ -141,6 +142,12 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
     if (row?.status === "rejected") {
       if (own) return "You can update this proposal and submit it for review again.";
       return "This proposal was rejected after review.";
+    }
+    if (row?.status === "endorsing" && !expired && sameWallet && lockHash && row.supporters.includes(lockHash) &&
+      !state.error && !review.pendingReceipt && !review.pendingReceiptError) {
+      const count = row.requiredApprovals - row.supporters.length;
+      const vote = row.supporters[0] === lockHash ? "You approved and published this proposal." : "Your endorsement is recorded.";
+      if (count > 0) return `${vote} Waiting for ${count} more endorsement${count === 1 ? "" : "s"}.`;
     }
     return "Contribution, community reward and endorsement progress";
   }
@@ -184,6 +191,17 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
   const approvalOpen = canReview && active?.terms === terms;
   // Expiry removes the button that would normally receive focus on close.
   const approvalNotice = useRef<HTMLParagraphElement>(null);
+  const detailTitle = useRef<HTMLHeadingElement>(null);
+  const actionOpen = rejecting || !!tipping;
+  const wasActionOpen = useRef(false);
+  useEffect(() => {
+    // Rejection and personal-tip dialogs stay open to explain expiry. Wait for
+    // dismissal before moving focus if the original action has disappeared.
+    if (wasActionOpen.current && !actionOpen && (!row || expired) && document.activeElement === document.body) {
+      detailTitle.current?.focus();
+    }
+    wasActionOpen.current = actionOpen;
+  }, [actionOpen, expired, row]);
   useEffect(() => {
     if (expired && !approvalOpen && document.activeElement === document.body) approvalNotice.current?.focus();
   }, [expired, approvalOpen]);
@@ -266,8 +284,15 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
       return asset ? `${formatRewardAmount(amount, asset.decimals)} ${asset.symbol}` : `${amount} base units`;
     });
   }, [tips, state.account.lockHash, state.assets]);
+  // A background tab can resume with an enabled button before its timer runs.
+  // Only gate new actions. Saved receipts must stay accessible after expiry.
+  function deadlinePassed() {
+    if (row?.expiresAt == null || Date.now() < row.expiresAt) return false;
+    state.recheckDeadlines();
+    return true;
+  }
   function addTip() {
-    if (!canTip) return;
+    if (!canTip || deadlinePassed()) return;
     if (!state.account.isConnected) {
       open();
       return;
@@ -284,8 +309,8 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
         <div className={common.body + " " + detail.body}>
           <Breadcrumb parents={[{label:"Tipping", href:"/revamp/tipping"}]} current={row?.title??"Proposal"} className={styles.breadcrumb + " " + detail.breadcrumb} />
           <header className={styles.detailHeading}>
-            <h1>{row?.title ?? "Tip proposal"}</h1>
-            <p>{detailSubtitle()}</p>
+            <h1 ref={detailTitle} tabIndex={-1}>{row?.title ?? "Tip proposal"}</h1>
+            <p aria-live="polite">{detailSubtitle()}</p>
           </header>
           {state.loading && (
             <p className={common.notice} role="status">
@@ -418,11 +443,15 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                   </section>
                   {canReview && reviewKey && (
                     <div className={styles.reviewActions}>
-                      <RevampButton disabled={actionBusy} onClick={() => setApprove({key: reviewKey, terms})}>
+                      <RevampButton disabled={actionBusy} onClick={() => {
+                        if (!deadlinePassed()) setApprove({key: reviewKey, terms});
+                      }}>
                         {row.status === "pending" ? "Approve proposal" : "Endorse proposal"}
                       </RevampButton>
                       {rejectionKey && row.status === "pending" && (
-                        <RevampButton variant="secondary" disabled={actionBusy} onClick={() => setReject(rejectionKey)}>
+                        <RevampButton variant="secondary" disabled={actionBusy} onClick={() => {
+                          if (!deadlinePassed()) setReject(rejectionKey);
+                        }}>
                           Reject proposal
                         </RevampButton>
                       )}

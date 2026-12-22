@@ -26,7 +26,9 @@ jest.mock("@/lib/revamp/admin-rewards-model", () => ({
 jest.mock("@/lib/revamp/public-wallet", () => ({}));
 jest.mock("../tip-rejection", () => ({
   CheckSavedRejection: ({onOpen}: {onOpen: () => void}) => <button onClick={onOpen}>Check saved rejection</button>,
-  TipRejectionModal: () => <div role="dialog">Check confirmation</div>,
+  TipRejectionModal: ({onClose}: {onClose: () => void}) => (
+    <div role="dialog">Check confirmation<button onClick={onClose}>Close rejection</button></div>
+  ),
 }));
 jest.mock("../contributor-popover", () => ({
   ContributorPopover: ({person,onTip}:{person:unknown;onTip:(p:unknown)=>void}) =>
@@ -37,8 +39,8 @@ jest.mock("../contributor-rich-text", () => ({
   ContributorRichText: ({content}: {content: string}) => <p>{content}</p>,
 }));
 jest.mock("../personal-tip", () => ({
-  DirectTipModal: ({proposalId,proposalUnavailable}: {proposalId?:string;proposalUnavailable?:boolean}) =>
-    <p>{proposalUnavailable?"Check only":proposalId?"Tip for "+proposalId:"Direct tip"}</p>,
+  DirectTipModal: ({proposalId,proposalUnavailable,onClose}: {proposalId?:string;proposalUnavailable?:boolean;onClose:()=>void}) =>
+    <><p>{proposalUnavailable?"Check only":proposalId?"Tip for "+proposalId:"Direct tip"}</p><button onClick={onClose}>Close tip</button></>,
 }));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: ReactNode}) => children}));
 
@@ -115,6 +117,55 @@ describe("approval and endorsement review", () => {
     };
     return {state, review, dialog, start, reject, expire, refreshView};
   }
+
+  it.each([
+    ["pending", "Approve proposal", true],
+    ["pending", "Reject proposal", true],
+    ["endorsing", "Endorse proposal", true],
+    ["endorsing", "Add personal tip", true],
+    ["endorsing", "Add personal tip", false],
+  ] as const)("rechecks a delayed %s deadline before opening %s (connected %s)", (status, action, connected) => {
+    const fixture = tipDetailFixture("endorsing");
+    const {state} = fixture;
+    const recheckDeadlines = jest.fn();
+    Object.assign(state, {isAdmin: connected, recheckDeadlines});
+    Object.assign(state.selected, {status, expiresAt: Date.parse(deadline)});
+    if (status === "pending") state.selected.supporters = [];
+    if (!connected) Object.assign(state.account, {isConnected: false, lockHash: null});
+    mockReview.mockReturnValue({canApprove: connected, viewerLockHash: state.account.lockHash});
+    setup(fixture);
+    const button = screen.getByRole("button", {name: action});
+    // The browser suspended the deadline timer while the tab was hidden.
+    jest.mocked(Date.now).mockReturnValue(Date.parse(deadline));
+    fireEvent.click(button);
+    expect(recheckDeadlines).toHaveBeenCalledTimes(1);
+    expect(mockOpen).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(/^Tip for /)).toBeNull();
+  });
+
+  it.each([
+    ["pending", "Reject proposal", "Close rejection"],
+    ["endorsing", "Add personal tip", "Close tip"],
+  ])("returns focus to the detail heading when expiry removes the %s trigger", (status, action, close) => {
+    const fixture = tipDetailFixture("endorsing");
+    const {state} = fixture;
+    Object.assign(state, {isAdmin: true});
+    Object.assign(state.selected, {status, expiresAt: Date.parse(deadline)});
+    if (status === "pending") state.selected.supporters = [];
+    mockReview.mockReturnValue({canApprove: true, viewerLockHash: state.account.lockHash});
+    const {refreshView} = setup(fixture);
+    fireEvent.click(screen.getByRole("button", {name: action}));
+    const dismiss = screen.getByRole("button", {name: close});
+    dismiss.focus();
+    state.now = Date.parse(deadline);
+    Object.assign(state.selected, {status: "expired"});
+    refreshView();
+    expect(screen.queryByRole("button", {name: action})).toBeNull();
+    expect(dismiss).toHaveFocus();
+    fireEvent.click(dismiss);
+    expect(screen.getByRole("heading", {level: 1})).toHaveFocus();
+  });
 
   it.each(["pending", "endorsing"])("shows the precise UTC deadline before a %s vote", status => {
     const {dialog, review} = reviewProposal(status);
@@ -270,6 +321,12 @@ describe("approval and endorsement review", () => {
     refreshView();
     expect(screen.getByRole("status")).toHaveTextContent(/Stay on this page and check your wallet/);
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","1");
+    review.operation.phase = "validating";
+    refreshView();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","2");
+    expect(screen.getByRole("status")).toHaveTextContent(/Wallet response received.*Do not sign again/);
+    expect(screen.getByRole("status")).not.toHaveTextContent(/check your wallet|submitted|confirmed/i);
+    expect(screen.getByRole("button", {name: "Approve proposal"})).toBeDisabled();
     review.operation.phase = "submitting";
     refreshView();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","2");
@@ -607,6 +664,40 @@ it("permits an anonymous resolved address and opens a proposal-bound form", () =
   expect(screen.getByText(/Expires in 3 days/)).toHaveClass("urgent");
   fireEvent.click(screen.getByRole("button", {name: "Add personal tip"}));
   expect(screen.getByText("Tip for " + fixture.state.selected.id)).toBeVisible();
+});
+
+it("explains the publisher's recorded vote without counting publication twice or following the wrong wallet", () => {
+  const fixture = tipDetailFixture("endorsing");
+  const {account, selected: row} = fixture.state;
+  row.requiredApprovals = 2;
+  account.lockHash = row.supporters[0];
+  mockReview.mockReturnValue({viewerLockHash: account.lockHash, canApprove: false});
+  const {refreshView} = setup(fixture);
+  expect(screen.getByText("Endorsing 0 / 1")).toBeVisible();
+  expect(screen.getByText(/You approved and published this proposal/)).toHaveTextContent("1 more endorsement");
+  expect(screen.queryByRole("button", {name: "Approve proposal"})).toBeNull();
+  account.lockHash = row.recipient.lockHash;
+  refreshView();
+  expect(screen.queryByText(/You approved and published/)).toBeNull();
+  expect(screen.getByText("Endorsing 0 / 1")).toBeVisible();
+});
+
+it("shows a later voter's progress only while the matching proposal is open and the vote is resolved", () => {
+  const fixture = tipDetailFixture("endorsing");
+  const {account, selected: row} = fixture.state;
+  row.supporters.push(account.lockHash);
+  row.requiredApprovals = 4;
+  mockReview.mockReturnValue({viewerLockHash: account.lockHash, canApprove: false});
+  const {refreshView} = setup(fixture);
+  expect(screen.getByText(/Your endorsement is recorded/)).toHaveTextContent("2 more endorsements");
+  expect(screen.getByText("Endorsing 1 / 3")).toBeVisible();
+  mockReview.mockReturnValue({viewerLockHash: account.lockHash, canApprove: false, pendingReceiptError: "Unavailable"});
+  refreshView();
+  expect(screen.queryByText(/Your endorsement is recorded/)).toBeNull();
+  mockReview.mockReturnValue({viewerLockHash: account.lockHash, canApprove: false});
+  Object.assign(row, {status: "expired"});
+  refreshView();
+  expect(screen.queryByText(/Your endorsement is recorded/)).toBeNull();
 });
 
 it("counts the later endorsement separately from publication and leaves the approval vector untouched", () => {

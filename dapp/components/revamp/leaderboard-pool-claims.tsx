@@ -20,10 +20,9 @@ type Props = Pick<Claim, "scope"|"address"|"onClose"|"onConfirmed"> & {
 export function LeaderboardPoolClaims({allocations,publishing,...props}:Props){
   const [{queue,position},setQueue]=useState<{queue:string[];position:number}>({queue:[],position:1});
   const periods=allocations.map(a=>a.period);
-  const pending=[
-    ...allocations.filter(a=>a.saved),
-    ...allocations.filter(a=>!a.saved && !a.allocation.claimed),
-  ].map(a=>a.period.id);
+  const savedClaims=allocations.filter(a=>a.saved);
+  const newClaims=allocations.filter(a=>!a.saved && !a.allocation.claimed);
+  const pending=[...savedClaims,...newClaims].map(a=>a.period.id);
   const current=allocations.find(a=>a.period.id===queue[0]);
   if(current){
     const next=queue.slice(1).filter(id=>pending.includes(id));
@@ -33,10 +32,15 @@ export function LeaderboardPoolClaims({allocations,publishing,...props}:Props){
       onNext={next.length?()=>setQueue({queue:next,position:position+1}):undefined}/>;
   }
   const select=(id:string)=>setQueue({queue:[id],position:1});
-  return <CommunityModal interactive title="Available to claim" onClose={props.onClose}>
+  const batch=!savedClaims.length
+    ? {title:"Available to claim",note:"Review and sign each reward separately.",action:"Claim all"}
+    : newClaims.length
+      ? {title:"Review rewards",note:"Check saved claims first. Only new claims need a signature.",action:"Review all"}
+      : {title:"Check claims",note:"Check each saved transaction. No new signature is needed.",action:"Check all"};
+  return <CommunityModal interactive title={batch.title} onClose={props.onClose}>
     {pending.length>1 && <div className={styles.poolHeading}>
-      <span className={styles.note}>Review and sign each reward separately.</span>
-      <RevampButton size="small" onClick={()=>setQueue({queue:pending,position:1})}>Claim all</RevampButton>
+      <span className={styles.note}>{batch.note}</span>
+      <RevampButton size="small" onClick={()=>setQueue({queue:pending,position:1})}>{batch.action}</RevampButton>
     </div>}
     <div className={styles.poolList}>{allocations.map(({period,allocation,saved})=>{
       const label=periodAssetLabel(period.asset,periods);

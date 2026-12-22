@@ -26,6 +26,24 @@ export interface AdminCampaignRejection {
   reason: string;
 }
 export const MAX_CAMPAIGN_REJECTION_LENGTH = 280;
+// This fingerprint routes an interrupted check to the reviewed version only.
+// The receipt stores neither the reason nor any signed bytes.
+export type PendingCampaignRejection = {target: ccc.Hex; transactionHash: ccc.Hex};
+export function rejectionTarget(decision: AdminCampaignRejection) {
+  return ccc.hashCkb(ccc.bytesFrom(registryCanonical({...decision, reason:""}),"utf8"));
+}
+export function rejectionDecision(record: {id:ccc.Hex; cell:ccc.Cell}, adminLockHash: ccc.Hex, reason: string): AdminCampaignRejection {
+  const {cell}=record;
+  if (!cell.cellOutput.type) throw new Error("Missing campaign identity.");
+  return {
+    campaignId:record.id, typeHash:cell.cellOutput.type.hash(),
+    outPoint:{txHash:cell.outPoint.txHash,index:"0x"+cell.outPoint.index.toString(16)},
+    dataHash:ccc.hashCkb(cell.outputData), adminLockHash, reason:reason.trim(),
+  };
+}
+export function pendingRejectionFor(pending: PendingCampaignRejection | undefined, record: {id:ccc.Hex; cell:ccc.Cell}, actor: ccc.Hex) {
+  return pending && pending.target===rejectionTarget(rejectionDecision(record,actor,"")) ? pending.transactionHash : undefined;
+}
 export function campaignRejectionFor(entries: readonly AdminCampaignRejection[] | undefined, record: {id:string; cell:ccc.Cell}) {
   return entries?.find(item => item.campaignId === record.id && item.typeHash === record.cell.cellOutput.type?.hash() &&
     record.cell.outPoint.eq(item.outPoint) && item.dataHash === ccc.hashCkb(record.cell.outputData));

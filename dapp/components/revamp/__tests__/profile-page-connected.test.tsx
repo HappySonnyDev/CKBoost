@@ -7,6 +7,8 @@ import {ProfilePage} from "../profile-page";
 import {RevampThemeProvider} from "../theme";
 import {readProfileCampaigns,readProfileIdentity,readProfilePoints,readProfileRewards} from "@/lib/revamp/profile-model";
 import {readProfileBadges} from "@/lib/revamp/profile-badges";
+import {readProfileWinnerBonuses} from "@/lib/revamp/profile-winner-bonuses";
+import {readWinnerClaimHistory} from "@/lib/revamp/profile-winner-history";
 
 let mockSigner:ccc.Signer,mockClient:ccc.Client,mockProtocol:ccc.Cell;
 const mockOpen=jest.fn(),mockRefresh=jest.fn().mockResolvedValue(undefined),mockSignerInfo={};
@@ -18,6 +20,15 @@ jest.mock("@/lib/ckb/current-deployment",()=>({...jest.requireActual("@/lib/ckb/
 jest.mock("@/lib/revamp/discovery-read-client",()=>({getDiscoveryReadClient:()=>mockClient}));
 jest.mock("@/lib/revamp/profile-model",()=>({...jest.requireActual("@/lib/revamp/profile-model"),readProfileIdentity:jest.fn(),readProfilePoints:jest.fn(),readProfileCampaigns:jest.fn(),readProfileRewards:jest.fn()}));
 jest.mock("@/lib/revamp/profile-badges",()=>({...jest.requireActual("@/lib/revamp/profile-badges"),readProfileBadges:jest.fn()}));
+jest.mock("@/lib/revamp/use-profile-tip-grants",()=>({useProfileTipGrants:()=>({onTabChange:jest.fn()})}));
+jest.mock("@/lib/revamp/profile-task-history",()=>({readTaskClaimHistory:async()=>[]}));
+jest.mock("@/lib/revamp/profile-winner-history",()=>({readWinnerClaimHistory:jest.fn(async()=>[])}));
+jest.mock("../reward-workflow-qaudt",()=>({
+  RewardWorkflowQaudt: ({inlineClaim}:{inlineClaim:{onConfirmed:()=>void}}) =>
+    <button onClick={inlineClaim.onConfirmed}>Confirm winner bonus</button>,
+}));
+jest.mock("@/lib/revamp/profile-task-rewards",()=>({...jest.requireActual("@/lib/revamp/profile-task-rewards"), readTaskRewards:async()=>[]}));
+jest.mock("@/lib/revamp/profile-winner-bonuses",()=>({readProfileWinnerBonuses:jest.fn()}));
 
 // Actual public bytes from the verified 2026-12-01T16:40 grant audit.
 // This portable offline fixture asserts no current chain state or new claim.
@@ -117,7 +128,7 @@ class RenderingBoundary extends React.Component<{children:React.ReactNode;onErro
   render(){return this.state.error?<p role="alert">Profile rendering failed: {this.state.error.message}</p>:this.props.children;}
 }
 
-it("renders connected Account2's actual bigint-index User Cell and3 Points, then lazily opens its2-Point reward without signing",async()=>{
+it.each([[false,false],[true,false],[true,true]])("opens Account 2's rewards without signing and limits winner reads to approved QA participation (isolated QA %s, winner %s)",async (isolated,winner)=>{
   jest.clearAllMocks();
   mockProtocol=ccc.Cell.from(snapshot.protocol);
   const userCell=ccc.Cell.from(snapshot.user),user=UserData.decode(userCell.outputData),pointCells=snapshot.points.map(value=>ccc.Cell.from(value));
@@ -127,10 +138,19 @@ it("renders connected Account2's actual bigint-index User Cell and3 Points, then
   mockSigner={client:mockClient,getRecommendedAddressObj:jest.fn().mockResolvedValue(address),signTransaction:sign,sendTransaction:send} as unknown as ccc.Signer;
   jest.mocked(readProfileIdentity).mockResolvedValue({address:address.toString(),lockHash:address.script.hash(),userTypeId:ccc.hexFrom(ConnectedTypeID.decode(userCell.cellOutput.type!.args).type_id),displayName:"QA Contributor",lastActiveAt:Number(user.last_activity_timestamp),verifiedTelegram:false,userCell,user});
   jest.mocked(readProfilePoints).mockResolvedValue(3n);
-  jest.mocked(readProfileCampaigns).mockResolvedValue({participated:[{id:"0x8a05055c554cc72ffbd47473116caef14956b2972913d83736fec1fc909bad32",title:"CKBoost QA Organizer 2026-11-20",questsSubmitted:1,pointsEarned:1n}],created:[],activities:[],reviewerAssigned:false,approvedPoints:1n});
+  const campaign={id:"0x8a05055c554cc72ffbd47473116caef14956b2972913d83736fec1fc909bad32",title:"CKBoost QA Organizer 2026-11-20",questsSubmitted:1,pointsEarned:1n};
+  const historical={...campaign,id:"0x"+"33".repeat(32),title:"Historical submission",pointsEarned:0n};
+  jest.mocked(readProfileCampaigns).mockResolvedValue({participated:[historical,campaign],created:[],activities:[],reviewerAssigned:false,approvedPoints:1n});
+  jest.mocked(readProfileWinnerBonuses).mockResolvedValue({bonuses:[],incomplete:false});
+  if(winner) jest.mocked(readProfileWinnerBonuses).mockResolvedValueOnce({bonuses:[{
+    id:campaign.id,title:campaign.title,rank:1,native:0n,points:1n,qaudt:0n,pending:false,
+    href:"/revamp/rewards/qa/"+campaign.id+"/token-claims?asset=points",
+  }],incomplete:false});
   jest.mocked(readProfileRewards).mockResolvedValue([{id:"points-tip-two",campaignId:null,campaignTitle:"Points received",amount:2n,transactionHash:"0x916e42f95b4dce423687a4301193c1dbe68279a662c06f047bd7ca1f1979bc7f",explorerUrl:null,occurredAt:1796142960852}]);
   jest.mocked(readProfileBadges).mockImplementation(jest.requireActual("@/lib/revamp/profile-badges").readProfileBadges);
   const queryClient=new QueryClient({defaultOptions:{queries:{retry:false,retryDelay:0,gcTime:0}}}),renderFailure=jest.fn();
+  const previous = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+  process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = isolated ? "1" : "0";
   const view=render(<QueryClientProvider client={queryClient}><RevampThemeProvider><RenderingBoundary onError={renderFailure}><ProfilePage /></RenderingBoundary></RevampThemeProvider></QueryClientProvider>);
   try{
     expect(userCell.outPoint.index).toBe(0n);
@@ -142,14 +162,40 @@ it("renders connected Account2's actual bigint-index User Cell and3 Points, then
     expect(screen.getByText(address.toString())).toBeInTheDocument();
     expect(readProfileCampaigns).toHaveBeenCalledWith(expect.objectContaining({protocolHash:"0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",lockHash:"0x36495d2ce662042a50ff73e1be89227fa05ea044d84b954041e119d4a11e338b"}),expect.objectContaining({userCell}),expect.anything());
     expect(readProfileRewards).not.toHaveBeenCalled();
+    expect(readProfileWinnerBonuses).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("tab",{name:"Rewards"}));
-    await waitFor(()=>expect(screen.getByText("+2 points")).toBeInTheDocument());
-    expect(screen.getByRole("tab",{name:"Rewards"})).toHaveAttribute("aria-selected","true");
+    await waitFor(()=>expect(screen.getByText("+2 Points")).toBeInTheDocument());
+    expect(screen.getByRole("tab",{name:/^Rewards/})).toHaveAttribute("aria-selected","true");
     expect(screen.getByText("Points received")).toBeInTheDocument();
-    expect(screen.getByRole("link",{name:"Manage reward claims"})).toHaveAttribute("href","/profile");
-    expect(screen.getByLabelText("Total points: 3")).toBeInTheDocument();
+    if(isolated){
+      if(winner) await screen.findByText("Winner bonus · 1st place");
+      else await screen.findByText(/caught up with your task rewards and winner bonuses/);
+      expect(readProfileWinnerBonuses).toHaveBeenCalledTimes(1);
+      expect(readProfileWinnerBonuses).toHaveBeenCalledWith(mockSigner,expect.objectContaining({lockHash:address.script.hash()}),
+        ccc.hexFrom(ConnectedTypeID.decode(userCell.cellOutput.type!.args).type_id),[campaign.id],expect.any(Function));
+      expect(screen.queryByRole("link",{name:"Manage reward claims"})).toBeNull();
+      if(winner){
+        fireEvent.click(screen.getByRole("button",{name:"Claim all"}));
+        const confirm=await screen.findByRole("button",{name:"Confirm winner bonus"});
+        expect(readWinnerClaimHistory).toHaveBeenCalledTimes(1);
+        jest.mocked(readProfilePoints).mockResolvedValue(4n);
+        fireEvent.click(confirm);
+        await screen.findByText(/caught up with your task rewards and winner bonuses/);
+        await screen.findByLabelText("Total points: 4");
+        expect(readWinnerClaimHistory).toHaveBeenCalledTimes(2);
+        expect(readProfileRewards).toHaveBeenCalledTimes(2);
+      }
+    }else{
+      expect(screen.getByRole("link",{name:"Manage reward claims"})).toHaveAttribute("href","/profile");
+      expect(readProfileWinnerBonuses).not.toHaveBeenCalled();
+    }
+    expect(screen.getByLabelText(winner ? "Total points: 4" : "Total points: 3")).toBeInTheDocument();
     expect(renderFailure).not.toHaveBeenCalled();
     for(const query of queryClient.getQueryCache().getAll())expect(()=>hashKey(query.queryKey)).not.toThrow();
     expect(sign).not.toHaveBeenCalled();expect(send).not.toHaveBeenCalled();expect(broadcast).not.toHaveBeenCalled();expect(mockOpen).not.toHaveBeenCalled();
-  }finally{view.unmount();queryClient.clear();}
+  }finally{
+    view.unmount();queryClient.clear();
+    if(previous===undefined)delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=previous;
+  }
 });

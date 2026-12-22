@@ -96,7 +96,7 @@ export default function CampaignConclusionActions({ data, publicationBlocked, on
           <Menu.Portal container={portalContainer ?? undefined}>
             <Menu.Content
               align="end"
-              sideOffset={4}
+              sideOffset={8}
               collisionPadding={16}
               className={styles.menu}
               onCloseAutoFocus={(event) => {
@@ -244,7 +244,12 @@ export function ConclusionWizard({
         if (current())
           setProgress("Results submitted. Check confirmation before continuing.");
       } else {
-        const result = await confirmCampaignResults(data, prepared, current);
+        const result = await withReviewDeadline(
+          guard => confirmCampaignResults(data, prepared, guard),
+          REVIEW_SCAN_TIMEOUT_MS,
+          "Checking results timed out. Your receipt is saved. Check confirmation again.",
+          current
+        );
         if (!current()) return;
         setConfirmed(result.status === "confirmed");
         setProgress(

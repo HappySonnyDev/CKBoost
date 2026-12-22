@@ -80,7 +80,7 @@ export function AdminCampaignDetail(props:AdminCampaignDetailProps){const[mounte
       </RevampButton>
      )}
      <RevampButton id={approvalTriggerId(row.id)} onClick={props.onApprove}
-      disabled={props.pendingApproval || props.rejectionPending || props.busy || !!props.writeUnavailableReason}
+      disabled={props.pendingApproval || !!row.pendingRejection || props.rejectionPending || props.busy || !!props.writeUnavailableReason}
       title={props.writeUnavailableReason ?? undefined}>
       Approve campaign
      </RevampButton>

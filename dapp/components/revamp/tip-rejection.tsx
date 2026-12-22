@@ -36,9 +36,16 @@ function sameSignature(a: CommunityTipReceipt, b: CommunityTipReceipt) {
   return a.transactionHash === b.transactionHash && a.transactionHex === b.transactionHex;
 }
 
+// A storage event only reaches other documents. A late wallet response can
+// persist the receipt after this page replaced its modal with the recovery link.
+const localReceiptListeners = new Set<() => void>();
 function watchStorage(notify: () => void) {
+  localReceiptListeners.add(notify);
   window.addEventListener("storage", notify);
-  return () => window.removeEventListener("storage", notify);
+  return () => {
+    localReceiptListeners.delete(notify);
+    window.removeEventListener("storage", notify);
+  };
 }
 
 // Reopen an existing receipt after a reload without exposing a new reject action.
@@ -187,7 +194,13 @@ function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
         const confirmed = await confirmCommunityTipAction(scope, signed);
         if (!guard()) return;
         if (!confirmed) {
-          setNotice("Awaiting six canonical confirmations. No further signature is needed.");
+          // Another tab may have submitted this exact signature during the check.
+          const latest = recover(actor);
+          if (!latest) throw new Error("The saved rejection is missing. Keep its original receipt.");
+          setReceipt(latest);
+          setNotice(latest.phase === "signed"
+            ? "No broadcast attempt is recorded for this signed rejection. Keep the receipt and do not sign a replacement."
+            : "Awaiting six canonical confirmations. No further signature is needed.");
           return;
         }
         if (!(await sameWallet()) || !guard()) return;
@@ -210,9 +223,15 @@ function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
           setPrepared(preview);
           return;
         }
-        signed = await communityTipTransport.sign(signer, prepared, writeGuard, undefined, () => {
-          if (writeGuard()) setStage("wallet");
-        });
+        try {
+          signed = await communityTipTransport.sign(signer, prepared, writeGuard, undefined, () => {
+            if (writeGuard()) setStage("wallet");
+          });
+        } finally {
+          // sign() may save before its final guard throws. Observers independently
+          // check the stored action, proposal and actor, even on a failed request.
+          for (const notify of localReceiptListeners) notify();
+        }
         if (!guard()) return;
         if (!matches(signed, row.id, actor) || signed.transactionHash !== prepared.transactionHash)
           throw new Error("The saved signature differs from the reviewed rejection. Check its receipt.");
@@ -259,10 +278,12 @@ function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
 
   if ((busy || receipt) && !recoveryError) {
     const needsSubmit = receipt?.phase === "signed";
-    return <SigningProgress title="Reject proposal" stage={busy ? stage : needsSubmit ? "submitting" : "confirming"}
+    const checkingUnsent = needsSubmit && busy && stage === "confirming";
+    return <SigningProgress title="Reject proposal" stage={busy && !checkingUnsent ? stage : needsSubmit ? "submitting" : "confirming"}
       detail={closed && busy && stage === "wallet" ? "Proposal closed. Reject any open request in your wallet."
+        : checkingUnsent ? "Checking the saved rejection. No further signature is needed."
         : notice ?? (!busy && needsSubmit ? "Signature saved. Check the rejection before submission." : undefined)}
-      error={error} paused={needsSubmit && !busy} txHash={receipt?.transactionHash} onClose={busy ? undefined : close}>
+      error={error} paused={needsSubmit && (!busy || checkingUnsent)} txHash={receipt?.transactionHash} onClose={busy ? undefined : close}>
       {expired && <p className={common.note}>This proposal has expired. No rejection can be submitted.</p>}
       {receipt && !busy && <>
         <p className={common.note}>The signed rejection is saved. Check confirmation before another action.</p>

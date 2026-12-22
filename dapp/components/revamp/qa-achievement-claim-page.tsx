@@ -16,8 +16,7 @@ import {
   type QaAchievementClaimPrepared, type QaAchievementClaimReceipt, type QaAchievementClaimConfirmation,
 } from "@/lib/revamp/qa-achievements-claim-transactions";
 import {
-  QA_ACHIEVEMENTS_OWNER, QA_FIRST_WIN_REGISTRY, QA_FIRST_WIN_ADDRESS, QA_FIRST_WIN_LOCK,
-  QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK, QA_TELEGRAM_BADGE_ADDRESS,
+  QA_ACHIEVEMENTS_OWNER, QA_FIRST_WIN_REGISTRY, QA_WIN_TARGETS, QA_TELEGRAM_BADGE_ADDRESS,
 } from "@/lib/revamp/qa-achievements-pins";
 import styles from "./testnet-admin-upgrade.module.css";
 
@@ -26,7 +25,7 @@ const QA_CONTRIBUTOR = "ckt1qrejnmlar3r452tcg57gvq8patctcgy8acync0hxfnyka35ywafv
 type ClaimReceipt = QaAchievementClaimReceipt | QaFirstWinClaimReceipt | QaTelegramBadgeClaimReceipt;
 type ClaimReview = QaAchievementClaimPrepared | QaFirstWinClaimPrepared | QaTelegramBadgeClaimPrepared;
 type ClaimPageProps = { initialTargetAddress?: string } &
-  ({ firstWin?: boolean | "d05"; telegramBadge?: never } | { firstWin?: never; telegramBadge: true });
+  ({ firstWin?: boolean | "d05" | "d08"; telegramBadge?: never } | { firstWin?: never; telegramBadge: true });
 
 function checkTelegramClaim(value: ClaimReview | ClaimReceipt) {
   if (!("telegramProof" in value) || value.telegramProof?.eligible !== true ||
@@ -48,8 +47,9 @@ const claims = {
     prepare: prepareQaAchievementClaim, readReceipt: readQaAchievementClaimReceipt,
     signContributor: signQaAchievementClaimContributor, broadcast: broadcastQaAchievementClaim, check: checkQaAchievementClaim,
   },
-  win: { ...firstWin, address: QA_FIRST_WIN_ADDRESS, lockHash: QA_FIRST_WIN_LOCK },
-  d05: { ...firstWin, address: QA_D05_WIN_ADDRESS, lockHash: QA_D05_WIN_LOCK },
+  win: { ...firstWin, ...QA_WIN_TARGETS.win },
+  d05: { ...firstWin, ...QA_WIN_TARGETS.d05 },
+  d08: { ...firstWin, ...QA_WIN_TARGETS.d08 },
   telegram: {
     title: "Telegram Verification", evidence: "Telegram verification status", address: QA_TELEGRAM_BADGE_ADDRESS,
     prepare: prepareQaTelegramBadgeClaim, readReceipt: readQaTelegramBadgeClaimReceipt,
@@ -78,7 +78,7 @@ function saveReceipt(receipt: ClaimReceipt) {
 }
 
 export function QaAchievementClaimPage({ initialTargetAddress, firstWin, telegramBadge }: ClaimPageProps) {
-  const kind = telegramBadge ? "telegram" : firstWin === "d05" ? "d05" : firstWin ? "win" : "submission";
+  const kind = telegramBadge ? "telegram" : typeof firstWin === "string" ? firstWin : firstWin ? "win" : "submission";
   return <ClaimWorkspace key={kind} kind={kind} initialTargetAddress={initialTargetAddress} />;
 }
 
@@ -88,7 +88,7 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
   const { open, client } = ccc.useCcc();
   const [enteredAddress, setTarget] = useState(initialTargetAddress || QA_CONTRIBUTOR);
   const target = address ?? enteredAddress;
-  const isWin = kind === "win" || kind === "d05";
+  const isWin = "lockHash" in claims[kind];
   const [connectedLock, setConnectedLock] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ClaimReceipt | null>(null);
   const [review, setReview] = useState<ClaimReview | null>(null);
@@ -185,7 +185,7 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
   return <main id="revamp-main" className={styles.workspace}>
     {busy && stage && <SigningProgress title={title + " claim"} stage={stage}
       steps={["Check badge eligibility", isAdmin ? "Sign admin approval" : "Sign in your wallet", "Submit claim to CKB", "Confirm on CKB"]}/>}
-    <p className={styles.eyebrow}>QA TESTNET{kind === "d05" && " · D05"}</p>
+    <p className={styles.eyebrow}>QA TESTNET{isWin && kind !== "win" && ` · ${kind.toUpperCase()}`}</p>
     <h1>Claim {title}</h1>
     <p>Account 1 authorizes the claim first. The contributor then signs and submits it from their own wallet.</p>
     <section className={styles.card}>

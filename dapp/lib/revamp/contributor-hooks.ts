@@ -13,7 +13,7 @@ import { useNostrStorage } from "@/hooks/use-nostr-storage";
 import { UserService } from "@/lib/services/user-service";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { createContributorSigner } from "./contributor-transaction";
-import { checkSubmissionAttempt, readSubmissionAttempt, saveSubmissionAttempt, submissionScope, type SubmissionAttempt } from "./contributor-submission-receipt";
+import { checkBeforeSend, checkSubmissionAttempt, readSubmissionAttempt, saveSubmissionAttempt, submissionScope, type SubmissionAttempt } from "./contributor-submission-receipt";
 import { archiveDeletion, checkDeletion, deletePendingSubmission, deletionKey, readDeletion, type ContributorDeleteInput, type ContributorDeleteScope, type DeletionReceipt } from "./contributor-delete";
 import { loadContributorStats } from "./contributor-stats";
 import { contributorRewardDisplay } from "./contributor-rewards";
@@ -31,7 +31,7 @@ export function useContributorCampaign(campaignId: string) {
   const { client } = ccc.useCcc();
   const signer = ccc.useSigner();
   const protocolContext = useProtocol();
-  const { protocolCell } = protocolContext;
+  const { protocolCell, error:protocolError, refreshProtocolData } = protocolContext;
   // ProtocolProvider's grant editor has local unsaved whitelist changes. Only
   // the fetched cell is authoritative for Organizer/admin/approval decisions.
   const protocolSnapshot=useMemo(()=>{
@@ -42,15 +42,20 @@ export function useContributorCampaign(campaignId: string) {
   const protocolData=protocolSnapshot.data;
   const { nostr } = useNostr();
   const [revision,setRevision] = useState(0);
-  const reload = useCallback(() => {setRevision(value => value+1);if(protocolContext.error)void protocolContext.refreshProtocolData().catch(error=>console.warn("Protocol refresh failed",error));},[protocolContext.error,protocolContext.refreshProtocolData]);
-  const [loaded,setLoaded] = useState<{id:string;protocolCell:ccc.Cell;campaign:CampaignDisplay;rewardDisplay?:CampaignRewardDisplay}|null>(null);
+  const [walletRevision,setWalletRevision] = useState(0);
+  // A connector may replace the active account without replacing its signer.
+  // Re-arm the listener even when the user switches back to the original wallet.
+  useEffect(()=>signer?.onReplaced?.(()=>setWalletRevision(value=>value+1)),[signer,walletRevision]);
+  const reload = useCallback(() => {setRevision(value => value+1);if(protocolError)void refreshProtocolData().catch(error=>console.warn("Protocol refresh failed",error));},[protocolError,refreshProtocolData]);
+  const request = useMemo(()=>({client,campaignId,protocolCell}),[client,campaignId,protocolCell]);
+  const [loaded,setLoaded] = useState<{request:typeof request;campaign:CampaignDisplay;rewardDisplay?:CampaignRewardDisplay}|null>(null);
   const [error,setError] = useState<string|null>(null);
   const [loading,setLoading] = useState(false);
   const [content,setContent] = useState<{campaign:CampaignDisplay;description:string;timeZone?:string;quests:QuestDataLike[];errors:Record<number,string>;error:string|null;loading:boolean}|null>(null);
-  const [account,setAccount] = useState<{signer:ccc.Signer;campaign:CampaignDisplay;identity:ContributorIdentity|null;eligible:boolean;missing:string[];error:string|null}|null>(null);
   const [evidence,setEvidence] = useState<{identity:ContributorIdentity;values:Record<number,string>;errors:Record<number,string>}|null>(null);
   const [stats,setStats]=useState<{campaign:CampaignDisplay;participants:number;submissions:number;error:boolean}|null>(null);
   useEffect(() => {
+    const {client,campaignId,protocolCell}=request;
     let cancelled = false;
     setError(null);
     if (!protocolCell || !protocolData) return;
@@ -60,11 +65,11 @@ export function useContributorCampaign(campaignId: string) {
       if (!cell) throw new Error("The campaign was not found or could not be loaded.");
       const campaign = decodeContributorCampaign(cell,protocolData);
       const rewardDisplay = await contributorRewardDisplay(protocolCell,cell,protocolData.protocol_config.script_code_hashes.accepted_udt_type_scripts).catch(()=>undefined);
-      if (!cancelled) setLoaded({id:campaignId,protocolCell,campaign,rewardDisplay});
+      if (!cancelled) setLoaded({request,campaign,rewardDisplay});
     }).catch(error => { if (!cancelled) {setLoaded(null);setError(error instanceof Error ? error.message : "Unable to load campaign.");} }).finally(() => {if (!cancelled) setLoading(false);});
     return () => {cancelled=true;};
-  },[client,protocolCell,protocolData,campaignId,revision]);
-  const campaign = loaded?.id === campaignId && loaded.protocolCell === protocolCell ? loaded.campaign : null;
+  },[request,protocolData,revision]);
+  const campaign = loaded?.request === request ? loaded.campaign : null;
   useEffect(()=>{if(!campaign || !protocolCell || !protocolData)return;let cancelled=false;loadContributorStats(client,protocolCell,protocolData,campaignId,campaign.quests.map(quest=>Number(quest.quest_id)),()=>cancelled).then(counts=>{if(!cancelled)setStats({campaign,...counts,error:false});}).catch(()=>{if(!cancelled)setStats({campaign,participants:0,submissions:0,error:true});});return()=>{cancelled=true;};},[client,campaign,protocolCell,protocolData,campaignId]);
   useEffect(() => {
     if (!campaign) return;
@@ -98,17 +103,27 @@ export function useContributorCampaign(campaignId: string) {
     });
     return () => {cancelled=true;};
   },[campaign,nostr,revision]);
+  const signerClient=signer?.client;
+  const session=useMemo(()=>({signer,signerClient,campaign,walletRevision}),[signer,signerClient,campaign,walletRevision]);
+  const [account,setAccount] = useState<{session:typeof session;identity:ContributorIdentity|null;eligible:boolean;missing:string[];error:string|null}|null>(null);
   useEffect(() => {
+    const {signer,signerClient,campaign}=session;
     if (!signer || !campaign || !protocolCell || !protocolData) return;
     let cancelled=false;
     (async () => {
+      if (signerClient!==client) throw new Error("The wallet network changed. Reconnect before continuing.");
       const identity = await loadContributorIdentity(signer,protocolCell,protocolData);
+      if (cancelled) return;
       const eligibility = await loadContributorEligibility(identity,campaign);
-      if (!cancelled && (await signer.getRecommendedAddressObj()).script.hash() === identity.lockHash) setAccount({signer,campaign,identity,eligible:eligibility.eligible,missing:eligibility.missingVerifications,error:null});
-    })().catch(error => {if (!cancelled) setAccount({signer,campaign,identity:null,eligible:false,missing:[],error:error instanceof Error ? error.message : "Your profile could not be loaded."});});
+      if (cancelled) return;
+      const address = await signer.getRecommendedAddressObj();
+      if (cancelled) return;
+      if (signer.client!==signerClient || address.script.hash()!==identity.lockHash) throw new Error("The wallet changed. Retry with your current account.");
+      setAccount({session,identity,eligible:eligibility.eligible,missing:eligibility.missingVerifications,error:null});
+    })().catch(error => {if (!cancelled) setAccount({session,identity:null,eligible:false,missing:[],error:error instanceof Error ? error.message : "Your profile could not be loaded."});});
     return () => {cancelled=true;};
-  },[signer,campaign,protocolCell,protocolData,revision]);
-  const currentAccount = signer && account?.signer === signer && account.campaign === campaign ? account : null;
+  },[session,client,protocolCell,protocolData,revision]);
+  const currentAccount = account?.session===session ? account : null;
   const identity = currentAccount?.identity ?? null;
   const [approvals,setApprovals]=useState<{identity:ContributorIdentity;campaign:CampaignDisplay;times:Record<number,number>}|null>(null);
   useEffect(()=>{
@@ -138,7 +153,7 @@ export function useContributorCampaign(campaignId: string) {
 }
 
 export type ContributorSubmissionStage = "uploading" | "signing" | "broadcasting" | "submitted" | "confirmed" | "error";
-export interface ContributorTransaction {operation?:"delete";checking?:boolean;unknown?:boolean;cancelling?:boolean;message?:string;stage:ContributorSubmissionStage;questId:number;txHash?:ccc.Hex;neventId?:string;verifiedCopies?:number;error?:string;minimized:boolean;walletStarted:boolean}
+export interface ContributorTransaction {operation?:"delete";signatureReceived?:boolean;receiptChanged?:boolean;checking?:boolean;unknown?:boolean;cancelling?:boolean;message?:string;stage:ContributorSubmissionStage;questId:number;txHash?:ccc.Hex;neventId?:string;verifiedCopies?:number;error?:string;minimized:boolean;walletStarted:boolean}
 const pausedDeletion="Submissions, edits and deletions for this campaign are paused. Check this transaction again before signing anything else.";
 export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDeleteScope) {
   const signer = ccc.useSigner();
@@ -195,8 +210,8 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
     setTransaction({stage:"confirmed",walletStarted:true,questId:saved.questId,txHash:saved.txHash,minimized:false,neventId});
     onConfirmed();
   }
-  function showDeleteError(error:unknown,questId:number,txHash?:ccc.Hex) {
-    if(current())setTransaction({operation:"delete",stage:"error",walletStarted:Boolean(txHash),minimized:false,
+  function showDeleteError(error:unknown,questId:number,txHash?:ccc.Hex,signatureReceived=false) {
+    if(current())setTransaction({operation:"delete",stage:"error",walletStarted:signatureReceived || Boolean(txHash),signatureReceived,minimized:false,
       questId,txHash,message:txHash?pausedDeletion:undefined,error:error instanceof Error?error.message:"Could not check the deletion. Reload this campaign."});
   }
   async function confirmDeletion(saved:DeletionReceipt,wait=false){
@@ -279,6 +294,7 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
     deletionFlight.current=session;
     retryConfirmation.current=null;
     let txHash:ccc.Hex|undefined;
+    let signatureReceived=false;
     setTransaction({operation:"delete",stage:"signing",walletStarted:false,minimized:false,questId});
     try {
       const saved=await exclusiveWrite(()=>deletePendingSubmission(input,key,current,
@@ -286,10 +302,13 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
         receipt=>{
           txHash=receipt.txHash;
           setTransaction(previous=>({...previous!,stage:"broadcasting",txHash}));
+        },()=>{
+          signatureReceived=true;
+          setTransaction(previous=>({...previous!,signatureReceived:true}));
         }));
       if(deletionFlight.current===session)deletionFlight.current=null;
       await confirmDeletion(saved,true);
-    } catch(error){showDeleteError(error,questId,txHash);}
+    } catch(error){showDeleteError(error,questId,txHash,signatureReceived);}
     finally {if(deletionFlight.current===session)deletionFlight.current=null;}
   }
   function dismiss(){
@@ -310,15 +329,17 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
     if (unresolved.current) {setTransaction({...unresolved.current,stage:"error",minimized:false,error:"A submitted transaction is still awaiting confirmation. Retry confirmation before sending another response."});return;}
     inFlight.current=session; cancelled.current=false; canCancel.current=true; retryConfirmation.current=null;
     const capturedSigner=signer;
+    const capturedClient=capturedSigner?.client;
+    let signatureReceived=false;
     const questId=Number(input.quest.quest_id);
     const assertIdentity=async () => {
       const message="The wallet changed or submission was cancelled. Reopen this quest with the current wallet.";
-      if (qa && (!sameSession() || input.campaign.typeId!==qa.campaign || input.identity.protocolHash!==qa.identity.protocolHash || input.identity.lockHash!==qa.identity.lockHash)) throw new Error(message);
+      if (qa && (!sameSession() || capturedSigner?.client!==capturedClient || input.campaign.typeId!==qa.campaign || input.identity.protocolHash!==qa.identity.protocolHash || input.identity.lockHash!==qa.identity.lockHash)) throw new Error(message);
       if (!capturedSigner || currentSigner.current!==capturedSigner || capturedSigner!==input.identity.signer || cancelled.current) throw new Error(message);
       const address=await capturedSigner.getRecommendedAddressObj();
-      if ((qa && !sameSession()) || cancelled.current || currentSigner.current!==capturedSigner || address.script.hash().toLowerCase()!==input.identity.lockHash.toLowerCase()) throw new Error(message);
+      if ((qa && (!sameSession() || capturedSigner.client!==capturedClient)) || cancelled.current || currentSigner.current!==capturedSigner || address.script.hash().toLowerCase()!==input.identity.lockHash.toLowerCase()) throw new Error(message);
     };
-    const check=async () => {
+    const readFacts=async () => {
       if(qa && (!sameSession() || readSubmissionAttempt(qa)))throw new Error("The wallet changed or a previous submission needs confirmation.");
       await assertIdentity();
       const facts=await refreshContributorFacts(capturedSigner!,input.campaign.typeId as ccc.Hex,input.identity.protocolHash);
@@ -336,15 +357,21 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       if (!facts.identity.userTypeId && !input.name.trim()) throw new Error("Enter a display name to create your profile.");
       return facts;
     };
+    const check=()=>qa
+      ? checkBeforeSend("submission",readFacts,signatureReceived,()=>sameSession() && !cancelled.current)
+      : readFacts();
     try {
       setTransaction({stage:"uploading",questId,minimized:false,walletStarted:false});
       if (Object.keys(validateContributorResponses(contributorTasks(input.quest.sub_tasks),input.responses)).length) throw new Error("Complete the required responses before submitting.");
       await check();
       if(cancelled.current)return;
       const result=await storeSubmission.mutateAsync({campaignTypeId:input.campaign.typeId!,questId,userAddress:input.identity.address,content:buildContributorSubmission(contributorTasks(input.quest.sub_tasks),input.responses),timestamp:Date.now()});
+      if(qa && sameSession() && !cancelled.current){
+        setTransaction(current=>current ? {...current,stage:"signing",neventId:result.neventId,verifiedCopies:result.verifiedRelays.length}:null);
+      }
       const facts=await check();
       if(cancelled.current)return;
-      setTransaction({stage:"signing",questId,minimized:false,walletStarted:false,neventId:result.neventId,verifiedCopies:result.verifiedRelays.length});
+      if(!qa)setTransaction({stage:"signing",questId,minimized:false,walletStarted:false,neventId:result.neventId,verifiedCopies:result.verifiedRelays.length});
       // CCC awaits preparation before opening the wallet. Guard signOnlyTransaction
       // after that await, and close cancellation at the client's actual RPC send.
       const original=facts.identity.signer;
@@ -353,12 +380,22 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       const guardedSigner=createContributorSigner(original,check,tx=>{
         if(cancelled.current)throw new Error("Submission cancelled before broadcast.");
         if(qa){
-          if(!sameSession())throw new Error("The connected wallet changed. Nothing was sent.");
+          if(!sameSession() || original.client!==capturedClient)throw new Error("The connected wallet changed. Nothing was sent.");
           attempted=saveSubmissionAttempt(qa,questId,result.neventId,tx);
         }
         canCancel.current=false;
         setTransaction(current=>current ? {...current,stage:"broadcasting",txHash:attempted?.txHash}:null);
-      },true,writer,()=>setTransaction(previous=>previous ? {...previous,walletStarted:true} : null));
+      },true,writer,qa ? {
+        onSigning(){
+          if(!sameSession() || cancelled.current || original.client!==capturedClient)throw new Error("The wallet changed or submission was cancelled.");
+          setTransaction(current=>current ? {...current,walletStarted:true}:null);
+        },
+        onSigned(){
+          if(!sameSession() || cancelled.current)return;
+          signatureReceived=true;
+          setTransaction(current=>current ? {...current,walletStarted:true,signatureReceived:true}:null);
+        },
+      } : ()=>setTransaction(previous=>previous ? {...previous,walletStarted:true} : null));
       const service=new UserService(guardedSigner,ccc.hexFrom(facts.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash),facts.identity.protocolHash,true);
       const send=()=>service.submitQuestWithAutoCreate(input.campaign.typeId as ccc.Hex,questId,result.neventId,facts.protocolCell,facts.identity.userTypeId ? undefined : {name:input.name.trim()});
       const {txHash}=await exclusiveWrite(send);
@@ -414,8 +451,32 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
     catch(error){if(sameSession())setTransaction(current=>current ? {...current,stage:"error",checking:false,error:error instanceof Error ? error.message:"Confirmation is unavailable."}:null);}
     finally{if(inFlight.current===session)inFlight.current=null;}
   }
-  const busy=transaction?.stage==="uploading" || transaction?.stage==="signing" || transaction?.stage==="broadcasting" || transaction?.stage==="submitted";
-  return {transaction:switched ? null : transaction,submit,busy,deleteEnabled:Boolean(key),deleteSubmission,dismiss,retry,
+  // Hide the previous wallet's receipt while the replacement identity resolves.
+  // Its saved hash remains available when the original contributor reconnects.
+  const visible=switched || (previous.submitKey && !submitKey) ? null : transaction;
+  // Another tab can finish checking a saved attempt. Losing the receipt
+  // alone is not proof of success. Keep its hash and offer a fresh read.
+  const receiptKey=visible?.operation==="delete" ? key : submitKey;
+  const pendingHash=visible?.stage==="error" || (visible?.stage==="submitted" && visible.checking===false)
+    ? visible.txHash : undefined;
+  useEffect(()=>{
+    if(!receiptKey || !pendingHash || visible?.receiptChanged)return;
+    const compare=(event?:StorageEvent)=>{
+      if(event && event.key!==null && event.key!==receiptKey)return;
+      try {
+        const raw=localStorage.getItem(receiptKey);
+        if(raw && JSON.parse(raw)?.txHash===pendingHash)return;
+      } catch {return;}
+      setTransaction(tx=>tx?.txHash===pendingHash && (tx.stage==="error" || (tx.stage==="submitted" && tx.checking===false))
+        ? {...tx,stage:"error",receiptChanged:true,message:undefined,error:"This transaction receipt changed. Refresh the campaign to see its current status."}
+        : tx);
+    };
+    window.addEventListener("storage",compare);
+    compare();
+    return ()=>window.removeEventListener("storage",compare);
+  },[receiptKey,pendingHash,visible?.receiptChanged]);
+  const busy=visible?.stage==="uploading" || visible?.stage==="signing" || visible?.stage==="broadcasting" || visible?.stage==="submitted";
+  return {transaction:visible,submit,busy,deleteEnabled:Boolean(key),deleteSubmission,dismiss,retry,
     minimize:()=>setTransaction(current=>current ? {...current,minimized:!current.minimized}:null),
     cancel:()=>{
       if(!canCancel.current || transaction?.operation==="delete" ||

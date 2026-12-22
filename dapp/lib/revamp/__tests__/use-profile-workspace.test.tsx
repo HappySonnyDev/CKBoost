@@ -65,6 +65,26 @@ beforeEach(() => {
 afterEach(() => {jest.restoreAllMocks();});
 
 describe("scoped profile workspace queries", () => {
+  it("keeps a claim review when a focus recheck returns an equivalent CCC address, but drops it on account change", async () => {
+    const {address} = actualAddressSigner();
+    const {result, client} = setup();
+    await waitFor(() => expect(result.current.scope?.lockHash).toBe(address.script.hash()));
+    const initial = result.current.scope;
+    const query = client.getQueryCache().getAll().find(entry => entry.queryKey.at(-1) === "scope")!;
+    const refetch = async (args: string) => {
+      const fresh = ccc.Address.fromScript({codeHash:h("9"), hashType:"type", args}, {addressPrefix:"ckt"} as ccc.Client);
+      jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(fresh);
+      await act(async () => { await client.refetchQueries({queryKey:query.queryKey, exact:true}); });
+      return fresh;
+    };
+    const same = await refetch(address.script.args);
+    expect(same.script).not.toBe(address.script);
+    expect(client.getQueryData(query.queryKey)).toBe(initial);
+    const other = await refetch("0x" + "22".repeat(22));
+    await waitFor(() => expect(result.current.scope?.lockHash).toBe(other.script.hash()));
+    expect(result.current.scope).not.toBe(initial);
+  });
+
   it.each([0n,1n])("loads campaign data with a canonical BigInt CCC outpoint index %s without losing wallet scope",async index=>{
     const wallet=actualAddressSigner(),row={id:h("c"),title:"Existing approved QA campaign",questsSubmitted:1,pointsEarned:1n};
     jest.mocked(readProfileIdentity).mockImplementation(async scope=>actualCellIdentity(scope,index));
@@ -131,6 +151,41 @@ describe("scoped profile workspace queries", () => {
         expect(result.current.winnerClaimHistory).toBeUndefined();
       }
     } finally {
+      if (old === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+      else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = old;
+    }
+  });
+  it("refreshes only this winner's points and histories even if the first reads are still loading", async () => {
+    const old = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+    process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = "1";
+    const points = deferred<bigint>(), history = deferred<never[]>();
+    try {
+      jest.mocked(readProfilePoints).mockReturnValueOnce(points.promise).mockResolvedValue(7n);
+      jest.mocked(readTaskClaimHistory).mockResolvedValue([]);
+      jest.mocked(readWinnerClaimHistory).mockReturnValueOnce(history.promise).mockResolvedValue([]);
+      const {result,rerender} = setup();
+      await waitFor(() => expect(result.current.status).toBe("ready"));
+      act(() => result.current.onTabChange("rewards"));
+      await waitFor(() => expect(result.current.rewards.data).toEqual([]));
+      expect(readWinnerClaimHistory).toHaveBeenCalledTimes(1);
+      const confirmed = result.current.onWinnerConfirmed;
+      act(() => confirmed());
+      await waitFor(() => expect(readProfileRewards).toHaveBeenCalledTimes(2));
+      expect(readProfilePoints).toHaveBeenCalledTimes(1);
+      expect(readWinnerClaimHistory).toHaveBeenCalledTimes(1);
+      await act(async () => {points.resolve(1n); history.reject(Error("Stale history read failed"));});
+      await waitFor(() => expect(result.current.points.data).toEqual(7n));
+      await waitFor(() => expect(result.current.winnerClaimHistory?.data).toEqual([]));
+      expect(readWinnerClaimHistory).toHaveBeenCalledTimes(2);
+      expect(readTaskClaimHistory).toHaveBeenCalledTimes(1);
+      expect(readProfileCampaigns).toHaveBeenCalledTimes(1);
+      mockSigner = signer("b"); mockSignerInfo = {signer: mockSigner}; rerender();
+      await waitFor(() => expect(result.current.winnerClaimHistory?.data).toEqual([]));
+      await act(async () => {confirmed();});
+      expect(readProfilePoints).toHaveBeenCalledTimes(3);
+      expect(readWinnerClaimHistory).toHaveBeenCalledTimes(3);
+    } finally {
+      points.resolve(1n); history.resolve([]);
       if (old === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
       else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = old;
     }

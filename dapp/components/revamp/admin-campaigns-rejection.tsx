@@ -18,7 +18,7 @@ export function AdminCampaignRejection({data, row, disabled, onPending, onBusy}:
   onBusy: (busy: boolean) => void;
 }) {
   const [open, setOpen] = useState(false), [reason, setReason] = useState("");
-  const [pending, setPending] = useState<ccc.Hex | null>(null);
+  const [pending, setPending] = useState<ccc.Hex | null>(row.pendingRejection ?? null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [stage, setStage] = useState<SigningStage>("preparing");
   const sending = useRef(false);
@@ -27,7 +27,7 @@ export function AdminCampaignRejection({data, row, disabled, onPending, onBusy}:
   const triggerId = `reject-campaign-${row.id}`;
 
   const submit = async () => {
-    if (busy || sending.current || disabled || !reason.trim() || !data.isCurrent()) return;
+    if (busy || sending.current || disabled || (!pending && !reason.trim()) || !data.isCurrent()) return;
     sending.current = true;
     setStage(pending ? "confirming" : "preparing");
     setBusy(true);
@@ -67,7 +67,7 @@ export function AdminCampaignRejection({data, row, disabled, onPending, onBusy}:
         <div><dt>Administrator lock hash</dt><dd><code>{scope.lockHash}</code></dd></div>
       </dl>
       <label className={styles.rejectionReason}>Reason for rejection
-        <textarea required rows={3} maxLength={MAX_CAMPAIGN_REJECTION_LENGTH} disabled={busy || !!pending}
+        <textarea required rows={3} maxLength={MAX_CAMPAIGN_REJECTION_LENGTH} disabled={busy}
           value={reason} onChange={event => setReason(event.target.value)} />
       </label>
       {error && <p role="alert" className={styles.error}>{error}</p>}

@@ -125,6 +125,40 @@
 .ruleTable td:last-child { line-height:16px; }.ruleTable td:last-child>button { vertical-align:middle; }
 
 .expiryActions { display: flex; gap: 16px; margin-top: 8px; }
+.settingsReceipt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  min-width: 0;
+  padding: 16px;
+  background: var(--ckb-background-surface);
+  border: 1px solid var(--ckb-border-subtle);
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.settingsReceipt p { margin: 0; }
+.settingsReceipt[data-confirmed="true"] p { color: var(--ckb-status-success-text); }
+.settingsReceipt a { color: var(--ckb-text-link); text-decoration: underline; text-underline-offset: 3px; }
+.settingsReceipt a span { vertical-align: middle; }
+.settingsReceipt button { margin-inline-start: auto; }
+.ruleTable .removeRule { color: var(--ckb-status-error-text); }
+.approverRole { display: none; }
+@container tip-settings (width >= 640px) {
+  .ruleTable th { padding-bottom: 9px; }
+  .settings[data-show-role="true"] .approverRole,
+  .settings:has(.expiry [aria-expanded="true"]) .approverRole {
+    display: block;
+    width: 128px;
+    color: var(--ckb-text-secondary);
+  }
+}
+@media (min-width: 760px) {
+  /* The open menu reserves the same space as the inline Save and Cancel row. */
+  .expiry:has([aria-expanded="true"]):not(:has(.expiryActions)) { padding-bottom: 28px; }
+}
 .ruleLabel { display: none; }
 .settingsCard > .textLink { width: fit-content; }
 .settingsCard:has(> .emptyRules) { align-items: center; gap: 8px; }

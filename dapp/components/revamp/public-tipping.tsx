@@ -1,7 +1,7 @@
 "use client";
 import { ThemeIcon } from "./theme-icon";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
-import {useMemo,useState} from "react";
+import {useEffect,useMemo,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
 import {usePublicTipping} from "@/lib/revamp/use-public-tipping";
@@ -64,7 +64,7 @@ function VerificationNotice({state}: {state: State}) {
 }
 
 export function PublicTippingPage(){
- const state=usePublicTipping(),{open}=ccc.useCcc(),[search,setSearch]=useState(""),[sort,setSort]=useState<{key:"recipient"|"title";ascending:boolean}|null>(null),[tip,setTip]=useState<{person:PublicContributor;proposalId?:ccc.Hex}|null>(null),[funding,setFunding]=useState(false),[recipientError,setRecipientError]=useState<string|null>(null);
+ const state=usePublicTipping(),{open}=ccc.useCcc(),[search,setSearch]=useState(""),[sort,setSort]=useState<{key:"recipient"|"title";ascending:boolean}|null>(null),[tip,setTip]=useState<{person:PublicContributor;proposalId?:ccc.Hex;session:string}|null>(null),[funding,setFunding]=useState(false),[recipientError,setRecipientError]=useState<string|null>(null);
  const wallet = state.account.isConnected ? state.account.lockHash : null;
  const verifiedWallet = state.verificationStatus === "verified" ? wallet : null;
  // Telegram gates creation. A wallet may already own proposals from the
@@ -99,10 +99,45 @@ export function PublicTippingPage(){
        return label(a).localeCompare(label(b)) * (sort.ascending ? 1 : -1) || a.id.localeCompare(b.id);
      });
  }, [state.rows, wallet, view, status, search, sort]);
+ const session=[state.scope?.network,state.scope?.protocolHash,wallet].join(":");
+ const latestRows=useRef(state.rows);
+ const resolving=useRef<AbortController|null>(null);
+ useEffect(()=>{latestRows.current=state.error?null:state.rows;},[state.rows,state.error]);
+ useEffect(()=>()=>{resolving.current?.abort();resolving.current=null;},[session,tip,funding]);
+ if(tip && tip.session!==session)setTip(null);
  const proposalUnavailable=Boolean(tip?.proposalId&&(state.error||!state.rows?.some(row=>
    row.id===tip.proposalId&&row.status==="endorsing"&&row.recipient.lockHash===tip.person.lockHash
  )));
- function addTip(row:AdminTipRow){if(!state.account.isConnected){open();return;}setRecipientError(null);const known=state.people.get(row.recipient.lockHash);if(known)setTip({person:known,proposalId:row.id});else if(state.scope)void resolvePublicWallet(state.scope,row.recipient.lockHash).then(person=>setTip({person,proposalId:row.id}),error=>setRecipientError(error instanceof Error?error.message:String(error)));}
+ async function addTip(row:AdminTipRow){
+   function unavailable(){
+     state.recheckDeadlines();
+     setRecipientError("This proposal is no longer open for tips.");
+   }
+   if(row.expiresAt!=null && Date.now()>=row.expiresAt)return unavailable();
+   if(!state.account.isConnected){open();return;}
+   if(!wallet || !state.scope || resolving.current)return;
+   setRecipientError(null);
+   const request=new AbortController();
+   resolving.current=request;
+   try {
+     const person=state.people.get(row.recipient.lockHash)??await resolvePublicWallet(state.scope,row.recipient.lockHash,request.signal);
+     if(resolving.current!==request)return;
+     // Resolving a lock can outlive a proposal or the originating account.
+     const current=latestRows.current?.find(item=>item.id===row.id);
+     if(!current || current.status!=="endorsing" || current.recipient.lockHash!==row.recipient.lockHash ||
+        current.expiresAt!==row.expiresAt || (current.expiresAt!=null && Date.now()>=current.expiresAt))return unavailable();
+     if(person.lockHash!==current.recipient.lockHash || person.lock.hash()!==person.lockHash){
+       setRecipientError("The recipient could not be verified. Refresh the list.");
+       return;
+     }
+     setTip({person,proposalId:row.id,session});
+   }catch(error){
+     if(resolving.current===request)setRecipientError(error instanceof Error?error.message:String(error));
+   }finally{
+     if(resolving.current===request)resolving.current=null;
+   }
+ }
+
  return <RevampSiteShell><main id="revamp-main" className={common.main}><CommunityHero kind="tipping"/><div className={common.body}><div className={styles.columns}><section>
  {state.isAdmin && <ReviewNotice rows={state.rows} account={state.account}/>}
  {historyWallet && <div className={styles.segments} aria-label="Proposal view">
@@ -116,7 +151,7 @@ export function PublicTippingPage(){
  </div>
  {recipientError&&<p className={common.error} role="alert">{recipientError}</p>}{state.loading&&<p className={common.notice}><LoadingSkeleton label="Loading proposals…" lines={3}/></p>}{state.error&&<div className={common.notice} role="alert">{state.error.message}<RevampButton size="small" variant="secondary" onClick={()=>void state.refresh()}>Retry proposals</RevampButton></div>}{state.peopleError&&!state.account.isConnected&&<p className={common.error} role="alert">Contributor names are unavailable. <button type="button" onClick={()=>void state.refresh()}>Retry</button></p>}
  <div className={styles.scroll}><table className={styles.table} role="table" aria-label="Tip proposals"><colgroup><col style={{width:188}}/><col style={{width:200}}/><col/><col style={{width:128}}/><col style={{width:72}}/></colgroup><thead role="rowgroup"><tr role="row">{([['recipient','Recipient'],['title','Proposal']] as const).map(([key,label])=><th role="columnheader" scope="col" key={key} aria-sort={sort?.key===key?sort.ascending?"ascending":"descending":"none"}><button type="button" onClick={()=>setSort({key,ascending:sort?.key===key?!sort.ascending:true})}>{label}<ThemeIcon name={sort?.key === key ? "admin-campaign-sort-ascending" : "admin-campaign-sort-default"} size={14}/></button></th>)}<th role="columnheader" scope="col">Rewards</th><th role="columnheader" scope="col">Status</th><th role="columnheader" scope="col" aria-label="Actions"/></tr></thead><tbody role="rowgroup">{rows.map(row=>{const person=state.people.get(row.recipient.lockHash);return <tr role="row" key={row.id}>
-    <td role="cell" className={styles.cardRecipient}>{person?<ContributorIdentity person={person} own={person.lockHash===state.account.lockHash} onTip={p=>state.account.isConnected?setTip({person:p}):open()}/>:<span data-person-name title={row.recipient.name || row.recipient.lockHash}>{row.recipient.name||"Anonymous"}</span>}</td>
+    <td role="cell" className={styles.cardRecipient}>{person?<ContributorIdentity person={person} own={person.lockHash===state.account.lockHash} onTip={p=>state.account.isConnected?setTip({person:p,session}):open()}/>:<span data-person-name title={row.recipient.name || row.recipient.lockHash}>{row.recipient.name||"Anonymous"}</span>}</td>
     <td role="cell" className={styles.cardTitle}><Link prefetch={false} href={`/revamp/tipping/${row.id}`} title={row.title}><span>{row.title||"Untitled proposal"}</span></Link></td>
     <td role="cell" className={styles.cardAmount}><TipRewardAmounts rewards={row.rewards}/></td>
     <td role="cell" className={styles.cardStatus}><CommunityTipStatus row={row}/></td>

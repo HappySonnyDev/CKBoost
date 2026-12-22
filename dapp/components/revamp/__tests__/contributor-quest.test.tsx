@@ -146,6 +146,31 @@ describe("quest response editing",()=>{
     fireEvent.change(screen.getByRole("textbox",{name:/Required proof/}),{target:{value:"My evidence"}});
     expect(screen.queryByText("This field is required.")).not.toBeInTheDocument();expect(submit).not.toHaveAttribute("aria-disabled");
   });
+  it("keeps the answer and blocks a second submission until the saved receipt is checked",()=>{
+    const setup=props();
+    const view=render(<ContributorQuest {...setup}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+    const field=screen.getByPlaceholderText("Write your response…");
+    fireEvent.change(field,{target:{value:"Answer"}});
+    const error={stage:"error" as const,questId:1,minimized:false,walletStarted:true};
+    view.rerender(<ContributorQuest {...setup} submission={{...setup.submission,transaction:{...error,txHash:"0xabc"}}}/>);
+    expect(field).toHaveValue("Answer");
+    expect(field).toBeDisabled();
+    expect(screen.queryByRole("button",{name:"Submit quest"})).not.toBeInTheDocument();
+    fireEvent.submit(field.closest("form")!);
+    expect(setup.submission.submit).not.toHaveBeenCalled();
+    view.rerender(<ContributorQuest {...setup} submission={{...setup.submission,transaction:error}}/>);
+    expect(screen.getByRole("button",{name:"Submit quest"})).toBeEnabled();
+  });
+  it.each([undefined,"delete"] as const)("pauses edits and deletions across a pending campaign receipt (%s)",operation=>{
+    mockPending=true;
+    const setup=props();
+    render(<ContributorQuest {...setup} submission={{...setup.submission,deleteEnabled:true,
+      transaction:{stage:"error",operation,txHash:"0xabc",questId:2,minimized:true,walletStarted:true}}}/>);
+    expect(screen.queryByRole("button",{name:/Edit submission|Delete submission/})).not.toBeInTheDocument();
+    expect(screen.getByText(/Check the transaction for Quest #2/)).toBeVisible();
+    expect(screen.getByText("Original saved response")).toBeVisible();
+  });
   it("only shows the pending submit action and ignores repeat form submissions while signing",()=>{
     const setup=props();
     const view=render(<ContributorQuest {...setup}/>);

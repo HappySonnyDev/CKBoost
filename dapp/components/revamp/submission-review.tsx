@@ -5,7 +5,7 @@ import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 import {usePublishedCampaign} from "@/lib/revamp/use-campaign-results";
 import {isMixedCloseCase, isReviewerCloseCase} from "@/lib/revamp/campaign-mutation";
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
 import Link from "next/link";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ccc } from "@ckb-ccc/connector-react";
@@ -120,11 +120,12 @@ function SubmissionWalletAddress({address}: {address: string}) {
   </div>;
 }
 
-function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, approvedAt, historyDataset, onApprove, canApprove=true, rewardDisplay}: {
+function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, retryRef, approvedAt, historyDataset, onApprove, canApprove=true, rewardDisplay}: {
   row: ReviewRow; quest: QuestDataLike; index: number; user?: UserDataLike;
   historyDataset?: ReviewDataset;
   signing: boolean;
   retryApproval?: boolean;
+  retryRef?: Ref<HTMLButtonElement>;
   rewardDisplay?: CampaignRewardDisplay;
   busy: boolean; approvedAt?: number; onApprove: () => void;canApprove?:boolean;
 }) {
@@ -189,7 +190,7 @@ function ReviewEvidence({row, quest, index, user, busy, signing, retryApproval, 
       <SubmissionNostrEvidence events={resolved?.events ?? []} loading={loading} error={error} onRetry={() => setRetry(value => value + 1)} />
     </>}
     <div className={styles.detailActions}>{row.status === "pending" && canApprove
-      ? <RevampButton variant={signing ? "primary" : "secondary"} loading={signing}
+      ? <RevampButton ref={retryApproval ? retryRef : undefined} variant={signing ? "primary" : "secondary"} loading={signing}
           disabled={busy || loading || Boolean(error) || Boolean(unsupportedReviewRewardReason(quest))}
           aria-describedby={unsupportedReviewRewardReason(quest) ? `review-quest-${Number(quest.quest_id)}-unsupported` : undefined}
           onClick={onApprove}>{signing ? "Awaiting signature…" : retryApproval ? "Retry approval" : "Approve"}</RevampButton>
@@ -270,6 +271,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   const data = review.dataset!;
   const {show, clear, snackbar} = useRevampSnackbar();
   const feedback = review.approval?.feedback;
+  const retryRef = useRef<HTMLButtonElement>(null);
   const count = review.approval?.userTypeIds.length ?? 0;
   const {portalContainer} = useRevampTheme();
   const {fetchSubmission} = useNostrFetch();
@@ -300,7 +302,19 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   const counts = getScopedReviewCounts(queue, questFilter);
   const busy = review.busy || (review.approval ? ["checking", "signing", "submitting", "confirming", "pending"].includes(review.approval.phase) : false);
   const signing = review.approval?.phase === "signing" ? review.approval : null;
-  useEffect(() => {const interval = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(interval);}, []);
+
+  const deadlineMs = Number(campaign.ending_time) * 1000;
+  useEffect(() => {
+    // A final approval in the last partial minute needs the actual cutoff.
+    let timer: ReturnType<typeof setTimeout>;
+    function tick() {
+      const current = Date.now();
+      setNow(current);
+      if (deadlineMs > current) timer = setTimeout(tick, Math.min(60_000, deadlineMs - current));
+    }
+    tick();
+    return () => clearTimeout(timer);
+  }, [deadlineMs]);
 
   useEffect(() => {
     setExpandedId(visibleQuests.length === 1 ? Number(visibleQuests[0].quest_id) : null);
@@ -363,7 +377,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   }, [campaign.metadata.title, campaignTypeId, queue, data.userDetails, fetchSubmission, authorizeExport]);
 
   const isApproved = data.context.capabilities.isApproved;
-  const deadlinePassed = Number(campaign.ending_time) > 0 && now >= Number(campaign.ending_time) * 1000;
+  const deadlinePassed = deadlineMs > 0 && now >= deadlineMs;
   const concluded = usePublishedCampaign(data.signer?.client, data.context.protocolCell,
     isApproved ? data.context.campaignCell : undefined, campaignTypeId, deadlinePassed);
   const snapshot = useMemo(() => data.signer?.client && data.context.capabilities.canReviewSubmissions ?
@@ -396,12 +410,15 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
         if (closed && approval?.phase === "confirmed" && status === "pending" &&
             (questFilter === "all" || questFilter === String(approval.questId)) &&
             !queue.totals.pending && count > 0) {
-          const approved = new Set((queue.byQuest.get(approval.questId) ?? [])
-            .filter(row => row.status === "approved").map(row => row.userTypeId));
-          if (approval.userTypeIds.every(id => approved.has(normalizeReviewId(id)))) {
+          const ids = new Set(approval.userTypeIds.map(normalizeReviewId));
+          const approved = (queue.byQuest.get(approval.questId) ?? [])
+            .filter(row => row.status === "approved" && ids.has(row.userTypeId));
+          if (approved.length === count) {
+            // Keep the response just reviewed, even if an older approval sorts first.
+            const focused = approved.find(row => row.key === selected[approval.questId]) ?? approved[0];
             setStatus("approved");
             setExpandedId(approval.questId);
-            setSelected({});
+            setSelected({[approval.questId]:focused.key});
           }
         }
         show("success", count === 1 ? "1 submission approved." : `${count} submissions approved.`);
@@ -411,7 +428,17 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
       case "funded-canceled": show("warning", "Funds added. Approval canceled."); break;
       case "rejected": show("error", "Approval transaction failed."); break;
     }
-  }, [feedback, count, data.context.lockHash, campaignTypeId, show, clear, closed, review.approval, status, questFilter, queue]);
+  }, [feedback, count, data.context.lockHash, campaignTypeId, show, clear, closed, review.approval, status, questFilter, queue, selected]);
+  const rejectedNotice = Boolean(snackbar) && feedback?.result === "rejected";
+  useEffect(() => {
+    if (!rejectedNotice || window.innerWidth >= 800) return;
+    // Wait for the toast to reserve footer space. Check confirmation has gone,
+    // so expose the matching retry action unless focus moved elsewhere.
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body) retryRef.current?.scrollIntoView?.({block:"nearest"});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [rejectedNotice]);
   const canReopen = closed && !reviewerCase && !mixedCase && !mutationBlock && !busy && !review.error &&
     !review.refreshing && supportsDeadlineChange(data);
   const refresh = () => void review.refresh();
@@ -477,6 +504,8 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
           (feedback?.result === "funded-canceled" || feedback?.result === "rejected") &&
           feedback.actorLockHash === data.context.lockHash && feedback.campaignTypeId === campaignTypeId
           ? review.approval.userTypeIds : [];
+        const retryBatch = retryIds.length > 1 && retryIds.length === pendingRows.length &&
+          pendingRows.every(row => retryIds.includes(row.userTypeId));
         const rows = allRows.filter(row => row.status === status);
         const currentRow = rows.find(row => row.key === selected[questId]) ?? rows[0];
         const isExpanded = expandedId === questId;
@@ -499,9 +528,10 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
               {status === "pending" && canApprove && pendingRows.length > 0 &&
                 <RevampButton disabled={busy || Boolean(unsupported)}
                   aria-describedby={unsupported ? `review-quest-${questId}-unsupported` : undefined}
+                  ref={retryBatch ? retryRef : undefined}
                   className={styles.batchButton} onClick={() => void review.approve(questId, pendingRows)}>
                   {signing?.questId === questId ? "Awaiting wallet signature…" :
-                    retryIds.length > 1 && retryIds.length === pendingRows.length && pendingRows.every(row => retryIds.includes(row.userTypeId))
+                    retryBatch
                       ? `Retry approval · ${countLabel(pendingRows.length, "submission")}`
                       : questFilter === "all" ? `Approve ${countLabel(pendingRows.length, "submission")}` : `Approve ${pendingRows.length} pending`}
                 </RevampButton>}
@@ -515,7 +545,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
             <ReviewEvidence key={`${currentRow.key}:${String(currentRow.submission_timestamp)}`} row={currentRow} quest={quest} index={index}
               user={data.userDetails.get(currentRow.userTypeId)} rewardDisplay={data.rewardDisplay} busy={busy}
               signing={signing?.questId === questId && signing.userTypeIds.includes(currentRow.userTypeId)}
-              retryApproval={retryIds.length === 1 && retryIds[0] === currentRow.userTypeId}
+              retryRef={retryRef} retryApproval={retryIds.length === 1 && retryIds[0] === currentRow.userTypeId}
               canApprove={canApprove} approvedAt={review.approvalTimes[currentRow.key]}
               historyDataset={review.access === "allowed" && !review.refreshing ? data : undefined}
               onApprove={() => void review.approve(questId, [currentRow])} />

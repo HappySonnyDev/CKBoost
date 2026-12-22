@@ -95,7 +95,13 @@ export async function signWorkflowClaim(signer:ccc.Signer,value:WorkflowClaimPre
   const key=latestKey(value.campaignTypeId,value.actorLockHash);storage.setItem(key,value.sourceOutPoint);check(storage.getItem(key)===value.sourceOutPoint,"The claim recovery index could not be saved. Nothing was signed.");return action(value.sourceOutPoint).sign(signer,value,guard,storage,onWalletRequest);
 }
 export const broadcastWorkflowClaim=(signer:ccc.Signer,id:string,actor:ccc.Hex,source:ccc.Hex,guard?:Guard,storage?:WorkflowDeploymentStorage)=>action(source).broadcast(signer,id,actor,guard,storage);
-export async function checkWorkflowClaim(client:ccc.Client,receipt:WorkflowClaimReceipt,guard:Guard=()=>true,storage?:WorkflowDeploymentStorage){
+export async function checkWorkflowClaim(client:ccc.Client,receipt:WorkflowClaimReceipt,guard:Guard=()=>true,storage?:WorkflowDeploymentStorage,beforeArchive?:()=>Promise<void>){
   const result=await action(receipt.sourceOutPoint).confirmation(client,receipt,guard);current(guard);
-  if(result.status==="confirmed"&&storage){const key=latestKey(receipt.campaignTypeId,receipt.actorLockHash);if(storage.getItem(key)===receipt.sourceOutPoint)storage.removeItem(key);}return result;
+  if(result.status==="confirmed"&&result.confirmations>=6&&storage){
+    if(beforeArchive)await beforeArchive();
+    current(guard);
+    const key=latestKey(receipt.campaignTypeId,receipt.actorLockHash);
+    if(storage.getItem(key)===receipt.sourceOutPoint)storage.removeItem(key);
+  }
+  return result;
 }

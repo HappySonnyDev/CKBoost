@@ -4,7 +4,7 @@ import { QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL } from "@/lib/revamp/
 import { QaAchievementClaimPage } from "@/components/revamp/qa-achievement-claim-page";
 
 // Each route selects its reviewed recipient. Never take the target from URL parameters.
-export function renderFirstWinClaim(firstWin: true | "d05") {
+export function renderFirstWinClaim(firstWin: true | "d05" | "d08") {
   const runtime = getIsolatedRuntime();
   if (!runtime || runtime.network !== "testnet" || runtime.profileHash !== QA_ACHIEVEMENTS_PROFILE ||
     runtime.protocol?.typeHash !== QA_ACHIEVEMENTS_PROTOCOL) notFound();

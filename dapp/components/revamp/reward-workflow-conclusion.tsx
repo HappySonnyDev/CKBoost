@@ -2,6 +2,7 @@
 import { useRewardSigning } from "./use-reward-signing";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {ReviewerPoolPendingError} from "@/lib/revamp/campaign-mutation";
+import {REVIEW_SCAN_TIMEOUT_MS, withReviewDeadline} from "@/lib/revamp/review-request";
 import {useCallback,useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -28,6 +29,11 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
   const signing = useRewardSigning(scope);
   const current=useCallback(()=>mounted.current&&active.current===scope,[scope]);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  useEffect(() => signer?.onReplaced?.(() => {
+    // A wallet switch need not change the connector's signer or client.
+    active.current = {...active.current};
+    setAttempt(value => value + 1);
+  }), [signer, attempt]);
   function blank(data:Loaded):Draft{
     const q=data.snapshot.campaignData?.quests.find(q=>data.state.quotas.some(value=>value.quest===Number(q.quest_id))),user=data.candidates.find(c=>c.quests.includes(Number(q?.quest_id)));
     return {key:++counter.current,quest:q?String(q.quest_id):"",user:user?.user??"",rank:"1",amount:"1"};
@@ -38,9 +44,13 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
     async function load(){
       try{
         if(!signer)return;
-        const wallet=await signer.getRecommendedAddressObj();if(!guard())return;
-        const saved=readWorkflowConclusionReceipt(campaignTypeId,wallet.script.hash());if(guard())setReceipt(saved);
-        const data=await readWorkflowConclusion(signer,campaignTypeId,guard);if(guard()){setLoaded({scope,data});setDrafts([blank(data)]);}
+        const data = await withReviewDeadline(async activeRead => {
+          const wallet = await signer.getRecommendedAddressObj();
+          if (!activeRead()) return;
+          setReceipt(readWorkflowConclusionReceipt(campaignTypeId,wallet.script.hash()));
+          return readWorkflowConclusion(signer,campaignTypeId,activeRead);
+        }, REVIEW_SCAN_TIMEOUT_MS, "Loading reward results timed out. Refresh reward results.", guard);
+        if (guard() && data) {setLoaded({scope,data});setDrafts([blank(data)]);}
       }catch(e){
         if(guard()){
           if(e instanceof ReviewerPoolPendingError)setProgress(e.message);
@@ -56,7 +66,11 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
     if(!signer||!allowed||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setPrepared(null);setAcknowledged(false);setError(null);setProgress("Preparing the unsigned result publication…");
     try{
       const saved=readWorkflowConclusionReceipt(campaignTypeId,view!.snapshot.lockHash as ccc.Hex);if(saved){setReceipt(saved);throw Error("A result transaction is already saved. Check the restored receipt first.");}
-      const value=await prepareWorkflowConclusion(signer,campaignTypeId,mode,selection(),current);if(current()){setPrepared(value);setProgress(reviewerCase?"Review the network fee and confirm that there are no winners.":"Review the locked recipients, bonuses and storage cost before publishing.");}
+      const value = await withReviewDeadline(
+        guard => prepareWorkflowConclusion(signer,campaignTypeId,mode,selection(),guard),
+        REVIEW_SCAN_TIMEOUT_MS, "Preparing reward results timed out. Review your selection again.", current
+      );
+      if(current()){setPrepared(value);setProgress(reviewerCase?"Review the network fee and confirm that there are no winners.":"Review the locked recipients, bonuses and storage cost before publishing.");}
     }catch(e){if(current()){setError(message(e));setProgress("");}}finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   async function publish(){
@@ -68,6 +82,7 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
         if(!prepared||!acknowledged||prepared.mode!==mode||JSON.stringify(selection())!==JSON.stringify(prepared.winners))throw Error("Review and confirm the current winner selection before publishing.");
         setProgress("Confirm publishing and concluding this QA reward pool in your wallet…");saved=await signWorkflowConclusion(signer,prepared,current,undefined,signing.wallet);if(current())setReceipt(saved);
       }
+      if (!current()) return;
       if(saved.phase==="signed"){setProgress("Verifying and submitting the signed results…");signing.show("submitting");saved=await broadcastWorkflowConclusion(signer,campaignTypeId,saved.actorLockHash,current);}
       if(current()){setReceipt(saved);setPrepared(null);setProgress("Results submitted. Check confirmation to load the published result state.");}
     }catch(e){if(current()){setError(message(e));setProgress("");try{setReceipt(readWorkflowConclusionReceipt(campaignTypeId,view!.snapshot.lockHash as ccc.Hex));}catch{/* Keep the primary recovery error. */}}}
@@ -77,11 +92,21 @@ export function RewardWorkflowConclusion({campaignTypeId}:{campaignTypeId:string
     if(!receipt||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setError(null);
     try{
       signing.show("confirming");
-      const result=await checkWorkflowConclusion(client,receipt,current);if(!current())return;
+      const result = await withReviewDeadline(
+        guard => checkWorkflowConclusion(client,receipt,guard),
+        REVIEW_SCAN_TIMEOUT_MS, "Checking results timed out. Your receipt is saved. Check confirmation again.", current
+      );
+      if (!current()) return;
       const success=reviewerCase?"Results confirmed. No winners or rewards were recorded.":receipt.mode==="no-winners"?
         "The QA reward pool is concluded without winners. Unused rewards remain in the pool.":"Results confirmed. The QA reward pool is concluded and winner bonuses are reserved.";
       setConfirmed(result.status==="confirmed");setProgress(result.status==="confirmed"?success:result.status==="rejected"?"The transaction was rejected. Keep its public receipt for recovery.":result.status==="unknown"?"Confirmation is not yet available. Keep the receipt and check again.":`Pending · ${result.confirmations}/6 confirmations.`);
-      if(result.status==="confirmed"&&signer){const data=await readWorkflowConclusion(signer,campaignTypeId,current);if(current())setLoaded({scope,data});}
+      if (result.status === "confirmed" && signer) {
+        const data = await withReviewDeadline(
+          guard => readWorkflowConclusion(signer,campaignTypeId,guard),
+          REVIEW_SCAN_TIMEOUT_MS, "Results confirmed. Refresh to reload the winners.", current
+        );
+        if(current())setLoaded({scope,data});
+      }
     }catch(e){if(current())setError(message(e));}finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   function exportReceipt(){if(!receipt)return;const url=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)],{type:"application/json"})),a=document.createElement("a");a.href=url;a.download="qa-reward-results.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}

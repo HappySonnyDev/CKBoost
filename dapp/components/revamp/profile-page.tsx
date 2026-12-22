@@ -4,10 +4,9 @@ import {getLatestDisplayName} from "@/lib/profile/profile-data";
 import {validOnboardingName} from "@/lib/revamp/onboarding-name";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import Link from "next/link";
-import {useCallback, useState} from "react";
+import {useCallback, useMemo, useState} from "react";
 import dynamic from "next/dynamic";
 import {ccc} from "@ckb-ccc/connector-react";
-import mixedTest from "@/config/reward-workflow-mixed-test.json";
 import type {ProfileRewardRow} from "@/lib/revamp/profile-model";
 import type {CompletionClaimReceipt} from "@/lib/revamp/completion-claims";
 import { useProtocol } from "@/lib/providers/protocol-provider";
@@ -34,6 +33,13 @@ export function ProfilePage() {
   const workspace = useProfileWorkspace();
   const {scope} = workspace;
   const qaClaims = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && scope?.network === "testnet";
+  const participated = workspace.campaigns.data?.participated;
+  const campaignIds = useMemo(() => {
+    if (!qaClaims || !scope || !participated) return [];
+    // Historical submissions can include campaigns outside the current allowlist.
+    const approved = new Set<string>(scope.protocol.campaigns_approved.map(id => ccc.hexFrom(id)));
+    return [...new Set(participated.map(c => c.id).filter(id => approved.has(id)))].sort();
+  }, [qaClaims, scope, participated]);
   const [claims, setClaims] = useState<{actor: string; count: number; history: ProfileRewardRow[]}>();
   const actor = scope?.lockHash;
   const [editing, setEditing] = useState<{actor:string; avatarOnly:boolean}>();
@@ -88,9 +94,11 @@ export function ProfilePage() {
       ? () => setEditing({actor,avatarOnly:true}) : undefined}
     nameSaveUnavailable={missingQaVerifier && !onboarding}
     rewardsDescription={workspace.rewardsLabel}
-    claimsPanel={qaClaims && scope && <TaskClaims key={scope.lockHash} scope={scope} userId={workspace.identity?.userTypeId ?? null}
-      mixedParticipant={workspace.campaigns.data?.participated.some(c => c.id === mixedTest.campaignTypeId)}
-      onCount={updateCount} onConfirmed={confirmed}/>}
+    claimsPanel={qaClaims && scope && <TaskClaims key={scope.lockHash} scope={scope}
+      userId={workspace.identity?.lockHash === scope.lockHash ? workspace.identity.userTypeId : null}
+      campaignIds={campaignIds} loadingCampaigns={!participated && workspace.campaigns.loading}
+      retryCampaigns={workspace.campaigns.error ? workspace.onRetryCampaigns : undefined}
+      onCount={updateCount} onConfirmed={confirmed} onWinnerConfirmed={workspace.onWinnerConfirmed}/>}
     claimCount={qaClaims && claims?.actor === actor ? claims?.count : undefined}
     confirmedClaims={qaClaims && claims?.actor === actor ? claims?.history : undefined}
     rewardsActions={!qaClaims && <RevampButton asChild size="small" variant="secondary"><Link prefetch={false} href="/profile">Manage reward claims</Link></RevampButton>}

@@ -2,6 +2,9 @@ import {ccc} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID, ProtocolData, UserData} from "ssri-ckboost/types";
 import type {CampaignDisplay} from "@/lib/utils/campaign-utils";
 import {readCampaignResults} from "../campaign-results";
+import {readCreationAuthorization} from "../creation-authorization";
+import {makeProfileReadScope} from "../profile-model";
+import {readProfileWinnerBonuses} from "../profile-winner-bonuses";
 import {rewardWorkflowPoolScript, workflowOperatorLock} from "../reward-workflow-code";
 import {encodeRewardWorkflow, type WorkflowState} from "../reward-workflow-codec";
 import {QA_UDT_TYPE_SCRIPT} from "../qa-udt-setup";
@@ -13,6 +16,7 @@ jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRunt
 jest.mock("@/lib/ckb/protocol-cells",()=>({fetchProtocolCell:jest.fn()}));
 jest.mock("@/lib/ckb/campaign-cells",()=>({fetchCampaignByTypeId:jest.fn()}));
 jest.mock("@/lib/pending-transactions",()=>({registerPendingTransaction:jest.fn()}));
+jest.mock("../creation-authorization",()=>({...jest.requireActual("../creation-authorization"),readCreationAuthorization:jest.fn()}));
 jest.mock("../reward-workflow-code",()=>({...jest.requireActual("../reward-workflow-code"),readConfirmedRewardWorkflowCode:jest.fn()}));
 
 const original=process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
@@ -84,8 +88,36 @@ function fixture(issue="",asset:"points"|"native"|"qaudt"="points") {
       for (const cell of cells) if (cell.cellOutput[key.scriptType]?.eq(key.script)) yield cell;
     },
   });
-  return {campaignId,user,lockHash:f.actorHash,read:()=>readCampaignResults(client,protocolCell,campaign,()=>true)};
+  const address=ccc.Address.fromScript(actor,client);
+  f.signer.getRecommendedAddressObj=async()=>address;
+  jest.mocked(readCreationAuthorization).mockResolvedValue(f.snapshot);
+  const scope=makeProfileReadScope({addressPrefix:"ckt"} as ccc.Client,protocolCell,address,"testnet");
+  return {campaignId,user,lockHash:f.actorHash,read:()=>readCampaignResults(client,protocolCell,campaign,()=>true),
+    readBonuses:()=>readProfileWinnerBonuses(f.signer,scope,user,[campaignId,campaignId],()=>true),
+    sign:f.signOnly,send:f.rawSend};
 }
+
+describe("profile winner routes",()=>{
+  it.each(["native","points","qaudt"] as const)("shows the mainnet declaration separately from the verified %s claim",async asset=>{
+    const f=fixture("external prize",asset);
+    const route=asset==="native"?"claims":"token-claims?asset="+asset;
+    expect(await f.readBonuses()).toEqual({incomplete:false,bonuses:[{
+      id:f.campaignId,title:"QA campaign",rank:1,pending:false,mainnetCkb:CKB,
+      href:"/revamp/rewards/qa/"+f.campaignId+"/"+route,
+      native:asset==="native"?CKB:0n,points:asset==="points"?15n:0n,qaudt:asset==="qaudt"?15n:0n,
+    }]});
+    expect(f.sign).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it.each(["short escrow","missing escrow","short storage","profile moved","profile missing",
+    "external only","claimed","wrong token","unsupported lock","stale escrow","short pool","unexpected token"])
+  ("does not expose a claim for %s",async issue=>{
+    const f=fixture(issue,["short pool","unexpected token"].includes(issue)?"native":"points");
+    expect((await f.readBonuses()).bonuses).toEqual([]);
+    expect(f.sign).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+});
 
 it("offers a verified single-asset Points claim without adding the bonus to quest rankings",async()=>{
   const f=fixture(),results=await f.read();

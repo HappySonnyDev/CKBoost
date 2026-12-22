@@ -3,6 +3,7 @@ import {act, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import {RevampThemeProvider} from "../theme";
 import {LeaderboardClaimModal} from "../leaderboard-claim";
 import {LeaderboardPoolClaims} from "../leaderboard-pool-claims";
+import {leaderboardClaimReceiptKey} from "@/lib/revamp/leaderboard-claim-key";
 import {ccc} from "@ckb-ccc/connector-react";
 import {adminUsersFixture, userHash} from "@/lib/revamp/__tests__/admin-users-fixtures";
 import type {AdminRewardPeriod} from "@/lib/revamp/admin-rewards-model";
@@ -31,7 +32,7 @@ test("confirmed Points replace the submitted and waiting notices without signing
   const allocation = {cell,recipient:targetAddress.script,payout:{amount:8n,storageCkbShannons:26900000000n}} as PreparedLeaderboardClaim["claim"];
   jest.mocked(prepareLeaderboardClaim).mockResolvedValue({transaction:ccc.Transaction.from({}),fee:1504n,claim:allocation,actor:targetAddress.script.hash(),periodId:period.id} as PreparedLeaderboardClaim);
   jest.mocked(signAndSubmitLeaderboardClaim).mockResolvedValue(receipt);
-  jest.mocked(confirmLeaderboardClaim).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  jest.mocked(confirmLeaderboardClaim).mockImplementationOnce(async (_scope, _receipt, report) => { report?.("confirming"); return false; }).mockResolvedValueOnce(true);
   const onConfirmed=jest.fn(),onClose=jest.fn();
   render(<RevampThemeProvider><LeaderboardClaimModal scope={scope} period={period} allocation={allocation} address={targetAddress.toString()} onClose={onClose} onConfirmed={onConfirmed}/></RevampThemeProvider>);
   await waitFor(()=>expect(readLeaderboardClaimReceipt).toHaveBeenCalled());
@@ -155,7 +156,7 @@ test("a timeout after signature preserves only the original transaction and reop
   expect(screen.getByRole("alert")).toHaveTextContent("Check timed out.");
   await act(async()=>{fireEvent.click(button("Check confirmation"));});
   expect(confirmLeaderboardClaim).toHaveBeenCalledTimes(2);
-  expect(confirmLeaderboardClaim).toHaveBeenLastCalledWith(props.scope,receipt);
+  expect(confirmLeaderboardClaim).toHaveBeenLastCalledWith(props.scope,receipt,expect.any(Function));
   expect(props.onConfirmed).toHaveBeenCalledTimes(1);
   expect(prepareLeaderboardClaim).toHaveBeenCalledTimes(1);
   expect(signAndSubmitLeaderboardClaim).toHaveBeenCalledTimes(1);
@@ -172,12 +173,91 @@ test("an unreadable receipt blocks new claims and a retry recovers an existing s
   expect(screen.queryByRole("button",{name:/Review|wallet|Submit/})).toBeNull();
   fireEvent.click(button("Retry saved claim"));
   expect(submitLeaderboardClaim).not.toHaveBeenCalled();
+  expect(screen.queryByText("Submit saved signature")).toBeNull();
+  jest.mocked(confirmLeaderboardClaim).mockImplementationOnce(async (_scope, _receipt, report) => { report?.("not-found"); return false; });
+  await act(async()=>{fireEvent.click(button("Check confirmation"));});
   await act(async()=>{fireEvent.click(button("Submit saved signature"));});
   expect(submitLeaderboardClaim).toHaveBeenCalledTimes(1);
-  expect(submitLeaderboardClaim).toHaveBeenCalledWith(props.scope,mockSigner,signed);
+  expect(submitLeaderboardClaim).toHaveBeenCalledWith(props.scope,mockSigner,signed,expect.any(Function));
   expect(button("Check confirmation")).toBeEnabled();
   expect(screen.queryByRole("button",{name:/Submit/})).toBeNull();
   expect(signAndSubmitLeaderboardClaim).not.toHaveBeenCalled();
+});
+
+describe.each([["QAUDT", "udt"], ["Points", "points"]] as const)("%s receipt recovery", (symbol, kind) => {
+  function recover(phase: LeaderboardClaimReceipt["phase"] = "signed") {
+    const {props, receipt, mount} = nativeClaim();
+    Object.assign(props.period.asset, {kind, symbol, decimals: 0, id: userHash("7")});
+    jest.mocked(readLeaderboardClaimReceipt).mockReturnValue({...receipt, phase});
+    mount();
+    return props;
+  }
+  const check = () => act(async () => { fireEvent.click(button("Check confirmation")); });
+
+  test.each(["pending", "confirming", "rejected", "unknown"] as const)("a %s original cannot be submitted again", async status => {
+    const props = recover();
+    expect(screen.queryByText("Submit saved signature")).toBeNull();
+    jest.mocked(confirmLeaderboardClaim).mockImplementationOnce(async (_scope, _receipt, report) => {
+      report?.(status);
+      if (status === "rejected") throw Error("The node rejected this claim.");
+      return false;
+    });
+    await check();
+    if (status === "rejected") expect(screen.getByRole("alert")).toHaveTextContent("rejected");
+    else expect(screen.getByRole("status")).toHaveTextContent({
+      pending: /waiting for a block/i, confirming: /Awaiting six/, unknown: /cannot verify/,
+    }[status]);
+    if (status !== "confirming") expect(screen.queryByText(/Awaiting six/)).toBeNull();
+    expect(button("Check confirmation")).toBeEnabled();
+    expect(screen.queryByRole("button", {name: /Submit|Review|wallet|Done/})).toBeNull();
+    expect(props.onConfirmed).not.toHaveBeenCalled();
+    expect(submitLeaderboardClaim).not.toHaveBeenCalled();
+    expect(signAndSubmitLeaderboardClaim).not.toHaveBeenCalled();
+  });
+
+  test.each(["signed", "broadcast-attempted"] as const)("a node miss with a %s receipt never implies inclusion", async phase => {
+    recover(phase);
+    jest.mocked(confirmLeaderboardClaim).mockImplementationOnce(async (_scope, _receipt, report) => {
+      report?.("not-found");
+      return false;
+    });
+    await check();
+    expect(screen.getByRole("status")).toHaveTextContent(/not found/i);
+    expect(screen.queryByText(/Awaiting six/)).toBeNull();
+    expect(screen.queryByText("Submit saved signature") !== null).toBe(phase === "signed");
+    expect(submitLeaderboardClaim).not.toHaveBeenCalled();
+    expect(signAndSubmitLeaderboardClaim).not.toHaveBeenCalled();
+  });
+
+  test("another tab clearing the checked receipt immediately retires the submit button", async () => {
+    const {scope, allocation, period} = recover();
+    jest.mocked(confirmLeaderboardClaim).mockImplementationOnce(async (_scope, _receipt, report) => {
+      report?.("not-found");
+      return false;
+    });
+    await check();
+    const key = leaderboardClaimReceiptKey(scope, period.id, allocation.recipient.hash());
+    fireEvent(window, new StorageEvent("storage", {key: key + "-other"}));
+    expect(button("Submit saved signature")).toBeEnabled();
+    jest.mocked(readLeaderboardClaimReceipt).mockReturnValue(null);
+    fireEvent(window, new StorageEvent("storage", {key}));
+    expect(screen.getByRole("alert")).toHaveTextContent(/refresh/i);
+    expect(screen.queryByRole("button", {name: /Submit|Check confirmation|Review|wallet|Done/})).toBeNull();
+    expect(submitLeaderboardClaim).not.toHaveBeenCalled();
+  });
+
+  test("a receipt cleared in another tab cannot be resurrected on failure", async () => {
+    const props = recover();
+    jest.mocked(confirmLeaderboardClaim).mockImplementationOnce(async () => {
+      jest.mocked(readLeaderboardClaimReceipt).mockReturnValue(null);
+      throw Error("Claim changed");
+    });
+    await check();
+    expect(screen.getByRole("alert")).toHaveTextContent(/refresh/i);
+    expect(screen.queryByRole("button", {name: /Submit|Check confirmation|Review|wallet|Done/})).toBeNull();
+    expect(screen.queryByRole("link", {name: /Transaction/})).toBeNull();
+    expect(props.onConfirmed).not.toHaveBeenCalled();
+  });
 });
 
 test("a spent allocation only permits checking the saved receipt even with a signed marker", async () => {
@@ -185,7 +265,7 @@ test("a spent allocation only permits checking the saved receipt even with a sig
   props.allocation.claimed=true;
   const signed={...receipt,phase:"signed" as const};
   jest.mocked(readLeaderboardClaimReceipt).mockReturnValue(signed);
-  jest.mocked(confirmLeaderboardClaim).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  jest.mocked(confirmLeaderboardClaim).mockImplementationOnce(async (_scope, _receipt, report) => { report?.("confirming"); return false; }).mockResolvedValueOnce(true);
   mount();
   expect(screen.queryByRole("button",{name:/Submit|Review|wallet/})).toBeNull();
   fireEvent.click(button("Check confirmation"));
@@ -193,7 +273,7 @@ test("a spent allocation only permits checking the saved receipt even with a sig
   expect(props.onConfirmed).not.toHaveBeenCalled();
   fireEvent.click(button("Check confirmation"));
   expect(await screen.findByRole("heading",{name:"Reward claimed"})).toBeVisible();
-  expect(confirmLeaderboardClaim).toHaveBeenLastCalledWith(props.scope,signed);
+  expect(confirmLeaderboardClaim).toHaveBeenLastCalledWith(props.scope,signed,expect.any(Function));
   expect(prepareLeaderboardClaim).not.toHaveBeenCalled();
   expect(submitLeaderboardClaim).not.toHaveBeenCalled();
   expect(signAndSubmitLeaderboardClaim).not.toHaveBeenCalled();
@@ -292,7 +372,7 @@ test("Claim all skips the claimed asset, recovers each receipt, and waits for ex
   expect(screen.queryByRole("button",{name:"Claim Points"})).toBeNull();
   const receipt={transactionHash:userHash("c"),phase:"broadcast-attempted",pool:{txHash:userHash("1"),index:"0x1"}} as LeaderboardClaimReceipt;
   jest.mocked(readLeaderboardClaimReceipt).mockImplementation((_,id)=>id===allocations[1].period.id?receipt:null);
-  jest.mocked(confirmLeaderboardClaim).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  jest.mocked(confirmLeaderboardClaim).mockImplementationOnce(async (_scope, _receipt, report) => { report?.("confirming"); return false; }).mockResolvedValueOnce(true);
   fireEvent.click(screen.getByRole("button",{name:"Claim all"}));
   expect(screen.getByText("Reward 1 of 2 · tCKB")).toBeVisible();
   expect(screen.getByText("0.4 tCKB")).toBeVisible();
@@ -335,8 +415,8 @@ test("the last queued reward requires a fresh review and its own confirmation be
   expect(screen.queryByRole("button",{name:"Done"})).toBeNull();
   fireEvent.click(check);
   const done=await screen.findByRole("button",{name:"Done"});
-  expect(confirmLeaderboardClaim).toHaveBeenNthCalledWith(1,scope,first);
-  expect(confirmLeaderboardClaim).toHaveBeenNthCalledWith(2,scope,last);
+  expect(confirmLeaderboardClaim).toHaveBeenNthCalledWith(1,scope,first,expect.any(Function));
+  expect(confirmLeaderboardClaim).toHaveBeenNthCalledWith(2,scope,last,expect.any(Function));
   expect(onConfirmed.mock.calls).toEqual([["ckb"],["udt"]]);
   expect(screen.queryByText("Review next reward")).toBeNull();
   expect(signAndSubmitLeaderboardClaim).toHaveBeenCalledTimes(1);
@@ -381,12 +461,12 @@ test("Claim all completes three distinct reviews without carrying an earlier tra
     expect(signAndSubmitLeaderboardClaim).toHaveBeenCalledTimes(i);
     fireEvent.click(proceed);
     const check=await screen.findByRole("button",{name:"Check confirmation"});
-    expect(signAndSubmitLeaderboardClaim).toHaveBeenLastCalledWith(scope,mockSigner,review,expect.any(Function));
+    expect(signAndSubmitLeaderboardClaim).toHaveBeenLastCalledWith(scope,mockSigner,review,expect.any(Function),expect.any(Function));
     expect(screen.getByRole("link",{name:/Transaction/})).toHaveAttribute("href","https://pudge.explorer.nervos.org/transaction/"+receipt.transactionHash);
     expect(screen.queryByRole("button",{name:/Review next reward|Done/})).toBeNull();
     fireEvent.click(check);
     const next=await screen.findByRole("button",{name:i===2?"Done":"Review next reward"});
-    expect(confirmLeaderboardClaim).toHaveBeenLastCalledWith(scope,receipt);
+    expect(confirmLeaderboardClaim).toHaveBeenLastCalledWith(scope,receipt,expect.any(Function));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(next);
   }
@@ -396,13 +476,14 @@ test("Claim all completes three distinct reviews without carrying an earlier tra
   expect(submitLeaderboardClaim).not.toHaveBeenCalled();
 });
 
-test("Claim all checks a spent asset's saved receipt before a new wallet review",async()=>{
+test("a mixed queue checks a spent asset's saved receipt before a new wallet review",async()=>{
   const {allocations,scope,onConfirmed}=pools(true);
   const receipt={transactionHash:userHash("c"),phase:"signed",pool:{txHash:userHash("1"),index:"0x2"}} as LeaderboardClaimReceipt;
   jest.mocked(readLeaderboardClaimReceipt).mockImplementation((_,id)=>id===allocations[2].period.id?receipt:null);
-  jest.mocked(confirmLeaderboardClaim).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  jest.mocked(confirmLeaderboardClaim).mockImplementationOnce(async (_scope, _receipt, report) => { report?.("confirming"); return false; }).mockResolvedValueOnce(true);
   expect(button("Check QAUDT confirmation")).toBeVisible();
-  fireEvent.click(button("Claim all"));
+  expect(screen.getByText("Check saved claims first. Only new claims need a signature.")).toBeVisible();
+  fireEvent.click(button("Review all"));
   expect(screen.getByText("Reward 1 of 2 · QAUDT")).toBeVisible();
   expect(screen.getByText("20 QAUDT")).toBeVisible();
   expect(readLeaderboardClaimReceipt).toHaveBeenLastCalledWith(scope,allocations[2].period.id,allocations[2].allocation.recipient.hash());

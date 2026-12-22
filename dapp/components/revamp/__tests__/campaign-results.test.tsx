@@ -66,7 +66,7 @@ it("separates ranked and unranked groups, per-quest assets and authorized review
   expect(screen.getByText("2nd place")).toBeVisible();
   expect(screen.getAllByText("Claimed")).toHaveLength(2);
   expect(screen.getAllByText("10 QAUDT")).toHaveLength(2);
-  expect(screen.getByText("Claimable")).toBeVisible();
+  expect(screen.getByText("Unclaimed")).toBeVisible();
   expect(screen.getAllByRole("link")[2]).toHaveAttribute("href","/review?quest=3&winner="+a);
   fireEvent.click(screen.getByText("Quest 1 · A"));
   expect(screen.getByText("1st place")).not.toBeVisible();
@@ -124,12 +124,35 @@ it("keeps an unverified personal award visible without promising it can be claim
   expect(screen.getByText("Claim unavailable")).toBeVisible();
   expect(screen.queryByRole("link")).toBeNull();
 });
+it("does not advertise a missing escrow to guests or other winners, even when one target recovers",()=>{
+  const award={...first,claimed:false,amounts:[0n,15n,0n]};
+  const results=build([award,{...award,user:a,rank:2,lock:"0x22"}]);
+  const {rerender}=render(<CampaignResultsPanel results={results} me={b} meLock="0x11"/>);
+  const list=within(screen.getByRole("region",{name:"Winner list"}));
+  expect(list.getByText("Claim unavailable")).toBeVisible();
+  expect(list.getByText("Unclaimed")).toBeVisible();
+  expect(screen.queryByText("Claimable")).toBeNull();
+  rerender(<CampaignResultsPanel results={results}/>);
+  expect(list.getAllByText("Unclaimed")).toHaveLength(2);
+  const firstWinner=results.groups[0].winners[0];
+  const target={campaignId:"0x"+"cd".repeat(32),lockHash:"0x11"};
+  firstWinner.pointsClaim=target;
+  rerender(<CampaignResultsPanel results={results} me={a} meLock="0x22"/>);
+  expect(list.getByText("Claimable")).toBeVisible();
+  expect(list.getByText("Claim unavailable")).toBeVisible();
+  expect(screen.queryByRole("link")).toBeNull();
+  firstWinner.payoutClaim={...target,asset:"native"};
+  rerender(<CampaignResultsPanel results={results}/>);
+  expect(list.getAllByText("Unclaimed")).toHaveLength(2);
+  expect(screen.queryByRole("link")).toBeNull();
+});
 it("offers the verified Points claim only to the matching active profile and wallet",()=>{
   const campaignId="0x"+"cd".repeat(32),lockHash="0x"+"ab".repeat(32);
   const award={...first,claimed:false,amounts:[0n,15n,0n]};
   const results=build([award,{...award,user:a,rank:2}]);
   const winner=results.groups[0].winners[0];
   winner.pointsClaim={campaignId,lockHash};
+  results.groups[0].winners[1].pointsClaim={campaignId,lockHash:"0x22"};
   const props={results,me:b,meLock:lockHash};
   const {rerender}=render(<CampaignResultsPanel {...props}/>);
   const link=()=>screen.queryByRole("link",{name:"Claim Points"});

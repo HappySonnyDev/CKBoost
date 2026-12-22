@@ -19,6 +19,42 @@ function dock(overrides: Partial<ContributorTransaction> = {}) {
   };
 }
 
+it("marks the wallet step complete while checking a signed deletion before sending",()=>{
+  const tx={operation:"delete" as const,signatureReceived:true,txHash:undefined,neventId:undefined};
+  const view=render(<ContributorTransactionDock submission={dock({...tx,stage:"signing"})}/>);
+  expect(screen.getByText("Checking your signed deletion…")).toBeInTheDocument();
+  expect(screen.queryByText("Waiting for wallet signature")).not.toBeInTheDocument();
+  expect(screen.getAllByText("Done")).toHaveLength(2);
+  view.rerender(<ContributorTransactionDock submission={dock({...tx,stage:"error",error:"Nothing was sent."})}/>);
+  expect(screen.getAllByText("Done")).toHaveLength(2);
+  expect(screen.queryByRole("button",{name:"Check confirmation"})).not.toBeInTheDocument();
+});
+
+it("shows preparation, the actual wallet request and signed checks separately before sending",()=>{
+  const tx={stage:"signing" as const,txHash:undefined};
+  const view=render(<ContributorTransactionDock submission={dock({...tx,walletStarted:false})}/>);
+  expect(screen.getByText("Preparing your submission…")).toBeVisible();
+  expect(screen.getAllByText("Done")).toHaveLength(1);
+  expect(screen.queryByText("Waiting for wallet signature")).not.toBeInTheDocument();
+  view.rerender(<ContributorTransactionDock submission={dock(tx)}/>);
+  expect(screen.getByText("Waiting for wallet signature")).toBeVisible();
+  const signed=dock({...tx,signatureReceived:true});
+  view.rerender(<ContributorTransactionDock submission={signed}/>);
+  expect(screen.getByText("Checking your signed submission…")).toBeVisible();
+  expect(screen.getAllByText("Done")).toHaveLength(2);
+  expect(screen.queryByText("Waiting for wallet signature")).not.toBeInTheDocument();
+  expect(screen.queryByText("Sending transaction to CKB…")).not.toBeInTheDocument();
+  expect(screen.queryByText("CKB transaction ID")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
+  expect(signed.cancel).toHaveBeenCalledTimes(1);
+  view.rerender(<ContributorTransactionDock submission={dock({...tx,signatureReceived:true,cancelling:true})}/>);
+  expect(screen.getByText(/Nothing will be sent/)).toBeVisible();
+  expect(screen.queryByText(/Reject any open request/)).not.toBeInTheDocument();
+  view.rerender(<ContributorTransactionDock submission={dock({...tx,stage:"error",signatureReceived:true,error:"Nothing was sent."})}/>);
+  expect(screen.getAllByText("Done")).toHaveLength(2);
+  expect(screen.queryByRole("button",{name:"Retry confirmation"})).not.toBeInTheDocument();
+});
+
 it("links to the complete confirmed submission even when abbreviating its IDs", () => {
   render(<ContributorTransactionDock submission={dock()}/>);
   expect(screen.getByRole("link", {name: "View on Explorer"})).toHaveAttribute("href", `https://pudge.explorer.nervos.org/transaction/${txHash}`);
@@ -88,6 +124,18 @@ it("leaves focus with the user if they move away during a receipt check",()=>{
   other.focus();
   view.rerender(page(dock()));
   expect(other).toHaveFocus();
+});
+
+it("keeps the original confirmation reachable while a receipt is unresolved",()=>{
+  const view=render(<ContributorTransactionDock submission={dock({stage:"error"})}/>);
+  expect(screen.getByRole("button",{name:"Retry confirmation"})).toBeEnabled();
+  expect(screen.getByRole("button",{name:"Minimize submission progress"})).toBeEnabled();
+  expect(screen.queryByRole("button",{name:"Close submission progress"})).not.toBeInTheDocument();
+  view.rerender(<ContributorTransactionDock submission={dock({stage:"error",receiptChanged:true})}/>);
+  expect(screen.getByRole("button",{name:"Refresh campaign"})).toBeEnabled();
+  expect(screen.queryByRole("button",{name:"Retry confirmation"})).not.toBeInTheDocument();
+  view.rerender(<ContributorTransactionDock submission={dock({stage:"error",txHash:undefined})}/>);
+  expect(screen.getByRole("button",{name:"Close submission progress"})).toBeEnabled();
 });
 
 it("allows a minimized confirmation to reopen without repeating the transaction", () => {

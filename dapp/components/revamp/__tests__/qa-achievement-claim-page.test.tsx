@@ -3,9 +3,10 @@ import { QaAchievementClaimPage } from "../qa-achievement-claim-page";
 import * as claim from "@/lib/revamp/qa-achievements-claim-transactions";
 import {
   QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_REGISTRY,
-  QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK, QA_TELEGRAM_BADGE_ADDRESS,
+  QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK, QA_D08_WIN_ADDRESS, QA_D08_WIN_LOCK, QA_TELEGRAM_BADGE_ADDRESS,
 } from "@/lib/revamp/qa-achievements-pins";
 import OriginalWinRoute from "@/app/revamp/admin/rewards/achievements/first-win/claim/page";
+import D08WinRoute, { dynamic as d08Mode } from "@/app/revamp/admin/rewards/achievements/first-win/claim/d08/page";
 import D05WinRoute, { dynamic as d05Mode } from "@/app/revamp/admin/rewards/achievements/first-win/claim/d05/page";
 
 const mockRuntime = jest.fn();
@@ -190,45 +191,48 @@ const savedWin = (phase: claim.QaFirstWinClaimReceipt["phase"]) => ({
   ...winPlan, phase, schema: "ckboost-qa-first-quest-win-receipt/v1",
 }) as claim.QaFirstWinClaimReceipt;
 
-describe("D05 First Quest Win", () => {
+describe.each([
+  {label:"D05", winner:QA_D05_WIN_ADDRESS, lock:QA_D05_WIN_LOCK, Route:D05WinRoute, mode:d05Mode} as const,
+  {label:"D08", winner:QA_D08_WIN_ADDRESS, lock:QA_D08_WIN_LOCK, Route:D08WinRoute, mode:d08Mode} as const,
+])("$label First Quest Win", ({winner,lock,Route,mode}) => {
   const runtime = { network: "testnet", profileHash: QA_ACHIEVEMENTS_PROFILE, protocol: { typeHash: QA_ACHIEVEMENTS_PROTOCOL } };
-  const d05: claim.QaFirstWinClaimPrepared = {
-    ...winPlan, targetAddress: QA_D05_WIN_ADDRESS, targetLockHash: QA_D05_WIN_LOCK,
-    winProof: { ...winPlan.winProof, lockHash: QA_D05_WIN_LOCK },
+  const completion: claim.QaFirstWinClaimPrepared = {
+    ...winPlan, targetAddress: winner, targetLockHash: lock,
+    winProof: { ...winPlan.winProof, lockHash: lock },
   };
-  const approved: claim.QaFirstWinClaimReceipt = { ...savedWin("admin-signed"), targetAddress: d05.targetAddress,
-    targetLockHash: d05.targetLockHash, winProof: d05.winProof };
+  const approved: claim.QaFirstWinClaimReceipt = { ...savedWin("admin-signed"), targetAddress: completion.targetAddress,
+    targetLockHash: completion.targetLockHash, winProof: completion.winProof };
   beforeEach(() => { mockRuntime.mockReturnValue(runtime); });
 
   test.each([null, { ...runtime, network: "mainnet" }, { ...runtime, profileHash: "other" },
     { ...runtime, protocol: { typeHash: "other" } }, { ...runtime, protocol: null }])("requires the isolated runtime %p", invalid => {
     mockRuntime.mockReturnValue(invalid);
-    expect(() => D05WinRoute()).toThrow("404");
+    expect(() => Route()).toThrow("404");
   });
 
-  test("the two routes pin distinct addresses and ignore query overrides even with a saved approval", async () => {
-    expect(d05Mode).toBe("force-dynamic");
-    const view = render(Reflect.apply(OriginalWinRoute, null, [{ searchParams: { address: QA_D05_WIN_ADDRESS } }]));
+  test("the routes pin distinct addresses and ignore query overrides even with a saved approval", async () => {
+    expect(mode).toBe("force-dynamic");
+    const view = render(Reflect.apply(OriginalWinRoute, null, [{ searchParams: { address: winner } }]));
     await screen.findByText("Connected: Account 1 · administrator");
     expect(screen.getByLabelText("Contributor wallet address")).toHaveValue(WIN_ADDRESS);
-    view.rerender(Reflect.apply(D05WinRoute, null, [{ searchParams: { address: WIN_ADDRESS } }]));
+    view.rerender(Reflect.apply(Route, null, [{ searchParams: { address: WIN_ADDRESS } }]));
     await screen.findByText("Connected: Account 1 · administrator");
-    expect(screen.getByLabelText("Contributor wallet address")).toHaveValue(QA_D05_WIN_ADDRESS);
+    expect(screen.getByLabelText("Contributor wallet address")).toHaveValue(winner);
     expect(screen.getByLabelText("Contributor wallet address")).toHaveAttribute("readonly");
-    jest.mocked(claim.prepareQaFirstWinClaim).mockResolvedValueOnce(d05);
+    jest.mocked(claim.prepareQaFirstWinClaim).mockResolvedValueOnce(completion);
     jest.mocked(claim.signQaFirstWinClaimAdmin).mockImplementationOnce(async () => mockWinReceipt = approved);
     fireEvent.click(screen.getByRole("button", { name: "Review claim" }));
     fireEvent.click(await screen.findByRole("button", { name: "Sign admin approval" }));
-    expect(await screen.findByText(/Only the contributor wallet ending cj38/)).toBeVisible();
-    expect(claim.prepareQaFirstWinClaim).toHaveBeenCalledWith(mockSigner, QA_D05_WIN_ADDRESS, expect.any(Function));
-    expect(claim.signQaFirstWinClaimAdmin).toHaveBeenCalledWith(mockSigner, d05, expect.any(Function), undefined, expect.any(Function));
+    expect(await screen.findByText(new RegExp("Only the contributor wallet ending " + winner.slice(-4)))).toBeVisible();
+    expect(claim.prepareQaFirstWinClaim).toHaveBeenCalledWith(mockSigner, winner, expect.any(Function));
+    expect(claim.signQaFirstWinClaimAdmin).toHaveBeenCalledWith(mockSigner, completion, expect.any(Function), undefined, expect.any(Function));
     expect(claim.signQaFirstWinClaimContributor).not.toHaveBeenCalled();
     expect(claim.broadcastQaFirstWinClaim).not.toHaveBeenCalled();
     mockLock = WIN_LOCK;
     fireEvent.click(screen.getByRole("button", {name: "Check wallet"}));
     await screen.findByText("Connected: another wallet");
     expect(screen.getByRole("button", { name: "Confirm & sign" })).toBeDisabled();
-    mockLock = QA_D05_WIN_LOCK;
+    mockLock = lock;
     fireEvent.click(screen.getByRole("button", {name: "Check wallet"}));
     await waitFor(() => expect(screen.getByRole("button", { name: "Confirm & sign" })).toBeEnabled());
     view.rerender(OriginalWinRoute());
@@ -236,10 +240,10 @@ describe("D05 First Quest Win", () => {
     expect(screen.queryByRole("button", { name: "Confirm & sign" })).toBeNull();
   });
 
-  test.each<claim.QaFirstWinClaimPrepared>([winPlan, { ...d05, targetLockHash: WIN_LOCK }, { ...d05, winProof: winPlan.winProof }])(
+  test.each<claim.QaFirstWinClaimPrepared>([winPlan, { ...completion, targetLockHash: WIN_LOCK }, { ...completion, winProof: winPlan.winProof }])(
     "rejects a foreign winner, lock or publication before asking for approval %#", async value => {
       jest.mocked(claim.prepareQaFirstWinClaim).mockResolvedValueOnce(value);
-      render(D05WinRoute());
+      render(Route());
       await screen.findByText("Connected: Account 1 · administrator");
       fireEvent.click(screen.getByRole("button", { name: "Review claim" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Unexpected First Quest Win");
@@ -250,10 +254,10 @@ describe("D05 First Quest Win", () => {
   const confirmed: claim.QaAchievementClaimConfirmation = {
     ...unknown(QA_FIRST_WIN_REGISTRY), status: "confirmed", confirmations: "6", message: "First Quest Win is confirmed.",
   };
-  test("reload checks an admin-only receipt and restores the contributor's completed D05 claim read-only", async () => {
+  test("reload checks an admin-only receipt and restores the contributor's confirmed badge read-only", async () => {
     mockWinReceipt = approved;
     jest.mocked(claim.checkQaFirstWinClaim).mockResolvedValueOnce(confirmed);
-    render(D05WinRoute());
+    render(Route());
     expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled();
     expect(screen.queryByText("2. Contributor claim")).toBeNull();
     await screen.findByRole("heading", { name: "Claim confirmed" });
@@ -268,10 +272,10 @@ describe("D05 First Quest Win", () => {
 
   test("a failed check or insufficient depth blocks signing until the saved claim is rechecked", async () => {
     mockWinReceipt = approved;
-    mockLock = QA_D05_WIN_LOCK;
+    mockLock = lock;
     jest.mocked(claim.checkQaFirstWinClaim).mockRejectedValueOnce(Error("Connection lost"))
       .mockResolvedValueOnce({ ...confirmed, confirmations: "5" }).mockResolvedValueOnce(confirmed);
-    render(D05WinRoute());
+    render(Route());
     for (const message of ["Connection lost", "Six confirmations"]) {
       await screen.findByText(new RegExp(message));
       expect(screen.queryByText("Confirm & sign")).toBeNull();
@@ -288,10 +292,10 @@ describe("D05 First Quest Win", () => {
     mockWinReceipt = approved;
     let finish!: (value: claim.QaAchievementClaimConfirmation) => void;
     jest.mocked(claim.checkQaFirstWinClaim).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    const view = render(D05WinRoute());
+    const view = render(Route());
     mockSigner = { ...mockSigner };
-    mockLock = QA_D05_WIN_LOCK;
-    view.rerender(D05WinRoute());
+    mockLock = lock;
+    view.rerender(Route());
     await screen.findByText("Connected: Contributor wallet");
     await act(async () => finish(confirmed));
     expect(screen.queryByText("Claim confirmed")).toBeNull();
@@ -299,14 +303,14 @@ describe("D05 First Quest Win", () => {
     expect(claim.checkQaFirstWinClaim).toHaveBeenCalledTimes(2);
   });
 
-  test("another receipt's confirmation cannot complete D05", async () => {
+  test("another receipt's confirmation cannot complete this claim", async () => {
     mockWinReceipt = approved;
     jest.mocked(claim.checkQaFirstWinClaim).mockResolvedValueOnce({status: "confirmed", transactionHash: "0xother",
       achievementTypeHash: QA_FIRST_WIN_REGISTRY, userTypeHash: approved.userTypeHash, message: "Other", confirmations: "6"});
-    render(D05WinRoute());
+    render(Route());
     expect(await screen.findByRole("alert")).toHaveTextContent("does not match");
     expect(screen.queryByText("Claim confirmed")).toBeNull();
-    expect(claim.checkQaFirstWinClaim).toHaveBeenCalledWith(mockClient, QA_D05_WIN_ADDRESS, expect.any(Function));
+    expect(claim.checkQaFirstWinClaim).toHaveBeenCalledWith(mockClient, winner, expect.any(Function));
   });
 });
 

@@ -3,6 +3,7 @@
  * @jest-environment-options {"url":"http://localhost:9014/revamp/admin/campaigns"}
  */
 import {ccc} from "@ckb-ccc/connector-react";
+import {ProtocolData} from "ssri-ckboost/types";
 import {adminCampaignApprovalFixture} from "./admin-campaigns-fixtures";
 import {qaApprovalFixture} from "./qa-approval-fixtures";
 import {makeAdminCampaignApprovalPlan} from "../admin-campaigns-approval";
@@ -83,6 +84,95 @@ it("only identifies the diagnosed local failure and still requires the live orig
     await expect(verifyFailedAttempt(scope,plan,receipt,registry)).rejects.toThrow(/cannot be archived/);
   }finally{env.restore();}
   expect(isFailedQaAttempt(receipt)).toBe(false);
+});
+
+describe("Isolated D08 claims and D04 reopen campaigns",()=>{
+  function claimsFixture(reopen=false) {
+    const f=qaApprovalFixture();
+    const {protocolCell,actorCell,registry}=f;
+    const d08="0x6cd8be1821a7d2467aa40b682ca7893dd141eb3bac4d79040e70a0c1f74f770b";
+    const campaignId: ccc.Hex = reopen ? "0x83d3ce4c8c555d22bfd59fd7fee6e3800f1c7e6b6977296243ff4c7f2a12d2d6" : d08;
+    const target=ccc.OutPoint.from({txHash:reopen?"0x7d1ec7dba873a93805edb88ff885c10b19a4ff2ae3393c5433afcf9fcf5c6620":"0xf80dabe69585dd5859d816e5e4104926837e46910ccbaa39bc19d3cda890e1cc",index:0});
+    const decision="0xb33a8d2a4c6fe74777b50c11ff41c949b02084464d54129308f6a983758d50c7";
+    // Reconstruct the R142 protocol from its actual predecessor, then pair
+    // it with the independently advanced R172 decision and change cells.
+    protocolCell.outPoint.txHash="0x0a3fd26e05b1ead31c49803497c688cd516a9d108cf00b0daf35b03e1a41ac96";
+    protocolCell.cellOutput.capacity=144400000000n;
+    protocolCell.outputData=ccc.hexFrom(ProtocolData.encode({...f.approved,last_updated:1797705050n}));
+    registry.outPoint.txHash=decision;
+    actorCell.outPoint.txHash=decision;
+    actorCell.cellOutput.capacity=12399731096n;
+    const protocol=ProtocolData.decode(protocolCell.outputData);
+    if(reopen){
+      protocol.campaigns_approved.push(d08);
+      protocol.protocol_config.admin_lock_hash_vec.push("0x27b20519661fd3eb61287c49dddc3b0987ee2887a31a3d7b6b8a062ab243f31c","0x02c93173368ec56f72ec023f63148461b80e7698eddd62cbd9dbe31a13f2b330");
+      protocol.last_updated=1797909407n;
+      protocolCell.outPoint.txHash="0x0a6c8ea5bd7341619d3307bfa13cd3e6ea5a70937ee785fbee0e453108a9e67a";
+      protocolCell.cellOutput.capacity=154000000000n;
+      protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(protocol));
+      actorCell.outPoint.txHash="0x5e65113430dc81b11474a6c1b3eeb5b0e55b5e1c66b1b06db75ecadacb6ae5ea";
+      actorCell.cellOutput.capacity=656147440378n;
+    }
+    const scope={...f.scope,protocolCell,protocol};
+    const updated={...protocol,campaigns_approved:[...protocol.campaigns_approved,campaignId],last_updated:reopen?1797935100n:1797909600n};
+    const plan:AdminCampaignApprovalPlan={campaignId,campaignTitle:reopen?"CKBoost QA · D04 reopen 1222":"CKBoost QA · D08 two-step claims 1222",
+      actorLockHash:scope.lockHash,protocolHash:scope.protocolHash,updated,
+      protocolOutPoint:protocolCell.outPoint.txHash+":0",protocolDataHash:ccc.hashCkb(protocolCell.outputData),
+      campaignOutPoint:target.txHash+":0",campaignDataHash:reopen?"0xe395ac69ab42bd9dcba79467fa77483f3613cc93ad2d48928b89d1879a0b63e4":"0x3779816e734e5b499b1e5040df641aa2c4ce07820b65b4e330ae86e6df8dc664"};
+    const tx=ccc.Transaction.from({
+      inputs:[protocolCell,actorCell].map(cell=>({previousOutput:cell.outPoint})),
+      cellDeps:[{outPoint:target,depType:"code"}],
+      outputs:[{...protocolCell.cellOutput,capacity:protocolCell.cellOutput.capacity+3200000000n},{capacity:actorCell.cellOutput.capacity-3200000000n-(reopen?45000n:44500n),lock:f.lock}],
+      outputsData:[ccc.hexFrom(ProtocolData.encode(updated)),"0x"],
+    });
+    const saved={...receipt,campaignId,transactionHash:tx.hash()};
+    return {tx,saved,plan,scope,registry,target,actorCell,campaignId};
+  }
+  it.each([false,true])("uses only the reviewed change and registry and appends the chosen campaign (reopen %s)",async reopen=>{
+    const {tx,saved,scope,plan,registry,target,actorCell,campaignId}=claimsFixture(reopen);
+    expect(await readDecisionCells(scope,registry.outPoint,campaignId)).toBe(actorCell);
+    expect(()=>assertQaApprovalBody(tx,scope,registry.outPoint,target,plan)).not.toThrow();
+    expect(()=>assertRecordedQaApproval(tx,saved)).not.toThrow();
+    expect(qaDecision({...scope,network:"mainnet"},campaignId)).toBe(false);
+    expect(qaDecision({...scope,protocolHash:target.txHash},campaignId)).toBe(false);
+    expect(isFailedQaAttempt(saved)).toBe(false);
+    expect(qaRejectionCheck(scope,campaignId,registry,registry.cellOutput,"0x",target)).toBeDefined();
+    await expect(readDecisionCells(scope,target,campaignId)).rejects.toThrow(/registry/);
+    actorCell.cellOutput.capacity--;
+    await expect(readDecisionCells(scope,registry.outPoint,campaignId)).rejects.toThrow(/funding/);
+  });
+  it.each(["wrong input","expired head","no target","registry dep","high fee","recipient"])("blocks %s on approval and receipt verification",key=>{
+   for(const reopen of [false,true]){
+    const {tx,saved,scope,plan,registry,target}=claimsFixture(reopen);
+    if(key==="wrong input")tx.inputs[1].previousOutput=funding.outPoint;
+    if(key==="expired head")tx.inputs[0].previousOutput=registry.outPoint;
+    if(key==="no target")tx.cellDeps=[];
+    if(key==="registry dep")tx.addCellDeps({outPoint:registry.outPoint,depType:"code"});
+    if(key==="high fee")tx.outputs[1].capacity-=1000000n;
+    if(key==="recipient")tx.outputs[1].lock=scope.protocolCell.cellOutput.lock;
+    expect(()=>assertQaApprovalBody(tx,scope,registry.outPoint,target,plan)).toThrow();
+    expect(()=>assertRecordedQaApproval(tx,saved)).toThrow();
+   }
+  });
+  it("restricts the new three-admin head to its reviewed signer, protocol, and target",()=>{
+    const {scope,plan,registry,target,tx}=claimsFixture(true);
+    const admins=scope.protocol.protocol_config.admin_lock_hash_vec;
+    expect(plan.protocolDataHash).toBe("0x150563c8e126499c3913886d424a682dde783f14f00ce7cde1e11cef4b189387");
+    for (const other of admins.slice(1)) expect(()=>qaDecision({...scope,lockHash:ccc.hexFrom(other)},plan.campaignId)).toThrow();
+    expect(()=>assertQaApprovalBody(tx,scope,registry.outPoint,target,{...plan,campaignDataHash:target.txHash})).toThrow(/campaign/);
+    expect(()=>qaRejectionCheck(scope,plan.campaignId,registry,registry.cellOutput,"0x",funding.outPoint)).toThrow(/campaign/);
+    [admins[1],admins[2]]=[admins[2],admins[1]];
+    expect(()=>qaDecision(scope,plan.campaignId)).toThrow();
+    admins.pop();
+    expect(()=>qaDecision(scope,plan.campaignId)).toThrow();
+  });
+  it("does not accept a replacement campaign even if the plan references it",()=>{
+    const {tx,scope,plan,registry,target}=claimsFixture();
+    expect(()=>assertQaApprovalBody(tx,scope,registry.outPoint,target,{...plan,campaignDataHash:target.txHash})).toThrow(/campaign/);
+    expect(()=>qaRejectionCheck(scope,plan.campaignId,registry,registry.cellOutput,"0x",funding.outPoint)).toThrow(/campaign/);
+    scope.protocolCell.outputData="0x";
+    expect(()=>qaDecision(scope,plan.campaignId)).toThrow(/head/);
+  });
 });
 
 describe("R142",()=>{

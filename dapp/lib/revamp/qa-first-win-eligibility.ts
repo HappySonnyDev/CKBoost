@@ -1,5 +1,5 @@
-import {QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK, QA_FIRST_WIN_LOCK as WINNER_LOCK, QA_FIRST_WIN_REGISTRY as REGISTRY} from "./qa-achievements-pins";
-import {assertD05Completion, assertD05Submission, D05_BLOCK, D05_HEIGHT, D05_WIN} from "./qa-first-win-completion";
+import {isQaFirstWinTarget, QA_FIRST_WIN_LOCK as WINNER_LOCK, QA_FIRST_WIN_REGISTRY as REGISTRY} from "./qa-achievements-pins";
+import {assertCompletionAward, assertCompletionSubmission, assertD08Successor, completionAward, D08_SUCCESSOR} from "./qa-first-win-completion";
 import {ccc} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID, UserData} from "ssri-ckboost/types";
 import config from "@/config/reward-workflow-unranked-test.json";
@@ -45,8 +45,7 @@ function identity(cell: ccc.Cell) {
     ccc.hexFrom(UserData.encode(UserData.decode(cell.outputData))) === cell.outputData,
   "The First Win User is malformed or belongs to another protocol.");
   check((userTypeId === WINNER_ID) === (lockHash === WINNER_LOCK), "The published winner's User and wallet no longer match.");
-  check((userTypeId === D05_WIN.userTypeId) === (lockHash === QA_D05_WIN_LOCK), "The D05 winner's User and wallet no longer match.");
-  return {userTypeId, lockHash};
+  return {userTypeId, lockHash, award:completionAward(userTypeId, lockHash)};
 }
 
 function validTime(value: number | null): value is number {
@@ -56,11 +55,12 @@ function validTime(value: number | null): value is number {
 /** Validate frozen fields only. Before signing, compare with a fresh read,
  * including its independently verified publication timestamp. */
 export function assertQaFirstWinEligibility(value: QaFirstWinEligibility, userCell: ccc.Cell): void {
-  const {userTypeId, lockHash} = identity(userCell);
-  if (userTypeId === D05_WIN.userTypeId) {
-    assertD05Submission(userCell);
-    check(value && (Object.keys(D05_WIN) as Array<keyof QaFirstWinEligibility>).every(key => value[key] === D05_WIN[key]),
-      "First Win eligibility does not match the reviewed D05 approval or contributor.");
+  const {userTypeId, lockHash, award} = identity(userCell);
+  if (award) {
+    const {proof} = award;
+    assertCompletionSubmission(userCell, award);
+    check(value && (Object.keys(proof) as Array<keyof QaFirstWinEligibility>).every(key => value[key] === proof[key]),
+      `First Win eligibility does not match the reviewed ${award.label} approval or contributor.`);
     return;
   }
   check(value?.eligible === true && validTime(value.earnedAt) &&
@@ -77,7 +77,7 @@ export async function verifyQaFirstWinBadge(
 ): Promise<ProfileBadgeResult> {
   const [first, win, telegram] = result.badges;
   if (signal.aborted || client.addressPrefix !== "ckt" ||
-      !(target.lockHash === WINNER_LOCK || (target.lockHash === QA_D05_WIN_LOCK && target.address === QA_D05_WIN_ADDRESS)) ||
+      !isQaFirstWinTarget(target.address, target.lockHash) ||
       protocolCell.cellOutput.type?.hash() !== QA_ACHIEVEMENTS_PROTOCOL || result.definitionsStatus !== "ready" ||
       first?.id !== `${REGISTRY}:0` || first.classification !== "first-submission" ||
       win?.id !== `${REGISTRY}:1` || win.classification !== "first-quest-win" ||
@@ -96,7 +96,7 @@ export async function verifyQaFirstWinBadge(
       definitions.some((entry, i) => entry.achievement_title !== result.badges[i].title) ||
       win.claimed !== Boolean(record) ||
       win.claimedAt !== (record ? profileTimestamp(record.granted_at) : null)) return result;
-  const proof = await readQaFirstWinEligibility(scope, userCell, () => !signal.aborted);
+  const proof = await readWinProof(scope, userCell, () => !signal.aborted, Boolean(record));
   if (signal.aborted || !proof.eligible || !proof.earnedAt ||
       (win.claimedAt && win.claimedAt < Math.floor(proof.earnedAt / 1000) * 1000)) return result;
   // The result read may have raced a claim. Never revive the old eligibility
@@ -107,10 +107,16 @@ export async function verifyQaFirstWinBadge(
   return {...result, badges, eligibilityUnavailableReason: badges.some(b => b.claimable === null) ? result.eligibilityUnavailableReason : null};
 }
 
-/** Read-only proof scoped to two pinned publications. Missing, stale or conflicting
+/** Read-only proof scoped to pinned publications. Missing, stale or conflicting
  * evidence is an error, never a definitive negative eligibility result. */
 export async function readQaFirstWinEligibility(
   scope: ProfileReadScope, userCell: ccc.Cell, guard: () => boolean = () => true,
+): Promise<QaFirstWinEligibility> {
+  return readWinProof(scope, userCell, guard, false);
+}
+
+async function readWinProof(
+  scope: ProfileReadScope, userCell: ccc.Cell, guard: () => boolean, claimedHistory: boolean,
 ): Promise<QaFirstWinEligibility> {
   const {client, protocolCell} = scope;
   check(guard(), "The First Win request is no longer current.");
@@ -120,7 +126,7 @@ export async function readQaFirstWinEligibility(
     !url.username && !url.password && !url.port && !url.search && !url.hash &&
     ((url.protocol === "https:" && url.pathname === "/") || (url.protocol === "wss:" && url.pathname === "/ws")),
   "First Win requires a reviewed Testnet read endpoint.");
-  const {userTypeId, lockHash} = identity(userCell);
+  const {userTypeId, lockHash, award} = identity(userCell);
   check(userCell.cellOutput.lock.eq(scope.walletLock), "The First Win target wallet changed.");
   return withProfileDeadline(async signal => {
     function current() {
@@ -154,30 +160,49 @@ export async function readQaFirstWinEligibility(
       check(matches.length === 1 && matches[0].cellOutput.type?.eq(type), "The First Win User, campaign or pool is missing or ambiguous.");
       return matches[0];
     }
-    if (userTypeId === D05_WIN.userTypeId) {
-      check(scope.address === QA_D05_WIN_ADDRESS, "The D05 contributor address changed.");
-      assertD05Submission(userCell);
+    if (award) {
+      const {proof, address, block, height, label} = award;
+      check(scope.address === address, `The ${label} contributor address changed.`);
+      assertCompletionSubmission(userCell, award);
       const campaignType = ccc.Script.from({
         codeHash:scope.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash, hashType:"type",
-        args:ccc.hexFrom(ConnectedTypeID.encode({type_id:D05_WIN.campaignTypeId, connected_key:QA_ACHIEVEMENTS_PROTOCOL})),
+        args:ccc.hexFrom(ConnectedTypeID.encode({type_id:proof.campaignTypeId, connected_key:QA_ACHIEVEMENTS_PROTOCOL})),
       });
-      check(campaignType.hash() === D05_WIN.stateTypeHash, "The reviewed D05 campaign type changed.");
+      check(campaignType.hash() === proof.stateTypeHash, `The reviewed ${label} campaign type changed.`);
       const [publication, header, tip, campaign, user] = await Promise.all([
-        client.getTransactionNoCache(D05_WIN.publicationTxHash), client.getHeaderByNumberNoCache(D05_HEIGHT),
+        client.getTransactionNoCache(proof.publicationTxHash), client.getHeaderByNumberNoCache(height),
         client.getTipHeader(), lookup(campaignType), lookup(userCell.cellOutput.type!),
       ]);
       current();
-      check(publication?.status === "committed" && publication.blockNumber === D05_HEIGHT &&
-        publication.blockHash === D05_BLOCK && header?.number === D05_HEIGHT && header.hash === D05_BLOCK &&
-        header.timestamp === BigInt(D05_WIN.earnedAt) && tip.number >= D05_HEIGHT + 5n,
-      "First Win requires six canonical confirmations of the D05 approval.");
-      check(sameWorkflowCell(user, userCell), "The indexed D05 contributor changed.");
-      assertD05Completion(protocolCell, campaign, publication.transaction, WINNER_ID);
+      check(publication?.status === "committed" && publication.blockNumber === height &&
+        publication.blockHash === block && header?.number === height && header.hash === block &&
+        header.timestamp === BigInt(proof.earnedAt) && tip.number >= height + 5n,
+      `First Win requires six canonical confirmations of the ${label} approval.`);
+      check(sameWorkflowCell(user, userCell), `The indexed ${label} contributor changed.`);
+      if (claimedHistory && label === "D08" && campaign.outPoint.txHash === D08_SUCCESSOR.txHash) {
+        // An existing registry grant can retain its original Earned date.
+        // New claims still require the original, live campaign output.
+        const tx = publication.transaction;
+        const original = ccc.Cell.from({outPoint:{txHash:proof.publicationTxHash,index:0},
+          cellOutput:tx.outputs[0], outputData:tx.outputsData[0]});
+        assertCompletionAward(protocolCell, original, tx, award, WINNER_ID);
+        const [next, nextHeader] = await Promise.all([
+          client.getTransactionNoCache(D08_SUCCESSOR.txHash), client.getHeaderByNumberNoCache(D08_SUCCESSOR.height),
+        ]);
+        current();
+        check(next?.status === "committed" && next.blockNumber === D08_SUCCESSOR.height &&
+          next.blockHash === D08_SUCCESSOR.block && nextHeader?.number === D08_SUCCESSOR.height &&
+          nextHeader.hash === D08_SUCCESSOR.block && tip.number >= D08_SUCCESSOR.height + 5n,
+        "First Win history requires six canonical confirmations of the D08 successor.");
+        assertD08Successor(tx, campaign, next.transaction, WINNER_ID);
+      } else {
+        assertCompletionAward(protocolCell, campaign, publication.transaction, award, WINNER_ID);
+      }
       await Promise.all([live(protocolCell), live(userCell), live(campaign)]);
       current();
       assertQaAchievementsScope(scope);
-      assertQaFirstWinEligibility(D05_WIN, userCell);
-      return {...D05_WIN};
+      assertQaFirstWinEligibility(proof, userCell);
+      return {...proof};
     }
     const campaignType = ccc.Script.fromBytes(config.campaignType);
     const poolType = rewardWorkflowPoolScript(campaignType);

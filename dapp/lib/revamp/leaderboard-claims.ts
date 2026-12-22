@@ -6,7 +6,8 @@ import configured from "@/config/leaderboard-claim.json";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import {getRewardSettlementBinding,verifyRewardSettlementCode} from "./reward-settlement-binding";
 import {assertRewardSettlementAppend,decodeRewardSettlementLedger,rewardSettlementPeriodKey,type RewardSettlementRecord} from "./reward-settlement-codec";
-import {readProfilePages,type ProfileReadScope} from "./profile-model";
+import {DiscoveryTimeoutError} from "./discovery-loader";
+import {readProfilePages,withProfileDeadline,type ProfileReadScope} from "./profile-model";
 import {personalTipScope} from "./personal-tip-transactions";
 import {readProtocolTipTransactionInputs} from "./admin-tipping-model";
 import {reviewedQaDeploymentReaders} from "./reviewed-qa-deployment";
@@ -111,9 +112,21 @@ export async function prepareLeaderboardClaim(scope:ProfileReadScope,signer:ccc.
  return {transaction:ready,pool,actor:fresh.lockHash,periodId,fee,claim,interruptedHash};
 }
 export interface LeaderboardClaimReceipt{schema:"ckboost-leaderboard-claim-receipt/v1";protocolHash:ccc.Hex;periodId:string;actor:ccc.Hex;pool:{txHash:ccc.Hex;index:string};transactionHash:ccc.Hex;transactionHex:ccc.Hex;phase:"signed"|"broadcast-attempted"}
+export type LeaderboardClaimStatus="not-found"|"unknown"|"pending"|"confirming"|"rejected";
+type ClaimStatusListener=(status:LeaderboardClaimStatus)=>void;
 export {leaderboardClaimReceiptKey};
 export function readLeaderboardClaimReceipt(scope:ProfileReadScope,periodId:string,actor:ccc.Hex):LeaderboardClaimReceipt|null{
- const raw=localStorage.getItem(leaderboardClaimReceiptKey(scope,periodId,actor));if(!raw)return null;assert(raw.length<=400_000,"Oversized claim receipt.");const r=JSON.parse(raw) as LeaderboardClaimReceipt;assert(r.schema==="ckboost-leaderboard-claim-receipt/v1"&&r.protocolHash===scope.protocolHash&&r.actor===actor&&r.periodId===periodId&&["signed","broadcast-attempted"].includes(r.phase)&&ccc.Transaction.fromBytes(r.transactionHex).hash()===r.transactionHash,"The saved claim receipt is invalid.");return r;
+ const raw=localStorage.getItem(leaderboardClaimReceiptKey(scope,periodId,actor));
+ if(raw===null)return null;
+ assert(raw.length>0&&raw.length<=400_000,"The saved claim receipt has an invalid size.");
+ const r=JSON.parse(raw) as LeaderboardClaimReceipt;
+ assert(r.schema==="ckboost-leaderboard-claim-receipt/v1"&&r.protocolHash===scope.protocolHash&&r.actor===actor&&
+   r.periodId===periodId&&["signed","broadcast-attempted"].includes(r.phase),"The saved claim receipt is invalid.");
+ const tx=ccc.Transaction.fromBytes(r.transactionHex);
+ assert(tx.hash()===r.transactionHash&&ccc.hexFrom(tx.toBytes())===r.transactionHex&&r.pool&&
+   tx.inputs[0]?.previousOutput.eq(r.pool)&&tx.outputs[0]?.lock.hash()===actor,
+   "The saved claim receipt belongs to a different allocation or recipient.");
+ return r;
 }
 const pendingClaimWrites = new Set<string>();
 
@@ -155,6 +168,7 @@ function checkClaimStorage(key:string, reviewed:ccc.Transaction){
 export async function signAndSubmitLeaderboardClaim(
  scope:ProfileReadScope, signer:ccc.Signer, prepared:PreparedLeaderboardClaim,
  onPhase?:(phase:"wallet"|"submit")=>void,
+ onStatus?:ClaimStatusListener,
 ):Promise<LeaderboardClaimReceipt>{
  const {actor,periodId,pool}=prepared;
  const key=leaderboardClaimReceiptKey(scope,periodId,actor);
@@ -207,35 +221,77 @@ export async function signAndSubmitLeaderboardClaim(
    window.removeEventListener("beforeunload",warn);
   }
   onPhase?.("submit");
-  return broadcastSavedClaim(scope,signer,receipt);
+  return broadcastSavedClaim(scope,signer,receipt,onStatus);
  });
 }
 
-export async function submitLeaderboardClaim(scope:ProfileReadScope,signer:ccc.Signer,receipt:LeaderboardClaimReceipt):Promise<LeaderboardClaimReceipt>{
+export async function submitLeaderboardClaim(scope:ProfileReadScope,signer:ccc.Signer,receipt:LeaderboardClaimReceipt,onStatus?:ClaimStatusListener):Promise<LeaderboardClaimReceipt>{
  const key=leaderboardClaimReceiptKey(scope,receipt.periodId,receipt.actor);
- return withClaimWrite(key,()=>broadcastSavedClaim(scope,signer,receipt));
+ return withClaimWrite(key,()=>broadcastSavedClaim(scope,signer,receipt,onStatus));
 }
 
-async function broadcastSavedClaim(scope:ProfileReadScope,signer:ccc.Signer,receipt:LeaderboardClaimReceipt):Promise<LeaderboardClaimReceipt>{
- const {periodId,actor}=receipt;
- const fresh=await personalTipScope(scope,signer),saved=readLeaderboardClaimReceipt(scope,periodId,actor);
- assert(fresh.lockHash===actor&&saved?.transactionHex===receipt.transactionHex&&saved.transactionHash===receipt.transactionHash,"The saved claim or connected wallet changed.");
- const tx=ccc.Transaction.fromBytes(saved.transactionHex),existing=await scope.client.getTransactionNoCache(saved.transactionHash);
- if(existing){
-  assert(existing.transaction.hash()===saved.transactionHash&&ccc.hexFrom(existing.transaction.toBytes())===saved.transactionHex,"Unexpected claim acknowledgement.");
+function unchangedReceipt(scope:ProfileReadScope,receipt:LeaderboardClaimReceipt){
+ const saved=readLeaderboardClaimReceipt(scope,receipt.periodId,receipt.actor);
+ assert(saved?.transactionHex===receipt.transactionHex && saved.phase===receipt.phase &&
+   saved.transactionHash===receipt.transactionHash && saved.protocolHash===receipt.protocolHash &&
+   saved.pool.txHash===receipt.pool.txHash && saved.pool.index===receipt.pool.index,
+   "The saved claim receipt changed. Check the original transaction again.");
+ return saved;
+}
+
+// Pure lookup. A late response cannot update the UI, change a receipt or send a transaction.
+async function lookupClaim(client:ccc.Client,receipt:LeaderboardClaimReceipt):Promise<LeaderboardClaimStatus|"confirmed">{
+ const response=await client.getTransactionNoCache(receipt.transactionHash);
+ if(response===undefined)return "not-found";
+ // A node may omit the body for a negative response. Never accept another
+ // transaction (including a different witness) as evidence about this receipt.
+ if(response.transaction)
+  assert(response.transaction.hash()===receipt.transactionHash&&ccc.hexFrom(response.transaction.toBytes())===receipt.transactionHex,
+    "The claim differs from its saved public body.");
+ if(response.status==="unknown"||response.status==="rejected")return response.status;
+ assert(response.transaction,"Missing claim transaction body. Check again.");
+ if(response.status!=="committed")return "pending";
+ assert(response.blockNumber!=null&&response.blockHash,"Missing canonical claim block. Check again.");
+ const [header,tip]=await Promise.all([client.getHeaderByNumberNoCache(response.blockNumber),client.getTipHeader()]);
+ assert(header?.hash===response.blockHash&&header.number===response.blockNumber,"The claim is not on the canonical chain.");
+ return tip.number-response.blockNumber+1n>=6n?"confirmed":"confirming";
+}
+
+function reportStatus(status:LeaderboardClaimStatus,onStatus?:ClaimStatusListener){
+ onStatus?.(status);
+ assert(status!=="rejected","The node rejected this claim. Keep the saved receipt for review.");
+}
+
+async function broadcastSavedClaim(scope:ProfileReadScope,signer:ccc.Signer,receipt:LeaderboardClaimReceipt,onStatus?:ClaimStatusListener):Promise<LeaderboardClaimReceipt>{
+ const saved=unchangedReceipt(scope,receipt);
+ const {periodId,actor}=saved;
+ const tx=ccc.Transaction.fromBytes(saved.transactionHex);
+ // Time out only the read-only preflight. The attempted marker and dispatch
+ // must remain outside the race, even when a wallet or RPC ignores cancellation.
+ const status=await withProfileDeadline(async signal=>{
+  const fresh=await personalTipScope(scope,signer);
+  assert(fresh.lockHash===actor,"The saved claim or connected wallet changed.");
+  const existing=await lookupClaim(scope.client,saved);
+  if(existing!=="not-found"||saved.phase!=="signed")return existing;
+  const settled=await readPublicLeaderboardSettlement(fresh,periodId,signal);
+  const claim=settled?.claims.find(c=>c.recipient.eq(fresh.walletLock));
+  assert(claim&&!claim.claimed&&claim.cell.outPoint.eq(saved.pool),"The reward was already claimed or changed.");
+  await validateClaimTransaction(fresh,tx,claim.cell);
+  assert((await signer.getRecommendedAddressObj()).script.hash()===actor,"The wallet changed before submission.");
+  return "ready" as const;
+ }).catch(error=>{
+  if(error instanceof DiscoveryTimeoutError)throw new Error("Claim submission checks timed out. Check the saved transaction again.");
+  throw error;
+ });
+ unchangedReceipt(scope,saved);
+ if(status!=="ready"){
+  // Clearing an already confirmed receipt still needs an explicit confirmation check.
+  reportStatus(status==="confirmed"?"confirming":status,onStatus);
+  assert(status!=="not-found","The previous broadcast outcome is unknown. Check confirmation before retrying.");
+  assert(status!=="unknown","The node returned an unknown claim status. Check the original transaction again.");
   return saved;
  }
- assert(saved.phase==="signed","The previous broadcast outcome is unknown. Check confirmation before retrying.");
- const settled=await readPublicLeaderboardSettlement(fresh,periodId);
- const claim=settled?.claims.find(c=>c.recipient.eq(fresh.walletLock));
- assert(claim&&!claim.claimed&&claim.cell.outPoint.eq(saved.pool),"The reward was already claimed or changed.");
- await validateClaimTransaction(fresh,tx,claim.cell);
- assert((await signer.getRecommendedAddressObj()).script.hash()===actor,"The wallet changed before submission.");
  const key=leaderboardClaimReceiptKey(scope,periodId,actor);
- // Recheck the durable receipt after every asynchronous input check. Never
- // overwrite another tab's broadcast marker or a cleared, confirmed receipt.
- const latest=readLeaderboardClaimReceipt(scope,periodId,actor);
- assert(latest?.phase==="signed"&&latest.transactionHex===saved.transactionHex,"The claim changed. Check the original transaction.");
  const attempted:LeaderboardClaimReceipt={...saved,phase:"broadcast-attempted"};
  localStorage.setItem(key,JSON.stringify(attempted));
  assert(localStorage.getItem(key)===JSON.stringify(attempted),"The broadcast receipt could not be saved.");
@@ -243,6 +299,19 @@ async function broadcastSavedClaim(scope:ProfileReadScope,signer:ccc.Signer,rece
  assert(ack===saved.transactionHash,"Unexpected claim acknowledgement. Check the saved transaction.");
  return attempted;
 }
-export async function confirmLeaderboardClaim(scope:ProfileReadScope,receipt:LeaderboardClaimReceipt):Promise<boolean>{
- const response=await scope.client.getTransactionNoCache(receipt.transactionHash);if(response?.status!=="committed"||response.blockNumber==null)return false;assert(response.transaction.hash()===receipt.transactionHash&&ccc.hexFrom(response.transaction.toBytes())===receipt.transactionHex,"The committed claim differs from its saved public body.");const [header,tip]=await Promise.all([scope.client.getHeaderByNumberNoCache(response.blockNumber),scope.client.getTipHeader()]);assert(header?.hash===response.blockHash,"The claim is not on the canonical chain.");if(tip.number-response.blockNumber+1n<6n)return false;const key=leaderboardClaimReceiptKey(scope,receipt.periodId,receipt.actor),saved=readLeaderboardClaimReceipt(scope,receipt.periodId,receipt.actor);assert(saved?.transactionHex===receipt.transactionHex,"The saved claim receipt changed.");localStorage.removeItem(key);return true;
+export async function confirmLeaderboardClaim(scope:ProfileReadScope,receipt:LeaderboardClaimReceipt,onStatus?:ClaimStatusListener):Promise<boolean>{
+ const {client}=scope, {periodId,actor}=receipt;
+ const key=leaderboardClaimReceiptKey(scope,periodId,actor);
+ const saved=unchangedReceipt(scope,receipt);
+ const status=await withProfileDeadline(()=>lookupClaim(client,saved)).catch(error=>{
+  if(error instanceof DiscoveryTimeoutError)throw new Error("Claim confirmation timed out. Check the original transaction again.");
+  throw error;
+ });
+ unchangedReceipt(scope,saved);
+ if(status!=="confirmed"){
+  reportStatus(status,onStatus);
+  return false;
+ }
+ localStorage.removeItem(key);
+ return true;
 }

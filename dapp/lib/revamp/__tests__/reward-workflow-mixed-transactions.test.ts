@@ -299,18 +299,22 @@ test.each([0,1])("winner %i cannot change a claim amount, recipient, dependency,
 
 test("campaign and profile claims agree for both places, even with no Points left in escrow", async () => {
   const savedFlag=process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
+  const savedStorage=Object.getOwnPropertyDescriptor(globalThis,"localStorage");
   process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="1";
   try {
     const f=await published();
     const {makeProfileReadScope}=await import("../profile-model");
     const {readProfileMixedWinner}=await import("../profile-task-rewards");
+    const {readProfileWinnerBonuses}=await import("../profile-winner-bonuses");
     const {readCampaignResults}=await import("../campaign-results");
-    const {workflowQaudtAction}=await import("../reward-workflow-qaudt");
-    jest.spyOn(workflowQaudtAction,"read").mockReturnValue(null);
+    Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{getItem:()=>null}});
     const campaign={...f.data,typeId:id,cell:f.campaignCell} as unknown as Parameters<typeof readCampaignResults>[2];
     for (const [i,lock] of f.locks.entries()) {
       f.wallet(lock);
-      const scope=makeProfileReadScope(f.client,f.protocolCell,ccc.Address.fromScript(lock,f.client),"testnet");
+      // Profile reads are isolated from the wallet's RPC client in the app.
+      const discovery={addressPrefix:"ckt"} as ccc.Client;
+      const scope=makeProfileReadScope(discovery,f.protocolCell,ccc.Address.fromScript(lock,f.client),"testnet");
+      expect(scope.client).not.toBe(f.signer.client);
       const results=await readCampaignResults(f.client,f.protocolCell,campaign,active);
       const rows=results!.groups[0].winners;
       expect(rows[i]).toMatchObject({rank:i+1,awards:i===0?["1 tCKB","1 Point"]:["1 tCKB"],
@@ -327,14 +331,24 @@ test("campaign and profile claims agree for both places, even with no Points lef
         f.lives.set(f.point(escrow.outPoint),escrow);
       }
       const read=()=>readProfileMixedWinner(f.signer,scope,users[i],active);
+      const bonuses=()=>readProfileWinnerBonuses(f.signer,scope,users[i],[id],active);
+      expect(await bonuses()).toMatchObject({incomplete:false,bonuses:[{id,rank:i+1,native:CKB,
+        points:i===0?1n:0n,qaudt:0n,pending:false,href:"/revamp/rewards/qa/"+id+"/token-claims?asset=points"}]});
       expect(await read()).toMatchObject({id,rank:i+1,native:CKB,points:i===0?1n:0n,pending:false});
       expect(await readProfileMixedWinner(f.signer,scope,users[1-i],active)).toBeNull();
+      const otherNetwork={...scope,client:{addressPrefix:"ckb"} as ccc.Client};
+      expect(await readProfileMixedWinner(f.signer,otherNetwork,users[i],active)).toBeNull();
+      const otherWallet=makeProfileReadScope(discovery,f.protocolCell,ccc.Address.fromScript(f.locks[1-i],f.client),"testnet");
+      expect(await readProfileMixedWinner(f.signer,otherWallet,users[i],active)).toBeNull();
       f.adopt(validateWorkflowQaudt(await f.claim()).tx);
       expect(await read()).toBeNull();
+      expect(await bonuses()).toEqual({bonuses:[],incomplete:false});
     }
     expect(f.signOnly).not.toHaveBeenCalled();
     expect(f.rawSend).not.toHaveBeenCalled();
   } finally {
+    if(savedStorage) Object.defineProperty(globalThis,"localStorage",savedStorage);
+    else Reflect.deleteProperty(globalThis,"localStorage");
     if(savedFlag===undefined) delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
     else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=savedFlag;
   }

@@ -31,16 +31,19 @@ export function rewardLabel(asset: CompletionClaimAsset, amount: bigint) {
 
 // Winner payouts are separate from task rewards and cannot join Claim all.
 export async function readProfileMixedWinner(signer: ccc.Signer, scope: ProfileReadScope, userId: string, current: () => boolean) {
+  // Profile discovery uses a separate client. The wallet verifies the QA deployment
+  // in readWorkflowQaudt, and the actor must still match the frozen profile lock.
   const id = mixedTest.campaignTypeId;
+  const client = signer.client;
   if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA !== "1" || scope.network !== "testnet" ||
-      scope.protocolHash !== REWARD_QA_PROTOCOL || signer.client !== scope.client || scope.client.addressPrefix !== "ckt" ||
+      scope.protocolHash !== REWARD_QA_PROTOCOL || client.addressPrefix !== "ckt" || scope.client.addressPrefix !== "ckt" ||
       !scope.protocol.campaigns_approved.some(c => ccc.hexFrom(c) === id)) return null;
   return withProfileDeadline(async signal => {
     const active = () => !signal.aborted && current();
     const {readWorkflowQaudt, workflowQaudtAction} = await import("./reward-workflow-qaudt");
     if (!active()) return null;
     const data = await readWorkflowQaudt(signer, id, active, "points");
-    if (!active() || !data.mixed || data.tokenKind !== "points" || !data.state.concluded ||
+    if (!active() || signer.client !== client || !data.mixed || data.tokenKind !== "points" || !data.state.concluded ||
         !data.actor.eq(scope.walletLock) || data.actor.hash() !== scope.lockHash ||
         data.snapshot.campaignCell?.cellOutput.type?.hash() !== mixedTest.campaignTypeHash) return null;
     const winner = data.state.awards.find(a => a.user === userId && a.lock === ccc.hexFrom(scope.walletLock.toBytes()));

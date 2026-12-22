@@ -3,7 +3,7 @@ import { FirstSubmissionClaimAction, FirstWinClaimAction, TelegramBadgeClaimActi
 import { ProfileBadges } from "../profile-badges";
 import {
   QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_ADDRESS, QA_FIRST_WIN_REGISTRY,
-  QA_FIRST_WIN_LOCK, QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK,
+  QA_FIRST_WIN_LOCK, QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK, QA_D08_WIN_ADDRESS, QA_D08_WIN_LOCK,
   QA_TELEGRAM_BADGE_ADDRESS,
 } from "@/lib/revamp/qa-achievements-pins";
 import * as api from "@/lib/revamp/qa-achievements-claim-transactions";
@@ -27,7 +27,7 @@ jest.mock("@/lib/revamp/qa-achievements-claim-transactions", () => ({
   qaAchievementClaimReceiptKey: () => "submission", checkQaAchievementClaim: jest.fn(),
   signQaAchievementClaimContributor: jest.fn(), broadcastQaAchievementClaim: jest.fn(),
   verifyQaFirstWinClaimReceipt: jest.fn(), readQaFirstWinClaimReceipt: jest.fn(),
-  qaFirstWinClaimReceiptKey: (target: string) => target === QA_D05_WIN_ADDRESS ? "win-d05" : "win", checkQaFirstWinClaim: jest.fn(),
+  qaFirstWinClaimReceiptKey: (target: string) => target === QA_D05_WIN_ADDRESS ? "win-d05" : target === QA_D08_WIN_ADDRESS ? "win-d08" : "win", checkQaFirstWinClaim: jest.fn(),
   signQaFirstWinClaimContributor: jest.fn(), broadcastQaFirstWinClaim: jest.fn(),
   verifyQaTelegramBadgeClaimReceipt: jest.fn(), readQaTelegramBadgeClaimReceipt: jest.fn(),
   qaTelegramBadgeClaimReceiptKey: () => "telegram", checkQaTelegramBadgeClaim: jest.fn(),
@@ -63,7 +63,7 @@ function card(kind: "win" | "telegram") {
 }
 
 function save(phase: api.QaFirstWinClaimReceipt["phase"], address: string = QA_FIRST_WIN_ADDRESS) {
-  const lockHash = address === QA_D05_WIN_ADDRESS ? QA_D05_WIN_LOCK : QA_FIRST_WIN_LOCK;
+  const lockHash = address === QA_D05_WIN_ADDRESS ? QA_D05_WIN_LOCK : address === QA_D08_WIN_ADDRESS ? QA_D08_WIN_LOCK : QA_FIRST_WIN_LOCK;
   const fields = {
     ...tx, schema: "ckboost-qa-first-quest-win-receipt/v1", targetAddress: address, targetLockHash: lockHash, phase,
     winProof: { eligible: true, lockHash },
@@ -86,50 +86,58 @@ beforeEach(() => {
   broadcast.mockImplementation(async () => save("broadcast-attempted"));
   check.mockResolvedValue({ ...tx, status: "unknown", message: "" });
 });
-afterEach(() => { localStorage.removeItem("win"); localStorage.removeItem("win-d05"); localStorage.removeItem("telegram"); localStorage.removeItem("submission"); });
+afterEach(() => { localStorage.removeItem("win"); localStorage.removeItem("win-d05"); localStorage.removeItem("win-d08"); localStorage.removeItem("telegram"); localStorage.removeItem("submission"); });
 
-it("resets the old review and tracks only the fixed D05 approval through signature and submission", async () => {
-  save("admin-signed");
-  const page = render(show());
-  fireEvent.click(await screen.findByText("Claim badge"));
-  expect(screen.getByText("Confirm & sign")).toBeVisible();
-  mockSigner = account(QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK);
-  read.mockReturnValue(null);
-  page.rerender(<FirstWinClaimAction address={QA_D05_WIN_ADDRESS} onConfirmed={confirmed} />);
-  const start = await screen.findByRole("button", { name: "Claim badge" });
-  expect(screen.queryByText("Awaiting admin approval")).toBeNull();
-  fireEvent.click(start);
-  expect(await screen.findByText("Awaiting admin approval")).toBeVisible();
-  expect(sign).not.toHaveBeenCalled();
-  expect(broadcast).not.toHaveBeenCalled();
-  expect(screen.queryByText("Confirm & sign")).toBeNull();
-  expect(read).toHaveBeenLastCalledWith(QA_D05_WIN_ADDRESS);
-  const receipt = save("admin-signed", QA_D05_WIN_ADDRESS);
-  sign.mockImplementationOnce(async () => save("contributor-signed", QA_D05_WIN_ADDRESS));
-  broadcast.mockImplementationOnce(async () => save("broadcast-attempted", QA_D05_WIN_ADDRESS));
-  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "win" })); });
-  expect(screen.getByText("Awaiting admin approval")).toBeVisible();
-  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "win-d05" })); });
-  fireEvent.click(await screen.findByText("Claim badge"));
-  expect(verify).toHaveBeenLastCalledWith(receipt, mockClient);
-  click("Confirm & sign");
-  fireEvent.click(await screen.findByText("Submit signed claim"));
-  await screen.findByText("Check confirmation");
-  expect(sign).toHaveBeenCalledWith(mockSigner, QA_D05_WIN_ADDRESS, expect.any(Function), undefined, expect.any(Function));
-  expect(broadcast).toHaveBeenCalledWith(mockSigner, QA_D05_WIN_ADDRESS, expect.any(Function));
-  expect(check).toHaveBeenLastCalledWith(mockClient, QA_D05_WIN_ADDRESS, expect.any(Function));
-});
+describe.each([
+  {label:"D05", winner:QA_D05_WIN_ADDRESS, lock:QA_D05_WIN_LOCK, key:"win-d05"} as const,
+  {label:"D08", winner:QA_D08_WIN_ADDRESS, lock:QA_D08_WIN_LOCK, key:"win-d08"} as const,
+])("completion approval for $label", ({winner,lock,key}) => {
+  it("resets the old review and tracks only the fixed completion approval through signature and submission", async () => {
+    save("admin-signed");
+    const page = render(show());
+    fireEvent.click(await screen.findByText("Claim badge"));
+    expect(screen.getByText("Confirm & sign")).toBeVisible();
+    mockSigner = account(winner, lock);
+    read.mockReturnValue(null);
+    page.rerender(<FirstWinClaimAction address={winner} onConfirmed={confirmed} />);
+    const start = await screen.findByRole("button", { name: "Claim badge" });
+    expect(screen.queryByText("Awaiting admin approval")).toBeNull();
+    fireEvent.click(start);
+    expect(await screen.findByText("Awaiting admin approval")).toBeVisible();
+    expect(sign).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(screen.queryByText("Confirm & sign")).toBeNull();
+    expect(read).toHaveBeenLastCalledWith(winner);
+    const receipt = save("admin-signed", winner);
+    sign.mockImplementationOnce(async () => save("contributor-signed", winner));
+    broadcast.mockImplementationOnce(async () => save("broadcast-attempted", winner));
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "win" })); });
+    expect(screen.getByText("Awaiting admin approval")).toBeVisible();
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+    fireEvent.click(await screen.findByText("Claim badge"));
+    expect(verify).toHaveBeenLastCalledWith(receipt, mockClient);
+    click("Cancel");
+    expect(sign).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText("Claim badge"));
+    click("Confirm & sign");
+    fireEvent.click(await screen.findByText("Submit signed claim"));
+    await screen.findByText("Check confirmation");
+    expect(sign).toHaveBeenCalledWith(mockSigner, winner, expect.any(Function), undefined, expect.any(Function));
+    expect(broadcast).toHaveBeenCalledWith(mockSigner, winner, expect.any(Function));
+    expect(check).toHaveBeenLastCalledWith(mockClient, winner, expect.any(Function));
+  });
 
-it("rejects a D05 approval carrying the other winner's proof before confirmation or signing", async () => {
-  mockSigner = account(QA_D05_WIN_ADDRESS, QA_D05_WIN_LOCK);
-  const receipt = save("admin-signed", QA_D05_WIN_ADDRESS);
-  receipt.winProof.lockHash = QA_FIRST_WIN_LOCK;
-  localStorage.setItem("win-d05", JSON.stringify(receipt));
-  render(<FirstWinClaimAction address={QA_D05_WIN_ADDRESS} onConfirmed={confirmed} />);
-  expect(await screen.findByRole("alert")).toHaveTextContent("does not match");
-  expect(verify).not.toHaveBeenCalled();
-  expect(check).not.toHaveBeenCalled();
-  expect(sign).not.toHaveBeenCalled();
+  it("rejects a completion approval carrying the other winner's proof before confirmation or signing", async () => {
+    mockSigner = account(winner, lock);
+    const receipt = save("admin-signed", winner);
+    receipt.winProof.lockHash = QA_FIRST_WIN_LOCK;
+    localStorage.setItem(key, JSON.stringify(receipt));
+    render(<FirstWinClaimAction address={winner} onConfirmed={confirmed} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("does not match");
+    expect(verify).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+  });
 });
 
 describe("first submission contributor", () => {
@@ -154,12 +162,17 @@ describe("first submission contributor", () => {
 
   it("lets a contributor review the need for approval before any wallet request", async () => {
     display();
-    fireEvent.click(await screen.findByRole("button", {name: "Claim badge"}));
+    const start = await screen.findByRole("button", {name: "Claim badge"});
+    start.focus();
+    fireEvent.click(start);
+    expect(await screen.findByText("Awaiting admin approval")).toHaveFocus();
     expect(await screen.findByRole("link", {name: "Review First Submission"}))
       .toHaveAttribute("href", "/revamp/profile/badges/first-submission?address=" + address);
     expect(checkSubmission).not.toHaveBeenCalled();
     receive(receipt);
+    screen.getByRole("button", {name:"Refresh approval"}).focus();
     click("Refresh approval");
+    expect(await screen.findByRole("button", {name: "Claim badge"})).toHaveFocus();
     fireEvent.click(await screen.findByRole("button", {name: "Claim badge"}));
     expect(verifySubmission).toHaveBeenCalledWith(receipt, mockClient);
     expect(screen.getByText("Review First Submission")).toBeVisible();
@@ -218,8 +231,10 @@ it("refreshes an approval, reviews costs and requires separate manual signing an
   click("Cancel");
   expect(sign).not.toHaveBeenCalled();
   click("Claim badge");
+  screen.getByRole("button", {name: "Confirm & sign"}).focus();
   click("Confirm & sign");
   await screen.findByText("Submit signed claim");
+  expect(screen.getByText("Signature saved")).toHaveFocus();
   expect(sign).toHaveBeenCalledTimes(1);
   expect(broadcast).not.toHaveBeenCalled();
   click("Submit signed claim");
@@ -246,8 +261,10 @@ it("keeps the first win description until the contributor inspects an unapproved
   const start = await screen.findByRole("button", { name: "Claim badge" });
   expect(screen.getByText(winReady)).toBeVisible();
   expect(screen.queryByText("Awaiting admin approval")).toBeNull();
+  start.focus();
   fireEvent.click(start);
   expect(await screen.findByText("Awaiting admin approval")).toBeVisible();
+  expect(screen.getByText("Awaiting admin approval")).toHaveFocus();
   expect(screen.getByText("An administrator must approve your claim before you can sign.")).toBeVisible();
   expect(screen.queryByText(/request (sent|submitted)|administrator (notified|contacted)/i)).toBeNull();
   expect(screen.queryByText("Confirm & sign")).toBeNull();
@@ -296,6 +313,21 @@ it("blocks invalid signatures and a missing durable copy instead of trusting mem
   expect(await screen.findByRole("alert")).toHaveTextContent("saved approval changed");
   expect(check).not.toHaveBeenCalled();
   expect(screen.queryByText("Claim badge")).toBeNull();
+});
+
+it("does not move focus back to a badge if the contributor moved on while waiting", async () => {
+  render(<>{show()}<button>Other action</button></>);
+  const start = await screen.findByRole("button", { name: "Claim badge" });
+  start.focus();
+  fireEvent.click(start);
+  const other = screen.getByRole("button", { name: "Other action" });
+  other.focus();
+  await screen.findByText("Awaiting admin approval");
+  expect(other).toHaveFocus();
+  save("admin-signed");
+  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "win" })); });
+  await screen.findByText("Claim badge");
+  expect(other).toHaveFocus();
 });
 
 it("invalidates an open review when another tab submits", async () => {

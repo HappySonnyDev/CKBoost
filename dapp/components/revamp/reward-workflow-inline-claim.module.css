@@ -1,0 +1,40 @@
+.inline[data-deposit] {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.inline > div:first-child {
+  gap: 12px;
+  margin: 0 0 16px;
+}
+
+.inline > section {
+  margin: 12px 0;
+  padding: 16px;
+}
+
+.inline h2 {
+  font-size: 18px;
+}
+
+.inline button {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: 40px;
+  white-space: normal;
+}
+
+@container (max-width: 460px) {
+  .inline dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .inline dd {
+    margin-bottom: 8px;
+  }
+}

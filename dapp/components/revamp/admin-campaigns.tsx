@@ -62,9 +62,9 @@ export function AdminCampaignsWorkspace(props:AdminCampaignsWorkspaceProps){
               <td data-label="Start time" title={adminCampaignDate(row.startAt,mounted,true)}>{adminCampaignDate(row.startAt,mounted) || <LoadingSkeleton label="Loading local time…"/>}</td>
               <td><AdminCampaignStatusTag status={row.status}/></td>
               <td><div className={styles.rowActions}>
-                {row.status==="under-review"&&props.onApprove&&<button type="button" id={approvalTriggerId(row.id)} disabled={!!props.approvingId||!!props.writeUnavailableReason}
+                {row.status==="under-review"&&!row.pendingRejection&&props.onApprove&&<button type="button" id={approvalTriggerId(row.id)} disabled={!!props.approvingId||!!props.writeUnavailableReason}
                   title={props.writeUnavailableReason??undefined} onClick={()=>props.onApprove?.(row)}>{props.approvingId===row.id?"Checking…":"Approve"}</button>}
-                <Link prefetch={false} href={href}>View</Link>
+                <Link prefetch={false} href={href}>{row.pendingRejection?"Check rejection":"View"}</Link>
               </div></td>
             </tr>;
           })}</tbody>

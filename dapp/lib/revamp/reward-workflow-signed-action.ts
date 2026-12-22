@@ -81,8 +81,13 @@ export function createWorkflowSignedAction<P extends WorkflowActionIdentity,R ex
   async function confirmation(client:ccc.Client,receipt:R,guard:Guard=()=>true){
     const {tx}=definition.validate(receipt);current(guard);check(client.addressPrefix==="ckt","Use the independent QA Testnet client.");
     const result=await client.getTransactionNoCache(receipt.transactionHash);current(guard);
-    if(!result||result.status!=="committed")return {status:result?.status==="rejected"?"rejected"as const:result?"pending"as const:"unknown"as const,confirmations:0};
-    check(result.transaction.hash()===receipt.transactionHash&&ccc.hexFrom(result.transaction.toBytes())===receipt.transactionHex&&result.blockNumber!=null&&result.blockHash,"The canonical QA reward transaction or exact signed bytes are unavailable.");
+    if(!result)return {status:"unknown"as const,confirmations:0};
+    if(result.status!=="committed"&&result.status!=="rejected")return {status:"pending"as const,confirmations:0};
+    // The transaction hash excludes witnesses. A rejection of another signed
+    // version cannot establish that the saved transaction failed.
+    const exact=result.transaction?.hash()===receipt.transactionHash&&ccc.hexFrom(result.transaction.toBytes())===receipt.transactionHex;
+    if(result.status==="rejected")return {status:exact?"rejected"as const:"unknown"as const,confirmations:0};
+    check(exact&&result.blockNumber!=null&&result.blockHash,"The canonical QA reward transaction or exact signed bytes are unavailable.");
     const [header,tip,live]=await Promise.all([client.getHeaderByNumberNoCache(result.blockNumber),client.getTipHeader(),client.getCellLiveNoCache({txHash:receipt.transactionHash,index:0},true,true)]);current(guard);
     if(header?.hash!==result.blockHash)return {status:"unknown"as const,confirmations:0};
     check(!live||(live.cellOutput.eq(tx.outputs[0])&&live.outputData===tx.outputsData[0]),"The reviewed reward output has changed. Refresh its current state before continuing.");
@@ -99,8 +104,10 @@ export function createWorkflowSignedAction<P extends WorkflowActionIdentity,R ex
     }
     check(storage.getItem(archive)===raw&&storage.getItem(key)===null,"The receipt could not be archived. Keep it for recovery.");memories.get(storage)?.delete(key);
   }
-  async function archiveConfirmed(client:ccc.Client,receipt:R,guard:Guard=()=>true,storage:WorkflowSignedStorage=localStorage){
+  async function archiveConfirmed(client:ccc.Client,receipt:R,guard:Guard=()=>true,storage:WorkflowSignedStorage=localStorage,beforeArchive?:()=>Promise<void>){
     check((await confirmation(client,receipt,guard)).status==="confirmed","Keep the saved signature until six canonical confirmations.");current(guard);
+    if(beforeArchive)await beforeArchive();
+    current(guard);
     await archiveReceipt(receipt,"confirmed",storage);
   }
   async function archiveInvalidated(signer:ccc.Signer,receipt:R,guard:Guard=()=>true,storage:WorkflowSignedStorage=localStorage){

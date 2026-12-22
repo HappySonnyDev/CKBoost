@@ -2,6 +2,31 @@ import type { ccc } from "@ckb-ccc/connector-react";
 import { createContributorSigner } from "../contributor-transaction";
 
 describe("contributor wallet transaction boundary",()=>{
+  it("preserves the approval observer at signer entry while submissions wait for signOnlyTransaction",async()=>{
+    const calls:string[]=[];
+    const original={
+      client:{
+        async sendTransaction(this:ccc.Client, tx:ccc.TransactionLike){calls.push("fees");return this.sendTransactionNoCache(tx);},
+        async sendTransactionNoCache(){calls.push("rpc");return "0xabc";},
+      },
+      async sendTransaction(this:ccc.Signer,tx:ccc.TransactionLike){
+        calls.push("prepare");
+        return this.client.sendTransaction(await this.signOnlyTransaction(tx));
+      },
+      async signOnlyTransaction(tx:ccc.TransactionLike){calls.push("wallet");return tx;},
+    } as unknown as ccc.Signer;
+    const check=async()=>{calls.push("check");},broadcast=()=>{calls.push("broadcast");};
+    const reviewer=createContributorSigner(original,check,broadcast,true,undefined,()=>calls.push("approval"));
+    await reviewer.sendTransaction({});
+    expect(calls).toEqual(["check","approval","prepare","check","wallet","check","fees","check","broadcast","rpc"]);
+    calls.length=0;
+    const contributor=createContributorSigner(original,check,broadcast,true,undefined,{
+      onSigning:()=>calls.push("prompt"),onSigned:()=>calls.push("signed"),
+    });
+    await contributor.sendTransaction({});
+    expect(calls).toEqual(["check","prepare","check","prompt","wallet","signed","check","fees","check","broadcast","rpc"]);
+  });
+
   it("keeps wallet signing/multisig behavior and observes only the real client broadcast",async()=>{
     const order:string[]=[];
     const original={

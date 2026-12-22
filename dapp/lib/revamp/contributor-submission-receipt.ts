@@ -71,8 +71,24 @@ export function saveSubmissionAttempt(scope:Scope, questId:number, event:string,
   return record;
 }
 
-// Only bound read-only work. Receipt writes must happen after the deadline
-// resolves, so a late node response cannot consume a retryable receipt.
+// Apply this only to checks before the first send. A late read cannot reach
+// the wallet, save a receipt or call the writer. Retry one timed-out read
+// after signing, only while the same action is still active.
+export async function checkBeforeSend<T>(operation:"submission"|"deletion",read:()=>Promise<T>,
+  signed:boolean,current:()=>boolean):Promise<T> {
+  for(let attempt=0;;attempt++){
+    try {return await withProfileDeadline(read);}
+    catch(error){
+      if(!(error instanceof DiscoveryTimeoutError))throw error;
+      if(signed && attempt===0 && current())continue;
+      throw new Error(signed
+        ? `Checking the signed ${operation} timed out. Nothing was sent.`
+        : `Preparing the ${operation} timed out. Nothing was signed. Please try again.`);
+    }
+  }
+}
+
+// A late node response must not consume a retryable receipt.
 export async function withReceiptDeadline<T>(read:()=>Promise<T>) {
   try { return await withProfileDeadline(read); }
   catch(error) {
@@ -98,6 +114,7 @@ export async function checkSubmissionAttempt(scope:Scope, record:SubmissionAttem
     const reference=verifiedEvent(scope,result.transaction,record);
     return tip.number-result.blockNumber+1n>=BigInt(Math.max(6,target)) ? reference : null;
   });
+  check(signer.client===client && client.addressPrefix==="ckt","The wallet network changed. Reconnect the original contributor wallet.");
   check(current() && localStorage.getItem(key)===JSON.stringify(record),"The saved submission changed. Refresh this campaign.");
   if(event)localStorage.removeItem(key);
   return event;

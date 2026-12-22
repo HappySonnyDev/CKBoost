@@ -1,20 +1,36 @@
 "use client";
 import { useRewardSigning } from "./use-reward-signing";
 
-import {useEffect, useId, useMemo, useRef, useState, type ReactNode} from "react";
+import {lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode} from "react";
 import Link from "next/link";
 import {ccc} from "@ckb-ccc/connector-react";
 import {
   broadcastCompletionClaim, checkCompletionClaim, describeCompletionClaim, hasArchivedCompletionClaim, prepareCompletionClaim,
   readCompletionClaimReceipt, signCompletionClaim, type CompletionClaimPrepared, type CompletionClaimReceipt,
 } from "@/lib/revamp/completion-claims";
-import {claimSteps, readProfileMixedWinner, readTaskRewards, rewardLabel, type ClaimStep, type TaskReward} from "@/lib/revamp/profile-task-rewards";
+import {claimSteps, readTaskRewards, rewardLabel, type ClaimStep, type TaskReward} from "@/lib/revamp/profile-task-rewards";
+import {readProfileWinnerBonuses, type ProfileWinnerBonus} from "@/lib/revamp/profile-winner-bonuses";
+import {pendingWinnerSignature} from "@/lib/revamp/profile-winner-signing";
 import type {ProfileReadScope} from "@/lib/revamp/profile-model";
 import {FigmaIcon} from "./figma-icon";
 import {RevampButton} from "./ui";
 import styles from "./profile-task-claims.module.css";
 
 type Wallet = {signer: ccc.Signer; scope: ProfileReadScope; userId: string | null};
+const NativeWinner = lazy(() => import("./reward-workflow-claims").then(m => ({default:m.RewardWorkflowClaims})));
+const TokenWinner = lazy(() => import("./reward-workflow-qaudt").then(m => ({default:m.RewardWorkflowQaudt})));
+type ClaimQueue = {
+  account: Wallet;
+  campaigns: readonly string[];
+  bonuses: ProfileWinnerBonus[];
+  tasks: ClaimStep[];
+  index: number;
+  reviewing: boolean;
+};
+function sameBonus(a: ProfileWinnerBonus, b: ProfileWinnerBonus) {
+  return !b.pending && a.id === b.id && a.href === b.href && a.native === b.native && a.points === b.points &&
+    a.qaudt === b.qaudt && a.mainnetCkb === b.mainnetCkb && a.rank === b.rank && a.title === b.title;
+}
 type View = {
   account: Wallet;
   rows?: TaskReward[];
@@ -28,9 +44,12 @@ type View = {
 type Props = {
   scope: ProfileReadScope;
   userId: string | null;
-  mixedParticipant?: boolean;
+  campaignIds?: readonly string[];
+  loadingCampaigns?: boolean;
+  retryCampaigns?: () => void;
   onCount: (count: number) => void;
   onConfirmed: (receipt: CompletionClaimReceipt) => void;
+  onWinnerConfirmed?: () => void;
 };
 const explain = (e: unknown) => e instanceof Error ? e.message : "Could not check the task rewards. Please try again.";
 const explorer = (hash: string) => "https://pudge.explorer.nervos.org/transaction/" + hash;
@@ -126,7 +145,42 @@ function RewardRows({rows, disabled, select, children}: {
   </div>;
 }
 
-export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onConfirmed}: Props) {
+function WinnerRow({prize, allowClaim, allowRecovery, taskReceipt}: {
+  prize: ProfileWinnerBonus;
+  allowClaim: boolean;
+  allowRecovery: boolean;
+  taskReceipt: boolean;
+}) {
+  const sourceId = useId();
+  const place = prize.rank && ["", "1st", "2nd", "3rd"][prize.rank];
+  const confirm = taskReceipt ? "Check winner confirmation" : "Check confirmation";
+  const outside = prize.mainnetCkb ?? 0n;
+  const pointsOnly = outside > 0n && prize.points > 0n && !prize.native && !prize.qaudt;
+  return <div role="row" className={styles.row}>
+    <div role="cell" className={styles.source}>
+      <Link id={sourceId} prefetch={false} href={"/revamp/campaign/" + prize.id}>{prize.title.trim() || "Untitled campaign"}</Link>
+      <span>{place ? `Winner bonus · ${place} place` : "Winner bonus"}</span>
+    </div>
+    <div role="cell">
+      {prize.pending && !prize.points && !prize.native && !prize.qaudt ? "Pending confirmation" :
+        <div className={styles.amounts}>
+          {prize.points > 0n && <span><FigmaIcon name="trophy" size={16}/>{rewardLabel("points", prize.points)}</span>}
+          {prize.native > 0n && <span><FigmaIcon name="ckb" size={16}/>{rewardLabel("ckb", prize.native)}</span>}
+          {prize.qaudt > 0n && <span><FigmaIcon name="udt" size={16}/>{rewardLabel("qaudt", prize.qaudt)}</span>}
+          {outside > 0n && <span><FigmaIcon name="ckb" size={16}/>{ccc.fixedPointToString(outside)} CKB (Mainnet)</span>}
+        </div>}
+      {outside > 0n && <small className={styles.outside}>Mainnet CKB is paid separately by the organizer. Payment is unverified.</small>}
+    </div>
+    <div role="cell">
+      {(prize.pending ? allowRecovery : allowClaim) && <Link prefetch={false} className={styles.claim} href={prize.href}
+        aria-label={prize.pending ? confirm : pointsOnly ? "Claim points" : "Claim winner bonus"} aria-describedby={sourceId}>
+        {prize.pending ? confirm : pointsOnly ? "Claim points" : "Claim"}
+      </Link>}
+    </div>
+  </div>;
+}
+
+export function ProfileTaskClaims({scope, userId, campaignIds, loadingCampaigns, retryCampaigns, onCount, onConfirmed, onWinnerConfirmed}: Props) {
   const signer = ccc.useSigner();
   const {client} = ccc.useCcc();
   const account = useMemo(() => signer && signer.client === client ? {signer, scope, userId} : null, [signer, client, scope, userId]);
@@ -169,9 +223,11 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
       setView({account});
       void (async () => {
         try {
-          const pending = signing.get(nextKey(scope));
-          if (pending) {
-            await pending;
+          const taskRequest = signing.get(nextKey(scope));
+          const winnerRequest = pendingWinnerSignature(scope.lockHash);
+          if (taskRequest || winnerRequest) {
+            setView({account, status:"Waiting for the previous wallet request to finish…"});
+            await Promise.all([taskRequest, winnerRequest]);
             if (!valid()) return;
           }
           const saved = readCompletionClaimReceipt(scope.lockHash);
@@ -188,24 +244,49 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
     }
     return () => { stopped = true; active.current = null; };
   }, [account, attempt, scope, userId]);
-  const [winner, setWinner] = useState<{account: Wallet; data?: Awaited<ReturnType<typeof readProfileMixedWinner>>; error?: boolean}>();
-  const bonus = mixedParticipant && winner?.account === account ? winner : undefined;
-  const checkingBonus = !!(mixedParticipant && userId && !bonus);
-  const prize = bonus?.data;
+  const [bonusAttempt, setBonusAttempt] = useState(0);
+  const [batch, setBatch] = useState<ClaimQueue>();
+  const [winnerBusy, setWinnerBusy] = useState(false);
+  const batchTitle = useRef<HTMLHeadingElement>(null);
+  const queue = batch && batch.account === account && batch.campaigns === campaignIds ? batch : undefined;
+  const activeQueue = useRef<ClaimQueue | undefined>(undefined);
+  useEffect(() => { setBatch(undefined); }, [account, campaignIds]);
+  useEffect(() => {
+    activeQueue.current = queue;
+    if (queue && (document.activeElement === document.body || panel.current?.contains(document.activeElement))) {
+      batchTitle.current?.focus();
+    }
+    return () => { activeQueue.current = undefined; };
+  }, [queue]);
+  const [winner, setWinner] = useState<{account: Wallet; campaignIds: readonly string[]; bonuses: ProfileWinnerBonus[]; incomplete: boolean}>();
+  const bonus = winner?.account === account && winner.campaignIds === campaignIds ? winner : undefined;
+  const checkingBonus = !!(userId && (loadingCampaigns || (campaignIds?.length && !bonus)));
+  const bonusError = !!(userId && (retryCampaigns || bonus?.incomplete));
+  const prizes = bonus?.bonuses;
+  const hasPrizes = !!prizes?.length;
   useEffect(() => {
     setWinner(undefined);
-    if (!account || !mixedParticipant || !userId) return;
+    if (!account || !campaignIds?.length || !userId) return;
     let stopped = false;
     const valid = () => !stopped && active.current === account;
-    void readProfileMixedWinner(account.signer, scope, userId, valid).then(data => {
-      if (valid()) setWinner({account, data});
-    }, () => {
-      if (valid()) setWinner({account, error:true});
-    });
+    void (async () => {
+      try {
+        const request = pendingWinnerSignature(scope.lockHash);
+        if (request) {
+          await request;
+          if (!valid()) return;
+        }
+        const data = await readProfileWinnerBonuses(account.signer, scope, userId, campaignIds, valid);
+        if (valid()) setWinner({account, campaignIds, ...data});
+      } catch {
+        if (valid()) setWinner({account, campaignIds, bonuses:[], incomplete:true});
+      }
+    })();
     return () => { stopped = true; };
-  }, [account, mixedParticipant, scope, userId, attempt]);
+  }, [account, campaignIds, scope, userId, attempt, bonusAttempt]);
   // A saved transaction blocks further claims even before the next page load.
-  useEffect(() => { onCount(receipt ? 0 : (rows?.length ?? 0) + (prize && !prize.pending ? 1 : 0)); }, [onCount, rows, prize, receipt]);
+  const claimCount = !rows || receipt ? 0 : rows.length + (prizes?.filter(p => !p.pending).length ?? 0);
+  useEffect(() => { onCount(claimCount); }, [onCount, claimCount]);
 
   async function run(action: (signer: ccc.Signer, wallet: Wallet) => Promise<void>) {
     if (!account || !current() || running.current) return;
@@ -233,11 +314,16 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
         receipt: saved ?? prev?.receipt}));
     } finally {
       running.current = null;
-      if (current()) setBusy(null);
+      // The lock spans account changes. Release its visible state with it.
+      setBusy(null);
     }
   }
 
   function prepare(steps: ClaimStep[], origin: string) {
+    // Only the explicit hand-off from the end of this queue can start a task.
+    if (winnerBusy || pendingWinnerSignature(scope.lockHash) || (queue &&
+        (queue !== activeQueue.current || queue.index !== queue.bonuses.length || steps !== queue.tasks))) return;
+    if (queue) setBatch(undefined);
     void run(async (wallet, account) => {
       reviewOrigin.current = origin;
       const first = steps[0];
@@ -320,49 +406,91 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
     focusRequest.current = {account, trigger: document.activeElement, restore};
     setAttempt(n => n + 1);
   };
-  const pending = busy === account;
+  const pending = busy !== null;
   const details = review && describeCompletionClaim(review);
-  const inProgress = Boolean(review || pending);
+  const inProgress = Boolean(review || pending || queue || winnerBusy);
+  const canBatch = account && campaignIds && rows && prizes?.length && !checkingBonus && !bonusError &&
+    prizes.every(p => !p.pending);
+  function startBatch() {
+    if (inProgress || !canBatch || !account || !campaignIds || !prizes || !rows) return;
+    setBatch({account, campaigns:campaignIds, bonuses:prizes, tasks:claimSteps(rows), index:0, reviewing:true});
+  }
+  function finishBonus() {
+    if (!queue || activeQueue.current !== queue || !current()) return;
+    activeQueue.current = undefined;
+    setWinner(undefined);
+    setBonusAttempt(n => n + 1);
+    const index = queue.index + 1;
+    const finished = index === queue.bonuses.length && !queue.tasks.length;
+    if (finished) {
+      focusRequest.current = {account:queue.account, trigger:null};
+      setView({account:queue.account, rows, status:"Winner bonuses confirmed."});
+    }
+    setBatch(prev => prev !== queue ? prev : finished ? undefined : {...queue, index, reviewing:false});
+    onWinnerConfirmed?.();
+  }
+  const selectedBonus = queue?.bonuses[queue.index];
+  // The token pool remains responsible for a mixed award with zero token units.
+  const tokenKind = selectedBonus?.href.endsWith("/token-claims?asset=points") ? "points" :
+    selectedBonus?.href.endsWith("/token-claims?asset=qaudt") ? "qaudt" : null;
+  const inlineClaim = selectedBonus && {
+    actorLockHash:scope.lockHash, native:selectedBonus.native, units:tokenKind === "points" ? selectedBonus.points : selectedBonus.qaudt,
+    onConfirmed:finishBonus, onBusyChange:setWinnerBusy,
+  };
+  const changed = queue && !checkingBonus && (bonusError || !prizes || prizes.some(p => p.pending) ||
+    queue.bonuses.slice(queue.index).some(item => !prizes.some(p => sameBonus(item,p))));
   // The winner pool has its own receipt. Keep both recovery paths available
   // without opening a new claim while a task transaction is outstanding.
-  const recoverWinner = receipt && prize?.pending && !pending;
+  const recoverWinner = !pending && !preview;
   const tx = receipt?.transactionHash ?? lastHash;
-  const next = plan?.length && !review && !pending && !error ? plan[0] : null;
-  if (rows?.length === 0 && !tx && !error && !prize && !bonus?.error && !checkingBonus) return <section ref={panel} className={styles.panel} aria-label="Available to claim">
+  const next = plan?.length && !inProgress && !error ? plan[0] : null;
+  const feedback = !pending && status && <p key="feedback" role="status" data-claim-focus="status" tabIndex={-1}>{status}</p>;
+  if (!queue && rows?.length === 0 && !tx && !error && !hasPrizes && !bonusError && !checkingBonus) return <section ref={panel} className={styles.panel} aria-label="Available to claim">
     <div className={styles.empty}>
       <h2 tabIndex={-1}>Available to claim</h2>
-      <p>You’re caught up with your task rewards{bonus?.data === null ? " and winner bonuses" : ""}.</p>
+      <p>You’re caught up with your task rewards{bonus ? " and winner bonuses" : ""}.</p>
     </div>
+    {feedback}
   </section>;
   return <section ref={panel} className={styles.panel} aria-label="Available to claim" aria-busy={pending || checkingBonus}>
     {claimSigning.progress("Claim task rewards", pending, receipt, !!lastHash, error)}
     <div className={styles.heading}>
       <h2 tabIndex={-1}>Available to claim</h2>
-      {!!rows?.length && <RevampButton size="small" data-claim-focus="all" disabled={inProgress} onClick={() => prepare(claimSteps(rows), "all")}>{prize || checkingBonus || bonus?.error ? "Claim all task rewards" : "Claim all"}</RevampButton>}
-    </div>
-    {(prize || !!rows?.length) && <RewardRows rows={rows ?? []} disabled={inProgress}
-      select={row => prepare(claimSteps([row]), row.hash)}>
-      {prize && <div role="row" className={styles.row}>
-        <div role="cell" className={styles.source}>
-          <Link prefetch={false} href={"/revamp/campaign/" + prize.id}>{prize.title}</Link>
-          <span>Winner bonus · Place {prize.rank}</span>
-        </div>
-        <div role="cell"><div className={styles.amounts}>
-          {prize.points > 0n && <span><FigmaIcon name="trophy" size={16}/>{rewardLabel("points", prize.points)}</span>}
-          <span><FigmaIcon name="ckb" size={16}/>{rewardLabel("ckb", prize.native)}</span>
-        </div></div>
-        <div role="cell">
-          {((!inProgress && (rows || prize.pending)) || recoverWinner) && <Link prefetch={false} className={styles.claim} href={`/revamp/rewards/qa/${prize.id}/token-claims?asset=points`}>
-            {recoverWinner ? "Check winner confirmation" : prize.pending ? "Check confirmation" : "Claim winner bonus"}
-          </Link>}
-        </div>
+      {!queue && <div className={styles.buttons}>
+        {!!rows?.length && <RevampButton size="small" variant={canBatch ? "secondary" : "primary"} data-claim-focus="all" disabled={inProgress} onClick={() => prepare(claimSteps(rows), "all")}>{hasPrizes || checkingBonus || bonusError ? "Claim all task rewards" : "Claim all"}</RevampButton>}
+        {!!canBatch && <RevampButton size="small" disabled={inProgress} onClick={startBatch}>Claim all</RevampButton>}
       </div>}
+    </div>
+    {queue && <section className={styles.review} aria-label="Claim all rewards">
+      <h3 ref={batchTitle} tabIndex={-1}>{selectedBonus
+        ? `Winner bonus ${queue.index+1} of ${queue.bonuses.length} · ${selectedBonus.title}`
+        : "Winner bonuses confirmed"}</h3>
+      <p>Review and sign each transaction separately. Mainnet payments are not included.</p>
+      {checkingBonus ? <p role="status">Checking remaining bonuses…</p>
+        : changed ? <p role="alert">Your rewards changed or could not be verified. Close this review and check the updated rewards.</p>
+        : selectedBonus && inlineClaim ? queue.reviewing
+          ? <Suspense fallback={<p role="status">Loading bonus…</p>}>
+              {tokenKind
+                ? <TokenWinner key={selectedBonus.id} campaignTypeId={selectedBonus.id} tokenKind={tokenKind} mode="claims" inlineClaim={inlineClaim}/>
+                : <NativeWinner key={selectedBonus.id} campaignTypeId={selectedBonus.id} inlineClaim={inlineClaim}/>}
+            </Suspense>
+          : <RevampButton size="small" onClick={() => setBatch({...queue, reviewing:true})}>Review next bonus</RevampButton>
+        : <RevampButton size="small" disabled={winnerBusy} onClick={() => prepare(queue.tasks, "all")}>Review task rewards</RevampButton>}
+      <RevampButton variant="secondary" size="small" disabled={winnerBusy}
+        onClick={() => {setBatch(undefined); refresh(true);}}>Close review</RevampButton>
+    </section>}
+    {(hasPrizes || !!rows?.length) && <RewardRows rows={rows ?? []} disabled={inProgress}
+      select={row => prepare(claimSteps([row]), row.hash)}>
+      {prizes?.map(prize => <WinnerRow key={prize.id} prize={prize}
+        allowClaim={!!rows && !inProgress} allowRecovery={recoverWinner} taskReceipt={!!receipt}/>)}
     </RewardRows>}
-    {bonus?.error && !inProgress && <div className={styles.actions}>
-      <span role="alert">Could not verify the winner bonus.</span>
-      <RevampButton size="small" variant="secondary" onClick={() => setAttempt(n => n + 1)}>Refresh winner bonus</RevampButton>
+    {bonusError && recoverWinner && !checkingBonus && <div className={styles.actions}>
+      <span role="alert">Some winner bonuses could not be verified.</span>
+      <RevampButton size="small" variant="secondary" onClick={retryCampaigns ?? (() => setBonusAttempt(n => n + 1))}>Refresh winner bonuses</RevampButton>
     </div>}
-    {!review && (!rows || checkingBonus) && !status && !error && <p role="status">Checking your rewards…</p>}
+    {pending && busy !== account
+      ? <p role="status">Waiting for the previous wallet request to finish…</p>
+      : !review && (!rows || checkingBonus) && !status && !error && <p role="status">Checking your rewards…</p>}
     {review && details && <div className={styles.review} aria-label="Review reward claim" role="group">
       <strong data-claim-focus="review" tabIndex={-1}>{receipt ? "Claim transaction" : "Review claim"} · {rewardLabel(review.asset, BigInt(review.amountUnits))}</strong>
       {(plan?.length ?? 0) > 1 && <p>Each transaction needs a separate signature. Remaining after this one · {plan!.slice(1).map(s => rewardLabel(s.asset, s.amount)).join(", ")}</p>}
@@ -375,7 +503,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
         {receipt && <RevampButton variant="secondary" size="small" disabled={pending} data-claim-focus="check" onClick={confirm}>Check confirmation</RevampButton>}
       </div>
     </div>}
-    {!pending && status && <p role="status" data-claim-focus="status" tabIndex={-1}>{status}</p>}
+    {feedback}
     {tx && <a className={styles.tx} target="_blank" rel="noopener noreferrer" href={explorer(tx)}>View transaction · {tx}</a>}
     {error && <p data-claim-focus="error" tabIndex={-1} className={styles.error} role="alert">{error}</p>}
     {error && !receipt && <RevampButton variant="secondary" disabled={pending} size="small" onClick={() => refresh()}>Refresh rewards</RevampButton>}

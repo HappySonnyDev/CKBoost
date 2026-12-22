@@ -51,7 +51,7 @@ export function PublicContributorPage({lockHash}:{lockHash:string}){
  const key=["public-contributor",scope?.network,scope?.protocolHash,scope?.lockHash,scope?.protocolCell.outPoint.txHash];
  const identity=useQuery({queryKey:[...key,"identity"],enabled:Boolean(scope),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileIdentity(scope!,signal)});
  const points=useQuery({queryKey:[...key,"points"],enabled:Boolean(scope),retry:false,staleTime:30_000,queryFn:({signal})=>readProfilePoints(scope!,signal)});
- const campaigns=useQuery({queryKey:[...key,"campaigns",identity.dataUpdatedAt],enabled:Boolean(scope&&identity.data),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileCampaigns(scope!,identity.data!,signal)});
+ const campaigns=useQuery({queryKey:[...key,"approved-campaigns",identity.dataUpdatedAt],enabled:Boolean(scope&&identity.data),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileCampaigns(scope!,identity.data!,signal,"public")});
  const rewards=useQuery({queryKey:[...key,"rewards"],enabled:Boolean(scope),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileRewards(scope!,signal)});
  const badges=useQuery({queryKey:[...key,"badges"],enabled:Boolean(scope&&identity.data),retry:false,staleTime:30_000,queryFn:({signal})=>withProfileDeadline(()=>readProfileBadges({client:scope!.client,protocolCell:scope!.protocolCell,identity:identity.data!,isCurrent:()=>!signal.aborted}),signal,30_000)});
  const verifiedBadges=useVerifiedWinBadges(badges.data,scope?.client,scope?.protocolCell,identity.data);

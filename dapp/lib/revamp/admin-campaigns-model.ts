@@ -5,13 +5,13 @@ import {verifyCampaignOwnership} from "./campaign-permissions";
 import {getDiscoveryStatus, matchesDiscoveryStatus, type CampaignDiscoveryStatus} from "./campaign-discovery";
 import {profileTimestamp, readProfilePages, type ProfileReadScope} from "./profile-model";
 import {isOverviewAdmin, type AdminCampaignRecord} from "./admin-overview-model";
-import {campaignRejectionFor, type AdminCampaignRejection} from "./admin-registry-model";
+import {campaignRejectionFor, pendingRejectionFor, type AdminCampaignRejection, type PendingCampaignRejection} from "./admin-registry-model";
 
 export type AdminCampaignStatus = "under-review" | "rejected" | CampaignDiscoveryStatus;
 export type AdminCampaignFilter = AdminCampaignStatus | "all";
 export type AdminCampaignSort = "name" | "quests" | "organizer" | "created" | "start";
 export type AdminCampaignQuery = {status: AdminCampaignFilter; search: string; sort: AdminCampaignSort; direction: "asc" | "desc"; page: number};
-export type AdminCampaignRow = {id: string; title: string; questCount: number; organizerName: string; ownerLockHash: string | null; createdAt: number | null; startAt: number | null; endAt: number | null; status: AdminCampaignStatus; record: AdminCampaignRecord; rejection?: AdminCampaignRejection};
+export type AdminCampaignRow = {id: string; title: string; questCount: number; organizerName: string; ownerLockHash: string | null; createdAt: number | null; startAt: number | null; endAt: number | null; status: AdminCampaignStatus; record: AdminCampaignRecord; rejection?: AdminCampaignRejection; pendingRejection?:ccc.Hex};
 export const ADMIN_CAMPAIGNS_PAGE_SIZE = 10;
 export const ADMIN_CAMPAIGN_FILTERS: readonly AdminCampaignFilter[] = ["under-review", "all", "active", "upcoming", "completed", "ending-soon", "rejected"];
 const sorts: readonly AdminCampaignSort[] = ["name", "quests", "organizer", "created", "start"];
@@ -28,14 +28,15 @@ export function adminCampaignQueryString(query: AdminCampaignQuery): string {
 }
 export function adminCampaignReturnQuery(value: string | null): string {return adminCampaignQueryString(parseAdminCampaignQuery(new URLSearchParams(value ?? "")));}
 export function adminCampaignDetailHref(id: string, query: AdminCampaignQuery): string {return `/revamp/admin/campaigns/${encodeURIComponent(id)}?from=${encodeURIComponent(adminCampaignQueryString(query))}`;}
-export async function readCampaignReviewRegistry(scope: ProfileReadScope, signal?: AbortSignal) {
+export async function readCampaignReviewRegistry(scope: ProfileReadScope, signal?: AbortSignal, includePending=false) {
   if (scope.network !== "testnet" || !process.env.NEXT_PUBLIC_CKBOOST_ADMIN_REGISTRY) return null;
-  const {readAdminRegistry} = await import("./admin-registry-service");
+  const {readAdminRegistry,readPendingCampaignRejection} = await import("./admin-registry-service");
   const registry = await readAdminRegistry(scope, signal);
   if (!registry.available || !registry.data || !registry.cell) throw new Error("Campaign decisions unavailable. Refresh before reviewing.");
-  return {outPoint:registry.cell.outPoint, rejections:registry.data.campaignRejections ?? []};
+  const pending=includePending ? await readPendingCampaignRejection(scope,signal) : undefined;
+  return {outPoint:registry.cell.outPoint, rejections:registry.data.campaignRejections ?? [], ...pending && {pending}};
 }
-export function adminCampaignRows(scope: ProfileReadScope, records: readonly AdminCampaignRecord[], now = Date.now(), rejections?: AdminCampaignRejection[]): AdminCampaignRow[] {
+export function adminCampaignRows(scope: ProfileReadScope, records: readonly AdminCampaignRecord[], now = Date.now(), rejections?: AdminCampaignRejection[], pending?: PendingCampaignRejection): AdminCampaignRow[] {
   if (!isOverviewAdmin(scope)) throw new Error("Current platform Admin access is required.");
   const approved = new Set(scope.protocol.campaigns_approved.map(hash));
   return records.map(record => {
@@ -50,7 +51,8 @@ export function adminCampaignRows(scope: ProfileReadScope, records: readonly Adm
     if (startAt == null || endAt == null || endAt <= startAt) throw new Error(`Campaign ${data.metadata.title || record.id} has an invalid schedule.`);
     const rejection = !approved.has(record.id) ? campaignRejectionFor(rejections,record) : undefined;
     const status = approved.has(record.id) ? getDiscoveryStatus({startDate:startAt, endDate:endAt}, now) : rejection ? "rejected" : "under-review";
-    return {id: record.id, title: data.metadata.title || "Untitled campaign", questCount: data.quests.length, organizerName: campaignOrganizerName(scope.protocol, ownerLockHash), ownerLockHash, createdAt: profileTimestamp(data.created_at), startAt, endAt, status, rejection, record: {...record, data}};
+    const pendingRejection = status==="under-review" ? pendingRejectionFor(pending,record,scope.lockHash) : undefined;
+    return {id: record.id, title: data.metadata.title || "Untitled campaign", questCount: data.quests.length, organizerName: campaignOrganizerName(scope.protocol, ownerLockHash), ownerLockHash, createdAt: profileTimestamp(data.created_at), startAt, endAt, status, rejection, pendingRejection, record: {...record, data}};
   });
 }
 export function adminCampaignCounts(rows: readonly AdminCampaignRow[]) {return {total: rows.length, underReview: rows.filter(row => row.status === "under-review").length, active: rows.filter(row => row.status === "active" || row.status === "ending-soon").length, completed: rows.filter(row => row.status === "completed").length};}

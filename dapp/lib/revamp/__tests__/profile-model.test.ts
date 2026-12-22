@@ -155,6 +155,37 @@ describe("current profile chain facts", () => {
     jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells: [], lastCursor: "done"});
     await expect(readProfileCampaigns(f.scope, f.identity)).rejects.toThrow(/totals are unavailable/);
   });
+  it("limits public profile rows to approved IDs without changing the owner or admin read", async () => {
+    const {scope, identity, client, campaign} = fixture();
+    const approved = h("b"), rejected = h("c"), pending = h("d");
+    const cells = [campaign(rejected, [h("a")], scope.lockHash, [scope.lockHash]), campaign(approved), campaign(pending)];
+    scope.protocol.campaigns_approved = [approved];
+    identity.user.submission_records = [approved, rejected].map(campaign_type_id => ({
+      campaign_type_id, quest_id: 1, submission_timestamp: 1700000000n, submission_content: "nevent-real",
+    }));
+    jest.mocked(client.findCellsPaged).mockResolvedValue({cells, lastCursor: "done"});
+    const publicRows = await readProfileCampaigns(scope, identity, undefined, "public");
+    expect(publicRows.created.map(row => row.id)).toEqual([approved]);
+    expect(publicRows.participated).toEqual([{id: approved, title: "Real campaign", questsSubmitted: 1, pointsEarned: 5n}]);
+    expect(publicRows.activities.map(row => row.campaignId)).toEqual([approved]);
+    expect(publicRows.reviewerAssigned).toBe(false);
+    expect(client.findCellsPaged).toHaveBeenCalledTimes(1);
+    expect(identity.user.submission_records).toHaveLength(2);
+    const all = await readProfileCampaigns(scope, identity);
+    expect(all.created).toHaveLength(3);
+    expect(all.activities).toHaveLength(2);
+    expect(all.reviewerAssigned).toBe(true);
+  });
+  it("skips private-only campaigns without suppressing failures for approved records", async () => {
+    const {scope, identity, client} = fixture();
+    identity.user.submission_records = [{campaign_type_id: h("b"), quest_id: 1, submission_timestamp: 1700000000n, submission_content: "proof"}];
+    await expect(readProfileCampaigns(scope, identity, undefined, "public")).resolves.toMatchObject({
+      created: [], participated: [], activities: [],
+    });
+    expect(client.findCellsPaged).not.toHaveBeenCalled();
+    scope.protocol.campaigns_approved = [h("b")];
+    await expect(readProfileCampaigns(scope, identity, undefined, "public")).rejects.toThrow(/totals are unavailable/);
+  });
   it("binds lazy positive wallet history to returned wallet/protocol/type without guessing campaign or earned date", async () => {
     const f = fixture();
     const payload = {address: f.scope.address, protocolTypeHash: f.scope.protocolHash, pointsTypeScript: profilePointsType(f.scope), transactions: [{txHash: h("e"), netPoints: "1"}]};

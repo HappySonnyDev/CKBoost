@@ -184,7 +184,7 @@ export function buildProfileCampaignData(scope: ProfileReadScope, identity: Prof
   activities.sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0));
   return {participated, created, activities, reviewerAssigned, approvedPoints};
 }
-export async function withProfileDeadline<T>(read: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal, milliseconds = 20_000): Promise<T> {
+export async function withProfileDeadline<T>(read: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal, milliseconds = 20_000, timeoutMessage = "The profile request timed out. Please retry this section."): Promise<T> {
   if (signal?.aborted) throw discoveryAbortError();
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -194,20 +194,30 @@ export async function withProfileDeadline<T>(read: (signal: AbortSignal) => Prom
   const timer = setTimeout(() => {timedOut = true; controller.abort();}, milliseconds);
   try {
     return await Promise.race([read(controller.signal), new Promise<never>((_, reject) => {
-      const fail = () => { const error = timedOut ? new DiscoveryTimeoutError() : discoveryAbortError(); if (timedOut) error.message = "The profile request timed out. Please retry this section."; reject(error); };
+      const fail = () => { const error = timedOut ? new DiscoveryTimeoutError() : discoveryAbortError(); if (timedOut) error.message = timeoutMessage; reject(error); };
       if (controller.signal.aborted) fail();
       else controller.signal.addEventListener("abort", fail, {once: true});
     })]);
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", cancel); }
 }
-export async function readProfileCampaigns(scope: ProfileReadScope, identity: ProfileIdentity, signal?: AbortSignal): Promise<ProfileCampaignData> {
+export async function readProfileCampaigns(scope: ProfileReadScope, identity: ProfileIdentity, signal?: AbortSignal, visibility: "all" | "public" = "all"): Promise<ProfileCampaignData> {
+  // Public profiles follow the discovery allowlist. An ownership scan or a
+  // historical submission must never bring an unlisted campaign into the feed.
+  const visible = new Set(scope.protocol.campaigns_approved.map(hash));
+  const user = identity.user;
+  if (visibility === "all") {
+    for (const record of user?.submission_records ?? []) visible.add(hash(record.campaign_type_id));
+  } else if (user) {
+    const submission_records = user.submission_records.filter(record => visible.has(hash(record.campaign_type_id)));
+    identity = {...identity, user: {...user, submission_records}};
+  }
+  const ids = [...visible];
+  if (ids.length > PROFILE_MAX_CAMPAIGNS) throw new Error("This profile needs more campaigns than the current query limit. Campaign totals are unavailable.");
   const code = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash);
   const ownerLock = ccc.Script.from({codeHash: hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_protocol_lock_code_hash),
     hashType: scope.protocolCell.cellOutput.lock.hashType, args: ccc.hexFrom(ConnectedTypeID.encode({type_id: scope.lockHash, connected_key: scope.protocolHash}))});
-  const ownPromise = readProfilePages(scope, {script: ownerLock, scriptType: "lock", scriptSearchMode: "exact", withData: true,
+  const ownPromise = visibility === "public" ? [] : readProfilePages(scope, {script: ownerLock, scriptType: "lock", scriptSearchMode: "exact", withData: true,
     filter: {script: {codeHash: code, hashType: "type", args: "0x"}}}, `owned:${scope.protocolHash}:${code}:${scope.lockHash}`, signal);
-  const ids = [...new Set([...scope.protocol.campaigns_approved.map(hash), ...(identity.user?.submission_records ?? []).map(record => hash(record.campaign_type_id))])];
-  if (ids.length > PROFILE_MAX_CAMPAIGNS) throw new Error("This profile needs more campaigns than the current query limit. Campaign totals are unavailable.");
   const campaignScope = {protocolTypeHash: scope.protocolHash, campaignCodeHash: code};
   const recordsPromise = loadDiscoveryCampaigns<ccc.Cell>({ids, signal,
     fetchBatch: (requested, onRecord) => readDiscoveryCampaignBatch({client: scope.client, scope: campaignScope, ids: requested, signal, onRecord}),

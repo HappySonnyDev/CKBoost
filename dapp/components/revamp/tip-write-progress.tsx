@@ -12,9 +12,11 @@ export function TipWriteProgress({title, operation, detail}: {
 }) {
   const phase = operation?.phase;
   const stage = phase === "signing" ? "wallet"
+    : phase === "validating" ? "submitting"
     : phase === "submitting" || phase === "confirming" || phase === "confirmed" ? phase
     : "preparing";
-  const status = stage === "preparing" ? "Preparing the transaction and verifying current protocol permissions…"
+  const status = phase === "validating" ? "Checking your signed vote before submission. No further signature is needed."
+    : stage === "preparing" ? "Preparing the transaction and verifying current protocol permissions…"
     : stage === "confirming" ? "Checking the transaction. No additional signature is requested." : undefined;
   return <SigningProgress title={title} stage={stage} txHash={operation?.transactionHash} detail={detail ?? status}/>;
 }

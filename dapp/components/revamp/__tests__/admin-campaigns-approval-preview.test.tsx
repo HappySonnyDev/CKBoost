@@ -156,6 +156,37 @@ it("requires a public reason, supports cancellation and only checks the same sav
   expect(mockRejection.mock.calls[1][5].confirmOnly).toBe(hash);
   expect(mockWallet).not.toHaveBeenCalled();
 });
+it("keeps list and detail read-only after reloading an unresolved rejection",async()=>{
+  const hash=mockFixture.protocolCell.outPoint.txHash;
+  const page=render(detail());
+  fireEvent.click(screen.getByRole("button",{name:"Reject campaign"}));
+  fireEvent.change(screen.getByRole("textbox"),{target:{value:"Missing proof"}});
+  mockRejection.mockImplementationOnce(async (_scope,_signer,_record,_reason,_guard,options)=>{
+    options.onPending(hash);
+    throw Error("Confirmation unavailable");
+  });
+  fireEvent.click(screen.getByRole("button",{name:"Continue to wallet"}));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Confirmation unavailable");
+  page.unmount();
+  mockRows=[{...mockRows[0],pendingRejection:hash}];
+  const queue=render(list());
+  expect(screen.queryByRole("button",{name:"Approve"})).toBeNull();
+  expect(screen.getByRole("link",{name:"Check rejection"})).toHaveAttribute("href",expect.stringContaining(mockFixture.campaignId));
+  queue.unmount();
+  render(detail());
+  expect(screen.getByRole("button",{name:"Approve campaign"})).toBeDisabled();
+  fireEvent.click(screen.getByRole("button",{name:"Check rejection"}));
+  expect(screen.getByText(hash)).toBeVisible();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Continue to wallet"})).toBeNull();
+  expect(mockRejection).toHaveBeenCalledTimes(1);
+  mockRejection.mockResolvedValueOnce({transactionHash:hash});
+  fireEvent.click(screen.getByRole("button",{name:"Check confirmation"}));
+  await waitFor(()=>expect(mockReload).toHaveBeenCalledTimes(1));
+  expect(mockRejection.mock.calls[1][3]).toBe("");
+  expect(mockRejection.mock.calls[1][5].confirmOnly).toBe(hash);
+  expect(mockWallet).not.toHaveBeenCalled();
+});
 it("shows the recorded reason on the matching rejected detail and removes the actions without claiming public approval",()=>{
   const {campaignCell, campaignId, scope}=mockFixture;
   mockRows=adminCampaignRows(scope,[mockFixture.campaign],mockFixture.now,[{

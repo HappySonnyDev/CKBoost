@@ -46,9 +46,33 @@ export type ReviewApprovalState = {
   };
 };
 
-const messageOf = (error: unknown) => error instanceof Error ? error.message : "Unable to load submissions.";
+const messageOf = (error: unknown) => error instanceof Error && error.message.trim() ? error.message : "Unable to load submissions.";
 const vectorHex = (values: readonly ccc.HexLike[]) => values.map(value => ccc.hexFrom(value));
 const pendingMessage = "Confirmation is still pending. Check this transaction before approving again.";
+
+// Only isolated QA approvals have a durable receipt. The CCC waiter may reuse
+// a cached inclusion, so verify that very inclusion against the latest chain
+// before applying its campaign output or dropping the receipt.
+async function canonicalApproval(
+  client: ccc.Client, hash: ccc.Hex, observed: ccc.ClientTransactionResponse,
+  target: number, isCurrent: () => boolean
+) {
+  const {blockNumber, blockHash} = observed;
+  if (!isCurrent() || client.addressPrefix !== "ckt" || blockNumber == null || blockNumber < 0n ||
+      !blockHash || !/^0x[0-9a-f]{64}$/i.test(blockHash)) throw Error(pendingMessage);
+  return withReviewDeadline(async active => {
+    const [fresh, tip] = await Promise.all([client.getTransactionNoCache(hash), client.getTipHeader()]);
+    if (!active() || fresh?.status !== "committed" || fresh.blockNumber !== blockNumber ||
+        fresh.blockHash !== blockHash || fresh.transaction.hash() !== hash ||
+        fresh.transaction.hashFull() !== observed.transaction.hashFull() ||
+        tip.number - blockNumber + 1n < BigInt(target)) throw Error(pendingMessage);
+    // Check by height after reading the tip. Looking up the observed block by
+    // hash alone would also find a block that fell off the canonical chain.
+    const header = await client.getHeaderByNumberNoCache(blockNumber);
+    if (!active() || header?.number !== blockNumber || header.hash !== blockHash) throw Error(pendingMessage);
+    return {tx:fresh.transaction, confirmedAt:Number(header.timestamp) || undefined};
+  }, REVIEW_AUTH_TIMEOUT_MS, pendingMessage, isCurrent);
+}
 
 /** Read both protocol membership and campaign assignments before exposing the
  * queue, and again at the approval boundary. No cached global role flag grants
@@ -197,9 +221,10 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
   const request = useRef(0);
   const invalidateReads = useCallback(() => { request.current++; }, []);
   const current = useRef({signer, campaignTypeId, epoch: 0});
+  const [walletRevision, setWalletRevision] = useState(0);
   if (current.current.signer !== signer || current.current.campaignTypeId !== campaignTypeId) current.current = {signer, campaignTypeId, epoch: current.current.epoch + 1};
   const approvalLock = useRef(false);
-  const pendingContext = useRef<{signer: ccc.Signer; campaignTypeId: string; epoch: number; context: ReviewContext; state: ReviewApprovalState; receipt?: ReviewReceipt} | null>(null);
+  const pendingContext = useRef<{signer: ccc.Signer; campaignTypeId: string; epoch: number; context: ReviewContext; state: ReviewApprovalState; receipt?: ReviewReceipt; signedHash?: ccc.Hex} | null>(null);
   const confirmationWait = useRef<typeof pendingContext.current>(null);
 
   const restoreApproval = useCallback((context: ReviewContext) => {
@@ -279,6 +304,16 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     }
   }, [signer, campaignTypeId, deny, restoreApproval]);
 
+  useEffect(() => signer?.onReplaced?.(() => {
+    // The connector may reuse its signer. Invalidate the old queue before
+    // any in-flight scan, export or approval can finish with the new wallet.
+    current.current.epoch++;
+    dropQueue();
+    setAccess("loading");
+    setApproval(null);
+    setWalletRevision(revision => revision + 1);
+  }), [signer, walletRevision, dropQueue]);
+
   useEffect(() => {
     setApprovalTimes({});
     if (pendingContext.current?.receipt) {
@@ -295,13 +330,16 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       if (!cancelled) return refresh(true);
     });
     return () => { cancelled = true; invalidateReads(); };
-  }, [refresh, invalidateReads]);
+  }, [refresh, invalidateReads, walletRevision]);
 
   const waitForApproval = useCallback(async () => {
     const pending = pendingContext.current;
     if (!pending?.state.txHash || confirmationWait.current === pending) return;
     confirmationWait.current = pending;
     const hash = pending.state.txHash as ccc.Hex;
+    const signedHash = pending.receipt?.signedHash ?? pending.signedHash;
+    const matchesApproval = (tx?: ccc.Transaction) => tx?.hash() === hash &&
+      (signedHash === undefined || tx.hashFull() === signedHash);
     const sameScope = () => current.current.signer === pending.signer &&
       current.current.campaignTypeId === pending.campaignTypeId && current.current.epoch === pending.epoch;
     const viewer = {actorLockHash:pending.context.lockHash, campaignTypeId:pending.campaignTypeId};
@@ -319,7 +357,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
         const key = reviewReceiptKey(pending.signer.client, fresh.protocolCell.cellOutput.type?.hash(), pending.campaignTypeId, fresh.lockHash);
         if (fresh.capabilities.canViewSubmissions && key === receipt.key) {
           const saved = readReviewReceipt(key);
-          if (!saved || saved.txHash === hash) return fresh;
+          if (!saved || (saved.txHash === hash && saved.signedHash === signedHash)) return fresh;
         }
       } catch {
         if (!active()) return;
@@ -343,13 +381,24 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     setApproval({...pending.state, phase: "confirming", message: undefined});
     let receivedConfirmedTransaction = false;
     try {
-      const receipt = await pending.signer.client.waitTransaction(hash, confirmationTarget, 180000, 3000);
+      const client = pending.signer.client;
+      // CCC counts blocks *after* inclusion. QA counts the inclusion block
+      // as confirmation one, as do the funding receipts and the status badge.
+      const target = pending.receipt ? Math.max(6, confirmationTarget) : confirmationTarget;
+      if (pending.receipt && !Number.isSafeInteger(target)) throw Error(pendingMessage);
+      const receipt = await client.waitTransaction(hash, pending.receipt ? target - 1 : target, 180000, 3000);
       if (receipt?.status !== "committed") throw new Error("Transaction is still awaiting confirmation.");
-      if (pending.receipt && receipt.transaction.hash() !== hash) throw Error("The node returned another transaction.");
+      if ((pending.receipt || signedHash) && !matchesApproval(receipt.transaction)) throw Error("The node returned another transaction.");
       receivedConfirmedTransaction = true;
+      let tx = receipt.transaction;
       let confirmedAt: number | undefined;
-      try { confirmedAt = Number((await pending.signer.client.getTransactionWithHeader(hash))?.header?.timestamp) || undefined; } catch { /* Receipt confirmation is sufficient; time is optional. */ }
-      const tx = receipt.transaction, previousCell = pending.context.campaignCell;
+      if (pending.receipt) {
+        ({tx, confirmedAt} = await canonicalApproval(client, hash, receipt, target,
+          () => sameScope() && pendingContext.current === pending && pending.signer.client === client));
+      } else {
+        try { confirmedAt = Number((await pending.signer.client.getTransactionWithHeader(hash))?.header?.timestamp) || undefined; } catch { /* Receipt confirmation is sufficient; time is optional. */ }
+      }
+      const previousCell = pending.context.campaignCell;
       const input = pending.receipt
         ? {txHash:pending.receipt.input.txHash, index:BigInt(pending.receipt.input.index)}
         : previousCell.outPoint;
@@ -370,6 +419,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       if (pending.state.userTypeIds.some(id => !accepted.has(normalizeReviewId(id)))) throw new Error("Confirmed transaction did not approve all selected submissions. Refresh to inspect their current status.");
       const live = pending.receipt ? await currentReceiptContext() : pending.context;
       if (!live) return;
+      if (pending.receipt && pending.signer.client !== client) throw Error(pendingMessage);
       if (pending.receipt) clearReviewReceipt(pending.receipt);
       if (sameScope()) {
         // Keep any newer campaign revision and the viewer's live permissions.
@@ -387,10 +437,13 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       approvalLock.current = false;
       setOperationBusy(false);
     } catch (failure) {
-      let status: string | undefined;
+      let rejected = false;
       try {
-        const result = await pending.signer.client.getTransactionNoCache(hash);
-        if (!pending.receipt || result?.transaction.hash() === hash) status = result?.status;
+        const result = receivedConfirmedTransaction ? undefined : await pending.signer.client.getTransactionNoCache(hash);
+        // A legacy QA receipt can still confirm the campaign mutation above.
+        // Without its witness digest, a rejection cannot unlock another send.
+        rejected = !receivedConfirmedTransaction && result?.status === "rejected" &&
+          (!pending.receipt || !!signedHash) && matchesApproval(result.transaction);
       } catch { /* An unavailable RPC is not a rejected transaction. */ }
       if (pending.receipt) {
         const live = await currentReceiptContext();
@@ -401,13 +454,11 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
           ? {...previous, context:{...previous.context, capabilities:live.capabilities}}
           : previous);
       }
-      const finalFailure = pending.receipt
-        ? !receivedConfirmedTransaction && status === "rejected"
-        : status === "rejected" || receivedConfirmedTransaction;
+      const finalFailure = rejected || (!pending.receipt && receivedConfirmedTransaction);
       if (pending.receipt && finalFailure) clearReviewReceipt(pending.receipt);
       setApproval({...pending.state, phase: finalFailure ? "error" : "pending",
-        feedback: sameScope() && !receivedConfirmedTransaction && status === "rejected" ? {...viewer, result:"rejected"} : undefined,
-        message: finalFailure ? (pending.receipt ? "The network rejected this approval." : messageOf(failure))
+        feedback: sameScope() && rejected ? {...viewer, result:"rejected"} : undefined,
+        message: rejected ? "The network rejected this approval."
           : receivedConfirmedTransaction ? messageOf(failure) : pendingMessage});
       if (finalFailure) {pendingContext.current = null; approvalLock.current = false;setOperationBusy(false);}
     } finally {
@@ -459,7 +510,9 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     const viewer = {actorLockHash:dataset.context.lockHash, campaignTypeId};
     const funded = takeReviewFundingReturn(signer, {...viewer, questId, userTypeIds:state.userTypeIds});
     let requestingApproval = false;
+    let walletRequested = false;
     let recorded = false;
+    let signedHash: ccc.Hex | undefined;
     let funding: CompletionFundingRequirement | undefined;
     setApproval(state);
     try {
@@ -509,7 +562,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       const rememberAttempt = (txHash: ccc.Hex) => {
         if (!key) return;
         const point = context.campaignCell.outPoint;
-        const receipt: ReviewReceipt = {key, txHash, questId, userTypeIds:state.userTypeIds,
+        const receipt: ReviewReceipt = {key, txHash, signedHash, questId, userTypeIds:state.userTypeIds,
           input:{txHash:point.txHash, index:String(point.index)}};
         saveReviewReceipt(receipt);
         recorded = true;
@@ -535,15 +588,21 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
           assertScope();
         }
       }, transaction => {
+        const signed = ccc.Transaction.from(transaction);
+        signedHash = signed.hashFull();
         if (key) {
           assertScope();
           if (activeQueue.current !== dataset) throw Error("The approval queue is no longer active.");
-          rememberAttempt(ccc.Transaction.from(transaction).hash());
+          rememberAttempt(signed.hash());
         } else if (isScopeCurrent()) setApproval({...state, phase:"submitting"});
       }, !!key || context.capabilities.roles.reviewerEdit, undefined, () => {
-        if (isScopeCurrent()) setApproval({...state, phase: "signing"});
+        assertScope();
+        walletRequested = true;
+        setApproval({...state, phase: "signing"});
       });
       const service = createReviewService(guardedSigner, context, true);
+      // Contract execution and fee preparation can fail before the wallet is called.
+      setApproval({...state, message: "Preparing the approval transaction…"});
       requestingApproval = true;
       // The same-protocol campaign input authorizes exact Points minting for
       // the real reviewer. No server administrator co-signature is needed.
@@ -561,7 +620,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
         if (!pendingContext.current) rememberAttempt(txHash as ccc.Hex);
         if (pendingContext.current?.state.txHash !== txHash) throw Error("The node returned another transaction.");
       } else {
-        pendingContext.current = {signer, campaignTypeId, epoch, context, state: {...state, txHash}};
+        pendingContext.current = {signer, campaignTypeId, epoch, context, state: {...state, txHash}, signedHash};
       }
       setApproval({...state, phase: "confirming", txHash});
       await waitForApproval();
@@ -575,9 +634,21 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       } else if (!pending) {
         approvalLock.current = false;
         setOperationBusy(false);
-        if (isScopeCurrent()) setApproval({...state, phase: "error", message: messageOf(failure), funding,
-          feedback: requestingApproval && walletRequestCanceled(failure)
-            ? {...viewer, result: funded ? "funded-canceled" : "canceled"} : undefined});
+        if (isScopeCurrent()) {
+          const canceled = requestingApproval && walletRequestCanceled(failure);
+          // Keep the outcome visible after the temporary wallet notice disappears.
+          const noDetail = !(failure instanceof Error && failure.message.trim());
+          const detail = noDetail && requestingApproval
+            ? walletRequested
+              ? "The wallet request did not complete. Check your wallet before trying again."
+              : "Could not prepare the approval. No signature was requested. Refresh the submissions and try again."
+            : messageOf(failure);
+          const message = !canceled ? detail : funded
+            ? "Your deposit was confirmed. You canceled the approval. Review the pending submissions before retrying."
+            : "You canceled the approval in your wallet.";
+          setApproval({...state, phase: "error", message, funding,
+            feedback: canceled ? {...viewer, result: funded ? "funded-canceled" : "canceled"} : undefined});
+        }
       }
     }
   }, [signer, dataset, campaignTypeId, waitForApproval, invalidateReads, readActionContext, restoreApproval]);

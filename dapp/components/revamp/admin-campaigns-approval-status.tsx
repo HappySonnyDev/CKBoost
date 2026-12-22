@@ -46,14 +46,20 @@ export function AdminCampaignApprovalStatus({approval, network, approvedCampaign
       <section role={op.phase === "error" ? "alert" : "status"} className={op.phase === "error" ? styles.error : styles.transaction}>
         <strong>{op.phase === "error" ? "Campaign approval needs attention" :
           approvedCampaignId === op.campaignId ? "Approval receipt" : "Campaign approval confirmed"}</strong>
+        {op.detail && <p>{op.detail}</p>}
         {op.error && <p>{op.error}</p>}
         {current ? pendingRow(current) : op.transactionHash &&
           <a href={endpoint + "/transaction/" + op.transactionHash} target="_blank" rel="noreferrer">{op.transactionHash}</a>}
       </section> :
-      <SigningProgress title="Campaign approval" stage={op.phase === "checking" ? "preparing" :
-        op.phase === "signing" ? "wallet" : op.phase === "broadcasting" ? "submitting" : "confirming"}
+      <SigningProgress title="Campaign approval" stage={op.phase === "checking" || op.phase === "preparing" ? "preparing" :
+        op.phase === "signing" ? "wallet" :
+        op.phase === "verifying" || op.phase === "broadcasting" ? "submitting" : "confirming"}
         detail={op.phase === "checking" ? "Checking the current protocol and campaign…" :
+          op.phase === "preparing" ? "Preparing approval. No signature is needed yet." :
           op.phase === "signing" ? "Confirm campaign approval in your wallet" :
+          op.phase === "verifying" ? "Checking the signed approval. No further signature is needed." :
+          op.phase === "broadcasting" ? "Broadcasting the signed approval…" :
+          op.phase === "confirming" ? "Approval submitted · checking confirmation" :
           op.phase === "waiting" ? "Awaiting confirmation" : undefined}
         txHash={op.transactionHash} paused={op.phase === "waiting"}>
         {op.detail && <p>{op.detail}</p>}

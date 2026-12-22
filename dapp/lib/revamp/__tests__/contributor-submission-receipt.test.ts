@@ -80,6 +80,100 @@ function setup(){
   return {...f,scope,input,tx,read,tip,block,send,confirmed,render,userTypeId};
 }
 
+function pause(){
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  return {gate,release};
+}
+
+it("shows QA wallet progress at the actual prompt and checks the signature before recording any send",async()=>{
+  const f=setup(),{result}=f.render();
+  const prepare=pause(),prompt=pause(),check=pause();
+  const refresh=jest.mocked(refreshContributorFacts),read=refresh.getMockImplementation()!;
+  f.prepare.mockImplementationOnce(async tx=>{await prepare.gate;return tx;});
+  f.signOnly.mockImplementationOnce(async tx=>{
+    await prompt.gate;
+    refresh.mockImplementationOnce(async(...args)=>{await check.gate;return read(...args);});
+    return tx;
+  });
+  let pending!:Promise<void>;
+  await act(async()=>{pending=result.current.submit(f.input);});
+  expect(f.prepare).toHaveBeenCalledTimes(1);
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(result.current.transaction).toMatchObject({stage:"signing",walletStarted:false,neventId:event});
+  await act(async()=>prepare.release());
+  expect(f.signOnly).toHaveBeenCalledTimes(1);
+  expect(result.current.transaction).toMatchObject({stage:"signing",walletStarted:true});
+  expect(result.current.transaction?.signatureReceived).toBeFalsy();
+  await act(async()=>prompt.release());
+  expect(result.current.transaction).toMatchObject({stage:"signing",signatureReceived:true});
+  expect(result.current.transaction?.txHash).toBeUndefined();
+  expect(readSubmissionAttempt(f.scope)).toBeNull();
+  expect(f.send).not.toHaveBeenCalled();
+  await act(async()=>{check.release();await pending;});
+  expect(result.current.transaction).toMatchObject({stage:"error",txHash:f.tx.hash(),error:"Lost response"});
+  expect(f.send).toHaveBeenCalledTimes(1);
+});
+
+it.each(["cancel","network change","permission change"])("blocks a QA send at its final no-cache check on %s",async cause=>{
+  const f=setup(),{result}=f.render(),check=pause();
+  const refresh=jest.mocked(refreshContributorFacts),read=refresh.getMockImplementation()!;
+  const send=f.client.sendTransaction;
+  f.client.sendTransaction=async function(...args){
+    refresh.mockImplementationOnce(async(...params)=>{
+      await check.gate;
+      if(cause==="permission change")throw Error("Results are published.");
+      return read(...params);
+    });
+    return send.apply(this,args);
+  };
+  let pending!:Promise<void>;
+  await act(async()=>{pending=result.current.submit(f.input);});
+  expect(result.current.transaction?.signatureReceived).toBe(true);
+  if(cause==="cancel")act(()=>result.current.cancel());
+  if(cause==="network change")Object.assign(f.signer,{client:rewardQaFixture().client});
+  await act(async()=>{check.release();await pending;});
+  if(cause==="cancel")expect(result.current.transaction).toBeNull();
+  else expect(result.current.transaction).toMatchObject({stage:"error",signatureReceived:true});
+  expect(readSubmissionAttempt(f.scope)).toBeNull();
+  expect(f.signOnly).toHaveBeenCalledTimes(1);
+  expect(f.rawSend).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it.each(["prepare","signed","retry succeeds"])("bounds QA fact reads without retrying a signature, upload or send (%s)",async phase=>{
+  const f=setup(),{result}=f.render(),check=pause();
+  const refresh=jest.mocked(refreshContributorFacts),read=refresh.getMockImplementation()!;
+  const stall=jest.fn(async(...args:Parameters<typeof refreshContributorFacts>)=>{await check.gate;return read(...args);});
+  if(phase==="prepare")refresh.mockImplementationOnce(stall);
+  else f.signOnly.mockImplementationOnce(async tx=>{
+    refresh.mockImplementationOnce(stall);
+    if(phase==="signed")refresh.mockImplementationOnce(stall);
+    return tx;
+  });
+  jest.useFakeTimers();
+  try{
+    await act(async()=>{void result.current.submit(f.input);await jest.advanceTimersByTimeAsync(20_001);});
+    if(phase==="signed"){
+      expect(result.current.transaction).toMatchObject({stage:"signing",signatureReceived:true});
+      expect(f.send).not.toHaveBeenCalled();
+      await act(async()=>jest.advanceTimersByTimeAsync(20_001));
+    }
+    if(phase==="retry succeeds"){
+      expect(result.current.transaction).toMatchObject({stage:"error",txHash:f.tx.hash(),error:"Lost response"});
+    }else{
+      expect(result.current.transaction?.error).toMatch(phase==="signed"?/signed submission timed out.*nothing was sent/i:/preparing.*timed out.*nothing was signed/i);
+      expect(readSubmissionAttempt(f.scope)).toBeNull();
+    }
+    await act(async()=>{check.release();await jest.advanceTimersByTimeAsync(1);});
+    expect(stall).toHaveBeenCalledTimes(phase==="signed"?2:1);
+    for(const fn of [mockPublish,f.signOnly])expect(fn).toHaveBeenCalledTimes(phase==="prepare"?0:1);
+    expect(f.send).toHaveBeenCalledTimes(phase==="retry succeeds"?1:0);
+    expect(f.rawSend).not.toHaveBeenCalled();
+    expect(f.confirmed).not.toHaveBeenCalled();
+  }finally{check.release();jest.useRealTimers();}
+});
+
 it("saves only digests and original ID before a lost response, restores on reload and checks the same transaction without replay",async()=>{
   const f=setup(),first=f.render();
   f.send.mockImplementation(async()=>{
@@ -108,6 +202,21 @@ it("saves only digests and original ID before a lost response, restores on reloa
   await act(async()=>result.current.retry());
   expect(result.current.transaction).toMatchObject({stage:"confirmed",txHash:f.tx.hash(),neventId:event});
   expect(f.confirmed).toHaveBeenCalledTimes(1);expect(localStorage.getItem(f.scope.key)).toBeNull();
+  for(const fn of [mockPublish,f.signOnly,f.send])expect(fn).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the original hash without inferring success when a second tab clears the receipt",async()=>{
+  const f=setup(),{result}=f.render();
+  f.send.mockRejectedValueOnce(Error("Lost response"));
+  await act(async()=>result.current.submit(f.input));
+  const oldValue=localStorage.getItem(f.scope.key);
+  expect(oldValue).toBeTruthy();
+  act(()=>{window.dispatchEvent(new StorageEvent("storage",{key:"other"}));});
+  expect(result.current.transaction?.receiptChanged).toBeFalsy();
+  localStorage.removeItem(f.scope.key);
+  act(()=>{window.dispatchEvent(new StorageEvent("storage",{key:f.scope.key,oldValue}));});
+  expect(result.current.transaction).toMatchObject({stage:"error",txHash:f.tx.hash(),receiptChanged:true});
+  expect(f.confirmed).not.toHaveBeenCalled();
   for(const fn of [mockPublish,f.signOnly,f.send])expect(fn).toHaveBeenCalledTimes(1);
 });
 
@@ -194,4 +303,19 @@ it("does not clear a newer receipt or trust a stale block and never enables a sh
   expect(submissionScope({...f.input,identity:{...f.input.identity,protocolHash:h(700)}})).toBeNull();
   process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA="0";
   expect(submissionScope(f.input)).toBeNull();
+});
+
+it("keeps the original submission if the same signer switches clients mid-confirmation", async () => {
+  const f = setup();
+  const saved = saveSubmissionAttempt(f.scope, 1, event, f.tx);
+  f.tip.number = 15n;
+  const read = f.read.getMockImplementation()!;
+  f.read.mockImplementationOnce(async () => {
+    Object.assign(f.signer, {client: rewardQaFixture().client});
+    return read();
+  });
+  await expect(checkSubmissionAttempt(f.scope, saved, () => true, 6)).rejects.toThrow(/wallet|network/i);
+  expect(readSubmissionAttempt(f.scope)).toEqual(saved);
+  expect(f.confirmed).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
 });

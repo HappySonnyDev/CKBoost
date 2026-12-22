@@ -146,8 +146,10 @@ function RewardTransactions({props, mounted, copy}: {
   }
   const rows = (history || winners || props.confirmedClaims ? Array.from(received.values()) : rewards.data ?? []).flatMap(row => {
     if (row.transactionHash && paid.get(row.transactionHash)?.amounts.some(asset => asset.kind === "points")) return [];
-    const asset = row.assetLabel ?? "points";
-    const unit = row.amount === 1n && asset.toLowerCase() === "points" ? asset.slice(0, -1) : asset;
+    const asset = row.assetLabel ?? "Points";
+    const unit = asset.toLowerCase() === "points"
+      ? (row.amount === 1n || row.amount === -1n ? "Point" : "Points")
+      : asset;
     return [{
       ...row,
       amounts: [{id: "points", kind: "points" as const, label: row.amountLabel ?? `${number(row.amount)} ${unit}`}],

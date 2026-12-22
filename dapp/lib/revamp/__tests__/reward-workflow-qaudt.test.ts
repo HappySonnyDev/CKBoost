@@ -35,6 +35,27 @@ function fixture(){
  return {...f,state,pool,wallet,script,qaudt,known,sync,funded,ended,get escrow(){return escrow;},preview:(operation:"fund"|"conclude"|"reclaim"|"claim"="fund",quest=1,amount="10")=>prepareWorkflowQaudt(f.signer,f.campaignId,operation,quest,amount)};
 }
 beforeEach(()=>jest.clearAllMocks());
+test("the last wallet check runs after canonical confirmation and before archiving the token receipt", async () => {
+  const f = fixture();
+  f.ended(10n,5n);
+  const preview = await f.preview("claim",0,"0");
+  const saved = await workflowQaudtAction.sign(f.signer,preview,()=>true,f.storage);
+  const read = () => workflowQaudtAction.read(f.campaignId,saved.actorLockHash,f.storage);
+  f.known.set(saved.transactionHash,{
+    status:"committed", transaction:ccc.Transaction.fromBytes(saved.transactionHex), blockNumber:100n, blockHash:h(90),
+  });
+  let active = true;
+  const archive = (check:()=>Promise<void>) =>
+    workflowQaudtAction.archiveConfirmed(f.client,saved,()=>active,f.storage,check);
+  await expect(archive(async()=>{ throw Error("Wallet disconnected"); })).rejects.toThrow("Wallet disconnected");
+  expect(read()).toEqual(saved);
+  await expect(archive(async()=>{ active=false; })).rejects.toThrow();
+  expect(read()).toEqual(saved);
+  active = true;
+  await archive(async()=>{ expect(read()).toEqual(saved); });
+  expect(read()).toBeNull();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
 test("whole-unit parsing conserves all 128 bits and rejects incomplete/overflow inputs",()=>{expect(parseWorkflowQaudt(((1n<<128n)-1n).toString())).toBe((1n<<128n)-1n);for(const v of ["0","01","1.0","-1","1e2"," 1",(1n<<128n).toString()])expect(()=>parseWorkflowQaudt(v)).toThrow();});
 test("large deposit and liability-preserving reclaim use the full sixteen-byte amount",async()=>{const f=fixture(),large=(1n<<100n)+123n;f.wallet.outputData=ccc.hexFrom(ccc.numToBytes(large+10n,16));const p=await f.preview("fund",1,large.toString()),v=validateWorkflowQaudt(p);expect(ccc.numFromBytes(v.tx.outputsData[1])).toBe(large);expect(ccc.numFromBytes(v.tx.outputsData[2])).toBe(10n);const g=fixture();g.ended(large,1n<<90n);const q=await g.preview("reclaim",0,"0"),w=validateWorkflowQaudt(q);expect(BigInt(q.amountUnits)).toBe(large-(1n<<90n));expect(ccc.numFromBytes(w.tx.outputsData[1])).toBe(1n<<90n);});
 test("new escrow deposit is exact and retains the entire wallet token-cell storage",async()=>{const f=fixture(),p=await f.preview(),v=validateWorkflowQaudt(p);expect(v.after.quotas[0].balances[1]).toBe(10n);expect(v.tx.outputs[0].capacity).toBe(f.pool.cellOutput.capacity);expect(p.newStorageShannons).toBe(v.tx.outputs[1].capacity.toString());expect(ccc.numFromBytes(v.tx.outputsData[2])).toBe(990n);expect(v.tx.outputs[2].capacity).toBe(f.wallet.cellOutput.capacity);expect(f.signOnly).not.toHaveBeenCalled();expect(f.rawSend).not.toHaveBeenCalled();});

@@ -12,6 +12,8 @@ export function reviewReceiptKey(client: ccc.Client, protocol: string | undefine
 export type ReviewReceipt = {
   key: string;
   txHash: ccc.Hex;
+  // CKB transaction IDs exclude witnesses. Older receipts have no digest.
+  signedHash?: ccc.Hex;
   input: {txHash: ccc.Hex; index: string};
   questId: number;
   userTypeIds: string[];
@@ -22,6 +24,7 @@ const unavailable = "Could not verify the saved approval. Check this browser’s
 
 function valid(value: ReviewReceipt, key: string) {
   return value?.key === key && isHash(value.txHash) && isHash(value.input?.txHash) &&
+    (value.signedHash === undefined || isHash(value.signedHash)) &&
     typeof value.input.index === "string" && /^\d{1,10}$/.test(value.input.index) && Number(value.input.index) <= 0xffffffff &&
     Number.isSafeInteger(value.questId) && value.questId >= 0 &&
     Array.isArray(value.userTypeIds) && value.userTypeIds.length > 0 && value.userTypeIds.every(isHash);
@@ -52,7 +55,10 @@ export function saveReviewReceipt(receipt: ReviewReceipt) {
 
 export function clearReviewReceipt(receipt: ReviewReceipt) {
   try {
-    if (readReviewReceipt(receipt.key)?.txHash === receipt.txHash) localStorage.removeItem(receipt.key);
+    const saved = readReviewReceipt(receipt.key);
+    if (saved && saved.txHash === receipt.txHash && saved.signedHash === receipt.signedHash) {
+      localStorage.removeItem(receipt.key);
+    }
   } catch { /* The next approval still has to read and reconcile the receipt. */ }
 }
 

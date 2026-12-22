@@ -4,12 +4,14 @@ import { useRewardSigning } from "./use-reward-signing";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ccc } from "@ckb-ccc/connector-react";
+import { pendingWinnerSignature, trackWinnerSignature } from "@/lib/revamp/profile-winner-signing";
 import {
   readWorkflowQaudt,
   prepareWorkflowQaudt,
   describeWorkflowQaudtClaim,
   workflowQaudtAction,
   type WorkflowQaudtPrepared,
+  type WorkflowQaudtReceipt,
   type WorkflowQaudtOperation,
 } from "@/lib/revamp/reward-workflow-qaudt";
 import { workflowTokenLabel, type WorkflowTokenKind } from "@/lib/revamp/reward-workflow-token";
@@ -27,7 +29,9 @@ import {
 } from "./reward-workflow-token-ui";
 import { RevampSiteShell } from "./site-shell";
 import { RevampButton, RevampInput, RevampSelect } from "./ui";
+import type { InlineWinnerClaim } from "./reward-workflow-claims";
 import styles from "./reward-qa-workspace.module.css";
+import inlineStyles from "./reward-workflow-inline-claim.module.css";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : "The reward action could not be completed.");
 type Loaded = Awaited<ReturnType<typeof readWorkflowQaudt>>;
@@ -40,15 +44,20 @@ function winnerAmount(points: string | bigint, kind: WorkflowTokenKind, native?:
   if (native !== undefined && BigInt(native) > 0n && BigInt(points) === 0n) return nativeAmount(native);
   return bonusAmount(points, kind, native);
 }
-export function RewardWorkflowQaudt({
-  campaignTypeId,
-  mode = "actions",
-  tokenKind = "qaudt",
-}: {
+type Props = {
   campaignTypeId: string;
   mode?: "actions" | "claims";
   tokenKind?: WorkflowTokenKind;
-}) {
+  inlineClaim?: InlineWinnerClaim;
+};
+const reselect = "Your wallet or winner rewards changed. Exit Claim all and select the rewards again.";
+export function RewardWorkflowQaudt(props: Props) {
+  const {campaignTypeId, tokenKind = "qaudt", inlineClaim} = props;
+  if (inlineClaim && props.mode !== "claims") return <p role="alert">{reselect}</p>;
+  const key = inlineClaim && [campaignTypeId, tokenKind, inlineClaim.actorLockHash, inlineClaim.native, inlineClaim.units].join(":");
+  return <TokenWorkflow key={key} {...props} />;
+}
+function TokenWorkflow({ campaignTypeId, mode = "actions", tokenKind = "qaudt", inlineClaim }: Props) {
   const signer = ccc.useSigner(),
     { client, open } = ccc.useCcc();
   const asset = workflowTokenLabel(tokenKind),
@@ -81,6 +90,25 @@ export function RewardWorkflowQaudt({
   const { action: receipt, recovery, restore } = useTokenReceipts(campaignTypeId, tokenKind, page, scope);
   const view = !recovery && loaded?.scope === scope ? loaded.data : null,
     preview = receipt ?? (view ? prepared : null);
+  const completed = useRef(false);
+  const onBusyChange = inlineClaim?.onBusyChange;
+  useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
+  useEffect(() => () => { onBusyChange?.(false); }, [onBusyChange]);
+  const selectedActor = inlineClaim?.actorLockHash;
+  const matchesAmount = (native: string, units: string) => !inlineClaim || (
+    inlineClaim.native >= 0n && inlineClaim.units >= 0n && (inlineClaim.native > 0n || inlineClaim.units > 0n) &&
+    (tokenKind === "points" || inlineClaim.native === 0n) &&
+    native === String(inlineClaim.native) && units === String(inlineClaim.units)
+  );
+  const matches = (value: WorkflowQaudtPrepared | WorkflowQaudtReceipt) => !inlineClaim || (
+    value.campaignTypeId === campaignTypeId && value.actorLockHash === selectedActor && value.operation === "claim" &&
+    (value.tokenKind ?? "qaudt") === tokenKind && matchesAmount(value.nativeClaimShannons ?? "0", value.amountUnits)
+  );
+  // The pool may already have been spent by the saved claim. Match the receipt,
+  // not the remaining pool balance, when recovering it.
+  const changed = !!inlineClaim && (!signer || !!recovery || (!!preview && !matches(preview)) ||
+    (!receipt && !!view && (!view.canClaim || view.actor.hash() !== selectedActor ||
+      !matchesAmount(String(view.nativeClaimable ?? 0n), String(view.claimable)))));
   const mixed = tokenKind === "points" && (view?.mixed || preview?.nativeClaimShannons !== undefined);
   const nativeTotal = view?.mixed ? workflowTotals(view.state)[0] : 0n;
   const nativeReserved = view?.mixed ? workflowReserved(view.state).reduce((sum, row) => sum + row[0], 0n) : 0n;
@@ -102,6 +130,14 @@ export function RewardWorkflowQaudt({
     setNotice(null);
     setDeposit("10");
   }, [signer, campaignTypeId, tokenKind, mode]);
+  useEffect(() => signer?.onReplaced?.(() => {
+    // A replacement may reuse both client and signer objects. Invalidate in-flight
+    // work immediately, then reload only the incoming wallet's receipts.
+    active.current = { ...active.current };
+    setNotice(null);
+    setDeposit("10");
+    setAttempt(n => n + 1);
+  }), [signer, attempt]);
   useEffect(() => {
     let stopped = false;
     const guard = () => !stopped && current();
@@ -114,9 +150,18 @@ export function RewardWorkflowQaudt({
         if (!signer) return;
         await withReviewDeadline(async (activeRead) => {
           const actor = (await signer.getRecommendedAddressObj()).script.hash();
+          if (selectedActor !== undefined && actor !== selectedActor) throw Error(reselect);
+          const request = claims && pendingWinnerSignature(actor);
+          if (request) {
+            await request;
+            if (!activeRead()) return;
+            if ((await signer.getRecommendedAddressObj()).script.hash() !== actor) throw Error("Wallet changed. Refresh token balances.");
+          }
           if (!activeRead() || restore(actor).blocked) return;
           const data = await readWorkflowQaudt(signer, campaignTypeId, activeRead, tokenKind);
           if (!activeRead()) return;
+          if (selectedActor !== undefined && ((data.tokenKind ?? "qaudt") !== tokenKind || data.actor.hash() !== selectedActor))
+            throw Error(reselect);
           requireToken(data, tokenKind);
           if (data.actor.hash() !== actor) throw Error("Wallet changed. Refresh token balances.");
           setLoaded({ scope, data });
@@ -132,9 +177,9 @@ export function RewardWorkflowQaudt({
     return () => {
       stopped = true;
     };
-  }, [scope, signer, campaignTypeId, tokenKind, restore, current]);
+  }, [scope, signer, campaignTypeId, tokenKind, restore, current, selectedActor, claims]);
   async function run(fn: () => Promise<void>, recoverSignature = false) {
-    if (running.current) return;
+    if (running.current || completed.current) return;
     running.current = true;
     setBusy(true);
     signing.show("preparing");
@@ -149,7 +194,7 @@ export function RewardWorkflowQaudt({
         if (signer && recoverSignature)
           try {
             const actor = (await signer.getRecommendedAddressObj()).script.hash();
-            if (current()) restore(actor);
+            if (current() && (selectedActor === undefined || actor === selectedActor)) restore(actor);
           } catch {
             /* Preserve the original recovery error. */
           }
@@ -161,7 +206,7 @@ export function RewardWorkflowQaudt({
   }
   function review(operation: WorkflowQaudtOperation) {
     void run(async () => {
-      if (!signer || !view || preview || claims !== (operation === "claim")) return;
+      if (!signer || !view || preview || changed || claims !== (operation === "claim")) return;
       const actor = view.actor.hash();
       const pending = restore(actor);
       if (pending.action || pending.results) throw Error("A saved action must be confirmed before another action.");
@@ -175,6 +220,7 @@ export function RewardWorkflowQaudt({
         ...(tokenKind === "points" ? ([tokenKind] as const) : ([] as const))
       ), REVIEW_SCAN_TIMEOUT_MS, "The review timed out. Check balances before trying again.", current);
       if (!current()) return;
+      if (!matches(p)) throw Error(reselect);
       requireToken(p, tokenKind);
       if (p.actorLockHash !== actor || p.campaignTypeId !== campaignTypeId || p.operation !== operation)
         throw Error("The reviewed action changed. Refresh and review again.");
@@ -203,9 +249,10 @@ export function RewardWorkflowQaudt({
   }, [prepared, savedClaim, loading]);
   function submit() {
     void run(async () => {
-      if (!signer || !preview || !samePage) return;
+      if (!signer || !preview || !samePage || changed) return;
       const actor = (await signer.getRecommendedAddressObj()).script.hash();
       if (!current()) return;
+      if (inlineClaim && (actor !== selectedActor || !matches(preview))) throw Error(reselect);
       requireToken(preview, tokenKind);
       if (preview.actorLockHash !== actor) throw Error("Wallet changed. Refresh and review again.");
       const pending = restore(actor);
@@ -214,12 +261,15 @@ export function RewardWorkflowQaudt({
       let saved = pending.action;
       if (!saved) {
         if (!prepared || !view) throw Error("Review the action first.");
-        saved = await workflowQaudtAction.sign(signer, prepared, current, undefined, signing.wallet);
+        const sign = () => workflowQaudtAction.sign(signer, prepared, current, undefined, signing.wallet);
+        saved = prepared.operation === "claim" ? await trackWinnerSignature(prepared.actorLockHash, sign) : await sign();
         if (!current()) return;
         setPrepared(null);
       }
+      if (!matches(saved)) throw Error(reselect);
       requireToken(saved, tokenKind);
       const latest = restore(actor);
+      if (latest.action && !matches(latest.action)) throw Error(reselect);
       if (
         saved.transactionHash !== preview.transactionHash ||
         latest.results ||
@@ -242,6 +292,7 @@ export function RewardWorkflowQaudt({
       signing.show("confirming");
       const checkReceipt = () => {
         const latest = workflowQaudtAction.read(campaignTypeId, receipt.actorLockHash);
+        if (latest && !matches(latest)) throw Error(reselect);
         if (!sameTokenReceipt(latest, receipt)) {
           setLoaded(null);
           restore(receipt.actorLockHash);
@@ -249,18 +300,40 @@ export function RewardWorkflowQaudt({
         }
       };
       const result = await withReviewDeadline(async (guard) => {
-        checkReceipt();
+        if (!changed) checkReceipt();
         const status = await workflowQaudtAction.confirmation(signer.client, receipt, guard);
         if (!guard()) return;
+        if (changed) return status;
+        if (!matches(receipt)) throw Error(reselect);
         checkReceipt();
         if (status.status === "confirmed") {
-          if (status.confirmations < 6) throw Error("Awaiting six confirmations. Keep the saved receipt.");
-          await workflowQaudtAction.archiveConfirmed(signer.client, receipt, guard);
+          if (!(status.confirmations >= 6)) throw Error("Awaiting six confirmations. Keep the saved receipt.");
+          const checkWallet = async () => {
+            const wallet = await signer.getRecommendedAddressObj();
+            if (!guard() || wallet.script.hash() !== selectedActor || !matches(receipt)) throw Error(reselect);
+            checkReceipt();
+          };
+          if (inlineClaim) {
+            await checkWallet();
+            await workflowQaudtAction.archiveConfirmed(signer.client, receipt, guard, localStorage, checkWallet);
+          } else {
+            await workflowQaudtAction.archiveConfirmed(signer.client, receipt, guard);
+          }
         }
         return status;
       }, REVIEW_SCAN_TIMEOUT_MS, "The confirmation check timed out. Keep the saved receipt and check again.", current);
       if (!current() || !result) return;
+      if (changed) {
+        setNotice({confirmed:false, text:`Saved action: ${result.status} · ${result.confirmations}/6 confirmations.`});
+        return;
+      }
       if (result.status === "confirmed") {
+        if (inlineClaim) {
+          completed.current = true;
+          setNotice({ confirmed: true, text: `${title(receipt.operation)} confirmed.` });
+          inlineClaim.onConfirmed();
+          return;
+        }
         setNotice({ confirmed: true, text: `${title(receipt.operation)} confirmed.` });
         setPrepared(null);
         setAttempt((n) => n + 1);
@@ -283,30 +356,32 @@ export function RewardWorkflowQaudt({
     view?.snapshot
       .campaignData!.quests.filter((q) => view.state.quotas.some((v) => v.quest === Number(q.quest_id)))
       .map((q) => ({ value: String(q.quest_id), label: q.metadata.title })) ?? [];
-  const claim = preview?.operation === "claim" ? describeWorkflowQaudtClaim(preview) : null;
-  return (
-    <RevampSiteShell>
-      <main id="revamp-main" className={styles.main} data-deposit="">
+  const canInspect = !inlineClaim || (preview?.campaignTypeId === campaignTypeId && preview.actorLockHash === selectedActor);
+  const claim = canInspect && preview?.operation === "claim" ? describeWorkflowQaudtClaim(preview) : null;
+  if (inlineClaim && completed.current) return <p role="status">Winner claim confirmed.</p>;
+  const content = (
+      <>
         {signing.progress(preview ? title(preview.operation) : "Reward transaction", busy, receipt, notice?.confirmed, error)}
-        <WorkflowTokenNav id={campaignTypeId} kind={tokenKind} page={page} mixed={mixed} />
+        {!inlineClaim && <WorkflowTokenNav id={campaignTypeId} kind={tokenKind} page={page} mixed={mixed} />}
         <div className={styles.heading}>
           <div>
-            <h1>{claims ? title("claim") : `${asset} deposits and refunds`}</h1>
-            <p>{view?.snapshot.campaignData!.metadata.title ?? "Separate quest reward pool"}</p>
+            {!inlineClaim && <h1>{claims ? title("claim") : `${asset} deposits and refunds`}</h1>}
+            <p>{view?.snapshot.campaignData!.metadata.title ?? (inlineClaim && receipt?.campaignTitle) ?? "Separate quest reward pool"}</p>
           </div>
           <RevampButton variant="secondary" disabled={busy || loading} onClick={() => setAttempt((n) => n + 1)}>
             Refresh token balances
           </RevampButton>
         </div>
-        {!signer && <RevampButton onClick={() => open()}>Connect wallet</RevampButton>}
+        {!signer && !inlineClaim && <RevampButton onClick={() => open()}>Connect wallet</RevampButton>}
         {loading && <p role="status">Loading current {asset} balances and permissions…</p>}
-        {recovery || (error && <TokenFeedback error focus={claims}>{error}</TokenFeedback>)}
+        {changed ? <TokenFeedback error focus={claims}>{reselect}</TokenFeedback> :
+          recovery || (error && <TokenFeedback error focus={claims}>{error}</TokenFeedback>)}
         {notice?.confirmed && (
           <TokenFeedback success focus={claims}>
             {view ? `${notice.text} Current balances are refreshed below.` : notice.text}
           </TokenFeedback>
         )}
-        {view && (
+        {view && !inlineClaim && (
           <section className={styles.panel}>
             <h2>Current quest reward balances</h2>
             <p>Total: {bonusAmount(view.total, tokenKind, mixed ? nativeTotal : undefined)}</p>
@@ -323,7 +398,7 @@ export function RewardWorkflowQaudt({
             </p>
           </section>
         )}
-        {view && claims && (
+        {view && claims && (!inlineClaim || (!preview && !changed)) && (
           <section className={styles.panel}>
             <h2>Your frozen winner bonuses</h2>
             <p>Claimable now: {winnerAmount(view.claimable, tokenKind, view.mixed ? view.nativeClaimable : undefined)}</p>
@@ -404,7 +479,7 @@ export function RewardWorkflowQaudt({
             </div>
           </section>
         )}
-        {preview && (
+        {preview && canInspect && (
           <section className={styles.panel} aria-label={mixed && claim ? "Winner claim review" : `${asset} action review`}>
             <h2 ref={reviewHeading} tabIndex={-1} style={{scrollMarginTop:"6rem"}}>
               {receipt ? "Saved action" : title(preview.operation)}
@@ -478,12 +553,12 @@ export function RewardWorkflowQaudt({
             <div className={styles.actions}>
               {receipt ? (
                 <>
-                  {receipt.phase === "signed" && samePage && !recovery && (
+                  {receipt.phase === "signed" && samePage && !recovery && !changed && (
                     <RevampButton disabled={busy} onClick={submit}>
                       Submit saved signature
                     </RevampButton>
                   )}
-                  {!samePage && (
+                  {!samePage && !inlineClaim && (
                     <Link href={tokenHref(campaignTypeId, claims ? "tokens" : "token-claims", tokenKind)}>
                       Open saved {asset} action →
                     </Link>
@@ -497,7 +572,7 @@ export function RewardWorkflowQaudt({
                 </>
               ) : (
                 <>
-                  <RevampButton disabled={busy} onClick={submit}>
+                  <RevampButton disabled={busy || changed} onClick={submit}>
                     {mixed && claim ? "Confirm & sign winner claim" : `Confirm & sign ${asset} action`}
                   </RevampButton>
                   <RevampButton disabled={busy} variant="secondary" onClick={() => {
@@ -511,7 +586,11 @@ export function RewardWorkflowQaudt({
             </div>
           </section>
         )}
-      </main>
-    </RevampSiteShell>
+      </>
+  );
+  return inlineClaim ? (
+    <section className={`${styles.main} ${inlineStyles.inline}`} data-deposit="">{content}</section>
+  ) : (
+    <RevampSiteShell><main id="revamp-main" className={styles.main} data-deposit="">{content}</main></RevampSiteShell>
   );
 }

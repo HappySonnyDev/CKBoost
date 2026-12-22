@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import CampaignConclusionActions from "../reward-conclusion-actions";
 import pin from "@/config/reward-workflow-reviewer-test.json";
 import { OrganizerPayoutInfo } from "../reward-conclusion-dialog";
@@ -311,6 +311,34 @@ it("requires explicit confirmation and a separate wallet review when concluding 
   expect(publish).not.toHaveBeenCalled();
   fireEvent.click(byButton("Close dialog"));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+it("releases a stalled no-winner confirmation without signing again or accepting a late result", async () => {
+  mount();
+  fireEvent.keyDown(await screen.findByLabelText("Conclude campaign options"), {key:"ArrowDown"});
+  fireEvent.click(await screen.findByRole("menuitem", {name:"Conclude without winners"}));
+  fireEvent.click(await screen.findByRole("button", {name:"Conclude without winners"}));
+  fireEvent.click(await screen.findByText("Continue to wallet"));
+  await screen.findByText(/Results submitted/);
+  let release!: () => void;
+  check.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({status:"confirmed", confirmations:6});
+  })).mockResolvedValueOnce({status:"pending", confirmations:2});
+  jest.useFakeTimers();
+  try {
+    fireEvent.click(byButton("Check confirmation"));
+    await act(async () => { await jest.advanceTimersByTimeAsync(30_001); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/timed out/);
+    expect(byButton("Close")).toBeEnabled();
+    expect(screen.getByRole("link", {name:/recover saved/})).toHaveAttribute("href", "/results");
+    await act(async () => { fireEvent.click(byButton("Check confirmation")); });
+    await act(async () => release());
+    expect(screen.getByText(/2\/6/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", {name:"Done"})).toBeNull();
+    expect(publish).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it("offers only the no-winners flow for the dedicated reviewer campaign and still reviews actual costs", async () => {

@@ -298,6 +298,46 @@ describe("review workspace interactions", () => {
       else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA = previous;
     }
   });
+  it("closes at the exact deadline without losing the open response or waiting for the next minute", async () => {
+    jest.useFakeTimers();
+    try {
+      const {campaign,review} = fixture(true);
+      const end = Date.parse("2026-11-18T09:00:00Z");
+      campaign.ending_time = end / 1000;
+      jest.setSystemTime(end - 500);
+      render(<SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>);
+      await act(async () => { jest.advanceTimersByTime(499); });
+      expect(screen.queryByText("Submissions closed")).toBeNull();
+      await act(async () => { jest.advanceTimersByTime(1); });
+      expect(screen.getByText("Submissions closed")).toBeVisible();
+      expect(screen.getByText(`Proof from ${ada}`)).toBeVisible();
+      expect(screen.getByRole("button",{name:"Approve"})).toBeEnabled();
+      expect(review.approve).not.toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it.each([false,true])("keeps the newly approved contributor selected over an older approval (batch = %s)", async batch => {
+    const {campaign,review} = fixture(true);
+    campaign.ending_time = 1;
+    review.dataset!.context.lockHash = dee;
+    campaign.quests[0].accepted_submission_user_type_ids = [ada];
+    review.dataset!.submissions.set(0,[response(ada,0,1000),response(bea,0,2000),...(batch?[response(cam,0,3000)]:[])]);
+    const workspace = () => <SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>;
+    const page = render(workspace());
+    const selected = batch ? cam : bea;
+    if (batch) fireEvent.click(screen.getByRole("button",{name:/Cam/}));
+    expect(await screen.findByText(`Proof from ${selected}`)).toBeVisible();
+    const userTypeIds = batch ? [bea,cam] : [bea];
+    campaign.quests = [quest(0,[ada,...userTypeIds])] as unknown as CampaignDataLike["quests"];
+    review.approval = {phase:"confirmed",questId:0,userTypeIds,
+      feedback:{result:"approved",actorLockHash:dee,campaignTypeId:campaignId}};
+    page.rerender(workspace());
+    expect(screen.getByRole("button",{name:/Approved \(/})).toHaveAttribute("aria-pressed","true");
+    expect(await screen.findByText(`Proof from ${selected}`)).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:/Ada/}));
+    expect(await screen.findByText(`Proof from ${ada}`)).toBeVisible();
+  });
+
   it("keeps the pending filter when a different quest still needs review", () => {
     const {campaign,review} = fixture();
     campaign.ending_time = 1;
@@ -557,6 +597,36 @@ describe("review workspace interactions", () => {
     await screen.findByText(`Proof from ${ada}`);
     expect(screen.queryByRole("button",{name:/Dismiss notification/})).toBeNull();
     expect(review.approve).not.toHaveBeenCalled();
+  });
+
+  it.each([false,true])("exposes the mobile retry for the rejected selection without a second approval (batch = %s)", async batch => {
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype,"scrollIntoView");
+    const width = window.innerWidth;
+    const scrolled = jest.fn();
+    Object.defineProperty(HTMLElement.prototype,"scrollIntoView",{configurable:true,value:scrolled});
+    try {
+      Object.defineProperty(window,"innerWidth",{configurable:true,value:320});
+      const {campaign,review} = fixture();
+      review.dataset!.context.lockHash = dee;
+      const workspace = () => <SubmissionReviewWorkspace campaignTypeId={campaignId} campaign={campaign} review={review}/>;
+      const page = render(workspace());
+      fireEvent.click(screen.getByRole("button",{name:/Quest 1 · Basic/}));
+      await screen.findByText(`Proof from ${ada}`);
+      const state = {questId:0,userTypeIds:batch?[ada,bea]:[ada]};
+      review.approval = {...state,phase:"pending"};
+      page.rerender(workspace());
+      expect(scrolled).not.toHaveBeenCalled();
+      review.approval = {...state,phase:"error",feedback:{result:"rejected",actorLockHash:dee,campaignTypeId:campaignId}};
+      page.rerender(workspace());
+      const target = screen.getByRole("button",{name:batch?"Retry approval · 2 submissions":"Retry approval"});
+      await waitFor(() => expect(scrolled.mock.contexts).toContain(target));
+      expect(scrolled).toHaveBeenCalledWith({block:"nearest"});
+      expect(review.approve).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window,"innerWidth",{configurable:true,value:width});
+      if (original) Object.defineProperty(HTMLElement.prototype,"scrollIntoView",original);
+      else Reflect.deleteProperty(HTMLElement.prototype,"scrollIntoView");
+    }
   });
 
   it("does not label a pending receipt, a preflight error or another account's approval as a transaction outcome",async()=>{
