@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import {useState} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useProtocol} from "@/lib/providers/protocol-provider";
@@ -15,13 +16,18 @@ export function QaIdentityPage() {
   const account = useHeaderAccount({
     protocolCell: protocol.protocolCell, protocolLoading: protocol.isLoading, protocolError: protocol.error,
   }, "verification");
-  const {isConnected, verified, verificationHref} = account;
+  const {isConnected, verified, verificationHref, lockHash} = account;
+  const [checked, setChecked] = useState<string | null>(null);
   const loading = isConnected && account.identityLoading && !protocol.error;
   // Only the existing local QA flow may start a binding. Never open the live bot.
   const href = verificationHref === "/identity" ? null : verificationHref;
-  function check() {
-    if (protocol.error || !protocol.protocolCell) void protocol.refreshProtocolData().catch(() => {});
-    else void (account.refreshVerification ?? account.refresh)();
+  async function check() {
+    if (protocol.error || !protocol.protocolCell) {
+      await protocol.refreshProtocolData().catch(() => {});
+      return;
+    }
+    await (account.refreshVerification ?? account.refresh)();
+    setChecked(lockHash);
   }
 
   return <RevampSiteShell>
@@ -34,7 +40,8 @@ export function QaIdentityPage() {
           verified == null ? "Couldn’t check your verification status." :
           verified ? "Your Telegram account is linked to this wallet." :
           href ? "Use the local QA helper to link Telegram, then confirm in your wallet." :
-          "New Telegram links are unavailable here. Switch to a verified QA wallet, then check again."}
+          checked && checked === lockHash ? "Checked again. This wallet has no linked Telegram account. Switch to a verified QA wallet." :
+          "This QA site can only check existing Telegram links. Switch to a verified wallet, then check again."}
       </p>}
       actions={!isConnected ? <RevampButton onClick={() => open()}>Connect wallet</RevampButton> :
         loading ? <LoadingSkeleton label="Loading account" /> :

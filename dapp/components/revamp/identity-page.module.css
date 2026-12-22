@@ -16,7 +16,7 @@ main > .content { padding-block: 24px 32px; }
 .telegram > img { flex: none; }
 .title, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .actions { max-width: 100%; }
-.actions > button, .actions > a { min-width: min(156px, 100%); }
+.actions > button, .actions > a { min-width: 156px; font-weight: 500; }
 .actions:empty { display: none; }
 .actions iframe { max-width: 100%; }
 .groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; }

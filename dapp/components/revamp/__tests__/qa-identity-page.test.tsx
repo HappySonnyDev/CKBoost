@@ -19,8 +19,9 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-it("renders the QA route and checks the wallet without offering the live bot", () => {
-  mockAccount.mockReturnValue({isConnected:true, verified:false, refreshVerification:mockCheck, verificationHref:null});
+it("renders the QA route and checks the wallet without offering the live bot", async () => {
+  const wallet = {isConnected:true, lockHash:"wallet-a", verified:false, refreshVerification:mockCheck, verificationHref:null};
+  mockAccount.mockReturnValue(wallet);
   const view = render(<ProfileIdentityPage />);
   expect(mockRedirect).not.toHaveBeenCalled();
   expect(screen.getByRole("heading",{level:1,name:"Verify identity"})).toBeVisible();
@@ -30,6 +31,10 @@ it("renders the QA route and checks the wallet without offering the live bot", (
   expect(screen.queryByRole("link")).toBeNull();
   fireEvent.click(screen.getByRole("button",{name:"Check verification"}));
   expect(mockCheck).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText(/Checked again/)).toBeVisible();
+  mockAccount.mockReturnValue({...wallet, lockHash:"wallet-b"});
+  view.rerender(<ProfileIdentityPage />);
+  expect(screen.queryByText(/Checked again/)).toBeNull();
   mockAccount.mockReturnValue({isConnected:true, verified:true});
   view.rerender(<ProfileIdentityPage />);
   expect(screen.getByText("Verified")).toBeVisible();
@@ -41,7 +46,7 @@ it("distinguishes a disconnected wallet and a failed read from an unverified wal
   const view = render(<ProfileIdentityPage />);
   fireEvent.click(screen.getByRole("button",{name:"Connect wallet"}));
   expect(mockOpen).toHaveBeenCalledTimes(1);
-  mockAccount.mockReturnValue({isConnected:true, refreshVerification:mockCheck});
+  mockAccount.mockReturnValue({isConnected:true, lockHash:null, refreshVerification:mockCheck});
   view.rerender(<ProfileIdentityPage />);
   expect(screen.queryByText("Unverified")).toBeNull();
   fireEvent.click(screen.getByRole("button",{name:"Retry"}));
