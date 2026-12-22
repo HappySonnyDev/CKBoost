@@ -150,7 +150,7 @@ export async function confirmPersonalTip(scope:ProfileReadScope,actor:ccc.Hex,re
  localStorage.removeItem(personalTipReceiptKey(scope,actor));
  return true;
 }
-export async function signPersonalTip(scope:ProfileReadScope,signer:ccc.Signer,prepared:PersonalTipPrepared):Promise<PersonalTipReceipt>{
+export async function signPersonalTip(scope:ProfileReadScope,signer:ccc.Signer,prepared:PersonalTipPrepared,onWalletRequest?:()=>void):Promise<PersonalTipReceipt>{
  const fresh=await personalTipScope(scope,signer),key=personalTipReceiptKey(fresh,prepared.actor);if(fresh.lockHash!==prepared.actor)throw new Error("The signing wallet changed.");if(localStorage.getItem(key)!==null)throw new Error("Confirm the previous saved personal tip before signing another one.");
  const reviewed=ccc.Transaction.fromBytes(prepared.transaction.toBytes()),expectedHash=reviewed.hash(),inputs=await readLivePersonalTipInputs(fresh,reviewed);
  if(!await verifyTipWithInputs(fresh,reviewed,prepared.memo,async()=>inputs))throw new Error("The reviewed personal tip changed.");
@@ -158,6 +158,7 @@ export async function signPersonalTip(scope:ProfileReadScope,signer:ccc.Signer,p
  if(fee!==prepared.fee||recipientCapacity!==prepared.recipientCapacity)throw new Error("The reviewed fee or recipient storage changed.");
  if(prepared.memo.proposalId)await checkProposalTip(fresh,signer,prepared.memo.proposalId,prepared.memo.recipient);
  if(localStorage.getItem(key)!==null)throw new Error("Confirm the previous saved personal tip before signing another one.");
+ onWalletRequest?.();
  const signed=await signer.signOnlyTransaction(reviewed.clone());if(signed.hash()!==expectedHash||!await verifyTipWithInputs(fresh,signed,prepared.memo,async()=>inputs))throw new Error("The wallet changed the reviewed transfer body or memo.");
  if((await personalTipScope(scope,signer)).lockHash!==prepared.actor)throw new Error("The signing wallet changed.");
  if(localStorage.getItem(key)!==null)throw new Error("Another saved transaction needs confirmation. Nothing was broadcast.");

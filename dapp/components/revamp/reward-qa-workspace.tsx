@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress, type SigningStage } from "./signing-progress";
 
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
@@ -23,7 +24,7 @@ import styles from "./reward-qa-workspace.module.css";
 const message=(error:unknown)=>error instanceof Error?error.message:"The QA action could not be completed.";
 const date=(seconds:string|number|bigint,zone:string)=>formatCampaignSchedule(Number(seconds)*1000,zone);
 type Scope={signer:ReturnType<typeof ccc.useSigner>;client:ccc.Client;campaignTypeId?:string};
-type ActionState={scope:Scope;review?:RewardQaDeadlineReview;receipt?:RewardQaDeadlineReceipt;progress?:string;error?:string;confirmed?:boolean};
+type ActionState={scope:Scope;stage?:SigningStage;review?:RewardQaDeadlineReview;receipt?:RewardQaDeadlineReceipt;progress?:string;error?:string;confirmed?:boolean};
 
 /** Real QA data and original service flows. The offline design preview remains separate. */
 export function RewardQaWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
@@ -64,7 +65,9 @@ export function RewardQaWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
   const reviewed=view?.review;if(!signer||!reviewed||running.current)return;
   running.current=true;setBusy(true);setState({scope,review:reviewed,progress:"Checking current QA permissions…"});
   try{
-   await submitRewardQaDeadline(signer,reviewed,matches,(_stage,progress)=>{if(matches())setState({scope,review:reviewed,progress});});
+   await submitRewardQaDeadline(signer,reviewed,matches,(phase,progress)=>{
+    if(matches())setState({scope,review:reviewed,progress,stage:phase==="signing"?"wallet":phase==="broadcasting"?"submitting":"preparing"});
+   });
    if(matches()){const receipt=readRewardQaDeadlineReceipt(reviewed.signerLockHash,reviewed.campaignTypeId,localStorage);if(!receipt)throw Error("The broadcast receipt is unavailable. Check the wallet transaction history.");setState({scope,receipt,progress:"Transaction submitted. Check confirmation to refresh the current deadline."});}
   }catch(error){
    if(matches()){
@@ -133,7 +136,7 @@ export function RewardQaWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
     <CreationTimeZoneSelect value={zone} disabled={busy||Boolean(view?.review)} onChange={next=>{setZone(next);setNewEnd("");}} dateValue={newEnd}/>
     {canExtend?<><label className={styles.label}>New deadline<RevampInput aria-label="New deadline" type="datetime-local" value={newEnd} onChange={event=>setNewEnd(event.target.value)} disabled={busy||Boolean(view?.receipt)}/></label><p>Quest deadlines that exactly match the current campaign deadline will move with it. Separate quest deadlines stay as configured.</p><RevampButton disabled={busy||Boolean(view?.receipt)||!newEnd} onClick={review}>Review deadline change</RevampButton></>:<p>{ccc.numFrom(data.status)>=5n?"This campaign is concluded. Its deadline cannot be reopened here.":"A current platform admin or the authorized campaign Organizer can extend this deadline. Assigned reviewers can review submissions."}</p>}
     </>}
-    {view?.progress&&<p role="status" className={view.confirmed?styles.success:undefined}>{view.progress}</p>}
+    {!busy&&view?.progress&&<p role="status" className={view.confirmed?styles.success:undefined}>{view.progress}</p>}
     {view?.receipt&&<div className={styles.actions}><a href={`${explorer}${view.receipt.transactionHash}`} target="_blank" rel="noreferrer">View transaction</a><RevampButton loading={busy} variant="secondary" onClick={check}>Check confirmation</RevampButton></div>}
    </section>
   </>}
@@ -141,7 +144,9 @@ export function RewardQaWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
     <p>The organizer publishes tCKB and Points together after the campaign ends. Each winner collects their own allocation in one claim.</p>:reviewerCase?
     <p>This campaign uses its own reviewer permissions. Only the accepted Edit reviewer can close it without winners. There are no rewards to fund, claim or return.</p>:
     <p>Reward reviewer invitations use the separate QA reward pool. Campaign editing and submission review keep their current permissions. Native bonus funding, result publication and winner claims use the separate QA reward pool. Non-native reward integration remains separate.</p>}</section>
-  <Dialog.Root open={Boolean(view?.review)} onOpenChange={value=>{if(!value&&!busy)setState(null);}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.modal} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onInteractOutside={event=>{if(busy)event.preventDefault();}}>
+  {busy && view && <SigningProgress title="Extend campaign deadline" stage={view.receipt ? "confirming" : view.stage ?? "preparing"}
+    detail={view.receipt ? undefined : view.progress}/>}
+  <Dialog.Root open={!busy && Boolean(view?.review)} onOpenChange={value=>{if(!value&&!busy)setState(null);}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.modal} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onInteractOutside={event=>{if(busy)event.preventDefault();}}>
    <Dialog.Title>Extend campaign deadline</Dialog.Title><Dialog.Description>This updates the current QA campaign. Your wallet will confirm the transaction.</Dialog.Description>
    {view?.review&&<><dl className={styles.details}><dt>Campaign</dt><dd>{view.review.title}</dd><dt>Current deadline</dt><dd>{date(view.review.oldEndSeconds,zone)}</dd><dt>New deadline</dt><dd>{date(view.review.newEndSeconds,zone)}</dd><dt>Time zone</dt><dd>{zone}</dd><dt>Linked quest deadlines</dt><dd>{view.review.followingQuestIds.length?view.review.followingQuestIds.map(id=>`Quest ${id}`).join(", "):"None"}</dd><dt>Maximum network fee</dt><dd>1 tCKB</dd></dl><p>Rewards, reviewer assignments and submission records remain as configured.</p><div className={styles.actions}><RevampButton variant="secondary" disabled={busy} onClick={()=>setState(null)}>Cancel</RevampButton><RevampButton loading={busy} onClick={submit}>Confirm &amp; sign</RevampButton></div>{view.progress&&<p role="status">{view.progress}</p>}</>}
   </Dialog.Content></Dialog.Portal></Dialog.Root>

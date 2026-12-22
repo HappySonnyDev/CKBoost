@@ -11,6 +11,7 @@ import {useProtocol} from "@/lib/providers/protocol-provider";
 import {useUser} from "@/lib/providers/user-provider";
 import type {TelegramVerificationData} from "@/lib/types/identity";
 import {RevampAlert, RevampButton, RevampTag} from "./ui";
+import {ProgressDock} from "./signing-progress";
 import profile from "./profile-badges.module.css";
 import styles from "./identity-page.module.css";
 
@@ -44,6 +45,8 @@ export function IdentityPage() {
   const params = useSearchParams();
   const [login, setLogin] = useState(() => telegramLogin(params));
   const [submitting, setSubmitting] = useState(false);
+  const [progress, setProgress] = useState<{account: string; step: 0 | 1 | 2 | 3}>();
+  const [minimized, setMinimized] = useState(false);
   const [submitted, setSubmitted] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const queries = useQueryClient();
@@ -57,6 +60,7 @@ export function IdentityPage() {
     refetchInterval: pending ? 8000 : false,
   });
   const verified = status.data?.telegram;
+  const step = progress?.account === address && progress ? progress.step : undefined;
   const username = status.data?.telegram_data?.username;
   const loginUnavailable = typeof window !== "undefined" && !telegramLoginAvailable(window.location.hostname);
   const unavailable = Boolean(protocol.error || error || status.isError);
@@ -79,16 +83,23 @@ export function IdentityPage() {
     if (!login || !signer || !userService || !address || submitting || pending) return;
     setSubmitting(true);
     setFailure(undefined);
+    setMinimized(false);
+    setProgress({account: address, step: 0});
     try {
       if (await signer.getRecommendedAddress() !== address) {
+        setProgress(undefined);
         setFailure("Your wallet changed. Reconnect it and try again.");
         return;
       }
-      await userService.updateTelegramVerification(login);
+      await userService.updateTelegramVerification(login, phase => {
+        setProgress({account: address, step: phase === "verifying" ? 1 : 2});
+      });
+      setProgress({account: address, step: 3});
       setLogin(null);
       setSubmitted(address);
       await status.refetch();
     } catch {
+      setProgress(undefined);
       setFailure("Couldn’t link Telegram. Check your wallet or sign in to Telegram again.");
     } finally {
       setSubmitting(false);
@@ -96,6 +107,13 @@ export function IdentityPage() {
   }
 
   return <main id="revamp-main" className={profile.main}>
+    {step !== undefined && <ProgressDock title="Link Telegram" label="Telegram verification" controlsLabel="signing"
+      steps={["Prepare profile", "Verify Telegram details", "Sign and submit in your wallet", "Confirm on CKB"]}
+      count={step === 3 && verified ? 4 : step} wallet={step === 2}
+      status={step === 0 ? "Preparing your profile…" : step === 1 ? "Checking your Telegram account…" :
+        step === 2 ? "Check the request in your wallet." : verified ? "Telegram linked." : "Waiting for confirmation. No further signature needed."}
+      onClose={step === 3 ? () => setProgress(undefined) : undefined}
+      minimized={minimized} onMinimize={() => setMinimized(value => !value)}/>}
     <div className={profile.container}>
       <div className={profile.heading}>
         <h1>Verify identity</h1>

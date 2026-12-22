@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress, type SigningStage } from "./signing-progress";
 
 import { useEffect, useRef, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
@@ -93,6 +94,7 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
   const [review, setReview] = useState<ClaimReview | null>(null);
   const [confirmation, setConfirmation] = useState<QaAchievementClaimConfirmation | null>(null);
   const [lookup, setLookup] = useState<"idle" | "checking" | "failed">("idle");
+  const [stage, setStage] = useState<SigningStage>();
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,7 +157,7 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
 
   async function run(work: (guard: () => boolean) => Promise<void>) {
     if (running.current) return;
-    running.current = true; setBusy(true); setError(null);
+    running.current = true; setBusy(true); setError(null); setStage(undefined);
     const captured = session.current, version = generation.current;
     const guard = () => mounted.current && session.current === captured && generation.current === version;
     try { await work(guard); } catch (cause) {
@@ -181,6 +183,8 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
   const amount = (value: string) => ccc.fixedPointToString(BigInt(value));
 
   return <main id="revamp-main" className={styles.workspace}>
+    {busy && stage && <SigningProgress title={title + " claim"} stage={stage}
+      steps={["Check badge eligibility", isAdmin ? "Sign admin approval" : "Sign in your wallet", "Submit claim to CKB", "Confirm on CKB"]}/>}
     <p className={styles.eyebrow}>QA TESTNET{kind === "d05" && " · D05"}</p>
     <h1>Claim {title}</h1>
     <p>Account 1 authorizes the claim first. The contributor then signs and submits it from their own wallet.</p>
@@ -219,18 +223,20 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
         <p>Account 1 signs an approval only. This step saves the signature and does not submit the transaction.</p>
         <RevampButton disabled={!ready || busy || !isAdmin} onClick={() => void run(async guard => {
           if (!signer || !review) return;
+          setStage("preparing");
+          const wallet = () => { if (guard()) setStage("wallet"); };
           if (review.schema === "ckboost-qa-telegram-badge-prepared/v1") {
             if (kind !== "telegram") throw Error("Unexpected badge for this claim.");
-            await signQaTelegramBadgeClaimAdmin(signer, review, guard);
+            await signQaTelegramBadgeClaimAdmin(signer, review, guard, undefined, wallet);
           } else if (review.schema === "ckboost-qa-first-quest-win-prepared/v1") {
             checkWinClaim(review, kind);
-            await signQaFirstWinClaimAdmin(signer, review, guard);
+            await signQaFirstWinClaimAdmin(signer, review, guard, undefined, wallet);
           } else {
             if (kind !== "submission") throw Error("Unexpected badge for this claim.");
-            await signQaAchievementClaimAdmin(signer, review, guard);
+            await signQaAchievementClaimAdmin(signer, review, guard, undefined, wallet);
           }
           if (guard()) setReview(null);
-        })}>{busy ? "Waiting for wallet…" : "Sign admin approval"}</RevampButton>
+        })}>Sign admin approval</RevampButton>
         <RevampButton variant="secondary" disabled={busy} onClick={() => setReview(null)}>Back</RevampButton>
       </>}
       {receipt?.phase === "admin-signed" && !confirmed && !waiting && <>
@@ -239,25 +245,30 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
         <RevampButton disabled={!ready || busy || !isContributor} onClick={() => void run(async guard => {
           if (!signer) return;
           setConfirmation(null);
-          const signed = await signContributor(signer, target, guard);
+          setStage("preparing");
+          const signed = await signContributor(signer, target, guard, undefined, () => { if (guard()) setStage("wallet"); });
           if (isWin) {
             checkWinClaim(signed, kind);
             if (signed.phase !== "contributor-signed" || signed.transactionHash !== receipt.transactionHash)
               throw Error("The First Quest Win approval changed. Check the saved receipt.");
           }
-          if (guard()) await broadcast(signer, target, guard);
-        })}>{busy && !checking ? "Waiting for wallet…" : "Confirm & sign"}</RevampButton>
+          if (guard()) {
+            setStage("submitting");
+            await broadcast(signer, target, guard);
+          }
+        })}>Confirm &amp; sign</RevampButton>
       </>}
       {receipt?.phase === "contributor-signed" && !confirmed && !waiting && <>
         <p role="status">Both signatures are saved. Submit this saved transaction once.</p>
         <RevampButton disabled={!ready || busy || !isContributor} onClick={() => void run(async guard => {
           setConfirmation(null);
+          setStage("submitting");
           if (signer) await broadcast(signer, target, guard);
         })}>Submit saved claim</RevampButton>
       </>}
       {receipt?.phase === "broadcast-attempted" && !confirmation && <p role="status">Submission was attempted. Check confirmation; no further signature is needed.</p>}
       {receipt && !confirmed && <RevampButton variant="secondary" disabled={busy || checking}
-        onClick={() => void run(guard => checkSaved(receipt, guard))}>{checking ? "Checking…" : "Check confirmation"}</RevampButton>}
+        onClick={() => void run(guard => {setStage("confirming"); return checkSaved(receipt, guard);})}>{checking ? "Checking…" : "Check confirmation"}</RevampButton>}
       {confirmation && lookup === "idle" && <p role="status">{confirmation.message}{confirmation.confirmations && <> Confirmations: {confirmation.confirmations}.</>}</p>}
       {plan && <details><summary>Transaction details</summary>
         <p>Transaction <code>{plan.transactionHash}</code></p>

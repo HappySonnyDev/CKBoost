@@ -2,7 +2,7 @@
 import { FigmaIcon } from "./figma-icon";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {Breadcrumb} from "./breadcrumb";
-import {useEffect, useMemo, useRef, useState} from "react";
+import {type ReactNode, useEffect, useMemo, useRef, useState} from "react";
 import {tipExpirationOptions} from "@/lib/revamp/tip-expiration-options";
 import Link from "next/link";
 import {useRouter} from "next/navigation";
@@ -27,6 +27,7 @@ import {RevampSiteShell} from "./site-shell";
 import {CommunityModal} from "./community-shared";
 import {TippingVerification} from "./tipping-verification";
 import {ProposalProgress} from "./proposal-progress";
+import {SigningProgress} from "./signing-progress";
 import {
   ProposalDraftMismatch,
   authorizeProposalComments,
@@ -142,7 +143,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const missingAmount = Boolean(errors.rewards && !Object.keys(errors).some(key => key.startsWith("reward-")));
   const [review, setReview] = useState(false);
-  const [progress, setProgress] = useState<0 | 1 | 2 | 3 | null>(null);
+  const [progress, setProgress] = useState<0 | 1 | 2 | 3 | "preparing" | null>(null);
   const [localStage, setLocalStage] = useState<"comments" | "description" | null>(null);
   const [verified, setVerified] = useState<{reference: string; text: string} | null>(null);
   const [localReference, setLocalReference] = useState("");
@@ -471,10 +472,11 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
         }
         if (verified) checkDescription(verified.reference);
         if (!tipId) localStorage.setItem(lastKey, prepared.campaignTypeId);
+        setProgress("preparing");
         setNotice("Checking the transaction before requesting a signature…");
         saved = await communityTipTransport.sign(signer, prepared, guard, undefined, () => {
           if (!guard()) return;
-          if (verified) setProgress(2);
+          setProgress(2);
           setNotice("Waiting for your wallet. Keep this tab open. If no window appears, open your wallet extension to check for a signature request.");
         });
         if (!guard()) return;
@@ -486,7 +488,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
         markExpired();
         return;
       }
-      if (verified) setProgress(3);
+      setProgress(3);
       setNotice("Submitting the saved transaction…");
       const sent = await communityTipTransport.broadcast(signer, saved.campaignTypeId, actor, guard);
       if (guard()) {
@@ -824,8 +826,12 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
             </div>
           </form>
         )}
-        {progress !== null ? (
+        {progress === 0 || progress === 1 || (verified && (progress === 2 || progress === 3)) ? (
           <ProposalProgress step={progress} onCancel={closeReview} />
+        ) : progress !== null ? (
+          <SigningProgress title={tipId ? "Resubmit proposal" : "Submit tip proposal"}
+            stage={progress === 2 ? "wallet" : progress === 3 ? "submitting" : progress}
+            detail={notice ?? undefined} txHash={receipt?.transactionHash}/>
         ) : review && localStage ? (
           <CommunityModal title={verified ? "Review verified description" : "Review proposal"} onClose={closeReview}>
             <div className={common.modalText}>
@@ -874,13 +880,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
             </div>
           </CommunityModal>
         ) : review && (
-          <CommunityModal
-            title={
-              receipt ? (receipt.phase === "signed" ? "Proposal signed" : "Proposal transaction") : "Review proposal transaction"
-            }
-            busy={busy}
-            onClose={closeReview}
-          >
+          <ProposalTransactionPanel receipt={receipt} busy={busy} notice={notice} error={error} onClose={closeReview}>
             <div className={common.modalText}>
               {receipt ? (
                 <>
@@ -932,12 +932,12 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                 : receipt ? "This signed proposal has expired. You can still check confirmation."
                 : "This proposal preview has expired. Refresh the preview before signing."}
             </p>}
-            {error && (
+            {!receipt && error && (
               <p role="alert" className={common.error}>
                 {error}
               </p>
             )}
-            {notice && (
+            {!receipt && notice && (
               <p role="status" className={common.note}>
                 {notice}
               </p>
@@ -974,9 +974,24 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                 )
               )}
             </div>
-          </CommunityModal>
+          </ProposalTransactionPanel>
         )}
       </main>
     </RevampSiteShell>
   );
+}
+
+function ProposalTransactionPanel({receipt, busy, notice, error, onClose, children}: {
+  receipt: CommunityTipReceipt | null; busy: boolean; onClose: () => void; children: ReactNode;
+  notice: string | null; error: string | null;
+}) {
+  if (!receipt) return <CommunityModal title="Review proposal transaction" busy={busy} onClose={onClose}>
+    {children}
+  </CommunityModal>;
+  const signed = !busy && receipt.phase === "signed";
+  return <SigningProgress title="Proposal transaction" stage={signed ? "submitting" : "confirming"}
+    paused={signed} error={error} onClose={busy ? undefined : onClose}
+    detail={notice ?? (signed ? "Signature saved. Check the proposal before submission." : undefined)}>
+    {children}
+  </SigningProgress>;
 }

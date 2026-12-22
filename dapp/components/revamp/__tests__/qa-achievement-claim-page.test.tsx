@@ -221,7 +221,7 @@ describe("D05 First Quest Win", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign admin approval" }));
     expect(await screen.findByText(/Only the contributor wallet ending cj38/)).toBeVisible();
     expect(claim.prepareQaFirstWinClaim).toHaveBeenCalledWith(mockSigner, QA_D05_WIN_ADDRESS, expect.any(Function));
-    expect(claim.signQaFirstWinClaimAdmin).toHaveBeenCalledWith(mockSigner, d05, expect.any(Function));
+    expect(claim.signQaFirstWinClaimAdmin).toHaveBeenCalledWith(mockSigner, d05, expect.any(Function), undefined, expect.any(Function));
     expect(claim.signQaFirstWinClaimContributor).not.toHaveBeenCalled();
     expect(claim.broadcastQaFirstWinClaim).not.toHaveBeenCalled();
     mockLock = WIN_LOCK;
@@ -326,7 +326,7 @@ test("First Quest Win is fixed to the reviewed winner, has its own receipt and n
   expect(claim.signQaFirstWinClaimAdmin).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Sign admin approval" }));
   await screen.findByText(/Only the contributor wallet ending dxn0/);
-  expect(claim.signQaFirstWinClaimAdmin).toHaveBeenCalledWith(mockSigner, winPlan, expect.any(Function));
+  expect(claim.signQaFirstWinClaimAdmin).toHaveBeenCalledWith(mockSigner, winPlan, expect.any(Function), undefined, expect.any(Function));
   expect(claim.signQaAchievementClaimAdmin).not.toHaveBeenCalled();
   expect(claim.broadcastQaFirstWinClaim).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Confirm & sign" })).toBeDisabled();
@@ -389,7 +389,7 @@ test("Telegram Verification uses a fixed contributor and separate approval even 
   expect(claim.signQaTelegramBadgeClaimAdmin).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Sign admin approval" }));
   await screen.findByText(/Only the contributor wallet ending gp89/);
-  expect(claim.signQaTelegramBadgeClaimAdmin).toHaveBeenCalledWith(mockSigner, telegramPlan, expect.any(Function));
+  expect(claim.signQaTelegramBadgeClaimAdmin).toHaveBeenCalledWith(mockSigner, telegramPlan, expect.any(Function), undefined, expect.any(Function));
   expect(screen.getByRole("button", { name: "Confirm & sign" })).toBeDisabled();
   expect(claim.signQaAchievementClaimAdmin).not.toHaveBeenCalled();
   expect(claim.signQaFirstWinClaimAdmin).not.toHaveBeenCalled();

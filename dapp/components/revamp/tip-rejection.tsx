@@ -15,6 +15,7 @@ import {
 } from "@/lib/revamp/community-tipping-transactions";
 import {formatRewardAmount} from "@/lib/revamp/admin-rewards-model";
 import {CommunityModal} from "./community-shared";
+import {SigningProgress, type SigningStage} from "./signing-progress";
 import {RevampButton, RevampTextarea} from "./ui";
 import common from "./public-community.module.css";
 
@@ -67,6 +68,7 @@ function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
   const [prepared, setPrepared] = useState<CommunityTipPrepared | null>(null);
   const [receipt, setReceipt] = useState<CommunityTipReceipt | null>(null);
   const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState<SigningStage>("preparing");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -167,6 +169,7 @@ function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
       return false;
     };
     current.operation = operation;
+    setStage(checkOnly ? "confirming" : receipt ? "submitting" : "preparing");
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -207,11 +210,14 @@ function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
           setPrepared(preview);
           return;
         }
-        signed = await communityTipTransport.sign(signer, prepared, writeGuard);
+        signed = await communityTipTransport.sign(signer, prepared, writeGuard, undefined, () => {
+          if (writeGuard()) setStage("wallet");
+        });
         if (!guard()) return;
         if (!matches(signed, row.id, actor) || signed.transactionHash !== prepared.transactionHash)
           throw new Error("The saved signature differs from the reviewed rejection. Check its receipt.");
         knownReceipt.current = signed;
+        setStage("submitting");
         setReceipt(signed);
         setPrepared(null);
         if (!(await sameWallet()) || !guard()) return;
@@ -251,13 +257,29 @@ function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
     }
   }
 
+  if ((busy || receipt) && !recoveryError) {
+    const needsSubmit = receipt?.phase === "signed";
+    return <SigningProgress title="Reject proposal" stage={busy ? stage : needsSubmit ? "submitting" : "confirming"}
+      detail={closed && busy && stage === "wallet" ? "Proposal closed. Reject any open request in your wallet."
+        : notice ?? (!busy && needsSubmit ? "Signature saved. Check the rejection before submission." : undefined)}
+      error={error} paused={needsSubmit && !busy} txHash={receipt?.transactionHash} onClose={busy ? undefined : close}>
+      {expired && <p className={common.note}>This proposal has expired. No rejection can be submitted.</p>}
+      {receipt && !busy && <>
+        <p className={common.note}>The signed rejection is saved. Check confirmation before another action.</p>
+        <div className={common.modalActions}>
+          {needsSubmit && !closed && (
+            <RevampButton disabled={!canWrite} onClick={() => void run()}>Submit saved signature</RevampButton>
+          )}
+          <RevampButton onClick={() => void run(true)}>Check confirmation</RevampButton>
+        </div>
+      </>}
+    </SigningProgress>;
+  }
   return (
     <CommunityModal interactive={!closed} title={closed ? (receipt ? "Saved rejection" : "Proposal closed") : "Reject proposal?"} busy={busy} onClose={close}>
       {expired && <p className={common.note}>This proposal has expired. No rejection can be submitted.</p>}
       {recoveryError ? (
         <p role="alert" className={common.error}>{recoveryError}</p>
-      ) : receipt ? (
-        <p className={common.note}>The signed rejection is saved. Check confirmation before another action.</p>
       ) : closed ? (!expired && <p className={common.note}>This proposal is no longer pending.</p>) : (
         <label className={common.formField}>
           <span style={{fontWeight:500, color:"var(--ckb-text-primary)"}}>Reason for rejection <span aria-hidden="true" style={{color:"var(--ckb-status-error-text)"}}>*</span></span>
@@ -294,13 +316,6 @@ function RejectionSession({scope, row, onClose, onConfirmed}: RejectionProps) {
       <div className={common.modalActions}>
         {recoveryError ? (
           <RevampButton onClick={refreshWallet}>Retry recovery</RevampButton>
-        ) : receipt ? (
-          <>
-            {receipt.phase === "signed" && !closed && (
-              <RevampButton disabled={busy || !canWrite} onClick={() => void run()}>Submit saved signature</RevampButton>
-            )}
-            <RevampButton loading={busy} onClick={() => void run(true)}>Check confirmation</RevampButton>
-          </>
         ) : !closed && (
           <RevampButton
             loading={busy} disabled={!reason.trim() || !canWrite}

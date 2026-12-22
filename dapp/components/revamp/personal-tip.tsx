@@ -16,6 +16,7 @@ import {useRevampSnackbar} from "./snackbar";
 import styles from "./public-community.module.css";
 import tipStyles from "./personal-tip.module.css";
 import {PersonalTipReceiptView} from "./personal-tip-receipt";
+import {SigningProgress,type SigningStage} from "./signing-progress";
 
 interface DirectTipProps {
  scope:ProfileReadScope;
@@ -94,6 +95,7 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
  const [pending,setPending]=useState(()=>pendingTip(scope,account.lockHash));
  const proposal=Boolean(proposalId&&!poolDeposit);
  const [closed,setClosed]=useState(false);
+ const [stage,setStage]=useState<SigningStage>("preparing");
  const blocked=proposal&&(proposalUnavailable||closed||recipient.lockHash===account.lockHash);
  const [walletOutcome,setWalletOutcome]=useState<"declined"|"unknown"|null>(null);
  const declined=walletOutcome==="declined";
@@ -121,7 +123,7 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
  function update(action:()=>void){if(busy||receipt)return;action();setPrepared(null);setError(null);setNotice(null);setWalletOutcome(null);}
  async function run(action:()=>Promise<void>){
   if(busy)return;
-  setBusy(true);setError(null);setNotice(null);
+  setStage("preparing");setBusy(true);setError(null);setNotice(null);
   try{await action();}
   catch(error){
    if(proposal&&error instanceof ProposalTipUnavailable){
@@ -139,6 +141,7 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
  }
  async function check(){
   if(!receipt||!account.lockHash)return;
+  setStage("confirming");
   if(!await confirmPersonalTip(scope,account.lockHash,receipt)){
    setNotice(receipt.memo.proposalId&&receipt.phase==="signed"
     ?"Six confirmations could not be verified. Your signature is still saved. Do not send a replacement."
@@ -159,6 +162,7 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
  }
  async function submit(savedReceipt:PersonalTipReceipt){
   if(!signer)return;
+  setStage("submitting");
   await submitPersonalTip(scope,signer,savedReceipt);
   setNotice("Submitted. Check confirmation to continue.");
  }
@@ -172,7 +176,7 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
   if(prepared.actor!==account.lockHash||prepared.memo.recipient!==recipient.lock.hash()||prepared.memo.proposalId!==(proposalId??null)||prepared.memo.assetId!==asset.id)throw new Error("The payment details changed. Review the transaction again.");
   let signed:PersonalTipReceipt|undefined;
   try{
-   signed=await signPersonalTip(scope,signer,prepared);
+   signed=await signPersonalTip(scope,signer,prepared,()=>setStage("wallet"));
    if(active.current)await submit(signed);
   }catch(cause){
    if(!proposal||cause instanceof ProposalTipUnavailable)throw cause;
@@ -183,10 +187,15 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
    setWalletOutcome(!signed&&walletRequestCanceled(cause)?"declined":"unknown");
   }
  }
+ const title=saved&&!sameTarget?"Previous transaction":poolDeposit?"Add funds":proposalId?"Send personal tip":"Send direct tip";
+ if(busy&&!receipt&&prepared)return <SigningProgress title={title} stage={stage}/>;
  if(pending.error)return <CommunityModal opener={opener} title="Previous transaction" onClose={onClose}><p role="alert" className={styles.error}>{pending.error}</p></CommunityModal>;
  if(saved&&receipt&&!confirmed){
   const destination=saved.poolDeposit?"Community tip pool":receipt.memo.proposalId?"Proposal recipient":"Direct tip recipient";
-  return <CommunityModal opener={opener} title={sameTarget?poolDeposit?"Add funds":proposalId?"Send personal tip":"Send direct tip":"Previous transaction"} busy={busy} onClose={onClose}>
+  const needsSubmit=receipt.phase==="signed";
+  return <SigningProgress title={title} stage={busy?stage:needsSubmit?"submitting":"confirming"}
+    paused={!busy&&needsSubmit} error={error} onClose={busy?undefined:onClose}
+    detail={notice??(!busy&&needsSubmit&&!blocked&&!error?"Signature saved. Check the payment before submission.":undefined)}>
    {!sameTarget&&<p className={styles.note}>This wallet has a different pending payment. Check it before starting a new one.</p>}
    <div className={styles.recipient}><small>{destination}</small>
     {sameTarget&&<strong>{recipient.name||"Anonymous"}</strong>}
@@ -199,15 +208,13 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
     {!sameTarget&&receipt.phase==="signed"&&<p>{receipt.memo.proposalId?"Check the saved proposal tip before starting another payment.":"Return to the original payment to submit its saved signature."}</p>}
     {!savedAsset&&<p>This asset is no longer available. Only confirmation is possible.</p>}
    </div>
-   {error&&<p role="alert" className={styles.error}>{error}</p>}
    {blocked&&sameTarget&&receipt.phase==="signed"&&<p className={styles.note}>This proposal is unavailable for new payments. No broadcast attempt is recorded for this signed tip. Keep the receipt and check its status. Do not send a replacement.</p>}
-   {notice&&<p role="status" className={styles.note}>{notice}</p>}
    <a className={styles.textLink} href={`https://pudge.explorer.nervos.org/transaction/${receipt.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a>
    <div className={styles.modalActions}>
     {sameTarget&&!blocked&&savedAsset&&receipt.phase==="signed"&&<RevampButton disabled={busy} onClick={()=>void run(()=>submit(receipt))}>Submit saved signature</RevampButton>}
     <RevampButton variant="secondary" loading={busy} onClick={()=>void run(check)}>Check confirmation</RevampButton>
    </div>
-  </CommunityModal>;
+  </SigningProgress>;
  }
  if(proposal&&confirmed&&account.address)return <CommunityModal opener={opener} title={receiptTitle} hideHeader onClose={onClose}>
   <ProposalReceipt scope={scope} recipient={recipient} sender={account.address} receipt={confirmed}

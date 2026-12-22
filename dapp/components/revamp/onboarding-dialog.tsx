@@ -14,7 +14,7 @@ export interface OnboardingDraft {name: string; avatar: string; photo?: Uint8Arr
 // Keep the original in this dialog only. The review receives just the cropped JPEG.
 type DraftPhoto = {id: string; preview?: string; bytes?: Uint8Array; source?: File; position?: CropPosition};
 
-export function OnboardingDialog({initial, draft = initial, onClose, onReview, busy, error, review, avatarOnly, localOnly}: {
+export function OnboardingDialog({initial, draft = initial, onClose, onReview, busy, error, progress, avatarOnly, localOnly}: {
   avatarOnly?: boolean; localOnly?: boolean;
   initial: Omit<OnboardingDraft, "photo">;
   draft?: Omit<OnboardingDraft, "photo">;
@@ -22,7 +22,7 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
   onReview: (draft: OnboardingDraft) => void;
   busy: boolean;
   error?: string;
-  review?: ReactNode;
+  progress?: ReactNode;
 }) {
   const {portalContainer} = useRevampTheme();
   const [name, setName] = useState(draft.name);
@@ -48,19 +48,19 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
   const unchanged = trimmed === initial.name && avatar === initial.avatar;
   const valid = localOnly || validOnboardingName(trimmed);
   const showNameError = Boolean(trimmed && !valid);
-  const showReview = Boolean(review);
+  const showProgress = Boolean(progress);
   const usingCustom = avatar === custom?.id;
   const choices = custom ? [avatarPresets[0], avatarPresets[4], ...avatarPresets.slice(1, 4)] : avatarPresets;
 
-  // A restored review can focus its title before Radix fires onOpenAutoFocus.
-  // Retain the original page only, so navigation never focuses a different route.
+  // Keep the draft and crop mounted while progress replaces the dialog.
   useEffect(() => {
     page.current = document.getElementById("revamp-main");
   }, []);
 
   useEffect(() => {
-    if (showReview || photo) {
-      if (showReview) returnFocus.current = "name";
+    if (showProgress) {
+      returnFocus.current = "name";
+    } else if (photo) {
       heading.current?.focus();
     } else if (!busy && (returnFocus.current || error)) {
       const target = returnFocus.current === "choice" ? uploaded :
@@ -68,7 +68,7 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
       returnFocus.current = null;
       target.current?.focus();
     }
-  }, [showReview, photo, busy, error]);
+  }, [showProgress, photo, busy, error]);
 
   function close() {
     if (busy || applying) return;
@@ -103,6 +103,7 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
       {avatar === id && <span className={styles.tick} aria-hidden />}
     </button>;
   }
+  if (progress) return <>{progress}</>;
   return <Dialog.Root open onOpenChange={open => {if (!open) close();}}>
     <Dialog.Portal container={portalContainer ?? undefined}>
       <Dialog.Overlay className={styles.overlay} />
@@ -111,7 +112,7 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
           // A restored co-signing request can open without an invoking button.
           previous.current = document.activeElement === document.body ? null : document.activeElement as HTMLElement;
           event.preventDefault();
-          heading.current?.focus();
+          (returnFocus.current === "name" && input.current ? input.current : heading.current)?.focus();
         }}
         onCloseAutoFocus={event => {
           const target = previous.current?.isConnected ? previous.current : page.current;
@@ -119,11 +120,10 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
         }}>
         <div className={styles.heading}>
           <div className={styles.row}>
-            <Dialog.Title ref={heading} tabIndex={-1}>{photo ? "Adjust your avatar" : review ? "Review profile" : avatarOnly ? "Edit avatar" : "Welcome back to CKBoost"}</Dialog.Title>
+            <Dialog.Title ref={heading} tabIndex={-1}>{photo ? "Adjust your avatar" : avatarOnly ? "Edit avatar" : "Welcome back to CKBoost"}</Dialog.Title>
             <Dialog.Close className={styles.close} disabled={busy || applying} aria-label="Close modal" />
           </div>
           <Dialog.Description>{photo ? "Drag the photo to reposition it. Only the area inside the circle will show."
-            : review ? "Independent Testnet QA · Public profile"
             : avatarOnly ? "Choose an avatar or upload a photo." : "Choose a public nickname and avatar so others can recognize you."}</Dialog.Description>
         </div>
         <input ref={upload} hidden type="file" aria-label="Choose a photo" accept="image/jpeg,image/png,image/webp"
@@ -135,7 +135,7 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
               setIssue(""); setRender(null); setPhoto(file);
             }
           }} />
-        {review ?? (photo ? <>
+        {photo ? <>
           <AvatarCrop source={photo} initial={custom?.source === photo ? custom.position : undefined}
             onReady={ready} onError={invalid} />
           {issue && <p role="alert">{issue}</p>}
@@ -164,18 +164,13 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
               placeholder="Enter a name or nickname" maxLength={80} disabled={busy} autoComplete="nickname" />
           </label>}
           {showNameError && <p id={nameHint} role="alert">Remove hidden control or formatting characters from your display name.</p>}
-          {busy && !localOnly && <p role="status">Checking your wallet and Testnet profile. You’ll review the transaction before signing.</p>}
           {error && <p role="alert">{error}</p>}
           <div className={styles.footer}>
             <span>{localOnly ? "Saved in this browser only." : avatarOnly ? "Saving your avatar requires an on-chain transaction." : "Saving your name requires an on-chain transaction."}</span>
             <RevampButton type="submit" disabled={!valid || unchanged} loading={busy}>{localOnly ? "Save avatar" : "Continue to wallet"}</RevampButton>
           </div>
-        </form>)}
+        </form>}
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;
-}
-
-export function ProfileSavedNotice() {
-  return <div className={styles.success} role="status">Your display name and avatar have been saved.</div>;
 }

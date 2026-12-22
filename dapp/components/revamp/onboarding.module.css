@@ -55,7 +55,7 @@ body:has(.modal[aria-busy="true"]) :global(.joyid-block-dialog-bg) {
 }
 .modal .close { width: 24px; height: 24px; flex: none; }
 .close::after { content: ""; width: 24px; height: 24px; background: currentColor; mask: url("/assets/revamp/onboarding/close-modal.svg") center/contain; }
-.picker, .label, .footer, .success { font-size: 12px; line-height: 16px; }
+.picker, .label, .footer { font-size: 12px; line-height: 16px; }
 .picker, .label { font-weight: 500; }
 .picker { display: grid; gap: 4px; min-width: 0; padding: 0; margin: 0; border: 0; }
 .modal .change { color: var(--ckb-text-link); }
@@ -84,11 +84,13 @@ body:has(.modal[aria-busy="true"]) :global(.joyid-block-dialog-bg) {
 }
 .upload:hover, .choice[aria-pressed=false]:hover { background-color: var(--ckb-background-hover); }
 .actions { gap: 12px; flex-wrap: wrap; }
-.actions > :first-child { margin-right: auto; }
+.actions > :first-child:not(:only-child) { margin-right: auto; }
+.actions > :only-child { margin-left: auto; }
 .footer { gap: 16px; }
-.review { display: grid; gap: 12px; min-width: 0; }
+.review { display: grid; gap: 8px; min-width: 0; }
 .review .row { flex-wrap: wrap; justify-content: flex-start; }
-.review .picture { flex: none; }
+.review .picture { flex: none; width: 40px; height: 40px; }
+.review summary { cursor: pointer; color: var(--ckb-text-link); font-size: 12px; }
 .review strong { min-width: 0; }
 .review p { color: var(--ckb-text-secondary); }
 .review code {
@@ -98,33 +100,6 @@ body:has(.modal[aria-busy="true"]) :global(.joyid-block-dialog-bg) {
   word-break: break-all;
   text-wrap: balance;
 }
-.success {
-  display: flex;
-  align-items: center;
-  position: fixed;
-  z-index: 92;
-  left: max(16px, 50% - 168px);
-  bottom: max(32px, env(safe-area-inset-bottom));
-  width: 337px;
-  max-width: calc(100% - 32px);
-  gap: 8px;
-  padding: 8px 16px;
-  font-size: 14px;
-  line-height: 20px;
-  border: 1px solid var(--ckb-status-success-border);
-  border-radius: var(--ckb-radius-8);
-  color: var(--ckb-status-success-text);
-  background: var(--ckb-status-success-surface);
-  pointer-events: none;
-}
-.success::before {
-  content: "";
-  width: 18px;
-  height: 18px;
-  flex: none;
-  background: currentColor;
-  mask: url("/assets/revamp/snackbar-success.svg") center/contain;
-}
 @media (max-width: 519px) {
   .modal { padding: 16px; }
   .choices { display: grid; grid-template-columns: repeat(3, 70px); gap: 8px; justify-content: space-around; }
@@ -132,7 +107,7 @@ body:has(.modal[aria-busy="true"]) :global(.joyid-block-dialog-bg) {
   .footer { flex-direction: column; align-items: stretch; gap: 12px; }
 }
 @media (max-width: 415px) {
-  .actions > :first-child { flex-basis: 100%; }
+  .modal .actions > :first-child { flex-basis: 100%; }
 }
 @media (max-width: 300px) {
   .choices { grid-template-columns: repeat(2, 70px); }

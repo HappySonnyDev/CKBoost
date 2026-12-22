@@ -87,9 +87,9 @@ function createAction(source:ccc.Hex){
 function action(source:ccc.Hex){let value=actions.get(source);if(!value){value=createAction(source);actions.set(source,value);}return value;}
 const latestKey=(id:string,actor:ccc.Hex)=>`ckboost:reward-workflow:refund-native-latest:${REWARD_QA_PROFILE}:${id}:${actor}`;
 export function readLatestWorkflowRefundReceipt(id:string,actor:ccc.Hex,storage:WorkflowDeploymentStorage=localStorage){const source=storage.getItem(latestKey(id,actor));return source?action(source as ccc.Hex).read(id,actor,storage):null;}
-export async function signWorkflowRefund(signer:ccc.Signer,value:WorkflowRefundPrepared,guard:Guard=()=>true,storage:WorkflowDeploymentStorage=localStorage){
+export async function signWorkflowRefund(signer:ccc.Signer,value:WorkflowRefundPrepared,guard:Guard=()=>true,storage:WorkflowDeploymentStorage=localStorage,onWalletRequest?:()=>void){
   validateWorkflowRefund(value);current(guard);check(!readLatestWorkflowRefundReceipt(value.campaignTypeId,value.actorLockHash,storage),"A reward refund is already saved. Check its confirmation first.");
-  const key=latestKey(value.campaignTypeId,value.actorLockHash);storage.setItem(key,value.sourceOutPoint);check(storage.getItem(key)===value.sourceOutPoint,"The refund recovery index could not be saved. Nothing was signed.");return action(value.sourceOutPoint).sign(signer,value,guard,storage);
+  const key=latestKey(value.campaignTypeId,value.actorLockHash);storage.setItem(key,value.sourceOutPoint);check(storage.getItem(key)===value.sourceOutPoint,"The refund recovery index could not be saved. Nothing was signed.");return action(value.sourceOutPoint).sign(signer,value,guard,storage,onWalletRequest);
 }
 export const broadcastWorkflowRefund=(signer:ccc.Signer,id:string,actor:ccc.Hex,source:ccc.Hex,guard?:Guard,storage?:WorkflowDeploymentStorage)=>action(source).broadcast(signer,id,actor,guard,storage);
 export async function checkWorkflowRefund(client:ccc.Client,receipt:WorkflowRefundReceipt,guard:Guard=()=>true,storage?:WorkflowDeploymentStorage){

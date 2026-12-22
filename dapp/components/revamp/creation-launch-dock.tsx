@@ -5,7 +5,7 @@ import Link from "next/link";
 import type { CreationPublishStage } from "@/lib/revamp/creation-publish";
 import { CreationAsset } from "./creation-quest-editor";
 import { RevampButton } from "./ui";
-import { ProgressWheel, LaunchSteps } from "./publication-steps";
+import { ProgressDock } from "./signing-progress";
 import styles from "./creation-launch-dock.module.css";
 
 type Reference = {label: string; id: string};
@@ -96,12 +96,10 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onRe
     : defaultSteps;
   const confirmed = stage === "confirmed";
   const canCancel = onCancel && stage === "storage" && !txHash && !launch.error;
-  const [cancelHint, setCancelHint] = useState(false);
   const [closedReceipt, setClosedReceipt] = useState<string>();
   const receipt = txHash ?? campaignId ?? "confirmed";
   const closed = confirmed && closedReceipt === receipt;
   const waitingForWallet = stage === "wallet" && !txHash && !launch.error;
-  const icon = confirmed ? "close" : minimized ? "expand-progress" : "minimize";
   const count = completed[stage];
   const title = editing ? "Campaign update" : confirmed && minimized ? "Campaign created" : "Campaign launch";
   const status = confirmed ? (editing ? "Changes confirmed" : "Campaign created · Under review")
@@ -109,27 +107,11 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onRe
     : launch.detail;
 
   return <>
-    {!closed && <section className={styles.dock} aria-label="Campaign publishing progress">
-    <div className={styles.header}>
-      <ProgressWheel count={count} steps={steps} label="Campaign publishing steps"/>
-      <div className={styles.heading}>
-        <strong>{title}</strong>
-        <p role="status" data-review={confirmed && !editing}>
-          {waitingForWallet && cancelHint ? "Reject the signature request in your wallet to cancel." : status}
-        </p>
-      </div>
-      {canCancel && <button type="button" className={styles.cancel} onClick={onCancel}>Cancel</button>}
-      {waitingForWallet && <button type="button" className={styles.cancel}
-        title="Cancel in your wallet" onClick={()=>setCancelHint(!cancelHint)}>{cancelHint ? "Back" : "Cancel"}</button>}
-      <button type="button" className={styles.toggle} onClick={confirmed ? ()=>setClosedReceipt(receipt) : onMinimize}
-        aria-expanded={confirmed ? undefined : !minimized}
-        aria-label={confirmed ? "Close publishing progress" : minimized ? "Expand publishing progress" : "Minimize publishing progress"}>
-        <img src={`/assets/revamp/creation-${icon}.svg`} alt=""/>
-      </button>
-    </div>
-    {!minimized && <div className={styles.body} data-confirmed={confirmed}>
-      {!confirmed && <LaunchSteps steps={steps} count={count} failed={Boolean(launch.error)}/>}
-      {!confirmed && launch.error && <p role="alert" className={styles.error}>{launch.error}</p>}
+    {!closed && <ProgressDock title={title} label="Campaign publishing" controlsLabel="publishing"
+      count={count} steps={steps} status={status} underReview={confirmed && !editing}
+      minimized={minimized} onMinimize={onMinimize} wallet={waitingForWallet}
+      onCancel={canCancel ? onCancel : undefined} onClose={confirmed ? () => setClosedReceipt(receipt) : undefined}
+      error={confirmed ? undefined : launch.error}>
       {!confirmed && txHash && <div className={styles.transaction}>
         <ReferenceRow key={txHash} label="CKB transaction ID" id={txHash} explorer={explorer} compact={false}/>
         <button type="button" className={styles.cancel} onClick={onCheck}>{launch.error ? "Retry confirmation" : "Check confirmation"}</button>
@@ -143,8 +125,7 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onRe
       {txHash && confirmed && <div className={styles.transaction}>
         <ReferenceRow key={txHash} label="CKB transaction ID" id={txHash} explorer={explorer}/>
       </div>}
-    </div>}
-    </section>}
+    </ProgressDock>}
     {confirmed && <div className={styles.footer}>
         {!editing && <p className={styles.note}>Public listing depends on platform approval.</p>}
         <div className={styles.actions}>

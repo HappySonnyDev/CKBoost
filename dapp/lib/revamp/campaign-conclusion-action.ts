@@ -205,7 +205,8 @@ export async function prepareCampaignResults(
 }
 export type CampaignPublication = Awaited<ReturnType<typeof prepareCampaignResults>>;
 
-export async function publishCampaignResults(data: ReviewDataset, result: CampaignPublication, current: Guard) {
+export async function publishCampaignResults(data: ReviewDataset, result: CampaignPublication, current: Guard,
+  onStage?: (stage: "wallet" | "submitting") => void) {
   const { signer, campaignTypeId: id } = data;
   await assertReviewComplete(data, current);
   if (
@@ -216,10 +217,12 @@ export async function publishCampaignResults(data: ReviewDataset, result: Campai
   )
     throw Error("Refresh submissions and check existing results before signing.");
   if (result.schema === "ckboost-workflow-conclude-native-prepared/v1") {
-    const signed = await signWorkflowConclusion(signer, result, current);
+    const signed = await signWorkflowConclusion(signer, result, current, undefined, () => onStage?.("wallet"));
+    onStage?.("submitting");
     return broadcastWorkflowConclusion(signer, id, signed.actorLockHash, current);
   }
-  const signed = await signWorkflowQaudtResults(signer, result, current);
+  const signed = await signWorkflowQaudtResults(signer, result, current, undefined, () => onStage?.("wallet"));
+  onStage?.("submitting");
   return broadcastWorkflowQaudtResults(signer, id, signed.actorLockHash, current);
 }
 export async function confirmCampaignResults(data: ReviewDataset, result: CampaignPublication, current: Guard) {

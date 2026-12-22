@@ -115,7 +115,7 @@ it("resets the old review and tracks only the fixed D05 approval through signatu
   click("Confirm & sign");
   fireEvent.click(await screen.findByText("Submit signed claim"));
   await screen.findByText("Check confirmation");
-  expect(sign).toHaveBeenCalledWith(mockSigner, QA_D05_WIN_ADDRESS, expect.any(Function));
+  expect(sign).toHaveBeenCalledWith(mockSigner, QA_D05_WIN_ADDRESS, expect.any(Function), undefined, expect.any(Function));
   expect(broadcast).toHaveBeenCalledWith(mockSigner, QA_D05_WIN_ADDRESS, expect.any(Function));
   expect(check).toHaveBeenLastCalledWith(mockClient, QA_D05_WIN_ADDRESS, expect.any(Function));
 });
@@ -467,7 +467,7 @@ describe("Telegram Verification", () => {
     expect(screen.queryByText(/never-render-proof-data/)).toBeNull();
     click("Confirm & sign");
     await screen.findByText("Submit signed claim");
-    expect(signTelegram).toHaveBeenCalledWith(mockSigner, QA_TELEGRAM_BADGE_ADDRESS, expect.any(Function));
+    expect(signTelegram).toHaveBeenCalledWith(mockSigner, QA_TELEGRAM_BADGE_ADDRESS, expect.any(Function), undefined, expect.any(Function));
     expect(submitTelegram).not.toHaveBeenCalled();
     click("Submit signed claim");
     await screen.findByText("Check confirmation");

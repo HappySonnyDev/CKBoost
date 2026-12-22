@@ -1,4 +1,5 @@
 "use client";
+import { useRewardSigning } from "./use-reward-signing";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 import {useEffect,useRef,useState} from "react";
@@ -47,6 +48,7 @@ function selectedPlan(signer:ccc.Signer,selection:ReviewSelection,data:FundingRe
 export function CompletionFundingWorkspace({campaignTypeId,initialNative="",initialToken=""}:{campaignTypeId:string;initialNative?:string;initialToken?:string}){
  const signer=ccc.useSigner(),{open}=ccc.useCcc();const [attempt,setAttempt]=useState(0),[loaded,setLoaded]=useState<{scope:object;data:Loaded}|null>(null),[prepared,setPrepared]=useState<CompletionFundingPrepared|null>(null),[receipt,setReceipt]=useState<CompletionFundingReceipt|null>(null),[native,setNative]=useState(""),[token,setToken]=useState(""),[error,setError]=useState(""),[notice,setNotice]=useState(""),[loading,setLoading]=useState(false),[busy,setBusy]=useState(false);
  const active=useRef({signer,campaignTypeId,attempt,initialNative,initialToken}),mounted=useRef(true),running=useRef(false);if(active.current.signer!==signer||active.current.campaignTypeId!==campaignTypeId||active.current.attempt!==attempt||active.current.initialNative!==initialNative||active.current.initialToken!==initialToken)active.current={signer,campaignTypeId,attempt,initialNative,initialToken};const scope=active.current,current=()=>mounted.current&&active.current===scope,view=loaded?.scope===scope?loaded.data:null;
+ const signing = useRewardSigning(scope);
  const actionScope=useRef(scope);
  const suggestions=useRef(true);
  const [selection,setSelection]=useState<ReviewSelection>();
@@ -81,7 +83,7 @@ export function CompletionFundingWorkspace({campaignTypeId,initialNative="",init
  },[scope,signer,campaignTypeId,initialNative,initialToken]);
  async function run(work:()=>Promise<void>){
   if(running.current)return;
-  running.current=true;setBusy(true);setError("");clear();
+  running.current=true;setBusy(true);signing.show("preparing");setError("");clear();
   try{await work();}
   catch(e){
    if(current()){
@@ -121,7 +123,7 @@ export function CompletionFundingWorkspace({campaignTypeId,initialNative="",init
   if(!saved){
    if(!prepared||receipt)throw Error("Review the deposit first.");
    if(selection&&view)checkSelection(view);
-   try{saved=await completionFundingAction.sign(signer,prepared,current);}
+   try{saved=await completionFundingAction.sign(signer,prepared,current,undefined,signing.wallet);}
    catch(error){
     if(current()&&walletRequestCanceled(error))show("warning","Funding canceled in wallet.");
     throw error;
@@ -129,11 +131,15 @@ export function CompletionFundingWorkspace({campaignTypeId,initialNative="",init
    if(!current())return;
    setReceipt(saved);setPrepared(null);
   }
-  if(saved.phase==="signed")saved=await completionFundingAction.broadcast(signer,campaignTypeId,actor,current);
+  if(saved.phase==="signed"){
+   signing.show("submitting");
+   saved=await completionFundingAction.broadcast(signer,campaignTypeId,actor,current);
+  }
   if(current()){setReceipt(saved);setNotice("Deposit submitted. Check confirmation before adding more rewards.");}
  });}
  function confirm(){void run(async()=>{
   if(!signer||!receipt)return;
+  signing.show("confirming");
   const result=await completionFundingAction.confirmation(signer.client,receipt,current);
   if(!current())return;
   if(result.status==="confirmed"){
@@ -171,10 +177,11 @@ export function CompletionFundingWorkspace({campaignTypeId,initialNative="",init
  const mutationBlock=useCampaignMutationBlock(view?.snapshot);
  const savedIssue=receipt?.phase==="signed"&&view?fundingBalanceIssue(receipt,view):"";
  return <RevampSiteShell><main id="revamp-main" className={styles.main} data-deposit="">
+  {signing.progress("Reward deposit", busy, receipt, confirmed, error)}
   {snackbar}
   <Link className={styles.back} href={`/revamp/campaign/${campaignTypeId}/review`}>← Review submissions</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
   <div className={styles.heading}><div><h1>Top up campaign rewards</h1><p>{view?.campaignData.metadata.title??"Add rewards to the current QA campaign."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh balances</RevampButton></div>
-  {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{loading&&<p><LoadingSkeleton label="Checking current permissions and reward balances…" lines={3}/></p>}{error&&<p role="alert" className={styles.error}>{error}</p>}{notice&&<p role="status">{notice}</p>}
+  {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{loading&&<p><LoadingSkeleton label="Checking current permissions and reward balances…" lines={3}/></p>}{error&&<p role="alert" className={styles.error}>{error}</p>}{!busy&&notice&&<p role="status">{notice}</p>}
   {confirmed&&<RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/review`}>Return to review submissions</Link></RevampButton>}
   {view&&<section className={styles.panel}><h2>Available campaign funding</h2><p>These balances are shared across this campaign’s quests. Existing earned rewards are held separately for their recipients.</p>{view.native&&<p>{ckb(view.nativeBalance)} tCKB</p>}{view.udt&&<p>{view.tokenBalance.toString()} QAUDT</p>}{!view.native&&!view.udt&&<p>This campaign uses Points only. Points are created when submissions are approved.</p>}</section>}
   {mutationBlock&&<p role="status">{mutationBlock}</p>}

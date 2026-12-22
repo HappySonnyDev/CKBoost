@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress, type SigningStage } from "./signing-progress";
 
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useRef, useState } from "react";
@@ -145,6 +146,7 @@ export function ConclusionWizard({
   const [loading, setLoading] = useState(!empty);
   const [busy, setBusy] = useState(false);
   const [prepared, setPrepared] = useState<CampaignPublication>();
+  const [stage, setStage] = useState<SigningStage>("preparing");
   const [attempted, setAttempted] = useState(false);
   const [progress, setProgress] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -236,9 +238,11 @@ export function ConclusionWizard({
         }
       } else if (!attempted) {
         setAttempted(true);
-        const receipt = await publishCampaignResults(data, prepared, current);
+        await publishCampaignResults(data, prepared, current, next => {
+          if (current()) setStage(next);
+        });
         if (current())
-          setProgress("Results submitted. Check confirmation before continuing. " + receipt.transactionHash);
+          setProgress("Results submitted. Check confirmation before continuing.");
       } else {
         const result = await confirmCampaignResults(data, prepared, current);
         if (!current()) return;
@@ -258,6 +262,25 @@ export function ConclusionWizard({
       if (current()) setBusy(false);
     }
   }
+  if (attempted) {
+    return <SigningProgress title="Publish reward results"
+      stage={confirmed ? "confirmed" : progress ? "confirming" : stage}
+      detail={busy && progress ? "Checking confirmation…" : progress || undefined}
+      paused={!!progress && !busy && !confirmed} error={error}
+      txHash={progress ? prepared?.transactionHash : undefined}
+      onClose={busy ? undefined : () => onClose(true)}>
+      {!busy && !confirmed && <Link href={scope.href}>Check or recover saved transaction →</Link>}
+      <div className={ui.modalActions}>
+        {error && !progress ? (
+          <RevampButton onClick={() => onClose(true)}>Refresh results</RevampButton>
+        ) : confirmed ? (
+          <RevampButton onClick={() => onClose(true)}>Done</RevampButton>
+        ) : progress ? (
+          <RevampButton disabled={busy} loading={busy} onClick={act}>Check confirmation</RevampButton>
+        ) : null}
+      </div>
+    </SigningProgress>;
+  }
   const description = empty
     ? "This will publish the campaign results with no winners. Contributors can still claim rewards they’ve already earned. Once concluded, the campaign can’t be edited."
     : step === 1
@@ -274,16 +297,16 @@ export function ConclusionWizard({
       busy={busy}
       wide={!empty}
       returnFocus={returnFocus}
-      onClose={() => onClose(attempted)}
+      onClose={() => onClose(false)}
     >
       {!empty && (
         <>
-          <RewardConclusionSteps step={step} locked={busy || attempted} onStep={changeStep} />
+          <RewardConclusionSteps step={step} locked={busy} onStep={changeStep} />
           {loading ? (
             <p><LoadingSkeleton label="Loading approved contributors…"/></p>
           ) : (
             !!quests.length && (
-              <fieldset className={styles.content} disabled={busy || attempted}>
+              <fieldset className={styles.content} disabled={busy}>
                 {step === 1 ? (
                   <WinnerPicker {...common} />
                 ) : (
@@ -299,8 +322,6 @@ export function ConclusionWizard({
           {error || invalid}
         </p>
       )}
-      {progress && <p role="status">{progress}</p>}
-      {attempted && <Link href={scope.href}>Check or recover saved transaction →</Link>}
       <div className={ui.modalActions}>
         {prepared && (
           <p className={styles.cost}>
@@ -308,34 +329,26 @@ export function ConclusionWizard({
             · Network fee {displayPrize(BigInt(prepared.feeShannons))} tCKB
           </p>
         )}
-        {!empty && step > 1 && !attempted && (
+        {!empty && step > 1 && (
           <RevampButton variant="secondary" disabled={busy} onClick={() => changeStep(step - 1)}>
             Back
           </RevampButton>
         )}
-        {attempted && error && !progress ? (
-          <RevampButton onClick={() => onClose(true)}>Refresh results</RevampButton>
-        ) : confirmed ? (
-          <RevampButton onClick={() => onClose(true)}>Done</RevampButton>
-        ) : (
-          <RevampButton
-            loading={busy}
-            disabled={loading || (!empty && !total) || !!invalid || (step === 3 && !prepared)}
-            onClick={act}
-          >
-            {attempted
-              ? "Check confirmation"
-              : prepared && !empty && (scope.asset === "points" || scope.mixed)
-              ? "Publish results"
-              : prepared || step === 3
-              ? "Continue to wallet"
-              : empty
-              ? "Conclude without winners"
-              : step === 1
-              ? "Continue"
-              : "Review rewards"}
-          </RevampButton>
-        )}
+        <RevampButton
+          loading={busy}
+          disabled={loading || (!empty && !total) || !!invalid || (step === 3 && !prepared)}
+          onClick={act}
+        >
+          {prepared && !empty && (scope.asset === "points" || scope.mixed)
+            ? "Publish results"
+            : prepared || step === 3
+            ? "Continue to wallet"
+            : empty
+            ? "Conclude without winners"
+            : step === 1
+            ? "Continue"
+            : "Review rewards"}
+        </RevampButton>
       </div>
     </RewardActionDialog>
   );

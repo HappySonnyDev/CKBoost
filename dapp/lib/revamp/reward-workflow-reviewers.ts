@@ -127,10 +127,11 @@ function save(receipt:WorkflowReviewerReceipt,storage:WorkflowDeploymentStorage)
   const raw=JSON.stringify(receipt);storage.setItem(key,raw);check(storage.getItem(key)===raw,"The reviewer signature could not be saved durably. No broadcast is permitted.");
 }
 async function exclusive<T>(signer:ccc.Signer,fn:()=>Promise<T>){check(!busy.has(signer),"A reviewer invitation is already running.");busy.add(signer);try{return await fn();}finally{busy.delete(signer);}}
-export async function signWorkflowReviewer(signer:ccc.Signer,value:WorkflowReviewerPrepared,guard:Guard=()=>true,storage:WorkflowDeploymentStorage=localStorage){return exclusive(signer,async()=>{
+export async function signWorkflowReviewer(signer:ccc.Signer,value:WorkflowReviewerPrepared,guard:Guard=()=>true,storage:WorkflowDeploymentStorage=localStorage,onWalletRequest?:()=>void){return exclusive(signer,async()=>{
   check(!readWorkflowReviewerReceipt(value.campaignTypeId,storage),"A reviewer signature is already saved. Recover that transaction first.");const key=workflowReviewerReceiptKey(value.campaignTypeId)+":probe";
   try{storage.setItem(key,"0".repeat(200_000));check(storage.getItem(key)?.length===200_000,"Durable receipt storage is unavailable.");}finally{storage.removeItem(key);}
   const tx=await fresh(signer,value,guard),prepared=await signer.prepareTransaction(tx);check(prepared.hash()===value.transactionHash,"Wallet preparation changed the invitation. Nothing was signed.");await fresh(signer,value,guard);
+  current(guard);onWalletRequest?.();
   const signed=ccc.Transaction.fromBytes((await signer.signTransaction(prepared)).toBytes());check(signed.hash()===value.transactionHash,"Wallet signing changed the reviewed invitation body.");
   const receipt:WorkflowReviewerReceipt={...value,schema:"ckboost-workflow-reviewer-receipt/v1",transactionHex:ccc.hexFrom(signed.toBytes()),phase:"signed"};save(receipt,storage);current(guard);return receipt;
 });}

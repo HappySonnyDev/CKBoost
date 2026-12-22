@@ -155,8 +155,9 @@ it("never repeats a wallet request, checks a recovered transaction, then shows t
   render(card());
   const dialog = await open();
   fireEvent.click(dialog.getByRole("button",{name:"Continue in wallet"}));
-  await dialog.findByText(receipt.transactionHash);
-  fireEvent.click(dialog.getByRole("button",{name:"Close dialog"}));
+  await screen.findByText(receipt.transactionHash);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Close"}));
   expect(await findButton("Check confirmation")).toHaveFocus();
   fireEvent.click(await findButton("Check confirmation"));
   await screen.findByText(/4\/6/);
@@ -174,7 +175,7 @@ it("returns focus to the completed refund when confirming inside the dialog", as
   render(card());
   const dialog = await open();
   fireEvent.click(dialog.getByRole("button",{name:"Continue in wallet"}));
-  fireEvent.click(await dialog.findByRole("button",{name:"Check confirmation"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Check confirmation"}));
   expect(await screen.findByText("All unused funding was reclaimed.")).toHaveFocus();
   expect(screen.queryByRole("dialog")).toBeNull();
 });

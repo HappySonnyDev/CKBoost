@@ -24,7 +24,7 @@ interface QueryState<T> {data: T | undefined; isPending: boolean; isFetching: bo
 function resource<T>(query: QueryState<T>, enabled: boolean): ProfileResource<T> {
   return {data: enabled && !query.error ? query.data ?? null : null, loading: enabled && (query.isPending || query.isFetching), error: enabled && query.error ? message(query.error) : null};
 }
-export type ProfileNamePhase = "idle" | "signing" | "confirming" | "confirmed" | "error";
+export type ProfileNamePhase = "idle" | "preparing" | "verifying" | "signing" | "submitting" | "confirming" | "confirmed" | "error";
 export type ProfileStatus = "disconnected" | "loading" | "ready" | "no-user" | "error";
 
 /** Current scoped chain facts only. No legacy UserProvider/CampaignProvider,
@@ -134,16 +134,19 @@ export function useProfileWorkspace() {
     nameInFlight.current.add(operationKey);
     try {
       await assertCurrent(captured);
-      setNameOperation({scopeKey: operationKey, phase: "signing"});
+      const progress = (phase: ProfileNamePhase) => {
+        if (currentScope.current.scopeKey === scopeKey) setNameOperation({scopeKey: operationKey, phase});
+      };
       // Preserve the existing update_verification_data recipe and proxy policy.
       // The guard checks this account again at the wallet send and client broadcast.
       let txHash = pending?.txHash;
       if (!txHash) {
+        progress("preparing");
         const {UserService} = await import("@/lib/services/user-service");
         await assertCurrent(captured);
-        const service = new UserService(createContributorSigner(captured.signer!, () => assertCurrent(captured), () => {}),
+        const service = new UserService(createContributorSigner(captured.signer!, () => assertCurrent(captured), () => progress("submitting")),
           ccc.hexFrom(captured.scope!.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash), captured.scope!.protocolHash, true);
-        txHash = await service.updateProfileDisplayName(trimmed);
+        txHash = await service.updateProfileDisplayName(trimmed, progress);
         pendingNames.current.set(operationKey, {name: trimmed, txHash});
       }
       await assertCurrent(captured);

@@ -62,7 +62,7 @@ it("requires explicit confirmation and waits for verified status", async () => {
   expect(mockService.updateTelegramVerification).not.toHaveBeenCalled();
   fireEvent.click(link);
   expect(await screen.findByText("Pending")).toBeVisible();
-  expect(mockService.updateTelegramVerification).toHaveBeenCalledWith(expect.objectContaining({id:"12", username:"test"}));
+  expect(mockService.updateTelegramVerification).toHaveBeenCalledWith(expect.objectContaining({id:"12", username:"test"}), expect.any(Function));
   await waitFor(() => expect(screen.getByRole("button",{name:"Check status"})).toBeEnabled());
   mockService.getUserVerificationStatus.mockResolvedValue({telegram:true,telegram_data:{username:"test"}});
   fireEvent.click(screen.getByRole("button",{name:"Check status"}));

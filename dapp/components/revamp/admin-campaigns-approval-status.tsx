@@ -1,6 +1,7 @@
 "use client";
 import type {useAdminCampaignsApproval} from "@/lib/revamp/use-admin-campaigns-approval";
 import {isFailedQaAttempt} from "@/lib/revamp/qa-approval-compat";
+import {SigningProgress} from "./signing-progress";
 import {CreationModal} from "./creation-modal";
 import {RevampButton} from "./ui";
 import styles from "./admin-campaigns.module.css";
@@ -41,19 +42,23 @@ export function AdminCampaignApprovalStatus({approval, network, approvedCampaign
           <RevampButton onClick={() => void approval.approve(plan)}>Continue to wallet</RevampButton>
         </div>
       </CreationModal>}
-    {op && <section role={op.phase === "error" ? "alert" : "status"} className={op.phase === "error" ? styles.error : styles.transaction}>
-      <strong>{op.phase === "checking" ? "Checking the current protocol and campaign…" :
-        op.phase === "signing" ? "Confirm campaign approval in your wallet" :
-        op.phase === "broadcasting" ? "Broadcasting the signed approval…" :
-        op.phase === "confirming" ? "Approval submitted · checking confirmation" :
-        op.phase === "waiting" ? "Awaiting confirmation" :
-        op.phase === "confirmed" ? (approvedCampaignId === op.campaignId ? "Approval receipt" : "Campaign approval confirmed") :
-        "Campaign approval needs attention"}</strong>
-      {op.detail && <p>{op.detail}</p>}
-      {op.error && <p>{op.error}</p>}
-      {current ? pendingRow(current) : op.transactionHash &&
-        <a href={`${endpoint}/transaction/${op.transactionHash}`} target="_blank" rel="noreferrer">{op.transactionHash}</a>}
-    </section>}
+    {op && (op.phase === "error" || op.phase === "confirmed" ?
+      <section role={op.phase === "error" ? "alert" : "status"} className={op.phase === "error" ? styles.error : styles.transaction}>
+        <strong>{op.phase === "error" ? "Campaign approval needs attention" :
+          approvedCampaignId === op.campaignId ? "Approval receipt" : "Campaign approval confirmed"}</strong>
+        {op.error && <p>{op.error}</p>}
+        {current ? pendingRow(current) : op.transactionHash &&
+          <a href={endpoint + "/transaction/" + op.transactionHash} target="_blank" rel="noreferrer">{op.transactionHash}</a>}
+      </section> :
+      <SigningProgress title="Campaign approval" stage={op.phase === "checking" ? "preparing" :
+        op.phase === "signing" ? "wallet" : op.phase === "broadcasting" ? "submitting" : "confirming"}
+        detail={op.phase === "checking" ? "Checking the current protocol and campaign…" :
+          op.phase === "signing" ? "Confirm campaign approval in your wallet" :
+          op.phase === "waiting" ? "Awaiting confirmation" : undefined}
+        txHash={op.transactionHash} paused={op.phase === "waiting"}>
+        {op.detail && <p>{op.detail}</p>}
+        {current && pendingRow(current)}
+      </SigningProgress>)}
     {remaining.length > 0 && <section className={styles.transaction} aria-label="Saved campaign approvals">
       <p>Check the saved approval before sending another one.</p>
       {remaining.map(pendingRow)}

@@ -1,4 +1,5 @@
 "use client";
+import { useRewardSigning } from "./use-reward-signing";
 
 import {useEffect, useId, useMemo, useRef, useState, type ReactNode} from "react";
 import Link from "next/link";
@@ -129,6 +130,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
   const signer = ccc.useSigner();
   const {client} = ccc.useCcc();
   const account = useMemo(() => signer && signer.client === client ? {signer, scope, userId} : null, [signer, client, scope, userId]);
+  const claimSigning = useRewardSigning(account);
   const active = useRef(account);
   active.current = account;
   const running = useRef<Wallet | null>(null);
@@ -210,6 +212,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
     running.current = account;
     focusRequest.current = {account, trigger: document.activeElement};
     setBusy(account);
+    claimSigning.show("preparing");
     setView(prev => ({...prev, account, error: undefined, status: undefined}));
     try {
       const address = await account.signer.getRecommendedAddressObj();
@@ -265,7 +268,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
         setView({account, rows, plan, preview, status: "Confirm the claim in your wallet."});
         const key = nextKey(scope);
         if (signing.has(key)) throw Error("A claim is already waiting for this wallet.");
-        const request = signCompletionClaim(wallet, preview, current);
+        const request = signCompletionClaim(wallet, preview, current, undefined, claimSigning.wallet);
         signing.set(key, request.then(() => undefined, () => undefined));
         try {
           saved = await request;
@@ -282,6 +285,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
       if (!current()) return;
       if (saved.phase === "signed") {
         setView({account, rows, plan, receipt: saved, status: "Submitting your signed claim…"});
+        claimSigning.show("submitting");
         saved = await broadcastCompletionClaim(wallet, scope.lockHash, current);
       }
       if (current()) setView({account, rows, plan, receipt: saved, status: "Claim submitted. Check for six confirmations."});
@@ -291,6 +295,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
   function confirm() {
     void run(async (wallet, account) => {
       if (!receipt) return;
+      claimSigning.show("confirming");
       const result = await checkCompletionClaim(wallet.client, receipt, current, localStorage);
       if (!current()) return;
       if (result.status !== "confirmed" || !(result.confirmations >= 6)) {
@@ -330,6 +335,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
     </div>
   </section>;
   return <section ref={panel} className={styles.panel} aria-label="Available to claim" aria-busy={pending || checkingBonus}>
+    {claimSigning.progress("Claim task rewards", pending, receipt, !!lastHash, error)}
     <div className={styles.heading}>
       <h2 tabIndex={-1}>Available to claim</h2>
       {!!rows?.length && <RevampButton size="small" data-claim-focus="all" disabled={inProgress} onClick={() => prepare(claimSteps(rows), "all")}>{prize || checkingBonus || bonus?.error ? "Claim all task rewards" : "Claim all"}</RevampButton>}
@@ -369,7 +375,7 @@ export function ProfileTaskClaims({scope, userId, mixedParticipant, onCount, onC
         {receipt && <RevampButton variant="secondary" size="small" disabled={pending} data-claim-focus="check" onClick={confirm}>Check confirmation</RevampButton>}
       </div>
     </div>}
-    {status && <p role="status" data-claim-focus="status" tabIndex={-1}>{status}</p>}
+    {!pending && status && <p role="status" data-claim-focus="status" tabIndex={-1}>{status}</p>}
     {tx && <a className={styles.tx} target="_blank" rel="noopener noreferrer" href={explorer(tx)}>View transaction · {tx}</a>}
     {error && <p data-claim-focus="error" tabIndex={-1} className={styles.error} role="alert">{error}</p>}
     {error && !receipt && <RevampButton variant="secondary" disabled={pending} size="small" onClick={() => refresh()}>Refresh rewards</RevampButton>}

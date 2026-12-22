@@ -8,7 +8,7 @@ Yuqi 已明确三项规则。同一期支持多资产，徽章由用户主动领
 
 逐项比对了同名画板、相关角色状态和工程说明。下列数量是需要判断的设计事项，不代表已通过的测试数。新发现的 Onboarding 独立列出。两张榜单全页图沿用本地留存的 Figma 参考图，已用当前节点结构复核。
 
-取舍 7 | 增补 3 | 已明确 3 | 示例 1 | 分场景 5
+取舍 7 | 增补 3 | 已明确 3 | 示例 1 | 分场景 6
 
 ## Yuqi 已明确的三项规则
 
@@ -223,6 +223,14 @@ Yuqi 已明确三项规则。同一期支持多资产，徽章由用户主动领
 **验收记录**　已核对交付模块的四张进度稿和前端 ProposalProgress。独立 QA 在本地验证 Nostr 描述，未向公共中继发布。本条不计作新签名或实链通过。
 
 [提案提交](https://www.figma.com/design/nxsPSskHMjrxLYW8AWTf5N/CKBoost-Redesign?node-id=9179-85509) · [评论签名](https://www.figma.com/design/nxsPSskHMjrxLYW8AWTf5N/CKBoost-Redesign?node-id=9177-26730) · [核对描述](https://www.figma.com/design/nxsPSskHMjrxLYW8AWTf5N/CKBoost-Redesign?node-id=9177-26820) · [交易签名](https://www.figma.com/design/nxsPSskHMjrxLYW8AWTf5N/CKBoost-Redesign?node-id=9177-26929) · [提交交易](https://www.figma.com/design/nxsPSskHMjrxLYW8AWTf5N/CKBoost-Redesign?node-id=9177-27056) · [个人打赏](https://www.figma.com/design/nxsPSskHMjrxLYW8AWTf5N/CKBoost-Redesign?node-id=9162-97716) · [Yuqi 的说明](https://www.figma.com/file/nxsPSskHMjrxLYW8AWTf5N#2037204450)
+
+### 20　签名时的步骤反馈（B09 / Onboarding / 管理后台 / 奖励 / 打赏）
+
+**采用的规则**　沿用[创建活动的进度卡](https://www.figma.com/design/nxsPSskHMjrxLYW8AWTf5N/CKBoost-Redesign?node-id=228-9478)。签名前保留必要的金额、收款人或权限核对。进入签名流程后，右下角的卡片展示当前步骤、已完成数和下一步。收起卡片保留当前状态，展开时不发起交易。
+
+**各流程的差别**　个人资料把签名前的预览放在卡片里，取消额外的 Review profile 弹窗。钱包请求发出后才提示签名，需要服务端补签时明确说明无需再次签名。已尝试广播的资料交易可自动查询确认数，恢复一份仅签名的回执仍需主动提交。社区提案按第 19 条展示评论和内容校验步骤。各流程沿用原有的签名、提交和确认条件。
+
+**验收记录**　本地模拟核对了资料进度卡的深浅色、320 像素窄屏、收起与展开，以及多笔进度卡上下排列。自动化测试覆盖拒签、切换账户和回执恢复。本轮未做真实钱包签名或链上广播，不改变原有实链验收结论。
 
 ## 核对范围
 

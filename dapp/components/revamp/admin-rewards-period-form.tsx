@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress } from "./signing-progress";
 
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {Breadcrumb} from "./breadcrumb";
@@ -49,7 +50,7 @@ function ScopedPeriodForm(props:AdminRewardPeriodFormProps){
   // Keep unsaved amounts local to this wallet's form. Unselected options never enter the transaction.
   const amounts = useRef(new Map<string,string>());
   const {phase,transactionHash} = props.operation;
-  const waiting = phase==="preparing" || phase==="signing" || phase==="confirming";
+  const waiting = phase==="preparing" || phase==="signing" || phase==="submitting" || phase==="confirming";
   const canCheck = phase==="error" && Boolean(transactionHash);
   const busy = waiting || phase==="confirmed" || Boolean(transactionHash);
   useEffect(()=>{
@@ -228,14 +229,15 @@ function ScopedPeriodForm(props:AdminRewardPeriodFormProps){
       <section className={styles.eligibility}><h2>Eligibility</h2><div className={styles.formRow}>{input("minimumPoints","Minimum points")}{input("minimumApprovedQuests","Approved quests")}</div><div className={styles.field}><label>Account verification</label><RevampSelect label="Account verification" value={draft.verification} disabled={busy} options={[{value:"none",label:"Not required"},{value:"telegram",label:"Required · Telegram verified"},{value:"manual",label:"Required · Manually verified"},{value:"any",label:"Required · Telegram or Manual"}]} onValueChange={value=>change("verification",value as AdminRewardPeriodDraft["verification"])}/>{error("verification")}</div></section>
       {!waiting && (submitError||props.operation.error) &&
         <p className={styles.error} role="alert">{submitError??props.operation.error}</p>}
-      {transactionHash && <p className={styles.scopeNote}>Transaction <code>{transactionHash}</code></p>}
-      {busy && <p className={styles.notice} role="status">
-        {phase==="confirmed" ? "Reward period confirmed. Opening the period…" :
-          canCheck ? "Check the saved transaction. No new signature is needed." :
+      {canCheck && <>
+        <p className={styles.scopeNote}>Transaction <code>{transactionHash}</code></p>
+        <p className={styles.notice} role="status">Check the saved transaction. No new signature is needed.</p>
+      </>}
+      {(waiting || phase==="confirmed") && <SigningProgress title="Add reward period"
+        stage={phase==="signing"?"wallet":phase} txHash={transactionHash??undefined}
+        detail={phase==="confirmed" ? "Reward period confirmed. Opening the period…" :
           phase==="confirming" ? "Waiting for six confirmations. No further signature is needed." :
-          phase==="preparing" ? <LoadingSkeleton label="Checking administrator access…"/> :
-          "Confirm the reward period in your wallet. Your form will be kept if it fails."}
-      </p>}
+          phase==="signing" ? "Confirm the reward period in your wallet. Your form will be kept if it fails." : undefined}/>}
       <div className={styles.actions}>
         {!busy && <RevampButton variant="secondary" asChild>
           <Link prefetch={false} href="/revamp/admin/rewards?tab=leaderboard">Cancel</Link>

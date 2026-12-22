@@ -344,7 +344,7 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       const result=await storeSubmission.mutateAsync({campaignTypeId:input.campaign.typeId!,questId,userAddress:input.identity.address,content:buildContributorSubmission(contributorTasks(input.quest.sub_tasks),input.responses),timestamp:Date.now()});
       const facts=await check();
       if(cancelled.current)return;
-      setTransaction({stage:"signing",questId,minimized:false,walletStarted:true,neventId:result.neventId,verifiedCopies:result.verifiedRelays.length});
+      setTransaction({stage:"signing",questId,minimized:false,walletStarted:false,neventId:result.neventId,verifiedCopies:result.verifiedRelays.length});
       // CCC awaits preparation before opening the wallet. Guard signOnlyTransaction
       // after that await, and close cancellation at the client's actual RPC send.
       const original=facts.identity.signer;
@@ -358,7 +358,7 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
         }
         canCancel.current=false;
         setTransaction(current=>current ? {...current,stage:"broadcasting",txHash:attempted?.txHash}:null);
-      },true,writer);
+      },true,writer,()=>setTransaction(previous=>previous ? {...previous,walletStarted:true} : null));
       const service=new UserService(guardedSigner,ccc.hexFrom(facts.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash),facts.identity.protocolHash,true);
       const send=()=>service.submitQuestWithAutoCreate(input.campaign.typeId as ccc.Hex,questId,result.neventId,facts.protocolCell,facts.identity.userTypeId ? undefined : {name:input.name.trim()});
       const {txHash}=await exclusiveWrite(send);

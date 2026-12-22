@@ -22,6 +22,7 @@ import {RevampButton} from "./ui";
 import {CommunityTipStatus, TipRewardAmounts} from "./public-tipping";
 import {CheckSavedRejection, TipRejectionModal} from "./tip-rejection";
 import {DirectTipModal} from "./personal-tip";
+import {TipWriteProgress} from "./tip-write-progress";
 import common from "./public-community.module.css";
 import styles from "./public-tipping.module.css";
 
@@ -96,6 +97,7 @@ function Expiration({at, now, exact = false}: {at: number; now: number; exact?: 
 function approvalProgress(review: ReturnType<typeof useAdminTipping>, expired: boolean) {
   const phase = review.operation?.phase;
   if (phase === "confirmed") return "Refreshing proposal details…";
+  if (phase === "submitting") return "Submitting your signed approval to CKB…";
   if (phase === "confirming")
     return "Waiting for network confirmation. Stay on this page and do not sign again.";
   if (expired) return "The approval deadline has passed. Do not sign while the final check is in progress.";
@@ -151,6 +153,8 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
   const active = approve?.key === reviewKey ? approve : null;
   if (approve && !active) setApprove(null);
   const busy = !!active?.request;
+  const paymentOpen = Boolean(tipping || direct);
+  const actionBusy = busy || rejecting || paymentOpen;
   const error = active?.error;
   // A refetch can replace the policy without spending this proposal cell.
   const policy = state.registry?.cell?.outPoint;
@@ -192,7 +196,10 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
       : "This proposal has expired. Submission stopped. Do not sign any open request."
     : error ?? (savedVote ? "Check the saved approval before continuing." :
       active && !approvalOpen ? "Approval conditions changed. Review the proposal again." : null);
-  const approvalFeedback = busy ? (
+  const approvalFeedback = busy && (approvalOpen || hasRecord) ? (
+    <TipWriteProgress title={row?.status === "pending" ? "Approve proposal" : "Endorse proposal"}
+      operation={review.operation} detail={approvalProgress(review, expired)}/>
+  ) : busy ? (
     <p ref={approvalNotice} tabIndex={expired ? -1 : undefined} className={common.modalText} role="status">
       {!approvalOpen && !expired && !hasRecord
         ? "Approval conditions changed. Do not sign any open request."
@@ -305,7 +312,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
             <p className={common.notice}>This proposal is unavailable in the current protocol.</p>
           )}
           {savedTip && savedTip.key === recoveryKey && (!canTip || recipient.lockHash !== savedTip.person.lockHash) && (
-            <RevampButton variant="secondary" onClick={()=>setTipping(savedTip)}>
+            <RevampButton variant="secondary" disabled={actionBusy} onClick={()=>setTipping(savedTip)}>
               Check saved tip
             </RevampButton>
           )}
@@ -347,7 +354,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                         <ContributorIdentity
                           person={proposer}
                           own={proposer.lockHash === state.account.lockHash}
-                          onTip={directTip}
+                          onTip={actionBusy ? undefined : directTip}
                         />
                       ) : (
                         <span title={row.proposer.lockHash}>{row.proposer.name ?? "Anonymous"}</span>
@@ -359,7 +366,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                         <ContributorIdentity
                           person={recipient}
                           own={recipient.lockHash === state.account.lockHash}
-                          onTip={directTip}
+                          onTip={actionBusy ? undefined : directTip}
                         />
                       ) : (
                         <span title={row.recipient.lockHash}>
@@ -411,23 +418,23 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                   </section>
                   {canReview && reviewKey && (
                     <div className={styles.reviewActions}>
-                      <RevampButton disabled={busy} onClick={() => setApprove({key: reviewKey, terms})}>
+                      <RevampButton disabled={actionBusy} onClick={() => setApprove({key: reviewKey, terms})}>
                         {row.status === "pending" ? "Approve proposal" : "Endorse proposal"}
                       </RevampButton>
                       {rejectionKey && row.status === "pending" && (
-                        <RevampButton variant="secondary" disabled={busy} onClick={() => setReject(rejectionKey)}>
+                        <RevampButton variant="secondary" disabled={actionBusy} onClick={() => setReject(rejectionKey)}>
                           Reject proposal
                         </RevampButton>
                       )}
                     </div>
                   )}
-                  {!rejecting && rejectionKey && lockHash && scope?.network === "testnet" && scope.client.addressPrefix === "ckt" &&
+                  {!actionBusy && rejectionKey && lockHash && scope?.network === "testnet" && scope.client.addressPrefix === "ckt" &&
                     (row.status === "expired" || row.status === "rejected") && (
                       <CheckSavedRejection id={row.id} actor={lockHash} onOpen={() => setReject(rejectionKey)} />
                     )}
-                  {(active || savedVote) && !approvalOpen && approvalFeedback}
+                  {(active || savedVote) && (!approvalOpen || busy) && approvalFeedback}
                   {savedVote && (
-                    <RevampButton variant="secondary" disabled={busy} onClick={() => void handleApproval("check")}>
+                    <RevampButton variant="secondary" disabled={actionBusy} onClick={() => void handleApproval("check")}>
                       Check confirmation
                     </RevampButton>
                   )}
@@ -459,7 +466,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                       </p>
                     </div>
                     {canTip && (
-                      <RevampButton variant="secondary" onClick={addTip}>
+                      <RevampButton variant="secondary" disabled={actionBusy} onClick={addTip}>
                         {personalTotals.length ? "Add another tip" : "Add personal tip"}
                       </RevampButton>
                     )}
@@ -497,7 +504,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
           onConfirmed={() => void state.refresh()}
         />
       )}
-      {approvalOpen && row && (
+      {approvalOpen && row && !busy && (
         <CommunityModal
           title={row.status === "pending" ? "Approve proposal" : "Endorse proposal"}
           onClose={() => setApprove(null)}
@@ -521,8 +528,8 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
           </div>
           {approvalFeedback}
           <div className={common.modalActions}>
-            <RevampButton loading={busy} onClick={() => void handleApproval("approve")}>
-              {busy ? "In progress…" : "Continue to wallet"}
+            <RevampButton onClick={() => void handleApproval("approve")}>
+              Continue to wallet
             </RevampButton>
           </div>
         </CommunityModal>

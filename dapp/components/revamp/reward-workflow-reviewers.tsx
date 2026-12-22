@@ -1,4 +1,5 @@
 "use client";
+import { useRewardSigning } from "./use-reward-signing";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
@@ -23,6 +24,7 @@ export function RewardWorkflowReviewers({campaignTypeId}:{campaignTypeId:string}
   const mounted=useRef(true),running=useRef(false),active=useRef({signer,client,campaignTypeId,attempt});
   if(active.current.signer!==signer||active.current.client!==client||active.current.campaignTypeId!==campaignTypeId||active.current.attempt!==attempt)active.current={signer,client,campaignTypeId,attempt};
   const scope=active.current,current=()=>mounted.current&&active.current===scope,view=loaded?.scope===scope?loaded.data:null;
+  const signing = useRewardSigning(scope);
   const allowed=Boolean(signer&&view?.snapshot.lockHash===REWARD_WORKFLOW_OWNER&&view.snapshot.capabilities.roles.admin);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   useEffect(()=>{setAddress(defaultAddress);setEdit(false);},[campaignTypeId,defaultAddress]);
@@ -35,28 +37,29 @@ export function RewardWorkflowReviewers({campaignTypeId}:{campaignTypeId:string}
     return()=>{stopped=true;};
   },[scope,signer,campaignTypeId]);
   async function review(){
-    if(!signer||!allowed||running.current)return;running.current=true;setBusy(true);setPrepared(null);setError(null);setProgress("Preparing the unsigned invitation preview…");
+    if(!signer||!allowed||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setPrepared(null);setError(null);setProgress("Preparing the unsigned invitation preview…");
     try{
       if(readWorkflowReviewerReceipt(campaignTypeId))throw Error("A reviewer transaction is already saved. Check that transaction first.");
       const value=await prepareWorkflowReviewer(signer,campaignTypeId,address,edit,current);if(current()){setPrepared(value);setProgress("Review the address, permission and cost below before signing.");}
     }catch(e){if(current()){setError(message(e));setProgress("");}}finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   async function invite(){
-    if(!signer||!allowed||running.current)return;running.current=true;setBusy(true);setError(null);
+    if(!signer||!allowed||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setError(null);
     try{
       let saved=readWorkflowReviewerReceipt(campaignTypeId);
       if(!saved){
         if(!prepared||prepared.address!==address.trim()||prepared.edit!==edit)throw Error("Review the current reviewer address and permission first.");
-        setProgress("Confirm this reviewer invitation in Account 1’s wallet…");saved=await signWorkflowReviewer(signer,prepared,current);if(current())setReceipt(saved);
+        setProgress("Confirm this reviewer invitation in Account 1’s wallet…");saved=await signWorkflowReviewer(signer,prepared,current,undefined,signing.wallet);if(current())setReceipt(saved);
       }
-      if(saved.phase==="signed"){setProgress("Checking the saved signature and submitting the reviewer invitation…");saved=await broadcastWorkflowReviewer(signer,campaignTypeId,current);}
+      if(saved.phase==="signed"){setProgress("Checking the saved signature and submitting the reviewer invitation…");signing.show("submitting");saved=await broadcastWorkflowReviewer(signer,campaignTypeId,current);}
       if(current()){setReceipt(saved);setPrepared(null);setProgress("Invitation submitted. Check confirmation below; the reviewer must then accept it.");}
     }catch(e){if(current()){setError(message(e));setProgress("");try{setReceipt(readWorkflowReviewerReceipt(campaignTypeId));}catch{/* Keep the primary error. */}}}
     finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   async function checkConfirmation(){
-    if(!receipt||running.current)return;running.current=true;setBusy(true);setError(null);
+    if(!receipt||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setError(null);
     try{
+      signing.show("confirming");
       const result=await checkWorkflowReviewer(client,receipt,current);if(!current())return;
       setConfirmed(result.status==="confirmed");setProgress(result.status==="confirmed"?"Invitation confirmed. Current reviewer permissions are shown above.":result.status==="rejected"?"The transaction was rejected. Keep its public receipt for recovery.":result.status==="unknown"?"Confirmation is not yet available. Keep the receipt and check again.":`Pending · ${result.confirmations}/6 confirmations.`);
       if(result.status==="confirmed"&&signer){const data=await readWorkflowReviewers(signer,campaignTypeId,current);if(current())setLoaded({scope,data});}
@@ -67,6 +70,7 @@ export function RewardWorkflowReviewers({campaignTypeId}:{campaignTypeId:string}
   const myReviewer=view?.state.reviewers.find(r=>r.lock===view.snapshot.lockHash);
   const savedReviewer=receipt&&allowed?view?.state.reviewers.find(r=>r.lock===ccc.Script.fromBytes(receipt.recipientLock).hash()):undefined;
   return <RevampSiteShell><main id="revamp-main" className={styles.main}>
+    {signing.progress("Reviewer invitation", busy, receipt, confirmed, error)}
     <Link className={styles.back} href={`/revamp/rewards/qa/${campaignTypeId}`}>← QA campaign workspace</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
     <div className={styles.heading}><div><h1>Reward reviewers</h1><p>{view?.snapshot.campaignData?.metadata.title??"Manage reward reviewer invitations for this QA campaign."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reviewers</RevampButton></div>
     {view&&<Link href={`/revamp/rewards/qa/${campaignTypeId}/funding`}>Quest reward balances &amp; funding →</Link>}
@@ -87,6 +91,6 @@ export function RewardWorkflowReviewers({campaignTypeId}:{campaignTypeId:string}
       {!receipt&&allowed&&<RevampButton disabled={busy} onClick={invite}>Sign &amp; invite reviewer</RevampButton>}
       {receipt&&<><p>Transaction <code>{receipt.transactionHash}</code></p><div className={styles.actions}>{receipt.phase==="signed"&&allowed&&<RevampButton disabled={busy} onClick={invite}>Submit saved invitation</RevampButton>}<RevampButton variant="secondary" disabled={busy} onClick={checkConfirmation}>Check invitation confirmation</RevampButton><a href={`https://testnet.explorer.nervos.org/transaction/${receipt.transactionHash}`} target="_blank" rel="noreferrer">View invitation transaction</a><RevampButton variant="secondary" onClick={exportReceipt}>Export public invitation receipt</RevampButton></div></>}
     </section>}
-    {progress&&<p role="status" className={confirmed?styles.success:undefined}>{progress}</p>}
+    {!busy&&progress&&<p role="status" className={confirmed?styles.success:undefined}>{progress}</p>}
   </main></RevampSiteShell>;
 }

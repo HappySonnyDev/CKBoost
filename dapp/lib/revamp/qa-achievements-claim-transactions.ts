@@ -784,13 +784,15 @@ interface ClaimOperations<P, R> {
     signer: ccc.Signer,
     value: P,
     guard?: QaAchievementClaimGuard,
-    storage?: QaAchievementClaimStorage
+    storage?: QaAchievementClaimStorage,
+    onWalletRequest?: () => void
   ): Promise<R>;
   signContributor(
     signer: ccc.Signer,
     target: string,
     guard?: QaAchievementClaimGuard,
-    storage?: QaAchievementClaimStorage
+    storage?: QaAchievementClaimStorage,
+    onWalletRequest?: () => void
   ): Promise<R>;
   broadcast(
     signer: ccc.Signer,
@@ -1076,7 +1078,8 @@ function claimOperations(kind: ClaimKind): ClaimOperations<Prepared, Receipt> {
     signer: ccc.Signer,
     reviewed: Prepared,
     guard: QaAchievementClaimGuard = () => true,
-    provided?: QaAchievementClaimStorage
+    provided?: QaAchievementClaimStorage,
+    onWalletRequest?: () => void
   ): Promise<Receipt> {
     // Use one immutable snapshot across all asynchronous checks and the wallet handoff.
     const value: Prepared = JSON.parse(JSON.stringify(reviewed));
@@ -1098,6 +1101,7 @@ function claimOperations(kind: ClaimKind): ClaimOperations<Prepared, Receipt> {
       assert(typeof signer.signOnlyTransaction === "function", "This wallet does not support safe group-only signing.");
       await actor(signer, OWNER, guard, client);
       unchanged(value.targetAddress, provided);
+      onWalletRequest?.();
       const signed = ccc.Transaction.fromBytes((await signer.signOnlyTransaction(prepared)).toBytes());
       preserve(before, signed, 1);
       placeholder(signed, 2);
@@ -1125,7 +1129,8 @@ function claimOperations(kind: ClaimKind): ClaimOperations<Prepared, Receipt> {
     signer: ccc.Signer,
     target: string,
     guard: QaAchievementClaimGuard = () => true,
-    provided?: QaAchievementClaimStorage
+    provided?: QaAchievementClaimStorage,
+    onWalletRequest?: () => void
   ): Promise<Receipt> {
     return exclusive(target, async () => {
       const saved = readReceipt(target, provided);
@@ -1145,6 +1150,7 @@ function claimOperations(kind: ClaimKind): ClaimOperations<Prepared, Receipt> {
       await actor(signer, checked.wallet, guard, client);
       assert(typeof signer.signOnlyTransaction === "function", "This wallet does not support safe group-only signing.");
       unchanged(target, provided, saved);
+      onWalletRequest?.();
       const signed = ccc.Transaction.fromBytes((await signer.signOnlyTransaction(prepared)).toBytes());
       preserve(before, signed, 2);
       await verifyQaAchievementClaimSignature(signed, checked.inputs, OWNER, 1);

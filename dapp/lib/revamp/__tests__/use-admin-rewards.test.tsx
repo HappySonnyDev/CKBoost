@@ -103,6 +103,7 @@ it("keeps a period attempt on timeout and exposes a confirmation-only retry for 
   const pending=deferred<void>(),attempted=deferred<void>();
   jest.mocked(saveAdminRewardPeriod).mockImplementationOnce(async(_scope,_signer,_value,_guard,options)=>{
     options?.onPending?.(hash);
+    options?.onStage?.("confirming");
     attempted.resolve();
     await pending.promise;
     throw new Error("Receipt status unavailable");

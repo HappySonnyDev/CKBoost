@@ -302,8 +302,10 @@ test("reports wallet dispatch only after preflight and clears it on a failed req
   act(() => dispatch());
   expect(screen.getByText(/Waiting for your wallet/)).toBeVisible();
   expect(canLeave()).toBe(false);
-  expect(button).toBeDisabled();
-  fireEvent.click(button);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","1");
+  fireEvent.click(screen.getByRole("button",{name:"Minimize signing progress"}));
+  fireEvent.click(screen.getByRole("button",{name:"Expand signing progress"}));
   expect(transport.sign).toHaveBeenCalledTimes(1);
   await act(async () => reject(new Error("Wallet disconnected")));
   expect(await screen.findByRole("alert")).toHaveTextContent("Wallet disconnected");
@@ -742,7 +744,8 @@ test("recovered signatures are never automatically sent, and attempted sends sta
   fireEvent.click(button);
   expect(await screen.findByRole("alert")).toHaveTextContent("timeout");
   expect(screen.queryByRole("button", {name: "Submit saved signature"})).toBeNull();
-  fireEvent.click(screen.getByRole("button", {name: "Close dialog"}));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "Close"}));
   fireEvent.click(screen.getByRole("button", {name: "Review saved transaction"}));
   expect(await screen.findByRole("button", {name: "Check confirmation"})).toBeEnabled();
   expect(transport.broadcast).toHaveBeenCalledTimes(1);
@@ -1199,10 +1202,11 @@ describe("isolated proposal comments", () => {
     fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
     fireEvent.click(await screen.findByRole("button", {name: "Continue to wallet"}));
     expect(await screen.findByText(/Checking the transaction before/)).toBeVisible();
-    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
     act(() => dispatch());
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
-    expect(screen.queryByRole("button", {name: "Cancel"})).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
+    expect(screen.getByText(/Reject the signature request in your wallet/)).toBeVisible();
     await act(async () => reject(new Error("Request cancelled")));
     expect(await screen.findByRole("alert")).toHaveTextContent("Request cancelled");
     expect(screen.queryByRole("progressbar")).toBeNull();

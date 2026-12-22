@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress, type SigningStage } from "./signing-progress";
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -87,6 +88,7 @@ function RefundCard({
   onRefresh: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [stage, setStage] = useState<SigningStage>("preparing");
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<BonusPreview>();
   const [submission, setSubmission] = useState<"attempted" | "submitted">();
@@ -123,7 +125,9 @@ function RefundCard({
         if (current()) setPreview(value);
       } else if (!submission) {
         setSubmission("attempted");
-        const receipt = await submitBonusRefund(request, preview, current);
+        const receipt = await submitBonusRefund(request, preview, current, next => {
+          if (current()) setStage(next);
+        });
         if (!current()) return;
         if (receipt.transactionHash !== preview.transactionHash) throw Error("The recorded refund changed. Refresh balances.");
         restoreFocus.current = true;
@@ -155,11 +159,19 @@ function RefundCard({
       if (current()) setBusy(false);
     }
   }
+  function close() {
+    restoreFocus.current = true;
+    setOpen(false);
+    if (submitted) return;
+    setPreview(undefined);
+    setError("");
+    if (submission) onRefresh();
+  }
   const check = submitted && preview && (
     <>
-      <p className={refund.transaction}>Transaction <code>{preview.transactionHash}</code></p>
-      {status && <p role="status">{status}</p>}
-      {error && <p role="alert" className={refund.error}>{error}</p>}
+      {!open && <p className={refund.transaction}>Transaction <code>{preview.transactionHash}</code></p>}
+      {!open && status && <p role="status">{status}</p>}
+      {!open && error && <p role="alert" className={refund.error}>{error}</p>}
       <Link href={info.recovery}>Check or recover saved transaction →</Link>
       <div className={open ? ui.modalActions : undefined}>
         <RevampButton ref={checkButton} disabled={busy} loading={busy} variant="secondary" onClick={act}>
@@ -189,19 +201,19 @@ function RefundCard({
           )
         )}
       </div>
-      {open && (
+      {open && (submitted || (busy && preview)) ? (
+        <SigningProgress title="Reclaim unused funds" stage={submitted ? "confirming" : stage}
+          paused={!!submitted && !busy} detail={status || undefined} error={error}
+          txHash={submitted ? preview?.transactionHash : undefined}
+          onClose={busy ? undefined : close}>
+          {check}
+        </SigningProgress>
+      ) : open && (
         <RewardActionDialog
           title="Reclaim unused funds"
           description="Earned rewards stay reserved for contributors."
           busy={busy}
-          onClose={() => {
-            restoreFocus.current = true;
-            setOpen(false);
-            if (submitted) return;
-            setPreview(undefined);
-            setError("");
-            if (submission) onRefresh();
-          }}
+          onClose={close}
         >
           <div className={styles.refund}>
             <strong>{format(info.unused, info)}</strong>
@@ -212,29 +224,25 @@ function RefundCard({
               </span>
             </p>
           </div>
-          {submitted ? check : (
-            <>
-              {error && <p role="alert" className={ui.error}>{error}</p>}
-              {error && submission && <Link href={info.recovery}>Check or recover saved transaction →</Link>}
-              <div className={ui.modalActions + " " + refund.reviewActions}>
-                {preview && (
-                  <p className={styles.cost}>
-                    {"newStorageShannons" in preview && (
-                      <>New storage {displayPrize(BigInt(preview.newStorageShannons))} tCKB · </>
-                    )}
-                    Network fee {displayPrize(BigInt(preview.feeShannons))} tCKB
-                  </p>
+          {error && <p role="alert" className={ui.error}>{error}</p>}
+          {error && submission && <Link href={info.recovery}>Check or recover saved transaction →</Link>}
+          <div className={ui.modalActions + " " + refund.reviewActions}>
+            {preview && (
+              <p className={styles.cost}>
+                {"newStorageShannons" in preview && (
+                  <>New storage {displayPrize(BigInt(preview.newStorageShannons))} tCKB · </>
                 )}
-                {error ? (
-                  <RevampButton onClick={onRefresh}>Refresh balances</RevampButton>
-                ) : (
-                  <RevampButton loading={busy} disabled={!preview || busy} onClick={act}>
-                    Continue in wallet
-                  </RevampButton>
-                )}
-              </div>
-            </>
-          )}
+                Network fee {displayPrize(BigInt(preview.feeShannons))} tCKB
+              </p>
+            )}
+            {error ? (
+              <RevampButton onClick={onRefresh}>Refresh balances</RevampButton>
+            ) : (
+              <RevampButton loading={busy} disabled={!preview || busy} onClick={act}>
+                Continue in wallet
+              </RevampButton>
+            )}
+          </div>
         </RewardActionDialog>
       )}
     </section>

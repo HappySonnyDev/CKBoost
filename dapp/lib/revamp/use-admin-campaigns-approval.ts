@@ -237,6 +237,7 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   if(key==="sendTransaction")return async(...args:Parameters<ccc.Client["sendTransaction"]>)=>{
    assertSession();if(signedBytes!==undefined)throw Error("This approval already entered submission. Check its receipt; do not resend.");
    signedBytes=ccc.hexFrom(ccc.Transaction.from(args[0]).toBytes());
+   setOperation({phase:"broadcasting",campaignId:chosen.campaignId});
    await check();assertSession();return value.apply(receiver,args);
   };
   if(key==="sendTransactionNoCache")return async(...args:Parameters<ccc.Client["sendTransactionNoCache"]>)=>{
@@ -270,13 +271,13 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   if(key==="sendTransaction")return async(...args:Parameters<ccc.Signer["sendTransaction"]>)=>{
    await check();
    if(qa)assertQaApprovalBody(ccc.Transaction.from(args[0]),latest.scope,registry!,latest.campaign.cell.outPoint,chosen);
+   setOperation({phase:"signing",campaignId:chosen.campaignId});
    return target.sendTransaction.apply(receiver,args);
   };
   return typeof value==="function"?value.bind(target):value;
  }});
  const{ProtocolService}=await import("@/lib/services/protocol-service");await check();const service=new ProtocolService(scopedSigner,{allowFeeRetry:false});const serviceCell=await service.getProtocolCell();if(!serviceCell.cellOutput.type?.eq(latest.scope.protocolCell.cellOutput.type!)||adminCampaignPoint(serviceCell)!==chosen.protocolOutPoint||ccc.hashCkb(serviceCell.outputData)!==chosen.protocolDataHash)throw Error("The write service resolved a different protocol. Reload before signing.");
  assertSession();
- setOperation({phase:"signing",campaignId:chosen.campaignId});
  const txHash=decisionInput ? await service.updateProtocol(chosen.updated,dependencies,decisionInput) :
   dependencies.length ? await service.updateProtocol(chosen.updated, dependencies) : await service.updateProtocol(chosen.updated);
  if(!known||known.transactionHash!==txHash)throw Error("The node acknowledgement has no matching saved approval body. Inspect the existing receipt before another wallet action.");

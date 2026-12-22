@@ -251,7 +251,7 @@ test("a receipt found after a fresh review replaces the draft with a read-only c
   await open();
   saveRewardQaDeadlineReceipt(f.receipt, localStorage);
   review();
-  const dialog = await screen.findByRole("dialog", {name:"Deadline transaction"});
+  const dialog = await screen.findByRole("region", {name:"Deadline update progress"});
   expect(dialog).toHaveTextContent(f.receipt.transactionHash);
   expect(screen.queryByRole("button", {name:"Continue to wallet"})).toBeNull();
   expect(checkRewardQaDeadlineReceipt).not.toHaveBeenCalled();
@@ -280,7 +280,7 @@ test("a timed-out receipt check leaves the original retryable and ignores a late
   })).mockResolvedValueOnce({status:"confirmed", confirmations:6});
   render(f.tree());
   fireEvent.click(await screen.findByRole("button", {name:"Check confirmation"}));
-  const retry = within(screen.getByRole("dialog")).getByRole("button", {name:"Check confirmation"});
+  const retry = within(screen.getByRole("region", {name:"Deadline update progress"})).getByRole("button", {name:"Check confirmation"});
   jest.useFakeTimers();
   try {
     fireEvent.click(retry);
@@ -308,7 +308,7 @@ test("a late confirmation cannot clear the previous account's receipt or update 
   }));
   const view = render(f.tree({expired:false}));
   fireEvent.click(await screen.findByRole("button", {name:"Check confirmation"}));
-  const dialog = screen.getByRole("dialog", {name:"Deadline transaction"});
+  const dialog = screen.getByRole("region", {name:"Deadline update progress"});
   fireEvent.click(within(dialog).getByRole("button", {name:"Check confirmation"}));
   const current = check.mock.calls[0][2]!;
   expect(current()).toBe(true);
@@ -331,7 +331,7 @@ test("a replaced campaign cell recovers the actor's receipt, keeps pending and c
     .mockResolvedValueOnce({status:"confirmed", confirmations:6});
   render(f.tree({expired:false, cell}));
   fireEvent.click(await screen.findByRole("button", {name:"Check confirmation"}));
-  const dialog = screen.getByRole("dialog", {name:"Deadline transaction"});
+  const dialog = screen.getByRole("region", {name:"Deadline update progress"});
   expect(dialog).toHaveTextContent(f.receipt.transactionHash);
   expect(guard).not.toHaveBeenCalled();
   const check = within(dialog).getByRole("button", {name:"Check confirmation"});

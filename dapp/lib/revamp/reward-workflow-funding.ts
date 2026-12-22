@@ -151,12 +151,12 @@ export function readLatestWorkflowFundingReceipt(id:string,actor:ccc.Hex,storage
   const source=storage.getItem(latestKey(id,actor));if(!source)return null;
   return readWorkflowFundingReceipt(id,actor,source as ccc.Hex,storage);
 }
-export async function signWorkflowFunding(signer:ccc.Signer,value:WorkflowFundingPrepared,guard:Guard=()=>true,storage:WorkflowDeploymentStorage=localStorage){
+export async function signWorkflowFunding(signer:ccc.Signer,value:WorkflowFundingPrepared,guard:Guard=()=>true,storage:WorkflowDeploymentStorage=localStorage,onWalletRequest?:()=>void){
   validateWorkflowFunding(value);current(guard);
   check(!readLatestWorkflowFundingReceipt(value.campaignTypeId,value.actorLockHash,storage),"A funding transaction is already saved. Check its confirmation first.");
   const key=latestKey(value.campaignTypeId,value.actorLockHash);storage.setItem(key,value.sourceOutPoint);
   check(storage.getItem(key)===value.sourceOutPoint,"The funding recovery index could not be saved. Nothing was signed.");
-  return action(value.sourceOutPoint).sign(signer,value,guard,storage);
+  return action(value.sourceOutPoint).sign(signer,value,guard,storage,onWalletRequest);
 }
 export const broadcastWorkflowFunding=(signer:ccc.Signer,id:string,actor:ccc.Hex,source:ccc.Hex,guard?:Guard,storage?:Parameters<ReturnType<typeof createAction>["broadcast"]>[4])=>action(source).broadcast(signer,id,actor,guard,storage);
 export async function checkWorkflowFunding(client:ccc.Client,receipt:WorkflowFundingReceipt,guard:Guard=()=>true,storage?:WorkflowDeploymentStorage){

@@ -362,7 +362,8 @@ it("never resubmits while waiting or after confirmation, and only checks the sav
   const form=screen.getByLabelText(/Period name/).closest("form")!;
   expect(screen.getByText(hash)).toBeVisible();
   expect(screen.getByText(/Waiting for six confirmations/)).toBeVisible();
-  expect(screen.queryByText(/in your wallet/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Waiting for six confirmations/)).not.toHaveTextContent(/in your wallet/);
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","3");
   fireEvent.submit(form);
   rerender(display("error"));
   fireEvent.submit(form);

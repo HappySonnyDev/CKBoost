@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress, type SigningStage } from "./signing-progress";
 import { useEffect, useRef, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import type { ProfileReadScope } from "@/lib/revamp/profile-model";
@@ -32,9 +33,8 @@ const messages = {
   check: "Checking the original transaction…",
 };
 type Action = keyof typeof messages;
-const labels = {
-  preview: "Reviewing…", revalidate: "Rechecking…", wallet: "Waiting for wallet…",
-  submit: "Submitting…", check: "Checking…",
+const stages: Record<Action, SigningStage> = {
+  preview: "preparing", revalidate: "preparing", wallet: "wallet", submit: "submitting", check: "confirming",
 };
 const submitted = "Submitted. Check confirmation to continue.";
 
@@ -124,37 +124,10 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
   const status = action ? messages[action] : confirmed ? "Your reward is now in your wallet." : notice ??
     (canSubmit ? "Your signature is saved. You can submit it without signing again." :
       receipt ? "Check the saved transaction. No further signature is needed." : null);
-  return <CommunityModal title={confirmed ? "Reward claimed" : "Claim reward"} busy={busy} onClose={onClose}
-    description={progress ? `Reward ${progress.position} of ${progress.total} · ${symbol}` : undefined}>
-    <div className={styles.modalText}>
-      <h3>{period.name}</h3>
-      <p>Reward <strong>{formatRewardAmount(amount, period.asset.decimals)} {symbol}</strong></p>
-      {period.asset.kind==="udt" && <p>Token identity <code>{period.asset.id}</code></p>}
-      {address && <p>Recipient <span title={address}>{shortWallet(address)}</span></p>}
-      <p>{scope.network === "testnet" ? "CKB Testnet" : "CKB Mainnet"}</p>
-      {storage > 0n && <p>Storage subsidy {formatRewardAmount(storage, 8)} {native}</p>}
-      {period.asset.kind === "ckb" && storage > 0n &&
-        <p>Total to wallet {formatRewardAmount(amount + storage, 8)} {native} before fees</p>}
-      {prepared && !receipt && <p>Network fee {formatRewardAmount(prepared.fee, 8)} {native}</p>}
-      {prepared?.interruptedHash && !receipt && <>
-        <p role="status">No signed receipt was saved for the previous request. The reward is still available. Review it before signing.</p>
-        <details className={styles.claimDetails}>
-          <summary>Previous transaction ID</summary>
-          <code>{prepared.interruptedHash}</code>
-        </details>
-      </>}
-      {prepared && !receipt && <details className={styles.claimDetails}>
-        <summary>Transaction ID</summary>
-        <code>{prepared.transaction.hash()}</code>
-      </details>}
-    </div>
-    {blocked ? <p className={styles.error} role="alert">Your saved claim could not be verified. Check browser storage before continuing.</p>
-      : error && <p className={styles.error} role="alert">{error}</p>}
-    {!blocked && status && <p className={styles.note} role="status">{status}</p>}
-    {receipt && <a className={styles.textLink} href={`https://pudge.explorer.nervos.org/transaction/${receipt.transactionHash}`}
-      target="_blank" rel="noopener noreferrer">Transaction {shortWallet(receipt.transactionHash)}</a>}
+  const issue = blocked ? "Your saved claim could not be verified. Check browser storage before continuing." : error;
+  const actions =
     <div className={styles.modalActions}>
-      {action ? <RevampButton loading>{labels[action]}</RevampButton> :
+      {action ? null :
         confirmed ? <RevampButton onClick={onNext??onClose}>{onNext?"Review next reward":"Done"}</RevampButton> :
         blocked ? <RevampButton onClick={() => { setError(null); setSaved(loadReceipt()); }}>Retry saved claim</RevampButton> :
         receipt ? <>
@@ -165,6 +138,46 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
         </> : allocation.claimed ? <RevampButton onClick={onClose}>Close</RevampButton> :
           <RevampButton disabled={!signer}
           onClick={() => void run(prepared ? "wallet" : "preview")}>{prepared ? "Continue to wallet" : "Review reward claim"}</RevampButton>}
+    </div>;
+  if (action || receipt) {
+    const stage = action ? stages[action] : confirmed ? "confirmed" : canSubmit ? "submitting" : "confirming";
+    return <SigningProgress title={confirmed ? "Reward claimed" : "Claim reward"} stage={stage}
+      paused={!busy && !confirmed} detail={status ?? undefined} error={issue}
+      onClose={busy ? undefined : onClose}>
+      <div className={styles.modalText}>
+        {progress && <span>Reward {progress.position} of {progress.total} · {symbol}</span>}
+        <strong>{formatRewardAmount(amount, period.asset.decimals)} {symbol}</strong>
+        {receipt && <a className={styles.textLink} href={`https://pudge.explorer.nervos.org/transaction/${receipt.transactionHash}`}
+          target="_blank" rel="noopener noreferrer">Transaction {shortWallet(receipt.transactionHash)}</a>}
+      </div>
+      {actions}
+    </SigningProgress>;
+  }
+  return <CommunityModal title="Claim reward" busy={false} onClose={onClose}
+    description={progress ? `Reward ${progress.position} of ${progress.total} · ${symbol}` : undefined}>
+    <div className={styles.modalText}>
+      <h3>{period.name}</h3>
+      <p>Reward <strong>{formatRewardAmount(amount, period.asset.decimals)} {symbol}</strong></p>
+      {period.asset.kind==="udt" && <p>Token identity <code>{period.asset.id}</code></p>}
+      {address && <p>Recipient <span title={address}>{shortWallet(address)}</span></p>}
+      <p>{scope.network === "testnet" ? "CKB Testnet" : "CKB Mainnet"}</p>
+      {storage > 0n && <p>Storage subsidy {formatRewardAmount(storage, 8)} {native}</p>}
+      {period.asset.kind === "ckb" && storage > 0n &&
+        <p>Total to wallet {formatRewardAmount(amount + storage, 8)} {native} before fees</p>}
+      {prepared && <p>Network fee {formatRewardAmount(prepared.fee, 8)} {native}</p>}
+      {prepared?.interruptedHash && <>
+        <p role="status">No signed receipt was saved for the previous request. The reward is still available. Review it before signing.</p>
+        <details className={styles.claimDetails}>
+          <summary>Previous transaction ID</summary>
+          <code>{prepared.interruptedHash}</code>
+        </details>
+      </>}
+      {prepared && <details className={styles.claimDetails}>
+        <summary>Transaction ID</summary>
+        <code>{prepared.transaction.hash()}</code>
+      </details>}
     </div>
+    {issue && <p className={styles.error} role="alert">{issue}</p>}
+    {actions}
   </CommunityModal>;
 }

@@ -40,7 +40,7 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
       : field === "user" ? "ascending" : "descending"}));
     setPage(0);
   }
-  const [operation, setOperation] = useState<{key: string; phase: "signing" | "confirming" | "confirmed" | "error"; transactionHash?: string; error?: string} | null>(null);
+  const [operation, setOperation] = useState<{key: string; session?: string; verification?: boolean; phase: "preparing" | "signing" | "submitting" | "confirming" | "confirmed" | "error"; transactionHash?: string; error?: string} | null>(null);
   const busy = useRef(busyAccess), pending = useRef(pendingAccess);
   const configuration = useMemo(() => {try {const network = currentDeployment.getCurrentNetwork(); return {network, client: getDiscoveryReadClient(network), error: null};} catch (error) {return {network: null, client: null, error: message(error)};}}, [walletClient]);
   const cell = protocol.protocolCell, protocolKey = cell ? `${cell.cellOutput.type?.hash()}:${cell.outPoint.txHash}:${cell.outPoint.index}:${ccc.hashCkb(cell.outputData)}` : "pending";
@@ -111,9 +111,16 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     return makeAdminAccessPlan(fresh, wallet, selectedRole);
   }
   async function changeAccess(plan: AdminAccessPlan): Promise<void> {
-    const captured = current.current; await guard(captured); await assertQaWrite(captured.scope!); const operationKey = `${captured.scope!.network}:${captured.scope!.protocolHash}:${captured.scope!.lockHash}:${plan.walletLockHash}`;
+    const captured = current.current;
+    if (!captured.scope) throw new Error("The Admin wallet or protocol changed.");
+    const operationKey = `${captured.scope.network}:${captured.scope.protocolHash}:${captured.scope.lockHash}:${plan.walletLockHash}`;
     if (busy.current.has(operationKey)) throw new Error("An access update for this wallet is already in progress."); busy.current.add(operationKey);
+    const update = (phase: "preparing" | "signing" | "submitting" | "confirming", transactionHash?: string) => {
+      if (current.current.session === captured.session) setOperation({key: operationKey, session: captured.session, phase, transactionHash});
+    };
+    update("preparing");
     try {
+      await guard(captured); await assertQaWrite(captured.scope);
       const waiting = pending.current.get(operationKey); if (waiting && waiting.plan.role !== plan.role) throw new Error("A different access change is still awaiting confirmation. Confirm it before sending another.");
       let txHash = waiting?.transactionHash;
       if (!txHash) {
@@ -123,35 +130,50 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
         if (plan.role === "organizer") assertCreationEditDeployment(false, fresh.protocolCell.cellOutput.lock.codeHash);
         const {ProtocolService} = await import("@/lib/services/protocol-service"); const {ProtocolData} = await import("ssri-ckboost/types"); await guard(captured);
         const observed = observeAdminTransactionAttempt(captured.signer!, async actual => {
+          update("submitting");
           const latest = await freshScope(captured); await assertQaWrite(latest);
           if (`${latest.protocolCell.outPoint.txHash}:${latest.protocolCell.outPoint.index}` !== plan.protocolOutPoint || ccc.hashCkb(latest.protocolCell.outputData) !== plan.protocolDataHash) throw new Error("Protocol permissions changed before submission. Review them again.");
           const outputs = actual.outputs.flatMap((output,index) => output.type?.eq(latest.protocolCell.cellOutput.type!) ? [index] : []);
           if (!actual.inputs.some(input => input.previousOutput.eq(latest.protocolCell.outPoint)) || outputs.length !== 1 || actual.outputsData[outputs[0]] !== ccc.hexFrom(ProtocolData.encode(rebuilt.updated))) throw new Error("The access transaction changed before submission. Review it again.");
           const {assertActorNetCapacitySpend} = await import("ssri-ckboost"); await assertActorNetCapacitySpend(captured.signer!,actual,captured.scope!.lockHash);
           const prior = pending.current.get(operationKey); if (prior && prior.transactionHash !== actual.hash()) throw new Error(`An access transaction was already attempted: ${prior.transactionHash}. Confirm it before signing another body.`);
-          pending.current.set(operationKey,{plan,transactionHash:actual.hash()}); setOperation({key:operationKey,phase:"confirming",transactionHash:actual.hash()});
-        });
+          pending.current.set(operationKey,{plan,transactionHash:actual.hash()}); update("submitting",actual.hash());
+        }, () => update("signing"));
         const service = new ProtocolService(createContributorSigner(observed, () => guard(captured), () => {}),{allowFeeRetry:false});
         const serviceCell = await service.getProtocolCell();
         if (!serviceCell.cellOutput.type?.eq(fresh.protocolCell.cellOutput.type!) || `${serviceCell.outPoint.txHash}:${serviceCell.outPoint.index}` !== plan.protocolOutPoint || ccc.hashCkb(serviceCell.outputData) !== plan.protocolDataHash) throw new Error("The write service resolved a different protocol snapshot. Reload before signing.");
-        setOperation({key: operationKey, phase: "signing"}); txHash = await service.updateProtocol(rebuilt.updated); const attempted = pending.current.get(operationKey); if (attempted && attempted.transactionHash !== txHash) throw new Error("The wallet returned a different access transaction ID. Inspect the recorded transaction before retrying."); pending.current.set(operationKey, {plan, transactionHash: txHash});
+        txHash = await service.updateProtocol(rebuilt.updated); const attempted = pending.current.get(operationKey); if (attempted && attempted.transactionHash !== txHash) throw new Error("The wallet returned a different access transaction ID. Inspect the recorded transaction before retrying."); pending.current.set(operationKey, {plan, transactionHash: txHash});
       }
-      await guard(captured); setOperation({key: operationKey, phase: "confirming", transactionHash: txHash});
+      await guard(captured); update("confirming", txHash);
       const committed = await captured.signer!.client.waitTransaction(txHash, confirmationTarget, 300_000, 2_000); if (!committed) throw new Error("The access transaction is not confirmed. Retry confirmation before resubmitting.");
       await guard(captured); const latest = await withProfileDeadline(signal => readDiscoveryProtocol(captured.scope!.client, captured.scope!.protocolCell.cellOutput.type!, signal));
       const {ProtocolData} = await import("ssri-ckboost/types"); const data = ProtocolData.decode(latest.outputData);
       const admin = data.protocol_config.admin_lock_hash_vec.some(value => ccc.hexFrom(value) === plan.walletLockHash), organizer = data.endorsers_whitelist.some(value => ccc.hexFrom(value.endorser_lock_hash) === plan.walletLockHash);
       if (admin !== (plan.role === "platform-admin") || organizer !== (plan.role === "organizer")) throw new Error("The confirmed access change is not indexed yet. Retry confirmation before sending again.");
-      pending.current.delete(operationKey); setOperation({key: operationKey, phase: "confirmed", transactionHash: txHash});
+      pending.current.delete(operationKey); if (current.current.session === captured.session) setOperation({key: operationKey, phase: "confirmed", transactionHash: txHash});
       await queryClient.invalidateQueries({queryKey: ["revamp-admin-users"]}); await protocol.refreshProtocolData();
     } catch (error) {const attempted = pending.current.get(operationKey); const detail = attempted ? `${message(error)} Pending transaction: ${attempted.transactionHash}. Retry confirmation before signing again.` : message(error); if (current.current.session === captured.session) setOperation(previous => ({key: operationKey, phase: "error", transactionHash: attempted?.transactionHash ?? previous?.transactionHash, error: detail})); throw new Error(detail);} finally {busy.current.delete(operationKey);}
   }
   async function verifyIdentity(record: AdminUserRecord): Promise<void> {
     const captured = current.current; if (!registry || !registryQuery.data?.available) throw new Error(registryQuery.data?.unavailableReason ?? "Manual verification requires the scoped Admin registry capability. This deployment is not ready yet.");
-    const fresh = await freshScope(captured), actual = await withProfileDeadline(signal => readAdminUser(fresh, record.id, signal));
-    if (!actual || actual.typeHash !== record.typeHash || actual.lockHash !== record.lockHash || actual.cell.outPoint.txHash !== record.cell.outPoint.txHash || actual.cell.outPoint.index !== record.cell.outPoint.index || ccc.hashCkb(actual.cell.outputData) !== ccc.hashCkb(record.cell.outputData)) throw new Error("The user changed after this verification preview. Reopen it before saving.");
-    await registry.save(fresh, captured.signer!, makeAdminVerificationPayload(fresh, actual), () => guard(captured));
-    await guard(captured); await registryQuery.refetch(); await recordsQuery.refetch();
+    if (!captured.scope) throw new Error("The Admin wallet or protocol changed.");
+    const key = `${captured.scope.network}:${captured.scope.protocolHash}:${captured.scope.lockHash}:verify:${record.id}`;
+    const update = (phase: "preparing" | "wallet" | "submitting" | "confirming") => {
+      if (current.current.session === captured.session) setOperation({key, session: captured.session, verification: true, phase: phase === "wallet" ? "signing" : phase});
+    };
+    update("preparing");
+    try {
+      const fresh = await freshScope(captured), actual = await withProfileDeadline(signal => readAdminUser(fresh, record.id, signal));
+      if (!actual || actual.typeHash !== record.typeHash || actual.lockHash !== record.lockHash || actual.cell.outPoint.txHash !== record.cell.outPoint.txHash || actual.cell.outPoint.index !== record.cell.outPoint.index || ccc.hashCkb(actual.cell.outputData) !== ccc.hashCkb(record.cell.outputData)) throw new Error("The user changed after this verification preview. Reopen it before saving.");
+      const result = await registry.save(fresh, captured.signer!, makeAdminVerificationPayload(fresh, actual), () => guard(captured), update);
+      await guard(captured);
+      setOperation({key, verification: true, phase:"confirmed", transactionHash: result.transactionHash});
+      await registryQuery.refetch();
+      await recordsQuery.refetch();
+    } catch (failure) {
+      if (current.current.session === captured.session) setOperation({key, verification: true, phase:"error", error: message(failure)});
+      throw failure;
+    }
   }
   return {access, error, viewerLockHash: scope?.lockHash ?? null, protocolTypeHash: scope?.protocolHash ?? null,
     users: {data: rows, loading: allowed && (recordsQuery.isPending || recordsQuery.isFetching), error: allowed ? recordsError : null} as AdminResource<AdminUserRecord[]>,
@@ -162,7 +184,7 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     campaigns: resource(campaignsQuery, Boolean(allowed && target)), points: resource(pointsQuery, Boolean(allowed && target)), badges: {...badges, data:verifiedBadges ?? null}, rewards: resource(rewardsQuery, Boolean(allowed && target && rewardsRequested === rewardsKey)),
     manualAvailable: Boolean(allowed && registryQuery.data?.available), manualLoading: allowed && Boolean(registry) && (registryQuery.isPending || registryQuery.isFetching),
     manualUnavailableReason: registryQuery.error ? message(registryQuery.error) : registryQuery.data?.unavailableReason ?? "Manual verification requires the scoped Admin registry capability. It is not deployed for this protocol yet.",
-    operation: operation?.key.startsWith(`${scope?.network}:${scope?.protocolHash}:${scope?.lockHash}:`) ? operation : null,
+    operation: (!operation?.session || operation.session === session) && operation?.key.startsWith(`${scope?.network}:${scope?.protocolHash}:${scope?.lockHash}:`) ? operation : null,
     previewAccess, changeAccess, verifyIdentity, onConnect: open,
     onRetry: () => {setRevision(value => value + 1); void protocol.refreshProtocolData().catch(() => {});},
     onRetryDates: () => {void datesQuery.refetch();}, onRetryCampaigns: () => {void campaignsQuery.refetch();}, onRetryPoints: () => {void pointsQuery.refetch();}, onRetryBadges: () => {void badgesQuery.refetch();}, onRetryRewards: () => {setRewardsRequested(rewardsKey); void rewardsQuery.refetch();},

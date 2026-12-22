@@ -226,13 +226,14 @@ function save(receipt:WorkflowInitializationReceipt,storage:WorkflowDeploymentSt
   check(storage.getItem(workflowInitializationReceiptKey())===raw,"The signature could not be saved durably. No broadcast is permitted.");
 }
 async function exclusive<T>(signer:ccc.Signer,fn:()=>Promise<T>){check(!busy.has(signer),"A reward pool action is already running.");busy.add(signer);try{return await fn();}finally{busy.delete(signer);}}
-export async function signWorkflowInitialization(signer:ccc.Signer,value:WorkflowInitializationPrepared,guard:Guard=()=>true,storage:WorkflowDeploymentStorage=localStorage){return exclusive(signer,async()=>{
+export async function signWorkflowInitialization(signer:ccc.Signer,value:WorkflowInitializationPrepared,guard:Guard=()=>true,storage:WorkflowDeploymentStorage=localStorage,onWalletRequest?:()=>void){return exclusive(signer,async()=>{
   check(ccc.Cell.from(value.seed).outPoint.eq(WORKFLOW_CODE.initializationSeed),"Use the dedicated QA refund-test page for its separately keyed initialization.");
   check(!readWorkflowInitializationReceipt(storage),"A reward pool signature is already saved. Recover that transaction first.");
   const key=workflowInitializationReceiptKey()+":probe";
   try{storage.setItem(key,"0".repeat(200_000));check(storage.getItem(key)?.length===200_000,"Durable receipt storage is unavailable.");}finally{storage.removeItem(key);}
   const tx=await fresh(signer,value,guard),prepared=await signer.prepareTransaction(tx);
   check(prepared.hash()===value.transactionHash,"Wallet preparation changed the reviewed pool. Nothing was signed.");await fresh(signer,value,guard);
+  current(guard);onWalletRequest?.();
   const signed=ccc.Transaction.fromBytes((await signer.signTransaction(prepared)).toBytes());
   check(signed.hash()===value.transactionHash,"Wallet signing changed the reviewed pool body. Nothing was submitted.");
   const receipt:WorkflowInitializationReceipt={...value,schema:"ckboost-workflow-initialize-receipt/v1",transactionHex:ccc.hexFrom(signed.toBytes()),phase:"signed"};

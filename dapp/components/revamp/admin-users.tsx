@@ -1,5 +1,6 @@
 "use client";
 
+import {SigningProgress} from "./signing-progress";
 import {useCopyValue} from "./copy-feedback";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {ccc} from "@ckb-ccc/core";
@@ -42,8 +43,24 @@ function Icon({name}: {name: "caret" | "close" | "search" | "check" | "copy"}) {
 function Verification({record}: {record: AdminUserRecord}) {return <span className={styles.verification}>{record.telegram && <RevampTag pill tone="blue">Telegram</RevampTag>}{record.manual === true && <RevampTag pill tone="green">Manual</RevampTag>}{!record.telegram && record.manual === false && <RevampTag pill>Unverified</RevampTag>}{record.manual === null && <span className={styles.unknown} title="Manual verification registry is unavailable for this protocol.">{record.telegram ? "Manual: unknown" : "Unknown"}</span>}</span>;}
 function ErrorNotice({error, retry}: {error: string | null; retry?: () => void}) {return error ? <p role="alert" className={styles.error}>{error}{retry && <button type="button" onClick={retry}>Retry</button>}</p> : null;}
 function ResourceNotice({resource, label, retry}: {resource: {loading: boolean; error: string | null}; label: string; retry?: () => void}) {return <><ErrorNotice error={resource.error} retry={retry} />{resource.loading && <LoadingSkeleton label={`Loading ${label}…`} lines={3}/>}</>;}
+function userChangeActive({operation}: AdminUsersState) {
+  return !!operation && operation.phase !== "confirmed" && operation.phase !== "error";
+}
+
+// Host the dock above the table. Sorting, paging or filtering a submitting row
+// out of view must not make an active signature request disappear.
+function UserChangeProgress({workspace}: {workspace: AdminUsersState}) {
+  const op = workspace.operation;
+  if (!op || op.phase === "error") return null;
+  const {verification} = op;
+  return <SigningProgress title={verification ? "Verify identity" : "Change access"}
+    stage={op.phase === "signing" ? "wallet" : op.phase} txHash={op.transactionHash}
+    detail={op.phase === "confirmed" ? verification ? "Identity verified." : "Access updated."
+      : op.phase === "confirming" ? "Checking confirmations and updated permissions. No new signature needed." : undefined}/>;
+}
+
 function Access({workspace, children}: {workspace: AdminUsersState; children: ReactNode}) {
-  if (workspace.access === "allowed") return <>{children}</>;
+  if (workspace.access === "allowed") return <>{children}<UserChangeProgress workspace={workspace}/></>;
   return <section className={styles.access}><h2>{workspace.access === "disconnected" ? "Connect an Admin wallet" : workspace.access === "denied" ? "Admin access required" : workspace.access === "error" ? "Unable to check access" : <LoadingSkeleton label="Checking Admin access…"/>}</h2><p>{workspace.error || (workspace.access === "denied" ? "The connected wallet is not a platform Admin in the current protocol." : "Users are scoped to the current CKBoost protocol.")}</p>{workspace.access === "disconnected" ? <RevampButton onClick={workspace.onConnect}>Connect wallet</RevampButton> : workspace.access !== "checking" && <RevampButton variant="secondary" onClick={workspace.onRetry}>Retry access check</RevampButton>}</section>;
 }
 function Copy({value, label}: {value: string; label: string}) {
@@ -85,7 +102,7 @@ function RoleAccessMenu({workspace, record, label}: {workspace: AdminUsersState;
   }
   return <>
     <Menu.Root>
-      <Menu.Trigger ref={trigger} className={styles.roleButton}
+      <Menu.Trigger ref={trigger} disabled={userChangeActive(workspace)} className={styles.roleButton}
         aria-label={label ?? `Change access for ${record.displayName || short(record.address)}`}>
         {labels[record.role]}<Icon name="caret" />
       </Menu.Trigger>
@@ -168,6 +185,7 @@ function AccessModal({workspace, wallet, preview, onClose}: {workspace: AdminUse
     } catch (error) {setError(message(error));}
     finally {setBusy(false);inFlight.current=false;}
   }
+  if (busy && inFlight.current) return workspace.operation ? null : <SigningProgress title="Change access" stage="preparing"/>;
   return <Modal open restoreFocus={preview?.restoreFocus} title={plan ? "Confirm access changes" : "Change access"} description={plan ? "Review changes before signing." : "Enter the user’s wallet address and choose their new role."} onClose={onClose} busy={busy && inFlight.current}>
     {busy && !plan && !inFlight.current ? <LoadingSkeleton label="Checking the current protocol and wallet…" lines={3}/> : !plan ? <div className={styles.accessForm}><div className={styles.addressFields}><div><label>Input method</label><div className={styles.method}>CKB address<Icon name="caret" /></div></div><div><label htmlFor="admin-access-wallet">Wallet address <span>*</span></label><RevampTextarea rows={1} id="admin-access-wallet" value={address} disabled={busy}
         aria-invalid={invalid} aria-describedby={invalid?"wallet-error":undefined}
@@ -188,13 +206,14 @@ function AccessModal({workspace, wallet, preview, onClose}: {workspace: AdminUse
         </div>}
         {current?.error && <ErrorNotice error={current.error} retry={() => setRevision(n => n+1)}/>}
       </div> : <div className={styles.plan}><p className={styles.mono}>{plan.walletAddress}</p><p>Selected role: <strong>{labels[plan.role]}</strong></p><ul>{plan.changes.map(change => <li key={change}>{change}</li>)}</ul><p className={styles.note}>Campaign reviewer assignments stay the same.</p></div>}
-    <ErrorNotice error={error} />{busy && inFlight.current && <p role="status" className={styles.note}>{workspace.operation?.phase === "confirming" ? "Waiting for transaction confirmation and fresh permission readback…" : plan ? "Complete the access change in your wallet…" : "Checking the current protocol and wallet…"}</p>}
+    <ErrorNotice error={error} />
     <div className={styles.dialogActions}>{plan && !busy && <RevampButton variant="secondary" onClick={() => {setEditingWallet(true); setPlan(null); setError(null);}}>Back</RevampButton>}<RevampButton disabled={busy || !reviewed} loading={busy} onClick={() => void submit()}>{plan ? "Confirm & sign" : "Change access"}</RevampButton></div>
   </Modal>;
 }
 function VerifyModal({workspace, record, onClose}: {workspace: AdminUsersState; record: AdminUserRecord; onClose: () => void}) {
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null); const inFlight = useRef(false);
   const joined = workspace.joined.data?.[record.id];
+  if (busy) return workspace.operation ? null : <SigningProgress title="Verify identity" stage="preparing"/>;
   return <Modal open title="Verify identity" description="Review saved activity. Manual verification is separate from Telegram." onClose={onClose} busy={busy}>
     <div className={styles.verifyAccount}><div className={styles.accountLine}><UserAvatar record={record} /><div><strong data-person-name title={record.displayName || "Unnamed member"}>{record.displayName || "Unnamed member"}</strong><div className={styles.fullValue}><span>{record.address}</span><Copy value={record.address} label="wallet address" /></div></div></div><dl className={styles.accountDates}><div><dt>Joined</dt><dd title={joined?.error ?? undefined}>{workspace.joined.loading && !joined ? <LoadingSkeleton label="Loading…"/> : date(joined?.at ?? null, true)}</dd></div><div><dt>Last active</dt><dd>{date(record.lastActiveAt, true)}</dd></div></dl></div>
     <div className={styles.verifyStats}><h3>Account activity</h3><dl><div><dt>Recorded points</dt><dd>{number(record.recordedPoints)}</dd></div><div><dt>Campaigns participated</dt><dd>{number(record.campaignsParticipated)}</dd></div><div><dt>Quests submitted</dt><dd>{number(record.questsSubmitted)}</dd></div></dl></div>
@@ -203,9 +222,9 @@ function VerifyModal({workspace, record, onClose}: {workspace: AdminUsersState; 
     <div className={styles.dialogActions}><RevampButton disabled={!workspace.manualAvailable || record.manual === true} loading={busy} onClick={async () => {if (inFlight.current) return; inFlight.current = true; setBusy(true); setError(null); try {await workspace.verifyIdentity(record); onClose();} catch (error) {setError(message(error));} finally {setBusy(false); inFlight.current = false;}}}>{record.manual ? "Already manually verified" : "Verify identity"}</RevampButton></div>
   </Modal>;
 }
-function UserActions({record, onVerify}: {record: AdminUserRecord; onVerify: () => void}) {
+function UserActions({record, onVerify, disabled}: {record: AdminUserRecord; onVerify: () => void; disabled: boolean}) {
   const {portalContainer} = useRevampTheme();
-  return <Menu.Root><Menu.Trigger className={styles.more} aria-label={`Actions for ${record.displayName || short(record.address)}`}>•••</Menu.Trigger><Menu.Portal container={portalContainer ?? undefined}><Menu.Content className={styles.menu} sideOffset={2} align="end" alignOffset={11} collisionPadding={8}><Menu.Item onSelect={onVerify}>Verify identity</Menu.Item><Menu.Item asChild><Link prefetch={false} href={`/revamp/admin/tipping?recipient=${encodeURIComponent(record.address)}`}>Tip user</Link></Menu.Item><Menu.Item asChild><Link prefetch={false} href={`/revamp/admin/users/${record.id}`}>View details</Link></Menu.Item></Menu.Content></Menu.Portal></Menu.Root>;
+  return <Menu.Root><Menu.Trigger className={styles.more} aria-label={`Actions for ${record.displayName || short(record.address)}`}>•••</Menu.Trigger><Menu.Portal container={portalContainer ?? undefined}><Menu.Content className={styles.menu} sideOffset={2} align="end" alignOffset={11} collisionPadding={8}><Menu.Item disabled={disabled} onSelect={onVerify}>Verify identity</Menu.Item><Menu.Item asChild><Link prefetch={false} href={`/revamp/admin/tipping?recipient=${encodeURIComponent(record.address)}`}>Tip user</Link></Menu.Item><Menu.Item asChild><Link prefetch={false} href={`/revamp/admin/users/${record.id}`}>View details</Link></Menu.Item></Menu.Content></Menu.Portal></Menu.Root>;
 }
 function SortHeader({workspace, field, children, title}: {
   workspace: AdminUsersState; field: AdminUsersState["sort"]["field"]; children: string; title?: string;
@@ -224,7 +243,7 @@ export function AdminUsersWorkspace({workspace}: {workspace: AdminUsersState}) {
 function ScopedDirectory({workspace, identity}: {workspace: AdminUsersState; identity: string}) {
   const [accessWallet, setAccessWallet] = useState<string | null>(null), [verify, setVerify] = useState<AdminUserRecord | null>(null);
   const waitingForDates = workspace.sort.field === "joined" && !!workspace.filteredCount && !workspace.joined.data;
-  return <Access workspace={workspace}><section className={styles.directory} aria-label="User directory"><h2>Users {workspace.users.data ? `(${workspace.users.data.length})` : ""}</h2><div className={styles.filters}><div className={styles.filterGroup}><div className={styles.search}><Icon name="search" /><textarea rows={1} aria-label="Search users by name or wallet" placeholder="Search by name or CKT address…" value={workspace.search} onChange={event => workspace.onSearch(event.target.value.replace(/[\r\n]/g, ""))} /></div><RevampSelect label="Filter users by role" value={workspace.role} displayValue={`Role: ${workspace.role === "all" ? "All" : labels[workspace.role]}`} onValueChange={value => workspace.onRole(value as AdminUserRole | "all")} options={[{value: "all", label: "All roles"}, ...Object.entries(labels).map(([value, label]) => ({value, label}))]} /><RevampSelect label="Filter users by verification" value={workspace.verification} displayValue={`Verification: ${{all: "All", telegram: "Telegram", manual: "Manual", unverified: "Unverified"}[workspace.verification]}`} onValueChange={value => workspace.onVerification(value as AdminUserVerification)} options={[{value: "all", label: "All verifications"}, {value: "telegram", label: "Telegram"}, {value: "manual", label: "Manual"}, {value: "unverified", label: "Unverified"}]} /></div><RevampButton onClick={() => setAccessWallet("")}>Change access</RevampButton></div>
+  return <Access workspace={workspace}><section className={styles.directory} aria-label="User directory"><h2>Users {workspace.users.data ? `(${workspace.users.data.length})` : ""}</h2><div className={styles.filters}><div className={styles.filterGroup}><div className={styles.search}><Icon name="search" /><textarea rows={1} aria-label="Search users by name or wallet" placeholder="Search by name or CKT address…" value={workspace.search} onChange={event => workspace.onSearch(event.target.value.replace(/[\r\n]/g, ""))} /></div><RevampSelect label="Filter users by role" value={workspace.role} displayValue={`Role: ${workspace.role === "all" ? "All" : labels[workspace.role]}`} onValueChange={value => workspace.onRole(value as AdminUserRole | "all")} options={[{value: "all", label: "All roles"}, ...Object.entries(labels).map(([value, label]) => ({value, label}))]} /><RevampSelect label="Filter users by verification" value={workspace.verification} displayValue={`Verification: ${{all: "All", telegram: "Telegram", manual: "Manual", unverified: "Unverified"}[workspace.verification]}`} onValueChange={value => workspace.onVerification(value as AdminUserVerification)} options={[{value: "all", label: "All verifications"}, {value: "telegram", label: "Telegram"}, {value: "manual", label: "Manual"}, {value: "unverified", label: "Unverified"}]} /></div><RevampButton disabled={userChangeActive(workspace)} onClick={() => setAccessWallet("")}>Change access</RevampButton></div>
     <ResourceNotice resource={workspace.users} label="users" retry={workspace.onRetry} />
     {workspace.sort.field === "joined" && <ResourceNotice resource={workspace.joined} label="verified join dates" retry={workspace.onRetryDates} />}
     {workspace.users.data && <div className={styles.tableScroll}><table className={styles.usersTable} aria-label="Users"><colgroup>{[344, 176, 236, 152, 152, 148, 56].map((width, i) => <col key={i} style={{width: `${width / 1264 * 100}%`}} />)}</colgroup><thead><tr>
@@ -234,7 +253,7 @@ function ScopedDirectory({workspace, identity}: {workspace: AdminUsersState; ide
       <SortHeader workspace={workspace} field="lastActive">Last active</SortHeader>
       <SortHeader workspace={workspace} field="joined" title="Verified creation time">Time joined</SortHeader>
       <th><span className={styles.srOnly}>Actions</span></th>
-    </tr></thead><tbody>{workspace.visible.map(record => <tr key={record.id}><td><div className={styles.user}><UserAvatar record={record} /><div><div className={styles.userTitle}><Link prefetch={false} href={`/revamp/admin/users/${record.id}`} data-person-name title={record.displayName || "Unnamed member"}>{record.displayName || "Unnamed member"}</Link>{workspace.viewerLockHash === record.lockHash && <span className={styles.you}>You</span>}</div><span className={styles.wallet} title={record.address}>{short(record.address)}</span></div></div></td><td data-label="Role"><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} /></td><td data-label="Verification"><Verification record={record} /></td><td data-label="Recorded points">{number(record.recordedPoints)}</td><td data-label="Last active"><time dateTime={record.lastActiveAt ? new Date(record.lastActiveAt).toISOString() : undefined}>{date(record.lastActiveAt)}</time></td><td data-label="Time joined" title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading && !workspace.joined.data?.[record.id] ? <LoadingSkeleton label="Loading…"/> : date(workspace.joined.data?.[record.id]?.at ?? null)}</td><td><UserActions record={record} onVerify={() => setVerify(record)} /></td></tr>)}</tbody></table></div>}
+    </tr></thead><tbody>{workspace.visible.map(record => <tr key={record.id}><td><div className={styles.user}><UserAvatar record={record} /><div><div className={styles.userTitle}><Link prefetch={false} href={`/revamp/admin/users/${record.id}`} data-person-name title={record.displayName || "Unnamed member"}>{record.displayName || "Unnamed member"}</Link>{workspace.viewerLockHash === record.lockHash && <span className={styles.you}>You</span>}</div><span className={styles.wallet} title={record.address}>{short(record.address)}</span></div></div></td><td data-label="Role"><RoleAccessMenu key={record.lockHash} workspace={workspace} record={record} /></td><td data-label="Verification"><Verification record={record} /></td><td data-label="Recorded points">{number(record.recordedPoints)}</td><td data-label="Last active"><time dateTime={record.lastActiveAt ? new Date(record.lastActiveAt).toISOString() : undefined}>{date(record.lastActiveAt)}</time></td><td data-label="Time joined" title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading && !workspace.joined.data?.[record.id] ? <LoadingSkeleton label="Loading…"/> : date(workspace.joined.data?.[record.id]?.at ?? null)}</td><td><UserActions disabled={userChangeActive(workspace)} record={record} onVerify={() => setVerify(record)} /></td></tr>)}</tbody></table></div>}
     {workspace.users.data && !waitingForDates && !workspace.visible.length && <p className={styles.empty}>{workspace.users.data.length ? "No users match these filters." : "No registered users in this protocol yet."}</p>}
     {!waitingForDates && workspace.filteredCount !== null && workspace.filteredCount > workspace.pageSize && <nav aria-label="User pages" className={styles.pagination}><RevampButton size="small" variant="secondary" disabled={workspace.page === 0} onClick={() => workspace.onPage(workspace.page - 1)}>Previous</RevampButton><span>Page {workspace.page + 1} of {Math.ceil(workspace.filteredCount / workspace.pageSize)}</span><RevampButton size="small" variant="secondary" disabled={(workspace.page + 1) * workspace.pageSize >= workspace.filteredCount} onClick={() => workspace.onPage(workspace.page + 1)}>Next</RevampButton></nav>}
   </section>{accessWallet !== null && <AccessModal key={`${identity}:${accessWallet}`} workspace={workspace} wallet={accessWallet} onClose={() => setAccessWallet(null)} />}{verify && <VerifyModal key={`${identity}:${verify.id}`} workspace={workspace} record={verify} onClose={() => setVerify(null)} />}</Access>;
@@ -353,7 +372,7 @@ function ScopedUserProfile({workspace, scope}: {workspace: AdminUsersState; scop
         <div><span>Joined</span>
           <p title={workspace.joined.data?.[record.id]?.error ?? undefined}>{workspace.joined.loading ? <LoadingSkeleton label="Loading…"/> : date(currentData(workspace.joined)?.[record.id]?.at ?? null, true)}</p>
         </div>
-        <RevampButton variant="secondary" size="small" onClick={() => setVerifying(true)}>Verify identity</RevampButton>
+        <RevampButton disabled={userChangeActive(workspace)} variant="secondary" size="small" onClick={() => setVerifying(true)}>Verify identity</RevampButton>
       </div>
     </aside><section className={styles.profileContent}>
       <div className={styles.tabs} role="tablist" aria-label="User profile sections">

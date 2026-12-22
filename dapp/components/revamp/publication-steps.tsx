@@ -1,6 +1,6 @@
 import styles from "./creation-launch-dock.module.css";
 
-type FourSteps = readonly [string, string, string, string];
+export type FourSteps = readonly [string, string, string, string];
 
 export function ProgressWheel({count, steps, label}: {count: number; steps: FourSteps; label: string}) {
   return <div className={styles.wheel} role="progressbar" aria-label={label}
@@ -13,10 +13,12 @@ export function ProgressWheel({count, steps, label}: {count: number; steps: Four
   </div>;
 }
 
-export function LaunchSteps({count, failed, steps}: {count: number; failed: boolean; steps: FourSteps}) {
+export function LaunchSteps({count, failed, steps, paused, unverified}: {
+  count: number; failed: boolean; steps: FourSteps; paused?: boolean; unverified?: boolean;
+}) {
   return <ol className={styles.steps}>
     {steps.map((label, index) => {
-      const state = index < count ? "done" : index > count ? "queued" : failed ? "failed" : "active";
+      const state = index < count ? "done" : index > count ? "queued" : failed ? "failed" : paused || unverified ? "paused" : "active";
       return <li key={label} data-state={state} aria-current={index === count ? "step" : undefined}>
         <span className={styles.indicator} aria-hidden="true">
           {state === "active" && <img src="/assets/revamp/creation-spinner.svg" alt=""/>}
@@ -24,7 +26,8 @@ export function LaunchSteps({count, failed, steps}: {count: number; failed: bool
         </span>
         <span>{label}</span>
         <span className={styles.stepState}>
-          {state === "active" ? "In progress" : state === "done" ? "Done" : state === "failed" ? "Stopped" : "Queued"}
+          {state === "active" ? "In progress" : state === "done" ? "Done" : state === "failed" ? "Stopped" :
+            state === "paused" ? unverified ? "Unverified" : "Waiting" : "Queued"}
         </span>
       </li>;
     })}

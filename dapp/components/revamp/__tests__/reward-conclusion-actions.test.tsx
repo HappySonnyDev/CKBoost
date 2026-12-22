@@ -210,8 +210,10 @@ it("reviews points-only awards, retains them on Back, and publishes only after e
   expect(publish).not.toHaveBeenCalled();
   fireEvent.click(publishButton);
   await screen.findByText(/Results submitted/);
-  expect(byButton("Winners")).toBeDisabled();
-  expect(byButton("Rewards")).toBeDisabled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "3");
+  expect(screen.queryByRole("button", {name: "Winners"})).toBeNull();
+  expect(screen.queryByRole("button", {name: "Rewards"})).toBeNull();
   expect(screen.getByRole("link")).toHaveAttribute("href", "/token-results?asset=points");
   expect(publish).toHaveBeenCalledTimes(1);
   fireEvent.click(byButton("Check confirmation"));

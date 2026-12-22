@@ -341,6 +341,7 @@ describe("review workspace interactions", () => {
     fireEvent.click(screen.getByRole("button", {name:"Approve"}));
     const signing = {...review, approval: {phase:"signing" as const, questId:0, userTypeIds:[ada]}};
     view.rerender(<SubmissionReviewWorkspace {...props} review={signing} />);
+    expect(screen.getByRole("progressbar", {name:"Approve submission steps"})).toHaveAttribute("aria-valuenow","1");
     const current = screen.getByRole("button", {name:"Awaiting signature…"});
     expect(current).toHaveAttribute("aria-busy","true");
     expect(current).toHaveAttribute("data-variant","primary");

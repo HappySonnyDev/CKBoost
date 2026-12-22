@@ -11,6 +11,7 @@ import {reviewerDraft,acceptCampaignReviewer,decodeCampaignReviewers,REVIEWER_QA
 import {reviewerPermissionsEnabled}from"@/lib/revamp/reviewer-access-code";
 import {prepareCampaignReviewers,campaignReviewerAction,type CampaignReviewerPrepared,type CampaignReviewerReceipt}from"@/lib/revamp/campaign-reviewer-actions";
 import {CampaignReviewersEditor}from"./campaign-reviewers-editor";
+import {SigningProgress} from "./signing-progress";
 import {RevampSiteShell}from"./site-shell";
 import {RevampButton,RevampTag}from"./ui";
 import styles from"./reward-qa-workspace.module.css";
@@ -19,11 +20,13 @@ type Activity = "prepare" | "submit" | "check";
 export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:string}){
  const signer=ccc.useSigner(),{open}=ccc.useCcc();const [snapshot,setSnapshot]=useState<CreationAuthorizationSnapshot|null>(null),[words,setWords]=useState<string[]>([]),[prepared,setPrepared]=useState<CampaignReviewerPrepared|null>(null),[receipt,setReceipt]=useState<CampaignReviewerReceipt|null>(null),[error,setError]=useState<string|null>(null),[notice,setNotice]=useState(""),[activity,setActivity]=useState<Activity|null>(null),[attempt,setAttempt]=useState(0);
  const busy=activity!==null;
+ const [walletRequested, setWalletRequested] = useState(false);
+ const [confirmed, setConfirmed] = useState<CampaignReviewerReceipt | null>(null);
  const state=useRef({signer,campaignTypeId,version:0});if(state.current.signer!==signer||state.current.campaignTypeId!==campaignTypeId)state.current={signer,campaignTypeId,version:state.current.version+1};const mounted=useRef(true),running=useRef(false);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;state.current.version++;};},[]);
  const reviewPanel=useRef<HTMLElement>(null),receiptPanel=useRef<HTMLElement>(null);
  const previewButton=useRef<HTMLButtonElement>(null),returnToPreview=useRef(false);
- useEffect(()=>{setNotice("");},[signer,campaignTypeId]);
+ useEffect(()=>{setNotice("");setConfirmed(null);},[signer,campaignTypeId]);
  useEffect(()=>{
   if(receipt?.transactionHash) receiptPanel.current?.focus();
   else if(prepared) reviewPanel.current?.focus();
@@ -44,6 +47,8 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
  async function run(action:Activity,work:(guard:()=>boolean)=>Promise<void>){
   if(running.current)return;
   running.current=true;
+  setWalletRequested(false);
+  setConfirmed(null);
   setActivity(action);
   setError(null);
   setNotice("");
@@ -84,7 +89,9 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
   }
   if(!saved){
    if(!prepared||prepared.operation==="manage"&&JSON.stringify(prepared.nextWords)!==JSON.stringify(words))throw Error("Review the current permission changes first.");
-   saved=await campaignReviewerAction.sign(signer,prepared,guard);
+   saved=await campaignReviewerAction.sign(signer,prepared,guard,localStorage,()=>{
+    if(guard())setWalletRequested(true);
+   });
    if(!guard())return;
    setReceipt(saved);
    setPrepared(null);
@@ -105,10 +112,11 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
    if(!guard())return;
    setReceipt(null);
    setPrepared(null);
+   setConfirmed(receipt);
    setNotice(receipt.operation==="accept"?"Invitation acceptance confirmed.":"Reviewer permissions confirmed.");
    setAttempt(n=>n+1);
   }else if(result.status==="rejected"){
-   setNotice("The transaction was rejected. Keep the saved receipt for recovery.");
+   setError("The transaction was rejected. Keep the saved receipt for recovery.");
   }else if(result.status==="unknown"){
    setNotice(receipt.phase==="signed"
      ?"The signature is saved on this device. No submission is recorded. You can submit the saved signature without signing again."
@@ -117,7 +125,20 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
  });
  const alert=error&&<p role="alert" className={styles.error}>{error}</p>;
  function exportReceipt(){if(!receipt)return;const url=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)],{type:"application/json"})),a=document.createElement("a");a.href=url;a.download="campaign-reviewer-receipt.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+ const transaction = receipt ?? prepared ?? confirmed;
+ const progressTitle = (transaction?.operation === "accept" || pendingInvitation) ? "Invitation acceptance" : "Reviewer permissions";
  return <RevampSiteShell><main id="revamp-main" className={styles.main} data-reviewers>
+  {currentSnapshot && (!transaction || actor===transaction.actorLockHash) && (
+   confirmed ? <SigningProgress title={progressTitle} stage="confirmed" txHash={confirmed.transactionHash} onClose={()=>setConfirmed(null)}/> :
+   receipt ? <SigningProgress title={progressTitle}
+     stage={activity==="submit" || receipt.phase==="signed" ? "submitting" : "confirming"}
+     paused={!busy && !!receipt}
+     detail={activity==="check" ? "Checking the saved transaction…"
+       : activity==="submit" ? undefined : error ? "Check the saved receipt before continuing."
+       : receipt.phase==="signed" ? "Signature saved. Submit it without signing again." : "Check confirmation below. No new signature needed."}/> :
+   activity==="submit" || activity==="prepare" ? <SigningProgress title={progressTitle}
+     stage={walletRequested ? "wallet" : "preparing"}/> : null
+  )}
   <Link className={styles.back} href={`/revamp/campaign/${campaignTypeId}`}>← Campaign</Link><RevampTag tone="green">Independent Testnet QA</RevampTag><div className={styles.heading}><div><h1>{heading}</h1>{currentSnapshot?.campaignData&&<p>{currentSnapshot.campaignData.metadata.title}</p>}</div><RevampButton variant="secondary" disabled={busy} onClick={()=>setAttempt(n=>n+1)}>Refresh permissions</RevampButton></div>
   {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{signer&&!currentSnapshot&&!error&&<p><LoadingSkeleton label="Loading current campaign permissions…" lines={3}/></p>}{!prepared&&!receipt&&alert}{notice&&!receipt&&<p role="status">{notice}</p>}
   {currentSnapshot&&<>
@@ -163,7 +184,6 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
     {prepared.operation==="accept" && mine && <p>Accept {mine.permission==="edit"?"Edit":"View"} permission for <code>{mine.lock}</code>.</p>}
     <p>Additional storage: {ccc.fixedPointToString(BigInt(prepared.addedStorageShannons))} tCKB<br/>Network fee: {ccc.fixedPointToString(BigInt(prepared.feeShannons))} tCKB</p>
     <p>Campaign rewards, submissions and existing funding remain unchanged.</p>
-    {activity==="submit"&&<p role="status">Checking the transaction and requesting your wallet signature… Keep this page open.</p>}
     {alert}
     <div className={styles.actions}>
       <RevampButton loading={busy} disabled={busy||!!mutationBlock} onClick={()=>void submit()}>Confirm &amp; sign</RevampButton>

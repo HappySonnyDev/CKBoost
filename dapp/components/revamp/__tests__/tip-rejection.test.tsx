@@ -370,7 +370,7 @@ test("an attempted broadcast remains check-only after timeout and is archived on
   const guard = transport.broadcast.mock.calls[0][3]!;
   expect(guard()).toBe(false);
   fireEvent.click(button("Check confirmation"));
-  expect(await screen.findByRole("status")).toHaveTextContent(/Awaiting six canonical/);
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Awaiting six canonical/));
   expect(confirm).toHaveBeenCalledWith(scope, attempted);
   expect(transport.archiveConfirmed).not.toHaveBeenCalled();
   confirm.mockResolvedValueOnce(true);

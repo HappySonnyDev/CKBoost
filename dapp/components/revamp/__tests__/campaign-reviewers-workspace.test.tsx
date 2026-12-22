@@ -219,7 +219,8 @@ async function openAcceptancePreview(){
 
 test("keeps the signature, submission and status check distinct, even after a lost response",async()=>{
   let releaseSignature!:()=>void, loseResponse!:()=>void;
-  jest.mocked(campaignReviewerAction.sign).mockImplementationOnce(async()=>{
+  jest.mocked(campaignReviewerAction.sign).mockImplementationOnce(async(_signer,_value,_guard,_storage,onWalletRequest)=>{
+    onWalletRequest?.();
     await new Promise<void>(resolve=>{releaseSignature=resolve;});
     mockSaved=signedReceipt;
     return signedReceipt as never;
@@ -231,11 +232,12 @@ test("keeps the signature, submission and status check distinct, even after a lo
   });
   const sign=await openAcceptancePreview();
   fireEvent.click(sign);
-  expect(screen.getByText(/requesting your wallet signature/)).toBeVisible();
+  expect(screen.getByRole("progressbar",{name:"Invitation acceptance steps"})).toHaveAttribute("aria-valuenow","1");
   expect(sign).toBeDisabled();
   await act(async()=>releaseSignature());
   const panel=within(screen.getByRole("region",{name:"Reviewer transaction receipt"}));
   expect(panel.getByRole("status")).toHaveTextContent("Submitting to CKB Testnet");
+  expect(screen.getByRole("progressbar",{name:"Invitation acceptance steps"})).toHaveAttribute("aria-valuenow","2");
   expect(panel.getByRole("button",{name:"Submit saved signature"})).toBeDisabled();
   expect(panel.queryByText(/No submission is recorded/)).toBeNull();
   await act(async()=>loseResponse());

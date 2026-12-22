@@ -170,6 +170,7 @@ type RegistryAction = AdminUserVerificationPayload
   | {kind: "reward-period"; period: AdminRewardPeriod}
   | {kind: "tip-settings"; settings: AdminTipSettings};
 type PeriodWriteOptions = {
+  onStage?: (stage: "wallet" | "submitting" | "confirming") => void;
   onPending?: (hash: ccc.Hex) => void;
   /** Fail closed if a receipt is missing, replaced, or belongs to another action. */
   confirmOnly?: ccc.Hex;
@@ -198,6 +199,7 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
     if (saved) {
       const sameAction = saved.actionHash === actionHash;
       if (sameAction) options?.onPending?.(saved.transactionHash);
+      options?.onStage?.("confirming");
       const current = await confirmRegistryWrite(scope,signer,saved,script,checkCurrent,sameAction ? verifiesAction : undefined,sameAction);
       clearPending(key,saved);
       if (sameAction) return {transactionHash:saved.transactionHash};
@@ -250,6 +252,7 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
       };
       let reviewedBody: ccc.Hex | undefined;
       const observed = observeAdminTransactionAttempt(signer,async actual => {
+        options?.onStage?.("submitting");
         await check(); await assertActorNetCapacitySpend(signer,actual,scope.lockHash);
         if (sharedDecision) assertDecisionInput(actual,sharedDecision);
         if (validateRejection) {
@@ -262,7 +265,7 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
         }
         if (!actual.outputs[0]?.type?.eq(script) || !actual.outputs[0].lock.eq(script) || ccc.hashCkb(actual.outputsData[0]) !== expectedResultHash) throw new Error("The registry transaction changed before submission. Rebuild it before signing.");
         remember(actual.hash());
-      });
+      }, () => options?.onStage?.("wallet"));
       await check();
       const guarded = guardPrivilegedActorSigner(createContributorSigner(observed,check,() => {}),scope.lockHash);
       // The registry size and fee are known only after CCC completes funding.
@@ -282,6 +285,7 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
       saved = remember(transactionHash);
     }
     if (!saved) throw new Error("The registry transaction receipt is unavailable. Inspect the attempted update before signing again.");
+    options?.onStage?.("confirming");
     await confirmRegistryWrite(scope,signer,saved,script,checkCurrent,verifiesAction,true);
     clearPending(key,saved);
     return {transactionHash:saved.transactionHash};
@@ -329,7 +333,7 @@ export const adminUsersRegistryAdapter: AdminUsersRegistryAdapter = {
     // that every entry was originally created in this same transaction.
     return {protocolTypeHash:scope.protocolHash,available:result.available,unavailableReason:result.unavailableReason,attestations:result.data?.attestations.map(entry => ({...entry,transactionHash:result.transactionHash!})) ?? []};
   },
-  async save(scope,signer,payload:AdminUserVerificationPayload,isCurrent) {
+  async save(scope,signer,payload:AdminUserVerificationPayload,isCurrent,onStage) {
     if (payload.schema !== "ckboost-admin-user-verification/v1" || payload.protocolTypeHash !== scope.protocolHash || payload.verified !== true) throw new Error("Invalid manual verification request.");
     registryHash(payload.userTypeId); registryHash(payload.userTypeHash); registryHash(payload.walletLockHash); registryHash(payload.expectedUserDataHash); registryHash(payload.expectedUserOutPoint?.txHash);
     if (typeof payload.expectedUserOutPoint.index !== "string" || !/^(?:0|[1-9][0-9]*|0x(?:0|[1-9a-f][0-9a-f]*))$/.test(payload.expectedUserOutPoint.index) || BigInt(payload.expectedUserOutPoint.index) > 0xffffffffn) throw new Error("Invalid User output index.");
@@ -343,7 +347,7 @@ export const adminUsersRegistryAdapter: AdminUsersRegistryAdapter = {
       if (data.attestations.some(entry => entry.userTypeHash === payload.userTypeHash && entry.walletLockHash === payload.walletLockHash)) throw new Error("This user is already manually verified.");
       data.attestations = data.attestations.filter(entry => entry.userTypeHash !== payload.userTypeHash);
       data.attestations.push({userTypeId:payload.userTypeId,userTypeHash:payload.userTypeHash,walletLockHash:payload.walletLockHash,verified:true,verifiedAt:Date.now(),verifiedByLockHash:fresh.lockHash,userOutPoint,userDataHash:payload.expectedUserDataHash});
-    },isCurrent,data => data.attestations.some(entry => entry.userTypeId === payload.userTypeId && entry.userTypeHash === payload.userTypeHash && entry.walletLockHash === payload.walletLockHash && entry.verifiedByLockHash === scope.lockHash && entry.verified === true && entry.userDataHash === payload.expectedUserDataHash && entry.userOutPoint.txHash === userOutPoint.txHash && entry.userOutPoint.index === userOutPoint.index),validateTarget);
+    },isCurrent,data => data.attestations.some(entry => entry.userTypeId === payload.userTypeId && entry.userTypeHash === payload.userTypeHash && entry.walletLockHash === payload.walletLockHash && entry.verifiedByLockHash === scope.lockHash && entry.verified === true && entry.userDataHash === payload.expectedUserDataHash && entry.userOutPoint.txHash === userOutPoint.txHash && entry.userOutPoint.index === userOutPoint.index),validateTarget,{onStage});
   },
 };
 export async function readAdminRewardPeriods(scope:ProfileReadScope,signal?:AbortSignal) {
@@ -370,10 +374,10 @@ export async function saveAdminRewardPeriod(scope:ProfileReadScope,signer:ccc.Si
     data.periods.push(period);
   },isCurrent,data => data.periods.some(existing => registryCanonical(existing) === registryCanonical(period)),validateAsset,options);
 }
-export async function saveAdminTipSettings(scope:ProfileReadScope,signer:ccc.Signer,settings:AdminTipSettings,isCurrent:()=>Promise<void>,reviewed:AdminTipSettings) {
+export async function saveAdminTipSettings(scope:ProfileReadScope,signer:ccc.Signer,settings:AdminTipSettings,isCurrent:()=>Promise<void>,reviewed:AdminTipSettings,onStage?:PeriodWriteOptions["onStage"]) {
   return saveRegistry(scope,signer,{kind:"tip-settings",settings},data => {
     // Compare at the final registry read, after handling any existing receipt.
     if(registryCanonical(data.tipping)!==registryCanonical(reviewed))throw new Error("Tip settings changed while editing. Reload and review the current settings before signing.");
     data.tipping = settings;
-  },isCurrent,data => registryCanonical(data.tipping) === registryCanonical(settings));
+  },isCurrent,data => registryCanonical(data.tipping) === registryCanonical(settings),undefined,{onStage});
 }

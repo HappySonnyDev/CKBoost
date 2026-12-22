@@ -32,7 +32,7 @@ type ReviewContext = {
 type ServiceData = Awaited<ReturnType<CampaignAdminService["fetchCampaignSubmissions"]>>;
 export type ReviewDataset = ServiceData & {context: ReviewContext; signer: ccc.Signer; campaignTypeId: string; rewardDisplay?: CampaignRewardDisplay};
 export type ReviewApprovalState = {
-  phase: "checking" | "signing" | "confirming" | "pending" | "confirmed" | "error";
+  phase: "checking" | "signing" | "submitting" | "confirming" | "pending" | "confirmed" | "error";
   questId: number;
   userTypeIds: string[];
   txHash?: string;
@@ -513,7 +513,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
           input:{txHash:point.txHash, index:String(point.index)}};
         saveReviewReceipt(receipt);
         recorded = true;
-        const waiting: ReviewApprovalState = {...state, phase:"confirming", txHash};
+        const waiting: ReviewApprovalState = {...state, phase:"submitting", txHash};
         pendingContext.current = {signer, campaignTypeId, epoch, context, state:waiting, receipt};
         setApproval(waiting);
       };
@@ -539,10 +539,11 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
           assertScope();
           if (activeQueue.current !== dataset) throw Error("The approval queue is no longer active.");
           rememberAttempt(ccc.Transaction.from(transaction).hash());
-        }
-      }, !!key || context.capabilities.roles.reviewerEdit);
+        } else if (isScopeCurrent()) setApproval({...state, phase:"submitting"});
+      }, !!key || context.capabilities.roles.reviewerEdit, undefined, () => {
+        if (isScopeCurrent()) setApproval({...state, phase: "signing"});
+      });
       const service = createReviewService(guardedSigner, context, true);
-      setApproval({...state, phase: "signing"});
       requestingApproval = true;
       // The same-protocol campaign input authorizes exact Points minting for
       // the real reviewer. No server administrator co-signature is needed.

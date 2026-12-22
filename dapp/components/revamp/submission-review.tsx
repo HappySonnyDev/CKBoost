@@ -25,6 +25,7 @@ import { startReviewFunding, takeReviewFundingSelection } from "@/lib/revamp/sub
 import { useRevampSnackbar } from "./snackbar";
 import {reviewerPermissionsEnabled} from "@/lib/revamp/reviewer-access-code";
 import {formatCreationReward} from "@/lib/revamp/creation-rewards";
+import {SigningProgress} from "./signing-progress";
 import {ReviewFundingDialog} from "./review-funding-dialog";
 import { RevampButton, RevampIcon, RevampSelect, RevampTag } from "./ui";
 import { useRevampTheme } from "./theme";
@@ -207,9 +208,19 @@ function ApprovalProgress({approval, explorerBaseUrl, onCheck, data, onTopUp}: {
     data.context.capabilities.canEditCampaign ? approval.funding : null;
   const title = {
     checking: "Checking current review access and responses…", signing: "Confirm approval in your wallet",
-    confirming: "Approval broadcast · Waiting for confirmation", pending: "Approval is still awaiting confirmation",
+    submitting: "Submitting the signed approval…", confirming: "Approval broadcast · Waiting for confirmation", pending: "Approval is still awaiting confirmation",
     confirmed: "Approval confirmed", error: "Approval was not completed",
   }[approval.phase];
+  if (approval.phase !== "error" && approval.phase !== "confirmed") {
+    return <SigningProgress title={approval.userTypeIds.length > 1 ? "Approve submissions" : "Approve submission"}
+      stage={approval.phase === "checking" ? "preparing" : approval.phase === "signing" ? "wallet" :
+        approval.phase === "submitting" ? "submitting" : "confirming"}
+      detail={title} paused={approval.phase === "pending"} txHash={approval.txHash}>
+      {approval.message && <p>{approval.message}</p>}
+      {approval.txHash && <a href={explorerBaseUrl + approval.txHash} target="_blank" rel="noopener noreferrer">View transaction</a>}
+      {approval.phase === "pending" && <RevampButton size="small" variant="secondary" onClick={onCheck}>Check confirmation</RevampButton>}
+    </SigningProgress>;
+  }
   return <section className={styles.transaction} role={approval.phase === "error" ? "alert" : "status"}>
     <div><strong>{title}</strong>{approval.message && <p>{approval.message}</p>}</div>
     {funding && (funding.plan
@@ -224,7 +235,6 @@ function ApprovalProgress({approval, explorerBaseUrl, onCheck, data, onTopUp}: {
           <RevampButton asChild variant="secondary"><Link href={funding.topupHref} onNavigate={onTopUp}>Top up missing rewards</Link></RevampButton>
         </div>)}
     {approval.txHash && <a href={`${explorerBaseUrl}${approval.txHash}`} target="_blank" rel="noopener noreferrer">{shorten(approval.txHash)} ↗</a>}
-    {approval.phase === "pending" && <RevampButton size="small" variant="secondary" onClick={onCheck}>Check confirmation</RevampButton>}
   </section>;
 }
 
@@ -288,11 +298,8 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   const selectedIndex = campaign.quests.findIndex(quest => String(Number(quest.quest_id)) === questFilter);
   const questSignature = visibleQuests.map(quest => String(quest.quest_id)).join(",");
   const counts = getScopedReviewCounts(queue, questFilter);
-  const busy = review.busy || (review.approval ? ["checking", "signing", "confirming", "pending"].includes(review.approval.phase) : false);
+  const busy = review.busy || (review.approval ? ["checking", "signing", "submitting", "confirming", "pending"].includes(review.approval.phase) : false);
   const signing = review.approval?.phase === "signing" ? review.approval : null;
-  const inlineSigning = signing && status === "pending" && data.context.capabilities.canReviewSubmissions &&
-    expandedId === signing.questId && visibleQuests.some(quest => Number(quest.quest_id) === signing.questId);
-
   useEffect(() => {const interval = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(interval);}, []);
 
   useEffect(() => {
@@ -453,8 +460,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
           {restored.confirmed && "Deposit confirmed. "}
           {restored.count === 1 ? "Review this submission again before approving." : "Review these submissions again before approving."}
         </p>}
-      {inlineSigning && <span className="sr-only" role="status">Confirm approval in your wallet</span>}
-      {review.approval && !inlineSigning && <ApprovalProgress approval={review.approval} explorerBaseUrl={review.explorerBaseUrl}
+      {review.approval && <ApprovalProgress approval={review.approval} explorerBaseUrl={review.explorerBaseUrl}
         onCheck={() => void review.checkConfirmation()} data={data}
         onTopUp={() => {
           if (review.approval) startReviewFunding(data.signer, {

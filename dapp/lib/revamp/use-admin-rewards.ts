@@ -86,9 +86,13 @@ export function useAdminRewards({tab="achievements",achievementId=null,periodId=
       setBonusStates(previous=>({...previous,[stable]:{operation,receipt}}));
     };
     try{
-      await guard(captured);publish({phase:pending?"confirming":"signing",transactionHash:pending?.transactionHash??null,error:null});
+      publish({phase:pending?"confirming":"preparing",transactionHash:pending?.transactionHash??null,error:null});
+      await guard(captured);
       if(pending)await confirmAdminActivityBonus(captured.scope!,captured.signer!,pending,()=>guard(captured),confirmationTarget);
-      else await saveAdminActivityBonus({scope:captured.scope!,signer:captured.signer!,days,points,isCurrent:()=>guard(captured),confirmationTarget,onBroadcast:receipt=>{bonusPending.current.set(stable,receipt);publish({phase:"confirming",transactionHash:receipt.transactionHash,error:null});}});
+      else await saveAdminActivityBonus({scope:captured.scope!,signer:captured.signer!,days,points,isCurrent:()=>guard(captured),confirmationTarget,
+        onBroadcast:receipt=>{bonusPending.current.set(stable,receipt);},
+        onStage:stage=>publish({phase:stage==="wallet"?"signing":stage,transactionHash:bonusPending.current.get(stable)?.transactionHash??null,error:null})
+      });
       const receipt=bonusPending.current.get(stable);bonusPending.current.delete(stable);
       publish({phase:"confirmed",transactionHash:receipt?.transactionHash??pending?.transactionHash??null,error:null});
       // The confirmed receipt is authoritative even if the subsequent UI refresh fails.
@@ -115,12 +119,14 @@ export function useAdminRewards({tab="achievements",achievementId=null,periodId=
     try{
       publish({phase:confirmOnly?"confirming":"preparing",transactionHash:confirmOnly??null,error:null});
       await checkOwner();
-      if(!confirmOnly)publish({phase:"signing",transactionHash:null,error:null});
       const result=attempt?.status==="verified"?{transactionHash:attempt.hash}:await saveAdminRewardPeriod(captured.scope!,captured.signer!,value,checkOwner,{
         confirmOnly,
+        onStage(stage){
+          publish({phase:stage==="wallet"?"signing":stage,transactionHash:periodAttempts.current.get(stable)?.hash??confirmOnly??null,error:null});
+        },
         onPending(hash){
           periodAttempts.current.set(stable,{period:value,hash,status:"pending"});
-          publish({phase:"confirming",transactionHash:hash,error:null});
+          publish({phase:confirmOnly?"confirming":"submitting",transactionHash:hash,error:null});
         }
       });
       const original=periodAttempts.current.get(stable);

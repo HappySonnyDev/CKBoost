@@ -1,4 +1,5 @@
 "use client";
+import { useRewardSigning } from "./use-reward-signing";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
@@ -23,6 +24,7 @@ export function RewardWorkflowInitialization(){
   const mounted=useRef(true),running=useRef(false),active=useRef({signer,client,selected,attempt});
   if(active.current.signer!==signer||active.current.client!==client||active.current.selected!==selected||active.current.attempt!==attempt)active.current={signer,client,selected,attempt};
   const scope=active.current,current=()=>mounted.current&&active.current===scope;
+  const signing = useRewardSigning(scope);
   const allowed=Boolean(signer&&snapshot?.lockHash===REWARD_WORKFLOW_OWNER&&snapshot.capabilities.roles.admin);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   useEffect(()=>{try{const saved=readWorkflowInitializationReceipt();setReceipt(saved);if(saved)setSelected(saved.campaignTypeId);}catch(e){setError(message(e));}},[]);
@@ -62,25 +64,26 @@ export function RewardWorkflowInitialization(){
     void prepare();return()=>{stopped=true;};
   },[scope,snapshot,signer,selected,allowed,client]);
   async function initialize(){
-    if(!signer||running.current)return;running.current=true;setBusy(true);setError(null);
+    if(!signer||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setError(null);
     try{
       let saved=readWorkflowInitializationReceipt();
       if(!saved){
         if(!prepared||prepared.campaignTypeId!==selected)throw Error("Refresh and review the reward pool preview first.");
         setProgress("Confirm the reward pool initialization in Account 1’s wallet…");
-        saved=await signWorkflowInitialization(signer,prepared,current);if(current())setReceipt(saved);
+        saved=await signWorkflowInitialization(signer,prepared,current,undefined,signing.wallet);if(current())setReceipt(saved);
       }
       if(saved.phase==="signed"){
         setProgress("Verifying the signed transaction and submitting it to CKB Testnet…");
-        saved=await broadcastWorkflowInitialization(signer,current);
+        signing.show("submitting");saved=await broadcastWorkflowInitialization(signer,current);
       }
       if(current()){setReceipt(saved);setPrepared(null);setProgress("Reward pool initialization submitted. Check confirmation below.");}
     }catch(e){if(current()){setError(message(e));setProgress("");try{setReceipt(readWorkflowInitializationReceipt());}catch{/* Keep the original recovery error. */}}}
     finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   async function checkConfirmation(){
-    if(!receipt||running.current)return;running.current=true;setBusy(true);setError(null);
+    if(!receipt||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setError(null);
     try{
+      signing.show("confirming");
       const result=await checkWorkflowInitialization(client,receipt,current);if(!current())return;
       setConfirmed(result.status==="confirmed");
       setProgress(result.status==="confirmed"?"Reward pool initialized and confirmed. This step is complete.":result.status==="rejected"?"The transaction was rejected. Keep the receipt for recovery.":result.status==="unknown"?"Confirmation is not yet available. Keep the receipt and check again.":`Pending · ${result.confirmations}/6 confirmations.`);
@@ -92,6 +95,7 @@ export function RewardWorkflowInitialization(){
   }
   const preview=receipt??prepared;
   return <section className={styles.panel} aria-labelledby="initialize-pool-title">
+    {signing.progress("Initialize reward pool", busy, receipt, confirmed, error)}
     <h2 id="initialize-pool-title">2. Initialize a campaign reward pool</h2>
     <p>Create an empty reward pool for one QA campaign. This is a separate wallet signature; it does not deploy the code again or fund rewards.</p>
     {!signer?<RevampButton onClick={()=>open()}>Connect Account 1 to continue</RevampButton>:!authorization.loading&&!allowed?<p>Switch to Account 1, the QA platform admin, to continue.</p>:null}
@@ -106,7 +110,7 @@ export function RewardWorkflowInitialization(){
       <a href={`https://testnet.explorer.nervos.org/transaction/${receipt.transactionHash}`} target="_blank" rel="noreferrer">View initialization transaction</a>
       <RevampButton variant="secondary" onClick={exportReceipt} disabled={busy}>Export public pool receipt</RevampButton>
     </div></>}
-    {progress&&<p role="status" className={confirmed||existing?styles.success:undefined}>{progress}</p>}
+    {!busy&&progress&&<p role="status" className={confirmed||existing?styles.success:undefined}>{progress}</p>}
     {(confirmed||existing)&&<Link href={`/revamp/rewards/qa/${receipt?.campaignTypeId??selected}`}>Open QA campaign workspace →</Link>}
   </section>;
 }

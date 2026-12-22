@@ -30,8 +30,9 @@ export async function confirmAdminActivityBonus(scope:ProfileReadScope,signer:cc
 
 /** Called only by an explicit Save action. A receipt is exposed immediately
  * after send so a confirmation retry never creates a second transaction. */
-export async function saveAdminActivityBonus({scope,signer,days,points,isCurrent,onBroadcast,confirmationTarget=1}:{
+export async function saveAdminActivityBonus({scope,signer,days,points,isCurrent,onStage,onBroadcast,confirmationTarget=1}:{
   scope:ProfileReadScope;signer:ccc.Signer;days:string;points:string;isCurrent:()=>Promise<void>;
+  onStage?:(stage:"wallet"|"submitting"|"confirming")=>void;
   onBroadcast:(receipt:ActivityBonusReceipt)=>void;confirmationTarget?:number;
 }):Promise<ActivityBonusReceipt>{
   assertIsolatedRewardsWrite(scope);
@@ -63,13 +64,18 @@ export async function saveAdminActivityBonus({scope,signer,days,points,isCurrent
       observed={transactionHash:ccc.Transaction.from(args[0]).hash(),seconds:values.seconds.toString(),points:values.points.toString()};
       // Keep the exact public hash even if submission loses its acknowledgement.
       onBroadcast(observed);
+      onStage?.("submitting");
       return target.sendTransaction(...args);
     };
     const value=Reflect.get(target,key,target);return typeof value==="function"?value.bind(target):value;
   }});
   const guarded=new Proxy(signer,{get(target,key,receiver){
     if(key==="client")return client;
-    if(key==="sendTransaction")return async(...args:Parameters<ccc.Signer["sendTransaction"]>)=>{await unchanged();return target.sendTransaction.apply(receiver,args);};
+    if(key==="sendTransaction")return async(...args:Parameters<ccc.Signer["sendTransaction"]>)=>{
+      await unchanged();
+      onStage?.("wallet");
+      return target.sendTransaction.apply(receiver,args);
+    };
     const value=Reflect.get(target,key,target);return typeof value==="function"?value.bind(target):value;
   }});
   const service=new ProtocolService(guarded,{allowFeeRetry:false});
@@ -78,5 +84,6 @@ export async function saveAdminActivityBonus({scope,signer,days,points,isCurrent
   const receipt={transactionHash,seconds:values.seconds.toString(),points:values.points.toString()};
   if(observed&&observed.transactionHash!==transactionHash)throw new Error("The wallet returned an unexpected activity bonus transaction ID. Inspect the recorded transaction before retrying.");
   if(!observed)onBroadcast(receipt);
+  onStage?.("confirming");
   return confirmAdminActivityBonus(scope,signer,receipt,isCurrent,confirmationTarget);
 }

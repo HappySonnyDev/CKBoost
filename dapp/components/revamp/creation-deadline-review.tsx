@@ -8,6 +8,7 @@ import {checkRewardQaDeadlineReceipt, clearRewardQaDeadlineReceipt, readRewardQa
   type RewardQaDeadlineReceipt} from "@/lib/revamp/reward-qa-receipt";
 import {verifyReviewerCodes} from "@/lib/revamp/reviewer-access-code";
 import {REVIEW_AUTH_TIMEOUT_MS, withReviewDeadline} from "@/lib/revamp/review-request";
+import {SigningProgress, type SigningStage} from "./signing-progress";
 import {CreationModal} from "./creation-modal";
 import {RevampButton} from "./ui";
 import styles from "./creation-workspace.module.css";
@@ -24,6 +25,7 @@ type Props = {
 /** Reuse the independent Testnet deadline receipt, including after reload or a lost RPC response. */
 export function CreationDeadlineReview({snapshot, action, zone, onClose, onResolved}: Props) {
   const [receipt, setReceipt] = useState("transactionHash" in action ? action : null);
+  const [stage, setStage] = useState<SigningStage>("preparing");
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,6 +44,7 @@ export function CreationDeadlineReview({snapshot, action, zone, onClose, onResol
   async function proceed() {
     if (running.current || !matches()) return;
     running.current = true;
+    setStage("preparing");
     setBusy(true);
     setError("");
     setProgress("Checking the current Testnet transaction…");
@@ -70,8 +73,10 @@ export function CreationDeadlineReview({snapshot, action, zone, onClose, onResol
       await verifyReviewerCodes(snapshot.client, () => {
         if (!matches()) throw Error("The editor changed. Review the current campaign again.");
       });
-      await submitRewardQaDeadline(snapshot.signer, action, matches, (_, detail) => {
-        if (matches()) setProgress(detail);
+      await submitRewardQaDeadline(snapshot.signer, action, matches, (step, detail) => {
+        if (!matches()) return;
+        setStage(step === "signing" ? "wallet" : step === "broadcasting" ? "submitting" : "preparing");
+        setProgress(detail);
       });
       if (!matches()) return;
       const sent = readRewardQaDeadlineReceipt(profile, action.campaignTypeId, localStorage);
@@ -93,26 +98,32 @@ export function CreationDeadlineReview({snapshot, action, zone, onClose, onResol
     }
   }
 
-  return <CreationModal open kind="compact" title={receipt ? "Deadline transaction" : "Extend campaign deadline"}
-    description={receipt ? "Check this saved Testnet transaction. No new signature is needed." : "Review the new end time on the independent Testnet."}
+  if (busy || receipt) return <SigningProgress title="Deadline update"
+    stage={receipt ? "confirming" : stage}
+    txHash={receipt?.transactionHash} detail={progress || undefined} error={error}
+    paused={!busy && !!receipt} onClose={busy ? undefined : onClose}>
+    {receipt && <>
+      <p>New end time · {format(receipt.newEndSeconds)}</p>
+      <RevampButton disabled={busy} loading={busy} onClick={() => void proceed()}>Check confirmation</RevampButton>
+    </>}
+  </SigningProgress>;
+
+  return <CreationModal open kind="compact" title="Extend campaign deadline"
+    description="Review the new end time on the independent Testnet."
     onClose={() => {if (!running.current) onClose();}}>
     <div className={styles.deadlineDetails}>
       <strong>{snapshot.campaignData?.metadata.title}</strong>
-      {receipt ? <>
-        <p>New end time · {format(receipt.newEndSeconds)}</p>
-        <code>{receipt.transactionHash}</code>
-      </> : "oldEndSeconds" in action && <>
+      {"oldEndSeconds" in action && <>
         <p>Current end time · {format(action.oldEndSeconds)}</p>
         <p>New end time · {format(action.newEndSeconds)}</p>
         <p>{action.followingQuestIds.length ? `Quest deadlines that move with the campaign · ${action.followingQuestIds.map(id => "#"+id).join(", ")}` : "No quest deadlines will change."}</p>
         <p className={styles.caption}>Content, approvals, permissions and rewards stay unchanged. No new storage. Maximum network fee 1 tCKB.</p>
       </>}
-      {progress && <p role="status">{progress}</p>}
       {error && <p className={styles.fieldError} role="alert">{error}</p>}
     </div>
     <div className={styles.modalActions}>
-      {!receipt && <RevampButton variant="secondary" disabled={busy} onClick={onClose}>Cancel</RevampButton>}
-      <RevampButton disabled={busy} loading={busy} onClick={() => void proceed()}>{receipt ? "Check confirmation" : "Continue to wallet"}</RevampButton>
+      <RevampButton variant="secondary" onClick={onClose}>Cancel</RevampButton>
+      <RevampButton disabled={busy} loading={busy} onClick={() => void proceed()}>Continue to wallet</RevampButton>
     </div>
   </CreationModal>;
 }

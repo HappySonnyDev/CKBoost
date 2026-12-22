@@ -176,10 +176,12 @@ export async function prepareOriginalRefund(request:RefundRequest,guard:Guard):P
     actorLockHash:owner.hash(),transactionHash:tx.hash(),transactionHex:ccc.hexFrom(tx.toBytes()),funds:workflowCellJson(funds),
     units:String(units),capacity:String(capacity),address:address(),feeShannons:String(ORIGINAL_REFUND_FEE)};
 }
-export async function submitOriginalRefund(request:RefundRequest,preview:OriginalPreview,guard:Guard) {
+export async function submitOriginalRefund(request:RefundRequest,preview:OriginalPreview,guard:Guard,
+  onStage?: (stage: "wallet" | "submitting") => void) {
   match(request,preview);
-  const receipt=await action.sign(request.signer,preview,guard);
+  const receipt=await action.sign(request.signer,preview,guard, undefined, () => onStage?.("wallet"));
   current(guard);
+  onStage?.("submitting");
   await action.broadcast(request.signer,request.id,receipt.actorLockHash,guard);
   return {...receipt,phase:"broadcast-attempted" as const};
 }

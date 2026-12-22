@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useEffectEvent, useRef, useState} from "react";
 import {useQueryClient} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import {getLatestDisplayName} from "@/lib/profile/profile-data";
@@ -10,7 +10,8 @@ import {makeProfileReadScope, readProfileIdentity, withProfileDeadline, type Pro
 import {QA_ACHIEVEMENTS_OWNER, QA_ACHIEVEMENTS_PROTOCOL} from "@/lib/revamp/qa-achievements-pins";
 import {archiveConflictedReceipt, exclusiveProfile, savedOnboarding, saveReceipt, unchanged} from "@/lib/revamp/onboarding-receipts";
 import type {QaOnboardingPlan as Plan} from "@/lib/revamp/qa-onboarding-transactions";
-import {OnboardingDialog, ProfileSavedNotice, type OnboardingDraft} from "./onboarding-dialog";
+import {OnboardingDialog, type OnboardingDraft} from "./onboarding-dialog";
+import {SigningProgress, type SigningStage} from "./signing-progress";
 import {ProfileAvatar} from "./profile-avatar";
 import {RevampButton} from "./ui";
 import styles from "./onboarding.module.css";
@@ -78,6 +79,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState<"member" | "self">();
   const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState<SigningStage>("preparing");
   const [blocked, setBlocked] = useState(false);
   const [checking, setChecking] = useState(false);
   const [conflict, setConflict] = useState<{conflict: string; role: string}>();
@@ -112,7 +114,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
         if (!saved && !editing && (!home || !missing || sessionStorage.getItem(dismissal(actor)))) return;
         let provenConflict;
         if (saved) {
-          setChecking(true);
+          setChecking(true); setOpen(true);
           const result = await (await transactions()).restoreQaOnboarding(signer.client, saved);
           if (session.current !== id) return;
           if (!unchanged(saved, localStorage)) throw new Error("Another tab updated this receipt. Check its current status.");
@@ -151,6 +153,8 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     setOpen(false); setPhoto(undefined); setPlan(undefined); setConflict(undefined); setRecoveredDraft(undefined);
     setError(""); setMessage("");
     setRetry(0); dismiss?.();
+    if (document.activeElement === document.body || document.activeElement?.closest("[data-signing-progress]"))
+      document.getElementById("revamp-main")?.focus({preventScroll:true});
   }
 
   async function perform(task: (active: () => boolean) => Promise<void>) {
@@ -160,11 +164,12 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     processing.current = true;
     setBusy(true); setError(""); setMessage("");
     try {await task(active);}
-    catch (reason) {if (active()) setError(feedback(reason));}
+    catch (reason) {if (active()) {setMessage(""); setError(feedback(reason));}}
     finally {processing.current = false; setBusy(false);}
   }
   function review(draft: OnboardingDraft) {
     if (!signer || plan || blocked) return;
+    setStage("preparing");
     void perform(async active => {
       const pending = savedOnboarding(actor, localStorage);
       if (pending) throw new Error("A transaction was saved in another tab. Reopen My profile to review it.");
@@ -176,6 +181,8 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
   }
   function advance() {
     if (!signer || !plan || conflict) return;
+    setStage(plan.phase === "broadcast-attempted" ? "confirming" :
+      plan.phase === "signed" || automatic && plan.phase === "owner-signed" ? "submitting" : "preparing");
     void perform(async active => {
       const api = await transactions();
       await exclusiveProfile(plan, async () => {
@@ -216,18 +223,21 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
           if (!guard()) throw new Error("The saved profile changed. Reopen My profile before continuing.");
         }
         if (current.phase === "preview" || (!automatic && current.phase === "owner-signed")) {
-          const signed = await api.signQaOnboarding(signer, current, guard);
+          const signed = await api.signQaOnboarding(signer, current, guard, () => {
+            if (active()) setStage("wallet");
+          });
           saveReceipt(current, signed, localStorage);
           if (!automatic && signed.phase === "owner-signed") window.dispatchEvent(new Event(handoff));
           current = signed;
           if (!active()) return;
           setPlan(signed);
         }
+        setStage("submitting");
         if (current.phase === "owner-signed") {
           if (!automatic) return;
           // A fresh user signature and an explicit retry share this path.
           // Restoring a saved receipt only verifies it, never posts it.
-          setMessage("Verifying your signed profile…");
+          setMessage("The service is co-signing your profile. No further signature needed.");
           try {
             const signed = await api.cosignQaOnboarding(signer, current, guard);
             saveReceipt(current, signed, localStorage);
@@ -238,9 +248,10 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
             if (active()) setMessage("");
           }
         }
+        setMessage("Verifying the signed transaction before sending it to CKB…");
         await api.submitQaOnboarding(signer, current, guard, attempt => {
           saveReceipt(current, attempt, localStorage);
-          if (active()) setPlan(attempt);
+          if (active()) {setPlan(attempt); setMessage("Sending the signed transaction to CKB…");}
         });
         if (active()) setMessage("Submitted. Waiting for six confirmations.");
       });
@@ -267,18 +278,59 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     });
   }
 
-  if (!open || !signer) {
-    if (success === "self") return <ProfileSavedNotice />;
-    return success === "member" ? <div role="status" className={styles.success}>The member’s profile update has been confirmed.</div> : null;
-  }
   const check = plan?.phase === "broadcast-attempted";
+  // Only an already recorded broadcast is eligible for polling. Reading
+  // status must never advance a saved signature to the next write phase.
+  const refresh = useEffectEvent(() => {
+    if (plan?.phase === "broadcast-attempted" && !processing.current && !document.hidden) advance();
+  });
+  useEffect(() => {
+    if (!open || !check || checking || busy || blocked || conflict || error || !signer) return;
+    const timer = window.setInterval(refresh, 10_000);
+    return () => window.clearInterval(timer);
+  }, [open, check, checking, busy, blocked, conflict, error, signer, actor]);
+
+  if (!open || !signer) {
+    return success && signer ? <SigningProgress title="Public profile" stage="confirmed"
+      detail={success === "self" ? "Your display name and avatar have been saved." : "The member’s profile update has been confirmed."}
+      onClose={() => setSuccess(undefined)} /> : null;
+  }
   const waiting = !automatic && plan?.requiresAdmin && plan.phase !== "preview" && !check && !manualAdmin;
   const own = plan?.lockHash === actor;
+  const preview = plan?.phase === "preview";
+  const walletNext = preview || (manualAdmin && plan?.phase === "owner-signed");
+  // The plan is ready before the final account/fee checks. Keep step one
+  // complete, but only prompt the user when the wallet actually takes over.
+  const validating = walletNext && busy && stage === "preparing";
+  function progressStage(): SigningStage {
+    if (checking || blocked || conflict) return "preparing";
+    if (validating) return "wallet";
+    if (busy) return stage;
+    if (check) return "confirming";
+    if (walletNext) return error ? stage : "wallet";
+    return "submitting";
+  }
+  function progressDetail() {
+    if (checking) return "Checking your saved receipt on Testnet…";
+    if (blocked || conflict) return "Check your saved transaction before continuing.";
+    if (error) {
+      if (check) return "Check this transaction before trying again. Do not sign again.";
+      return plan && !walletNext ? "Your signature is saved." : "Profile update stopped.";
+    }
+    if (message) return message;
+    if (busy) {
+      if (stage === "preparing") return "Checking your wallet and Testnet profile…";
+      if (stage === "confirming") return "Checking confirmations on CKB…";
+      return;
+    }
+    if (walletNext) return "Review the public profile and network fee before signing.";
+    if (waiting) return "Waiting for a second signature.";
+    if (!check) return "Your signature is saved. Resume when ready.";
+  }
   const action = check ? "Check confirmation" : plan?.phase === "signed" ? "Submit signed profile"
     : automatic && plan?.phase === "owner-signed" ? "Verify and submit"
     : !automatic && plan?.phase === "preview" && plan.requiresAdmin ? "Sign profile" : "Sign and submit";
-  const content = checking ? <p role="status">Checking your saved receipt on Testnet…</p> : blocked ? <>
-    <p role="alert">{error}</p>
+  const content = checking ? null : blocked ? <>
     <RevampButton onClick={() => setRetry(n => n + 1)}>Retry verification</RevampButton>
   </> : plan && conflict ? <>
     <div className={styles.review}>
@@ -287,14 +339,13 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
         : "Archive this copy and ask the member for a new receipt."}</p>
       <p>Profile receipt</p><code dir="ltr">{plan.transactionHash}</code>
       <p>Conflicting transaction</p><code>{conflict.conflict}</code>
-      {error && <p role="alert">{error}</p>}
     </div>
     <div className={styles.actions}>
       <RevampButton variant="secondary" disabled={busy} onClick={close}>Close</RevampButton>
       <RevampButton loading={busy} onClick={archive}>{own ? "Archive and edit" : "Archive receipt"}</RevampButton>
     </div>
-  </> : plan ? <>
-    <div className={styles.review}>
+  </> : plan && (!busy || check && stage === "confirming") ? <>
+    {!check && <div className={styles.review}>
       <div className={styles.row}>
         <span className={styles.picture}><ProfileAvatar value={plan.avatar} fallback="?"
           preview={photo && isPhoto(plan.avatar) ? "data:image/jpeg;base64," + btoa(Array.from(photo, x => String.fromCharCode(x)).join("")) : undefined}/></span>
@@ -309,19 +360,25 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
       {process.env.NEXT_PUBLIC_QA_PROFILE_AUTO !== "1" && plan.requiresAdmin && <p>{waiting ? "Your signature is saved. Switch to QA Account 1 in this browser to review and co-sign." :
         own ? "QA Account 1 must co-sign after you sign." :
         "You are reviewing another member’s profile. The member pays storage and fees. The full administrator input of " + amount(plan.adminRefundShannons) + " is returned."}</p>}
-      <code>{plan.transactionHash}</code>
-      {message && <p role="status">{message}</p>}
-      {error && <p role="alert">{error}</p>}
-    </div>
+      <details><summary>Transaction ID</summary><code dir="ltr">{plan.transactionHash}</code></details>
+    </div>}
     <div className={styles.actions}>
-      {plan.phase === "preview" ? <RevampButton variant="secondary" disabled={busy}
-        onClick={() => {setPlan(undefined); setError("");}}>Back</RevampButton> :
-        <RevampButton variant="secondary" disabled={busy} onClick={close}>Close</RevampButton>}
+      {preview && <RevampButton variant="secondary"
+        onClick={() => {setPlan(undefined); setError(""); setMessage("");}}>Back</RevampButton>}
       {waiting ? <RevampButton disabled={busy} onClick={() => setRetry(n => n + 1)}>Check status</RevampButton>
         : <RevampButton loading={busy} onClick={advance}>{action}</RevampButton>}
     </div>
-  </> : undefined;
+  </> : null;
+  const progress = (plan || checking || busy || blocked) && <SigningProgress
+    title={!plan ? "Public profile" : plan.mode === "create" ? "Create profile" : "Update profile"}
+    steps={["Prepare public profile", "Sign in your wallet",
+      plan?.requiresAdmin ? "Co-sign and submit to CKB" : "Submit transaction to CKB", "Confirm on CKB"]}
+    stage={progressStage()} detail={progressDetail()} paused={validating || (!busy && !checking && !check)}
+    error={checking ? undefined : error} txHash={check && !conflict ? plan.transactionHash : undefined}
+    onClose={busy || checking || conflict ? undefined : close}>
+    {content}
+  </SigningProgress>;
   return <OnboardingDialog key={recoveredDraft ? "recovered" : "initial"} avatarOnly={avatarOnly && !recoveredDraft}
     initial={{name, avatar:identity.avatar ?? ""}} draft={recoveredDraft} busy={busy} error={error}
-    onReview={review} review={content} onClose={close} />;
+    onReview={review} progress={progress} onClose={close} />;
 }

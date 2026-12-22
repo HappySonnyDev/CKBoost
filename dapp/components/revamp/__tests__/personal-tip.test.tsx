@@ -176,6 +176,34 @@ test("MAX replaces a reviewed amount with available CKB and preserves the messag
   expect(signPersonalTip).not.toHaveBeenCalled();
 });
 
+test("tracks a personal tip from preflight to confirmation without opening another review or signing twice",async()=>{
+  const f=await reviewProposal();
+  let dispatch!:()=>void, signed!:()=>void, submitted!:()=>void;
+  jest.mocked(signPersonalTip).mockImplementationOnce((_scope,_signer,_prepared,onRequest)=>new Promise(resolve=>{
+    dispatch=onRequest!;
+    signed=()=>{localStorage.setItem(f.key,JSON.stringify(f.receipt));resolve(f.receipt)};
+  }));
+  jest.mocked(submitPersonalTip).mockImplementationOnce(()=>new Promise<void>(resolve=>{
+    submitted=()=>{localStorage.setItem(f.key,JSON.stringify({...f.receipt,phase:"broadcast-attempted"}));resolve()};
+  }));
+  fireEvent.click(screen.getByText("Continue to wallet"));
+  const progress=(count:number)=>expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow",String(count));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  progress(0);
+  act(()=>dispatch());
+  progress(1);
+  fireEvent.click(screen.getByRole("button",{name:"Minimize signing progress"}));
+  await act(async()=>signed());
+  progress(2);
+  fireEvent.click(screen.getByRole("button",{name:"Expand signing progress"}));
+  await act(async()=>submitted());
+  progress(3);
+  expect(screen.getByRole("button",{name:"Check confirmation"})).toBeEnabled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(signPersonalTip).toHaveBeenCalledTimes(1);
+  expect(submitPersonalTip).toHaveBeenCalledTimes(1);
+});
+
 test("a closed proposal at the signing check cannot look like an ambiguous wallet response",async()=>{
   await reviewProposal();
   jest.mocked(signPersonalTip).mockRejectedValueOnce(new ProposalTipUnavailable("Proposal expired.",true));
@@ -307,7 +335,7 @@ test.each([true,false])("confirmed proposal tips show the correct asset and only
   f.getTipHeader.mockResolvedValueOnce({number:14n});
   fireEvent.click(screen.getByText("Check confirmation"));
   await screen.findByText(/Awaiting six confirmations/);
-  expect(screen.queryByText("Done")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"Done"})).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("Check confirmation"));
   const done=await screen.findByRole("button",{name:"Done"});
   expect(screen.getByRole("dialog",{name:"Personal tip successfully added"})).toBeInTheDocument();
@@ -333,11 +361,12 @@ test("changing recipients isolates the signed UDT receipt until its own six conf
   const f=fixture({token:true});
   const viewer=render(f.modal());
   expect(screen.getByText("3 QAUDT")).toBeInTheDocument();
-  expect(screen.queryByText(/ CKB$/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/^\d[\d.]* CKB$/)).not.toBeInTheDocument();
   expect(screen.getByRole("button",{name:"Submit saved signature"})).toBeEnabled();
 
   viewer.rerender(f.modal(f.other));
-  expect(screen.getByRole("dialog",{name:"Previous transaction"})).toBeInTheDocument();
+  expect(screen.getByRole("region",{name:"Previous transaction progress"})).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByTitle(f.original.address)).toBeInTheDocument();
   expect(screen.queryByText("Bob")).not.toBeInTheDocument();
   expect(screen.queryByText("Submit saved signature")).not.toBeInTheDocument();

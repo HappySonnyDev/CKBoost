@@ -103,7 +103,8 @@ describe("Admin Users working presentation", () => {
     await waitFor(()=>expect(workspace.changeAccess).toHaveBeenCalledTimes(1));
     expect(workspace.previewAccess).toHaveBeenCalledWith(address,"member");
     expect(screen.queryByText("Confirm access changes")).toBeNull();
-    expect(within(dialog).getByRole("button",{name:"Close modal"})).toBeDisabled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("progressbar", {name: "Change access steps"})).toHaveAttribute("aria-valuenow","0");
     await act(async () => resolve()); await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
   it("ignores an obsolete role preview and submits only the visible permissions", async()=>{

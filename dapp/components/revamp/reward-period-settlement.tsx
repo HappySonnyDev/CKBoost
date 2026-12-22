@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress, type SigningStage } from "./signing-progress";
 
 import {useEffect, useId, useRef, useState, type Ref} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -107,6 +108,16 @@ export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
   }
   function reset(){if(busy||hash||completed)return;attempted.current=false;setConfirmAttempted(false);setLocalError(null);props.onReset();}
 
+  const signing: Partial<Record<RewardPeriodSettlementPhase, [SigningStage, string]>> = {
+    preparing: ["preparing", "Reading confirmed history, current eligibility and available funds. No wallet signature is requested."],
+    validating: hash ? ["submitting", "Checking the signed transaction, rankings and available funds before submission…"]
+      : ["preparing", "Checking rankings and available funds before requesting a signature…"],
+    signing: ["wallet", "Waiting for your wallet to return the signature. If you already signed, keep this page open and do not sign again."],
+    signed: ["submitting", "Signature saved. Checking the settlement before submission. No further signature is needed."],
+    broadcasting: ["submitting", "Submitting the signed transaction once."],
+    confirming: ["confirming", "Checking the recorded transaction. No new signature or broadcast."],
+  };
+  const progress = signing[phase];
   return <section ref={props.panelRef} tabIndex={props.panelRef?-1:undefined} className={styles.panel} aria-labelledby={`${id}-heading`} aria-busy={busy||undefined}>
     <div className={styles.heading}>
       <div>
@@ -169,14 +180,7 @@ export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
           <div><dt>Unallocated</dt><dd>{amount(settled.remainderAmount,period.asset.decimals)} {period.asset.symbol}</dd></div>
         </dl>}
       </div>}
-      {phase==="preparing"&&<p role="status" className={styles.caption}>Reading confirmed history, current eligibility and available funds. No wallet signature is requested.</p>}
-      {phase==="validating"&&<p role="status" className={styles.caption}>{hash
-        ? "Checking the signed transaction, rankings and available funds before submission…"
-        : "Checking rankings and available funds before requesting a signature…"}</p>}
-      {phase==="signing"&&<p role="status" className={styles.caption}>Waiting for your wallet to return the signature. If you already signed, keep this page open and do not sign again.</p>}
-      {phase==="signed"&&<p role="status" className={styles.caption}>Signature saved. Checking the settlement before submission. No further signature is needed.</p>}
-      {phase==="broadcasting"&&<p role="status" className={styles.caption}>Submitting the signed transaction once.</p>}
-      {phase==="confirming"&&<p role="status" className={styles.caption}>Checking the recorded transaction. No new signature or broadcast.</p>}
+      {progress && <SigningProgress title="Reward settlement" stage={progress[0]} detail={progress[1]}/>}
       {!completed&&<div className={styles.actions}>{hash?<>
         <RevampButton variant="secondary" disabled={busy} onClick={()=>void act("check")}>Check confirmation</RevampButton>
         {savedAction&&<RevampButton disabled={busy} onClick={()=>void act("saved")}>{savedAction.label}</RevampButton>}

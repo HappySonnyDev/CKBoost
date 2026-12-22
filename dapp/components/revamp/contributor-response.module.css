@@ -55,10 +55,6 @@ form .evidence {
   .editIcon { display: block; }
 }
 
-.doneLabel {
-  color: var(--ckb-text-primary);
-}
-
 .reference {
   border-radius: 8px;
 }

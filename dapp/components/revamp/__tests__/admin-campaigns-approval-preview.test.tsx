@@ -144,7 +144,8 @@ it("requires a public reason, supports cancellation and only checks the same sav
   fireEvent.change(screen.getByRole("textbox"),{target:{value:"Missing quest details"}});
   fireEvent.click(screen.getByRole("button",{name:"Continue to wallet"}));
   expect(await screen.findByRole("alert")).toHaveTextContent("Confirmation unavailable");
-  expect(screen.getByRole("textbox")).toBeDisabled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("progressbar", {name: "Campaign rejection steps"})).toHaveAttribute("aria-valuenow","3");
   expect(mockRejection.mock.calls[0][3]).toBe("Missing quest details");
   expect(mockReload).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button",{name:"Close"}));

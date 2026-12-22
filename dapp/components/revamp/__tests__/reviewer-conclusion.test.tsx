@@ -303,7 +303,9 @@ it("keeps the original pool balance and saved-receipt link after a simulated no-
   });
   expect(tx.inputs.some(input => input.previousOutput.eq(f.campaignCell.outPoint))).toBe(false);
   f.client.findCellsPagedNoCache = jest.fn().mockRejectedValue(Error("Unavailable index"));
-  fireEvent.click(button("Close dialog"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","3");
+  fireEvent.click(button("Close"));
   await screen.findByText(/Couldn’t verify campaign results/);
   expect(await screen.findByRole("link", { name: /Check saved results/ })).toHaveAttribute(
     "href", "/revamp/rewards/qa/" + f.campaignId + "/results"

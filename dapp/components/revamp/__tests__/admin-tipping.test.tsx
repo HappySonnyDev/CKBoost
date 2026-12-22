@@ -66,8 +66,9 @@ test.each([false,true])("proposal feedback deduplicates identical errors but pre
   mount(<TipProposalForm state={model}/>);
   fireEvent.change(screen.getByLabelText("Proposal title"),{target:{value:"QA contribution"}});fireEvent.change(screen.getByLabelText("Recipient CKB address"),{target:{value:"ckt1qa-recipient"}});fireEvent.change(screen.getByLabelText("Contribution summary"),{target:{value:"Test contribution"}});fireEvent.change(screen.getByLabelText("Reward 1 amount"),{target:{value:"102"}});
   fireEvent.click(screen.getByRole("button",{name:"Submit for review"}));const dialog=await screen.findByRole("dialog");fireEvent.click(within(dialog).getByRole("button",{name:"Confirm & sign"}));
-  await waitFor(()=>expect(within(dialog).getAllByRole("alert")).toHaveLength(distinct?2:1));
-  expect(within(dialog).getAllByText(failure)).toHaveLength(1);if(distinct)expect(within(dialog).getByText(operationError)).toBeInTheDocument();expect(model.createProposal).toHaveBeenCalledTimes(1);
+  const retry=within(await screen.findByRole("dialog"));
+  await waitFor(()=>expect(retry.getAllByRole("alert")).toHaveLength(distinct?2:1));
+  expect(retry.getAllByText(failure)).toHaveLength(1);if(distinct)expect(retry.getByText(operationError)).toBeInTheDocument();expect(model.createProposal).toHaveBeenCalledTimes(1);
 });
 test("preparation status does not tell the user a wallet signature was already requested",()=>{
   const model=state({operation:{key:"offline-ui-scope",phase:"preparing"}});mount(<TipProposalForm state={model}/>);
@@ -83,7 +84,12 @@ test("a deposit is submitted once and only closes after confirmation resolves",a
   mount(<TipFundingModal state={model} onClose={onClose}/>);
   await screen.findByText("Wallet balance: 1,000 CKB");
   fireEvent.change(screen.getByLabelText("Funding amount"),{target:{value:"100"}});fireEvent.click(screen.getByRole("button",{name:"Add funds"}));
-  expect(fund).toHaveBeenCalledTimes(1);expect(onClose).not.toHaveBeenCalled();expect(screen.getByRole("button",{name:"Add funds"})).toBeDisabled();
+  expect(fund).toHaveBeenCalledTimes(1);expect(onClose).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Add funds"})).toBeNull();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","0");
+  fireEvent.click(screen.getByRole("button",{name:"Minimize signing progress"}));
+  expect(fund).toHaveBeenCalledTimes(1);
   resolve!(hash(3));await waitFor(()=>expect(onClose).toHaveBeenCalledTimes(1));
 });
 test("an undeployed independent settings capability cannot save changes or alter Organizer roles",()=>{

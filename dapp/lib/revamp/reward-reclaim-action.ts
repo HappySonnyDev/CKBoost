@@ -123,16 +123,19 @@ export async function prepareBonusRefund(request: RefundRequest, info: BonusRefu
 }
 export type BonusPreview = Awaited<ReturnType<typeof prepareBonusRefund>>;
 
-export async function submitBonusRefund(request: RefundRequest, preview: BonusPreview, current: Guard) {
+export async function submitBonusRefund(request: RefundRequest, preview: BonusPreview, current: Guard,
+  onStage?: (stage: "wallet" | "submitting") => void) {
   checkNew(request, current);
   const { id, signer, actor } = request;
   if (preview.actorLockHash !== actor || preview.campaignTypeId !== id) throw Error("Review this wallet again.");
   if ("operation" in preview) {
     if (preview.operation !== "reclaim") throw Error("This is not a refund.");
-    const receipt = await workflowQaudtAction.sign(signer, preview, current);
+    const receipt = await workflowQaudtAction.sign(signer, preview, current, undefined, () => onStage?.("wallet"));
+    onStage?.("submitting");
     return workflowQaudtAction.broadcast(signer, id, receipt.actorLockHash, current);
   }
-  const receipt = await signWorkflowRefund(signer, preview, current);
+  const receipt = await signWorkflowRefund(signer, preview, current, undefined, () => onStage?.("wallet"));
+  onStage?.("submitting");
   return broadcastWorkflowRefund(signer, id, receipt.actorLockHash, receipt.sourceOutPoint, current);
 }
 

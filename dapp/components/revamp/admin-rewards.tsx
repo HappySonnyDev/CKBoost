@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress } from "./signing-progress";
 
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
@@ -16,7 +17,7 @@ import type { AdminClaimProvenance } from "@/lib/revamp/admin-rewards-provenance
 import styles from "./admin-rewards.module.css";
 
 export interface RewardsResource<T> {data:T|null;loading:boolean;error:string|null}
-export interface RewardsOperation {phase:"idle"|"preparing"|"signing"|"confirming"|"confirmed"|"error";transactionHash:string|null;error:string|null}
+export interface RewardsOperation {phase:"idle"|"preparing"|"signing"|"submitting"|"confirming"|"confirmed"|"error";transactionHash:string|null;error:string|null}
 export interface AdminRewardsProps {
   scopeKey:string;access:"checking"|"disconnected"|"denied"|"allowed"|"error";accessError:string|null;
   tab:"achievements"|"leaderboard";achievement:AdminAchievement|null;period:AdminRewardPeriod|null;
@@ -84,23 +85,29 @@ export function ActivityBonusDialog(props:ActivityBonusDialogProps){
 
 function ActivityBonusForm({trigger,open,onOpenChange,days:initialDays,points:initialPoints,operation,onSave}:ActivityBonusDialogProps){
   const {portalContainer}=useRevampTheme(),[days,setDays]=useState(initialDays),[points,setPoints]=useState(initialPoints),[validation,setValidation]=useState<string|null>(null);
-  const busy=["preparing","signing","confirming"].includes(operation.phase),id=useId();
+  const id=useId();
+  const [requested,setRequested]=useState(false);
+  const {phase}=operation;
+  if (phase!=="idle" && phase!=="error" && (requested || phase!=="confirmed")) {
+    return <SigningProgress title="Activity bonus" stage={phase==="signing"?"wallet":phase}
+      txHash={operation.transactionHash??undefined}
+      detail={phase==="confirmed"?"Activity bonus saved and confirmed.":undefined}
+      onClose={phase==="confirmed"?()=>onOpenChange(false):undefined}/>;
+  }
   const checkingReceipt=operation.phase==="error"&&!!operation.transactionHash;
-  async function save(){setValidation(null);try{await onSave(days,points);}catch(error){setValidation(error instanceof Error?error.message:"The bonus could not be saved.");}}
-  return <Dialog.Root open={open} onOpenChange={next=>{if(!busy)onOpenChange(next);}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.dialog} onCloseAutoFocus={event=>{
+  async function save(){setRequested(true);setValidation(null);try{await onSave(days,points);}catch(error){setValidation(error instanceof Error?error.message:"The bonus could not be saved.");}}
+  return <Dialog.Root open={open} onOpenChange={onOpenChange}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.dialog} onCloseAutoFocus={event=>{
     if (trigger?.current?.isConnected) {
       event.preventDefault();
       trigger.current.focus({preventScroll:true});
     }
-  }} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{if(busy)event.preventDefault();}}>
-    <div><div className={styles.dialogTitleRow}><Dialog.Title>Activity bonus settings</Dialog.Title><Dialog.Close className={styles.close} disabled={busy} aria-label="Close activity bonus settings"><Icon file="admin-rewards-close" close/></Dialog.Close></div><Dialog.Description className={styles.dialogDescription}>Set the interval between qualifying rewards and the points awarded for an activity bonus. Set both values to 0 to turn bonuses off.</Dialog.Description></div>
-    <div className={styles.field}><label htmlFor={`${id}-days`}>Days between bonuses <span className={styles.required}>*</span></label><RevampInput id={`${id}-days`} inputMode="numeric" value={days} disabled={busy||checkingReceipt} onChange={event=>setDays(event.target.value)}/></div>
-    <div className={styles.field}><label htmlFor={`${id}-points`}>Bonus points <span className={styles.required}>*</span></label><RevampInput id={`${id}-points`} inputMode="numeric" value={points} disabled={busy||checkingReceipt} onChange={event=>setPoints(event.target.value)}/></div>
+  }}>
+    <div><div className={styles.dialogTitleRow}><Dialog.Title>Activity bonus settings</Dialog.Title><Dialog.Close className={styles.close} aria-label="Close activity bonus settings"><Icon file="admin-rewards-close" close/></Dialog.Close></div><Dialog.Description className={styles.dialogDescription}>Set the interval between qualifying rewards and the points awarded for an activity bonus. Set both values to 0 to turn bonuses off.</Dialog.Description></div>
+    <div className={styles.field}><label htmlFor={`${id}-days`}>Days between bonuses <span className={styles.required}>*</span></label><RevampInput id={`${id}-days`} inputMode="numeric" value={days} disabled={checkingReceipt} onChange={event=>setDays(event.target.value)}/></div>
+    <div className={styles.field}><label htmlFor={`${id}-points`}>Bonus points <span className={styles.required}>*</span></label><RevampInput id={`${id}-points`} inputMode="numeric" value={points} disabled={checkingReceipt} onChange={event=>setPoints(event.target.value)}/></div>
     {(validation||operation.error)&&<div role="alert" className={styles.error}>{validation||operation.error}</div>}
-    {operation.phase==="confirming"&&<p role="status" className={styles.notice}>Transaction submitted. Waiting for confirmation.</p>}
-    {operation.transactionHash&&<p className={styles.scopeNote}>Transaction: <code>{operation.transactionHash}</code></p>}
-    {operation.phase==="confirmed"&&<p role="status" className={styles.notice}>Activity bonus saved and confirmed.</p>}
-    <div className={styles.actions}><RevampButton loading={busy} disabled={!checkingReceipt&&days===initialDays&&points===initialPoints} onClick={()=>void save()}>{operation.phase==="confirming"?"Confirming…":operation.phase==="preparing"?"Preparing…":operation.phase==="signing"?"Check wallet":checkingReceipt?"Check transaction":"Save"}</RevampButton></div>
+    {checkingReceipt&&<p className={styles.scopeNote}>Transaction: <code>{operation.transactionHash}</code></p>}
+    <div className={styles.actions}><RevampButton disabled={!checkingReceipt&&days===initialDays&&points===initialPoints} onClick={()=>void save()}>{checkingReceipt?"Check transaction":"Save"}</RevampButton></div>
   </Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
 

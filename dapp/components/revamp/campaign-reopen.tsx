@@ -122,7 +122,7 @@ export default function CampaignReopen({id, actor, signer, cell, expired, timeZo
     }
   }
   return <>
-    <button ref={trigger} type="button" className={styles.extend} onClick={show}>{saved ? "Check confirmation" : "Extend deadline"}</button>
+    <button ref={trigger} type="button" className={styles.extend} onClick={show} disabled={!!action}>{saved ? "Check confirmation" : "Extend deadline"}</button>
     {open && <CreationModal open kind="deadline" title="Extend deadline"
       description="Extending the deadline reopens submissions. Approved submissions and draft awards are kept."
       onClose={() => {pendingReview.current = null; setOpen(false); setBusy(false);}}>

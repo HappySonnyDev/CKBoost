@@ -569,7 +569,8 @@ export async function prepareQaOnboarding(signer: ccc.Signer, name: string, avat
   return preview;
 }
 
-export async function signQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPlan, guard: Guard): Promise<QaOnboardingPlan> {
+export async function signQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPlan, guard: Guard,
+  onWalletRequest?: () => void): Promise<QaOnboardingPlan> {
   const value = { ...plan };
   check(value.phase === "preview" || value.phase === "owner-signed", "Already signed. Check your saved transaction.");
   const client = signer.client;
@@ -590,6 +591,7 @@ export async function signQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPla
   check(ccc.hexFrom(prepared.toBytes()) === value.transactionHex, "Wallet preparation changed the reviewed profile.");
   await account(signer, client, actor, guard);
   // Some browser providers serialize the CCC transaction back to plain data.
+  onWalletRequest?.();
   const signed = ccc.Transaction.from(await signer.signOnlyTransaction(prepared));
   check(
     ccc.hexFrom(signed.rawToBytes()) === ccc.hexFrom(tx.rawToBytes()) &&
@@ -668,7 +670,10 @@ export async function confirmQaOnboarding(client: ccc.Client, plan: QaOnboarding
       );
       const [header, tip] = await Promise.all([client.getHeaderByNumberNoCache(rec.blockNumber), client.getTipHeader()]);
       check(header?.hash === rec.blockHash, "The profile block is no longer canonical.");
-      if (tip.number < rec.blockNumber + 5n) return { status: "pending", message: "Waiting for six confirmations." };
+      if (tip.number < rec.blockNumber + 5n) {
+        const depth = tip.number >= rec.blockNumber ? tip.number - rec.blockNumber + 1n : 0n;
+        return { status: "pending", message: `${depth} of 6 confirmations on CKB.` };
+      }
       const output = ccc.Cell.from({
         outPoint: { txHash: value.transactionHash, index: 0 },
         cellOutput: tx.outputs[0],

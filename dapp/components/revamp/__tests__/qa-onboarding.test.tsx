@@ -277,10 +277,10 @@ it("keeps the original and the crop in the current draft across re-edit, cancel 
     put.mockImplementationOnce(() => new Promise((_resolve, reject) => { expire = reject; }));
     await click("Sign profile");
     expect(screen.getByRole("status")).toHaveTextContent(/saving the cropped photo/i);
-    expect(button("Sign profile")).toBeDisabled();
+    expect(button("Sign profile")).toBeNull();
     await act(async () => expire(new DOMException("signal timed out", "TimeoutError")));
     expect(await screen.findByRole("alert")).toHaveTextContent(/photo.*timed out.*no signature/i);
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("Profile update stopped.");
     expect(put).toHaveBeenCalledTimes(1);
     expect(sign).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
@@ -333,7 +333,7 @@ it("hands off the member-signed receipt to Account 1 only after independent veri
   expect(await screen.findByText(/reviewing another member/)).toBeVisible();
   expect(screen.getByText("ckt1member")).toBeVisible();
   await click("Sign and submit");
-  expect(sign).toHaveBeenLastCalledWith(mockSigner, owner, expect.any(Function));
+  expect(sign).toHaveBeenLastCalledWith(mockSigner, owner, expect.any(Function), expect.any(Function));
   expect(submit).toHaveBeenCalledTimes(1);
   expect(savedOnboarding(member, localStorage)).toEqual(attempted(signed(owner)));
   await click("Check confirmation");
@@ -379,7 +379,7 @@ it("disables another approval while signing and saves a late signature for the o
   const view = render(page(admin));
   await requestReview();
   await click("Sign and submit");
-  expect(button("Sign and submit")).toBeDisabled();
+  expect(button("Sign and submit")).toBeNull();
   const guard = sign.mock.calls[0][2];
   expect(guard()).toBe(true);
   view.rerender(page(other, "profile"));
@@ -559,6 +559,59 @@ describe("hosted QA profile service", () => {
     jest.replaceProperty(process, "env", {...process.env, NEXT_PUBLIC_QA_PROFILE_AUTO: "1"});
   });
 
+  it("uses the campaign dock through review, wallet, co-signing and CKB without reopening the modal", async () => {
+    let release!: () => void;
+    sign.mockImplementationOnce(async (_signer, p, _guard, onRequest) => {
+      onRequest?.();
+      await new Promise<void>(resolve => {release = resolve;});
+      return signed(p);
+    });
+    render(page(member));
+    await requestReview();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Waiting")).toBeVisible();
+    expect(screen.getByText(/additional storage/)).toBeVisible();
+    expect(sign).not.toHaveBeenCalled();
+    await click("Sign and submit");
+    const progress = () => screen.getByRole("progressbar");
+    expect(progress()).toHaveAttribute("aria-valuenow", "1");
+    expect(screen.getByText("Sign in your wallet").closest("li")).toHaveAttribute("aria-current", "step");
+    await click("Minimize signing progress");
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("wallet");
+    await act(async () => release());
+    expect(progress()).toHaveAttribute("aria-valuenow", "3");
+    await click("Expand signing progress");
+    expect(screen.getByText("Confirm on CKB").closest("li")).toHaveAttribute("aria-current", "step");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Review profile")).toBeNull();
+    expect(screen.getByText(hash("3"))).toBeVisible();
+    await click("Check confirmation");
+    expect(progress()).toHaveAttribute("aria-valuenow", "4");
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(cosign).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("polls only an attempted broadcast, even when minimized, and stops on confirmation", async () => {
+    const full = signed(signed(preview(member)));
+    saveReceipt(preview(member), attempted(full), localStorage);
+    render(page(member,"profile"));
+    await screen.findByRole("button", {name:"Check confirmation"});
+    jest.useFakeTimers();
+    confirm.mockResolvedValueOnce({status:"pending",message:"2 of 6 confirmations on CKB."});
+    await act(async () => fireEvent.click(screen.getByRole("button", {name:"Check confirmation"})));
+    expect(screen.getByRole("status")).toHaveTextContent("2 of 6");
+    fireEvent.click(screen.getByRole("button", {name:"Minimize signing progress"}));
+    await act(async () => {await jest.advanceTimersByTimeAsync(10_000);});
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","4");
+    await act(async () => {await jest.advanceTimersByTimeAsync(20_000);});
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(sign).not.toHaveBeenCalled();
+    expect(cosign).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("uses one member wallet signature and submits only after persisting both signatures", async () => {
     render(page(member));
     await requestReview();
@@ -610,7 +663,9 @@ describe("hosted QA profile service", () => {
     const view = render(page(member));
     await requestReview();
     await click("Sign and submit");
-    expect(button("Verify and submit")).toBeDisabled();
+    expect(button("Verify and submit")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("co-signing");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
     expect(cosign.mock.calls[0][2]()).toBe(true);
     view.rerender(page(admin, "profile"));
     expect(cosign.mock.calls[0][2]()).toBe(false);

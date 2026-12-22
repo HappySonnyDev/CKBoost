@@ -1,4 +1,5 @@
 "use client";
+import { useRewardSigning } from "./use-reward-signing";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -76,6 +77,7 @@ export function RewardWorkflowQaudt({
   const scope = active.current,
     current = useCallback(() => mounted.current && active.current === scope, [scope]);
   const page = claims ? "token-claims" : "tokens";
+  const signing = useRewardSigning(scope);
   const { action: receipt, recovery, restore } = useTokenReceipts(campaignTypeId, tokenKind, page, scope);
   const view = !recovery && loaded?.scope === scope ? loaded.data : null,
     preview = receipt ?? (view ? prepared : null);
@@ -135,6 +137,7 @@ export function RewardWorkflowQaudt({
     if (running.current) return;
     running.current = true;
     setBusy(true);
+    signing.show("preparing");
     setError("");
     setNotice(null);
     try {
@@ -211,7 +214,7 @@ export function RewardWorkflowQaudt({
       let saved = pending.action;
       if (!saved) {
         if (!prepared || !view) throw Error("Review the action first.");
-        saved = await workflowQaudtAction.sign(signer, prepared, current);
+        saved = await workflowQaudtAction.sign(signer, prepared, current, undefined, signing.wallet);
         if (!current()) return;
         setPrepared(null);
       }
@@ -223,7 +226,10 @@ export function RewardWorkflowQaudt({
         !sameTokenReceipt(latest.action, saved)
       )
         throw Error("The saved action changed. Review its receipt before continuing.");
-      if (saved.phase === "signed") await workflowQaudtAction.broadcast(signer, campaignTypeId, actor, current);
+      if (saved.phase === "signed") {
+        signing.show("submitting");
+        await workflowQaudtAction.broadcast(signer, campaignTypeId, actor, current);
+      }
       if (current()) {
         restore(actor);
         setNotice({ confirmed: false, text: "Transaction submitted. Check confirmation before the next step." });
@@ -233,6 +239,7 @@ export function RewardWorkflowQaudt({
   function confirm() {
     void run(async () => {
       if (!signer || !receipt) return;
+      signing.show("confirming");
       const checkReceipt = () => {
         const latest = workflowQaudtAction.read(campaignTypeId, receipt.actorLockHash);
         if (!sameTokenReceipt(latest, receipt)) {
@@ -280,6 +287,7 @@ export function RewardWorkflowQaudt({
   return (
     <RevampSiteShell>
       <main id="revamp-main" className={styles.main} data-deposit="">
+        {signing.progress(preview ? title(preview.operation) : "Reward transaction", busy, receipt, notice?.confirmed, error)}
         <WorkflowTokenNav id={campaignTypeId} kind={tokenKind} page={page} mixed={mixed} />
         <div className={styles.heading}>
           <div>

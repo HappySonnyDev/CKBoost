@@ -101,11 +101,12 @@ it("retains a timed-out extension across remount and only checks its receipt", a
   fireEvent.click(within(dialog).getByRole("button",{name:"Continue to wallet"}));
   expect(await screen.findByText("RPC timeout")).toBeVisible();
   expect(screen.queryByRole("button",{name:"Continue to wallet"})).toBeNull();
-  fireEvent.click(within(dialog).getByRole("button",{name:"Close dialog"}));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(within(screen.getByRole("region", {name:"Deadline update progress"})).getByRole("button",{name:"Close"}));
   fireEvent.click(button("Check confirmation"));
   jest.mocked(checkRewardQaDeadlineReceipt).mockResolvedValueOnce({status:"pending",confirmations:4})
     .mockResolvedValueOnce({status:"confirmed",confirmations:6});
-  const saved=within(await screen.findByRole("dialog",{name:"Deadline transaction"}));
+  const saved=within(await screen.findByRole("region", {name:"Deadline update progress"}));
   fireEvent.click(saved.getByRole("button",{name:"Check confirmation"}));
   expect(await saved.findByText(/4\/6/)).toBeVisible();
   fireEvent.click(saved.getByRole("button",{name:"Check confirmation"}));

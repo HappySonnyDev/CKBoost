@@ -25,7 +25,7 @@ export interface AdminUserVerificationPayload {
 export interface AdminUsersRegistryAdapter {
   read(scope: ProfileReadScope, signal?: AbortSignal): Promise<AdminUsersRegistrySnapshot>;
   /** Resolve only after commitment and fresh, identity-bound registry readback. */
-  save(scope: ProfileReadScope, signer: ccc.Signer, payload: AdminUserVerificationPayload, isCurrent: () => Promise<void>): Promise<{transactionHash: string}>;
+  save(scope: ProfileReadScope, signer: ccc.Signer, payload: AdminUserVerificationPayload, isCurrent: () => Promise<void>, onStage?: (stage: "wallet" | "submitting" | "confirming") => void): Promise<{transactionHash: string}>;
 }
 export const ADMIN_USERS_PAGE_SIZE = 20;
 const hash = (value: ccc.BytesLike): ccc.Hex => {const result = ccc.hexFrom(value).toLowerCase(); if (!/^0x[0-9a-f]{64}$/.test(result)) throw new Error("A complete 32-byte identity is required."); return result as ccc.Hex;};

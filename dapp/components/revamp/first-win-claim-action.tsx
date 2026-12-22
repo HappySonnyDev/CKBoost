@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress, type SigningStage } from "./signing-progress";
 
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
@@ -108,6 +109,7 @@ function ClaimAction({ address, onConfirmed, claim, renderInfo }: Props & { clai
 function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props, "address"> & { signer: ccc.Signer; claim: Claim }) {
   const { address } = claim;
   const client = signer.client;
+  const [stage, setStage] = useState<SigningStage>();
   const [view, setView] = useState<View>({ kind: "checking", message: "Checking approval…" });
   const active = useRef<object | null>(null);
   const tracked = useRef<string | null>(null);
@@ -130,6 +132,7 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
     active.current = token;
     const current = () => active.current === token && signer.client === client && isolated();
     const confirming = action === "refresh" && tracked.current !== null;
+    setStage(action === "sign" ? "preparing" : action === "submit" ? "submitting" : confirming ? "confirming" : undefined);
     setView({ kind: "checking", detail: confirming ? confirmationDetail : undefined,
       message: action === "sign" ? "Checking your claim before signing…" : action === "submit" ?
         "Checking your signed claim…" : confirming ? "Checking confirmation…" : "Checking approval…" });
@@ -184,7 +187,7 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
       }
       if (action === "sign" && receipt.phase === "admin-signed") {
         setView({ kind: "checking", message: "Confirm the claim in your wallet…" });
-        const signed = await claim.sign(signer, address, current);
+        const signed = await claim.sign(signer, address, current, undefined, () => { if (current()) setStage("wallet"); });
         if (!current()) return;
         if (signed.phase !== "contributor-signed" || signed.transactionHash !== receipt.transactionHash ||
             JSON.stringify(saved(claim)) !== JSON.stringify(signed)) throw Error("Check your saved claim before submitting.");
@@ -229,7 +232,9 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
       <span>Refresh after approval on this device.</span>
     </>}
     {view.kind === "confirmed" && <span role="status">Badge claimed</span>}
-    {"message" in view && <span role={view.kind === "error" ? "alert" : "status"}>{view.message}</span>}
+    {view.kind === "checking" && stage ? <SigningProgress title={claim.title + " claim"} stage={stage}
+      detail={stage === "preparing" ? undefined : view.message}/> :
+      "message" in view && <span role={view.kind === "error" ? "alert" : "status"}>{view.message}</span>}
     {view.kind === "review" && <>
       <strong id={`${reviewId}-title`}>{signing ? "Review " + claim.title : "Signature saved"}</strong>
       <span id={`${reviewId}-fees`}>Storage {amount(view.receipt.storageIncreaseShannons)} · Network fee {amount(view.receipt.feeShannons)}</span>

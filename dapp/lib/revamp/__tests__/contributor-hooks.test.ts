@@ -64,6 +64,24 @@ describe("contributor submission boundaries",()=>{
     expect(mockSigner.client.sendTransactionNoCache).not.toHaveBeenCalled();
     expect(mockSubmit).not.toHaveBeenCalled();
   });
+  it("waits for the service to hand off to the wallet before requesting a signature", async()=>{
+    const ready=deferred<void>(), signature=deferred<unknown>();
+    mockSubmit.mockImplementationOnce(async(signer:{sendTransaction:(tx:unknown)=>Promise<string>})=>{
+      await ready.promise;
+      return {txHash:await signer.sendTransaction({})};
+    });
+    mockSigner.signOnlyTransaction.mockReturnValueOnce(signature.promise);
+    const {result}=renderHook(()=>useContributorSubmit(jest.fn()));
+    let operation!:Promise<void>;
+    act(()=>{operation=result.current.submit(input());});
+    await waitFor(()=>expect(mockSubmit).toHaveBeenCalledTimes(1));
+    expect(result.current.transaction).toMatchObject({stage:"signing",walletStarted:false});
+    act(()=>ready.resolve());
+    await waitFor(()=>expect(mockSigner.signOnlyTransaction).toHaveBeenCalledTimes(1));
+    expect(result.current.transaction).toMatchObject({stage:"signing",walletStarted:true});
+    await act(async()=>{signature.resolve({});await operation;});
+    expect(result.current.transaction?.stage).toBe("confirmed");
+  });
   it("publishes verified evidence before wallet sending, and confirms only after the real confirmation target",async()=>{
     const confirmed=jest.fn(),commit=deferred<{status:string}>();mockSigner.client.waitTransaction.mockReturnValue(commit.promise);
     const {result}=renderHook(()=>useContributorSubmit(confirmed));

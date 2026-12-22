@@ -16,6 +16,7 @@ import { useProfileBadges } from "@/lib/revamp/use-profile-badges";
 import { ProfileWorkspace, profileClaimedBadges } from "./profile-workspace";
 import { RevampSiteShell } from "./site-shell";
 import { RevampButton } from "./ui";
+import {SigningProgress} from "./signing-progress";
 import { useProfileTipGrants } from "@/lib/revamp/use-profile-tip-grants";
 import { ProfileActivity } from "./profile-activity";
 import claimStyles from "./profile-task-claims.module.css";
@@ -69,7 +70,12 @@ export function ProfilePage() {
       throw error;
     }
   }
+  const operation = workspace.nameOperation;
   return <RevampSiteShell>
+    {!onboarding && operation && operation.phase !== "idle" && operation.phase !== "error" &&
+      <SigningProgress title="Update display name" txHash={operation.txHash}
+        stage={operation.phase === "signing" ? "wallet" : operation.phase === "verifying" ? "preparing" : operation.phase}
+        detail={operation.phase === "verifying" ? "Verifying the profile before requesting your signature…" : undefined}/>}
     {onboarding && actor && workspace.identity?.lockHash === actor &&
       <QaOnboarding key={actor} identity={workspace.identity} editing={Boolean(actor && editing?.actor === actor)} avatarOnly={editing?.avatarOnly} dismiss={() => setEditing(undefined)} />}
     <ProfileWorkspace {...workspace}

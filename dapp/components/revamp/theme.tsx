@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { radii, spacing, themeColors, type RevampTheme } from "./tokens";
 import styles from "./revamp.module.css";
+import {SigningTray} from "./signing-tray";
 
 const STORAGE_KEY = "ckboost-revamp-theme";
 const ThemeContext = createContext<{
@@ -40,8 +41,10 @@ export function RevampThemeProvider({ children }: { children: ReactNode }) {
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, portalContainer }}>
       <div className={styles.root} data-ckboost-revamp data-theme={theme} style={variables}>
-        {children}
-        <div ref={setPortalContainer} />
+        <SigningTray>
+          {children}
+          <div ref={setPortalContainer} />
+        </SigningTray>
       </div>
     </ThemeContext.Provider>
   );

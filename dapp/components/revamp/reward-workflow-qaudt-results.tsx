@@ -1,4 +1,5 @@
 "use client";
+import { useRewardSigning } from "./use-reward-signing";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -75,6 +76,7 @@ export function RewardWorkflowQaudtResults({
     active.current = { signer, client, campaignTypeId, attempt, tokenKind };
   const scope = active.current,
     current = useCallback(() => mounted.current && active.current === scope, [scope]);
+  const signing = useRewardSigning(scope);
   const { results: receipt, recovery, restore } = useTokenReceipts(campaignTypeId, tokenKind, "token-results", scope);
   const view = !recovery && loaded?.scope === scope ? loaded.data : null,
     allowed = Boolean(view?.canPublish && !view.mixed && signer && !confirmed);
@@ -158,6 +160,7 @@ export function RewardWorkflowQaudtResults({
     if (!signer || !allowed || running.current) return;
     running.current = true;
     setBusy(true);
+    signing.show("preparing");
     setPrepared(null);
     setAcknowledged(false);
     setError(null);
@@ -196,6 +199,7 @@ export function RewardWorkflowQaudtResults({
     if (!signer || !allowed || !preview || running.current) return;
     running.current = true;
     setBusy(true);
+    signing.show("preparing");
     setError(null);
     const actor = view!.snapshot.lockHash as ccc.Hex;
     try {
@@ -216,7 +220,7 @@ export function RewardWorkflowQaudtResults({
         )
           throw Error("Review and confirm the current winner selection before publishing.");
         setProgress("Confirm publishing and concluding this QA reward pool in your wallet…");
-        saved = await signWorkflowQaudtResults(signer, prepared, current);
+        saved = await signWorkflowQaudtResults(signer, prepared, current, undefined, signing.wallet);
         if (!current()) return;
         setPrepared(null);
       }
@@ -230,6 +234,7 @@ export function RewardWorkflowQaudtResults({
         throw Error("The saved results changed. Review the receipt before continuing.");
       if (saved.phase === "signed") {
         setProgress("Verifying and submitting the signed results…");
+        signing.show("submitting");
         await broadcastWorkflowQaudtResults(signer, campaignTypeId, actor, current);
       }
       if (current()) {
@@ -257,8 +262,10 @@ export function RewardWorkflowQaudtResults({
     if (!receipt || running.current) return;
     running.current = true;
     setBusy(true);
+    signing.show("preparing");
     setError(null);
     try {
+      signing.show("confirming");
       const result = await checkWorkflowQaudtResults(client, receipt, current, localStorage);
       if (!current()) return;
       setConfirmed(result.status === "confirmed");
@@ -316,6 +323,7 @@ export function RewardWorkflowQaudtResults({
   return (
     <RevampSiteShell>
       <main id="revamp-main" className={styles.main} data-deposit="">
+        {signing.progress("Publish reward results", busy, receipt, confirmed, error)}
         <WorkflowTokenNav id={campaignTypeId} kind={tokenKind} page="token-results" />
         <div className={styles.heading}>
           <div>
@@ -628,7 +636,7 @@ export function RewardWorkflowQaudtResults({
             )}
           </section>
         )}
-        {progress && (receipt
+        {!busy && progress && (receipt
           ? <TokenFeedback success={confirmed}>{progress}</TokenFeedback>
           : <p role="status">{progress}</p>)}
       </main>

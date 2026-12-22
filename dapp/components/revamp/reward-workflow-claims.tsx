@@ -1,4 +1,5 @@
 "use client";
+import { useRewardSigning } from "./use-reward-signing";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
@@ -17,6 +18,7 @@ export function RewardWorkflowClaims({campaignTypeId}:{campaignTypeId:string}){
   const mounted=useRef(true),running=useRef(false),active=useRef({signer,client,campaignTypeId,attempt});
   if(active.current.signer!==signer||active.current.client!==client||active.current.campaignTypeId!==campaignTypeId||active.current.attempt!==attempt)active.current={signer,client,campaignTypeId,attempt};
   const scope=active.current,current=()=>mounted.current&&active.current===scope,view=state?.scope===scope?state:null,data=view?.data,receipt=view?.receipt,preview=receipt??view?.prepared;
+  const signing = useRewardSigning(scope);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   useEffect(()=>{
     setState({scope});setLoading(Boolean(signer));let stopped=false;const guard=()=>!stopped&&current();
@@ -31,7 +33,7 @@ export function RewardWorkflowClaims({campaignTypeId}:{campaignTypeId:string}){
     void load();return()=>{stopped=true;};
   },[scope,signer,campaignTypeId]);
   async function review(){
-    if(!signer||!data?.canClaim||running.current)return;running.current=true;setBusy(true);setState({scope,data,progress:"Preparing the unsigned claim and fixed wallet payout…"});
+    if(!signer||!data?.canClaim||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setState({scope,data,progress:"Preparing the unsigned claim and fixed wallet payout…"});
     try{
       const saved=readLatestWorkflowClaimReceipt(campaignTypeId,data.snapshot.lockHash as ccc.Hex);
       if(saved){if(current())setState({scope,data,receipt:saved,error:"A claim transaction is already saved. Check the restored receipt first."});return;}
@@ -39,19 +41,20 @@ export function RewardWorkflowClaims({campaignTypeId}:{campaignTypeId:string}){
     }catch(e){if(current())setState({scope,data,error:message(e)});}finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   async function claim(){
-    if(!signer||!preview||view?.confirmed||running.current)return;running.current=true;setBusy(true);setState(previous=>({...previous,scope,error:undefined}));
+    if(!signer||!preview||view?.confirmed||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setState(previous=>({...previous,scope,error:undefined}));
     try{
       let saved=readLatestWorkflowClaimReceipt(campaignTypeId,preview.actorLockHash);
       if(saved&&(!receipt||saved.transactionHash!==receipt.transactionHash)){if(current())setState({scope,data,receipt:saved,error:"A saved claim appeared after this preview. Review its restored receipt before submitting."});return;}
-      if(!saved){if(!view?.prepared||!data?.canClaim)throw Error("Refresh and review the current claim before signing.");setState(previous=>({...previous,scope,progress:"Confirm receiving this QA bonus in your winner wallet…"}));saved=await signWorkflowClaim(signer,view.prepared,current);if(current())setState({scope,data,receipt:saved});}
-      if(saved.phase==="signed"){if(current())setState({scope,data,receipt:saved,progress:"Verifying and submitting the signed claim…"});saved=await broadcastWorkflowClaim(signer,campaignTypeId,saved.actorLockHash,saved.sourceOutPoint,current);}
+      if(!saved){if(!view?.prepared||!data?.canClaim)throw Error("Refresh and review the current claim before signing.");setState(previous=>({...previous,scope,progress:"Confirm receiving this QA bonus in your winner wallet…"}));saved=await signWorkflowClaim(signer,view.prepared,current,undefined,signing.wallet);if(current())setState({scope,data,receipt:saved});}
+      if(saved.phase==="signed"){if(current())setState({scope,data,receipt:saved,progress:"Verifying and submitting the signed claim…"});signing.show("submitting");saved=await broadcastWorkflowClaim(signer,campaignTypeId,saved.actorLockHash,saved.sourceOutPoint,current);}
       if(current())setState({scope,data,receipt:saved,progress:"Claim submitted. Check confirmation to refresh your reward status."});
     }catch(e){if(current()){let saved:WorkflowClaimReceipt|null=null;try{saved=readLatestWorkflowClaimReceipt(campaignTypeId,preview.actorLockHash);}catch{/* Keep the primary recovery error. */}setState({scope,data,prepared:saved?undefined:view?.prepared,receipt:saved??receipt,error:message(e)});}}
     finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   async function checkConfirmation(){
-    if(!receipt||running.current)return;running.current=true;setBusy(true);setState(previous=>({...previous,scope,error:undefined}));
+    if(!receipt||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setState(previous=>({...previous,scope,error:undefined}));
     try{
+      signing.show("confirming");
       const result=await checkWorkflowClaim(client,receipt,current,localStorage);if(!current())return;
       const confirmed=result.status==="confirmed",progress=confirmed?"Reward claim confirmed. The bonus was paid to the fixed winner wallet.":result.status==="rejected"?"The claim was rejected. Keep its public receipt for recovery.":result.status==="unknown"?"Confirmation is not available yet. Keep the saved receipt and check again.":`Pending · ${result.confirmations}/6 confirmations.`;
       setState({scope,data,receipt,confirmed,progress});
@@ -62,6 +65,7 @@ export function RewardWorkflowClaims({campaignTypeId}:{campaignTypeId:string}){
   let awards:ReturnType<typeof describeWorkflowClaim>=[],previewError:string|undefined;
   try{if(preview)awards=describeWorkflowClaim(preview);}catch(e){previewError=message(e);}
   return <RevampSiteShell><main id="revamp-main" className={styles.main}>
+    {signing.progress("Claim winner bonus", busy, receipt, view?.confirmed, view?.error)}
     <Link className={styles.back} href={`/revamp/rewards/qa/${campaignTypeId}/results`}>← Published reward results</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
     <div className={styles.heading}><div><h1>Claim your rewards</h1><p>{data?.snapshot.campaignData?.metadata.title??"Receive funded bonuses in your fixed winner wallet."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh reward claims</RevampButton></div>
     {!signer&&<section className={styles.panel}><h2>Connect your winner wallet</h2><p>Connect the Testnet wallet that received the winner award.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
@@ -78,6 +82,6 @@ export function RewardWorkflowClaims({campaignTypeId}:{campaignTypeId:string}){
       <p>The bonus is added to your wallet change. Pool storage remains protected. Mainnet prizes paid separately by an organizer are outside this claim.</p>
       {receipt?<><p>Transaction <code>{receipt.transactionHash}</code></p><div className={styles.actions}>{receipt.phase==="signed"&&!view?.confirmed&&<RevampButton disabled={busy||loading} onClick={claim}>Submit saved claim</RevampButton>}<RevampButton variant="secondary" disabled={busy} onClick={checkConfirmation}>Check claim confirmation</RevampButton><a href={`https://testnet.explorer.nervos.org/transaction/${receipt.transactionHash}`} target="_blank" rel="noreferrer">View claim transaction</a><RevampButton variant="secondary" onClick={exportReceipt}>Export public claim receipt</RevampButton></div></>:<RevampButton disabled={busy||loading||!data?.canClaim} onClick={claim}>Sign &amp; claim rewards</RevampButton>}
     </section>}
-    {view?.progress&&<p role="status" className={view.confirmed?styles.success:undefined}>{view.progress}</p>}
+    {!busy&&view?.progress&&<p role="status" className={view.confirmed?styles.success:undefined}>{view.progress}</p>}
   </main></RevampSiteShell>;
 }

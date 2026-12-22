@@ -183,7 +183,7 @@ describe("display name authorized transaction", () => {
     act(() => {save = result.current.onSaveName("New name");});
     await waitFor(() => expect(result.current.nameOperation?.phase).toBe("confirming"));
     expect(result.current.identity?.displayName).toBe("Old name");
-    expect(mockUpdateName).toHaveBeenCalledWith("New name");
+    expect(mockUpdateName).toHaveBeenCalledWith("New name", expect.any(Function));
     jest.mocked(readProfileIdentity).mockImplementation(async scope => identity(scope, "New name"));
     await act(async () => {confirmation.resolve({transaction: {}}); await save;});
     await waitFor(() => expect(result.current.identity?.displayName).toBe("New name"));

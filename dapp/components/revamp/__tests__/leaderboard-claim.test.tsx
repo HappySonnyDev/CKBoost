@@ -130,15 +130,15 @@ test("a timeout after signature preserves only the original transaction and reop
   act(()=>{proceed.click();proceed.click();});
   expect(signAndSubmitLeaderboardClaim).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("status")).toHaveTextContent("Rechecking");
-  expect(button("Rechecking…")).toBeDisabled();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","0");
   act(()=>notify("wallet"));
   expect(screen.getByRole("status")).toHaveTextContent(/in your wallet/);
-  expect(button("Waiting for wallet…")).toBeDisabled();
-  expect(button("Close dialog")).toBeDisabled();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","1");
+  expect(screen.queryByRole("dialog")).toBeNull();
   act(()=>notify("submit"));
   expect(screen.getByRole("status")).toHaveTextContent("Signature saved");
-  expect(button("Submitting…")).toBeDisabled();
-  expect(screen.queryByText(/in your wallet/)).toBeNull();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow","2");
+  expect(screen.getByRole("status")).not.toHaveTextContent(/in your wallet/);
   jest.mocked(readLeaderboardClaimReceipt).mockReturnValue(receipt);
   await act(async()=>rejectSubmission(new Error("Timed out.")));
   expect(screen.getByRole("alert")).toHaveTextContent("Timed out.");
@@ -294,7 +294,7 @@ test("Claim all skips the claimed asset, recovers each receipt, and waits for ex
   jest.mocked(readLeaderboardClaimReceipt).mockImplementation((_,id)=>id===allocations[1].period.id?receipt:null);
   jest.mocked(confirmLeaderboardClaim).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   fireEvent.click(screen.getByRole("button",{name:"Claim all"}));
-  expect(screen.getByRole("dialog")).toHaveAccessibleDescription("Reward 1 of 2 · tCKB");
+  expect(screen.getByText("Reward 1 of 2 · tCKB")).toBeVisible();
   expect(screen.getByText("0.4 tCKB")).toBeVisible();
   fireEvent.click(screen.getByRole("button",{name:"Check confirmation"}));
   expect(await screen.findByText(/Awaiting six/)).toBeVisible();
@@ -332,7 +332,7 @@ test("the last queued reward requires a fresh review and its own confirmation be
   fireEvent.click(proceed);
   const check=await screen.findByRole("button",{name:"Check confirmation"});
   expect(screen.getByRole("link",{name:/Transaction/})).toHaveAttribute("href","https://pudge.explorer.nervos.org/transaction/"+last.transactionHash);
-  expect(screen.queryByText("Done")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Done"})).toBeNull();
   fireEvent.click(check);
   const done=await screen.findByRole("button",{name:"Done"});
   expect(confirmLeaderboardClaim).toHaveBeenNthCalledWith(1,scope,first);
@@ -403,7 +403,7 @@ test("Claim all checks a spent asset's saved receipt before a new wallet review"
   jest.mocked(confirmLeaderboardClaim).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   expect(button("Check QAUDT confirmation")).toBeVisible();
   fireEvent.click(button("Claim all"));
-  expect(screen.getByRole("dialog")).toHaveAccessibleDescription("Reward 1 of 2 · QAUDT");
+  expect(screen.getByText("Reward 1 of 2 · QAUDT")).toBeVisible();
   expect(screen.getByText("20 QAUDT")).toBeVisible();
   expect(readLeaderboardClaimReceipt).toHaveBeenLastCalledWith(scope,allocations[2].period.id,allocations[2].allocation.recipient.hash());
   expect(screen.queryByRole("button",{name:/Review|Submit|wallet/})).toBeNull();

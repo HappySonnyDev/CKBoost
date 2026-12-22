@@ -1,4 +1,5 @@
 "use client";
+import { SigningProgress, type SigningStage } from "./signing-progress";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { displayPrize } from "@/lib/revamp/campaign-conclusion";
@@ -87,6 +88,7 @@ function RefundCard({ request, info, warning, reread }: {
   const [preview, setPreview] = useState<OriginalPreview>();
   const [receipt, setReceipt] = useState(info.receipt);
   const [open, setOpen] = useState(false);
+  const [stage, setStage] = useState<SigningStage>("preparing");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState(info.confirmed ? "" : warning ?? "");
@@ -135,7 +137,9 @@ function RefundCard({ request, info, warning, reread }: {
             : "Confirmation unavailable. Keep the saved transaction and check again.");
         }
       } else if (preview) {
-        const saved = await submitOriginalRefund(request, preview, current);
+        const saved = await submitOriginalRefund(request, preview, current, next => {
+          if (current()) setStage(next);
+        });
         if (!current()) return;
         if (saved.transactionHash !== preview.transactionHash) throw Error("The recorded refund changed.");
         restoreFocus.current = true;
@@ -168,10 +172,15 @@ function RefundCard({ request, info, warning, reread }: {
     }
   }
 
+  function close() {
+    restoreFocus.current = true;
+    setOpen(false);
+    setPreview(undefined);
+  }
   const check = receipt && (
     <>
-      <p className={refund.transaction}>Transaction <code>{receipt.transactionHash}</code></p>
-      {status && <p role="status">{status}</p>}
+      {!open && <p className={refund.transaction}>Transaction <code>{receipt.transactionHash}</code></p>}
+      {!open && status && <p role="status">{status}</p>}
       <div className={open ? ui.modalActions : undefined}>
         <RevampButton ref={checkButton} variant="secondary" disabled={busy} loading={busy} onClick={act}>Check confirmation</RevampButton>
       </div>
@@ -198,16 +207,19 @@ function RefundCard({ request, info, warning, reread }: {
           )}
         </div>
       </section>
-      {open && (
+      {open && (receipt || (busy && preview)) ? (
+        <SigningProgress title="Reclaim unused funds" stage={receipt ? "confirming" : stage}
+          paused={!!receipt && !busy} detail={status || undefined} error={error}
+          txHash={receipt?.transactionHash}
+          onClose={busy ? undefined : close}>
+          {check}
+        </SigningProgress>
+      ) : open && (
         <RewardActionDialog
           title="Reclaim unused funds"
           description="Earned rewards stay reserved for contributors."
           busy={busy}
-          onClose={() => {
-            restoreFocus.current = true;
-            setOpen(false);
-            setPreview(undefined);
-          }}
+          onClose={close}
         >
           {preview ? (
             <>
@@ -224,12 +236,10 @@ function RefundCard({ request, info, warning, reread }: {
                 </p>
               </div>
               {error && <p role="alert" className={refund.error}>{error}</p>}
-              {receipt ? check : (
-                <div className={ui.modalActions + " " + refund.reviewActions}>
-                  <p className={styles.cost}>Network fee {storage(preview.feeShannons)}</p>
-                  <RevampButton disabled={busy} loading={busy} onClick={act}>Continue in wallet</RevampButton>
-                </div>
-              )}
+              <div className={ui.modalActions + " " + refund.reviewActions}>
+                <p className={styles.cost}>Network fee {storage(preview.feeShannons)}</p>
+                <RevampButton disabled={busy} loading={busy} onClick={act}>Continue in wallet</RevampButton>
+              </div>
             </>
           ) : <p role="status">Preparing your refund…</p>}
         </RewardActionDialog>

@@ -1,4 +1,5 @@
 "use client";
+import { useRewardSigning } from "./use-reward-signing";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
@@ -17,6 +18,7 @@ export function RewardWorkflowRefunds({campaignTypeId}:{campaignTypeId:string}){
   const mounted=useRef(true),running=useRef(false),active=useRef({signer,client,campaignTypeId,attempt});
   if(active.current.signer!==signer||active.current.client!==client||active.current.campaignTypeId!==campaignTypeId||active.current.attempt!==attempt)active.current={signer,client,campaignTypeId,attempt};
   const scope=active.current,current=()=>mounted.current&&active.current===scope,view=state?.scope===scope?state:null,data=view?.data,receipt=view?.receipt,preview=receipt??view?.prepared;
+  const signing = useRewardSigning(scope);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   useEffect(()=>{
     setState({scope});setLoading(Boolean(signer));let stopped=false;const guard=()=>!stopped&&current();
@@ -31,7 +33,7 @@ export function RewardWorkflowRefunds({campaignTypeId}:{campaignTypeId:string}){
     void load();return()=>{stopped=true;};
   },[scope,signer,campaignTypeId]);
   async function review(){
-    if(!signer||!data?.canRefund||running.current)return;running.current=true;setBusy(true);setState({scope,data,progress:"Preparing the unsigned refund to the campaign owner…"});
+    if(!signer||!data?.canRefund||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setState({scope,data,progress:"Preparing the unsigned refund to the campaign owner…"});
     try{
       const saved=readLatestWorkflowRefundReceipt(campaignTypeId,data.snapshot.lockHash as ccc.Hex);
       if(saved){if(current())setState({scope,data,receipt:saved,error:"A refund transaction is already saved. Check the restored receipt first."});return;}
@@ -39,19 +41,20 @@ export function RewardWorkflowRefunds({campaignTypeId}:{campaignTypeId:string}){
     }catch(e){if(current())setState({scope,data,error:message(e)});}finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   async function refund(){
-    if(!signer||!preview||view?.confirmed||running.current)return;running.current=true;setBusy(true);setState(previous=>({...previous,scope,error:undefined}));
+    if(!signer||!preview||view?.confirmed||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setState(previous=>({...previous,scope,error:undefined}));
     try{
       let saved=readLatestWorkflowRefundReceipt(campaignTypeId,preview.actorLockHash);
       if(saved&&(!receipt||saved.transactionHash!==receipt.transactionHash)){if(current())setState({scope,data,receipt:saved,error:"A saved refund appeared after this preview. Review its restored receipt before submitting."});return;}
-      if(!saved){if(!view?.prepared||!data?.canRefund)throw Error("Refresh and review the current unused reward balance before signing.");setState(previous=>({...previous,scope,progress:"Confirm returning unused rewards to the Organizer wallet…"}));saved=await signWorkflowRefund(signer,view.prepared,current);if(current())setState({scope,data,receipt:saved});}
-      if(saved.phase==="signed"){if(current())setState({scope,data,receipt:saved,progress:"Verifying and submitting the signed refund…"});saved=await broadcastWorkflowRefund(signer,campaignTypeId,saved.actorLockHash,saved.sourceOutPoint,current);}
+      if(!saved){if(!view?.prepared||!data?.canRefund)throw Error("Refresh and review the current unused reward balance before signing.");setState(previous=>({...previous,scope,progress:"Confirm returning unused rewards to the Organizer wallet…"}));saved=await signWorkflowRefund(signer,view.prepared,current,undefined,signing.wallet);if(current())setState({scope,data,receipt:saved});}
+      if(saved.phase==="signed"){if(current())setState({scope,data,receipt:saved,progress:"Verifying and submitting the signed refund…"});signing.show("submitting");saved=await broadcastWorkflowRefund(signer,campaignTypeId,saved.actorLockHash,saved.sourceOutPoint,current);}
       if(current())setState({scope,data,receipt:saved,progress:"Refund submitted. Check confirmation to refresh unused rewards."});
     }catch(e){if(current()){let saved:WorkflowRefundReceipt|null=null;try{saved=readLatestWorkflowRefundReceipt(campaignTypeId,preview.actorLockHash);}catch{/* Keep the primary recovery error. */}setState({scope,data,prepared:saved?undefined:view?.prepared,receipt:saved??receipt,error:message(e)});}}
     finally{running.current=false;if(mounted.current)setBusy(false);}
   }
   async function checkConfirmation(){
-    if(!receipt||running.current)return;running.current=true;setBusy(true);setState(previous=>({...previous,scope,error:undefined}));
+    if(!receipt||running.current)return;running.current=true;setBusy(true);signing.show("preparing");setState(previous=>({...previous,scope,error:undefined}));
     try{
+      signing.show("confirming");
       const result=await checkWorkflowRefund(client,receipt,current,localStorage);if(!current())return;
       const confirmed=result.status==="confirmed",progress=confirmed?"Unused reward refund confirmed. Reserved winner bonuses remain in the pool.":result.status==="rejected"?"The refund was rejected. Keep its public receipt for recovery.":result.status==="unknown"?"Confirmation is not available yet. Keep the saved receipt and check again.":`Pending · ${result.confirmations}/6 confirmations.`;
       setState({scope,data,receipt,confirmed,progress});
@@ -62,6 +65,7 @@ export function RewardWorkflowRefunds({campaignTypeId}:{campaignTypeId:string}){
   let awards:ReturnType<typeof describeWorkflowRefund>=[],previewError:string|undefined;
   try{if(preview)awards=describeWorkflowRefund(preview);}catch(e){previewError=message(e);}
   return <RevampSiteShell><main id="revamp-main" className={styles.main}>
+    {signing.progress("Reclaim unused rewards", busy, receipt, view?.confirmed, view?.error)}
     <Link className={styles.back} href={`/revamp/rewards/qa/${campaignTypeId}/results`}>← Published reward results</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
     <div className={styles.heading}><div><h1>Return unused rewards</h1><p>{data?.snapshot.campaignData?.metadata.title??"Return unused native rewards to the original campaign Organizer."}</p></div><RevampButton variant="secondary" disabled={busy||loading} onClick={()=>setAttempt(n=>n+1)}>Refresh unused rewards</RevampButton></div>
     {!signer&&<section className={styles.panel}><h2>Connect your Organizer wallet</h2><p>Connect the original campaign owner wallet to return unused rewards.</p><RevampButton onClick={()=>open()}>Connect wallet</RevampButton></section>}
@@ -79,6 +83,6 @@ export function RewardWorkflowRefunds({campaignTypeId}:{campaignTypeId:string}){
       <p>The refund is added to the Organizer wallet change. Unclaimed winner bonuses, records and pool storage remain protected.</p>
       {receipt?<><p>Transaction <code>{receipt.transactionHash}</code></p><div className={styles.actions}>{receipt.phase==="signed"&&!view?.confirmed&&<RevampButton disabled={busy||loading} onClick={refund}>Submit saved refund</RevampButton>}<RevampButton variant="secondary" disabled={busy} onClick={checkConfirmation}>Check refund confirmation</RevampButton><a href={`https://testnet.explorer.nervos.org/transaction/${receipt.transactionHash}`} target="_blank" rel="noreferrer">View refund transaction</a><RevampButton variant="secondary" onClick={exportReceipt}>Export public refund receipt</RevampButton></div></>:<RevampButton disabled={busy||loading||!data?.canRefund} onClick={refund}>Sign &amp; return unused rewards</RevampButton>}
     </section>}
-    {view?.progress&&<p role="status" className={view.confirmed?styles.success:undefined}>{view.progress}</p>}
+    {!busy&&view?.progress&&<p role="status" className={view.confirmed?styles.success:undefined}>{view.progress}</p>}
   </main></RevampSiteShell>;
 }

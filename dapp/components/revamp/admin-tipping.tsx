@@ -21,6 +21,7 @@ import {minimumTipDeposit,tipRewardLabel,tipShortfalls,validateAdminTipDraft,val
 import {formatRewardAmount,parseRewardAmount,type AdminRewardsAsset} from "@/lib/revamp/admin-rewards-model";
 import {AdminSectionShell} from "./admin-section-shell";
 import {RevampSiteShell} from "./site-shell";
+import {TipWriteProgress} from "./tip-write-progress";
 import {useRevampTheme} from "./theme";
 import {FigmaIcon} from "./figma-icon";
 import {RevampButton,RevampIcon,RevampInput,RevampSelect,RevampTextarea} from "./ui";
@@ -77,7 +78,17 @@ function Modal({title,description,children,onClose,busy=false,interactive=false}
       if(invoker.current?.isConnected && document.activeElement===document.body)invoker.current.focus({preventScroll:true});
     }}
     onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{if(busy)event.preventDefault();}}><div className={styles.dialogTitle}><Dialog.Title>{title}</Dialog.Title><Dialog.Close disabled={busy} aria-label="Close dialog" className={styles.close}><Glyph name="close" size={24}/></Dialog.Close></div><Dialog.Description>{description}</Dialog.Description>{children}</Dialog.Content></Dialog.Portal></Dialog.Root>;}
-function Operation({state}:{state:AdminTippingState}) {const operation=state.operation;if(!operation)return null;return operation.phase==="error"?<Alert>{operation.error}</Alert>:<p className={styles.note} role="status">{operation.phase==="preparing"?"Preparing the transaction and verifying current protocol permissions…":operation.phase==="signing"?"Wallet preparation, signing or submission is in progress. Follow any wallet prompts.":operation.phase==="confirming"?"Checking the transaction. No additional signature is requested.":operation.phase==="invalid"?"Invalid transaction archived locally. No new transaction was signed or submitted.":"Transaction confirmed. Current records refreshed."}{operation.transactionHash&&<> <a href={`https://pudge.explorer.nervos.org/transaction/${operation.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a></>}</p>;}
+function Operation({state}:{state:AdminTippingState}) {
+  const operation=state.operation;
+  if(!operation)return null;
+  if(operation.phase==="error")return <Alert>{operation.error}</Alert>;
+  if(operation.phase!=="confirmed"&&operation.phase!=="invalid")
+    return <TipWriteProgress title="Tip transaction" operation={operation}/>;
+  return <p className={styles.note} role="status">
+    {operation.phase==="invalid"?"Invalid transaction archived locally. No new transaction was signed or submitted.":"Transaction confirmed. Current records refreshed."}
+    {operation.transactionHash&&<> <a href={`https://pudge.explorer.nervos.org/transaction/${operation.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a></>}
+  </p>;
+}
 function OperationFeedback({state,error}:{state:AdminTippingState;error:string|null}){return <>{error&&!(state.operation?.phase==="error"&&state.operation.error===error)&&<Alert>{error}</Alert>}<Operation state={state}/></>;}
 export function TipPendingConfirmation({state}:{state:AdminTippingState}) {
   if(!state.pendingReceipt&&!state.pendingReceiptError&&!state.archivedCapacityDiagnostic)return state.access!=="allowed"&&state.operation?.phase==="confirmed"?<Operation state={state}/>:null;
@@ -140,7 +151,8 @@ export function TipFundingModal({state, onClose}: {state: AdminTippingState; onC
   const reward = state.selected?.rewards.find(item => item.asset.kind === "ckb");
   const gap = reward && state.pool ? reward.amount - state.pool.ckb : 0n;
   const invalid = asset && fundingAmountError(amount, asset, minimum, balance);
-  const blocked = busy || !asset || !amount.trim() || Boolean(invalid) || balance === null;
+  const blocked = busy || !asset || !amount.trim() || Boolean(invalid) || balance === null ||
+    Boolean(state.pendingReceipt || state.pendingReceiptError);
 
   function changeAsset(value: string) {
     if (busy || value === assetId || !assets.some(item => item.id === value)) return;
@@ -150,6 +162,7 @@ export function TipFundingModal({state, onClose}: {state: AdminTippingState; onC
     setError(null);
   }
 
+  if (busy) return <TipWriteProgress title="Add funds" operation={state.operation}/>;
   return <Modal interactive title="Add funds" description="Funds are added to the shared community tip pool." onClose={onClose} busy={busy}>
     <form onSubmit={event => {
       event.preventDefault();
@@ -182,6 +195,7 @@ export function TipFundingModal({state, onClose}: {state: AdminTippingState; onC
         This proposal is short {displayAmount(gap, 8)} CKB. Add at least {displayAmount(gap + minimum, 8)} CKB to leave enough for pool change.
       </p>}
       {wallet && "error" in wallet && <Alert onRetry={() => { setWallet(null); setRetry(value => value + 1); }}>{wallet.error}</Alert>}
+      {state.pendingReceipt && <p className={styles.note}>Close this form and check the saved transaction before adding funds.</p>}
       <OperationFeedback state={state} error={error}/>
       <div className={styles.formActions}><RevampButton type="submit" loading={busy} disabled={blocked}>Add funds</RevampButton></div>
     </form>
@@ -223,6 +237,8 @@ export function TipProposalForm({state, recipient = ""}: {state: AdminTippingSta
   const expirationLabel = options.find(o => o.value === expiration)?.label;
   const expiredChoice = Boolean((canChoose || draft.expirationSeconds !== undefined) && !expirationLabel);
   const policyPending = Boolean(state.settingsChecking || state.settingsReadError);
+  const pendingWrite = Boolean(state.pendingReceipt || state.pendingReceiptError);
+  if (pendingWrite && review && !busy) setReview(null);
   const available = state.assets.filter(asset => !draft.rewards.some(reward => reward.assetId === asset.id));
   const incomplete = !draft.title.trim() || !draft.recipient.trim() || !draft.summary.trim() ||
     !draft.rewards.length || draft.rewards.some(item => !item.amount.trim());
@@ -238,7 +254,7 @@ export function TipProposalForm({state, recipient = ""}: {state: AdminTippingSta
   return <><TipPendingConfirmation state={state}/><Access state={state}>
     <form className={styles.proposalForm} onSubmit={event => {
       event.preventDefault();
-      if (busy || review || expiredChoice || policyPending) return;
+      if (busy || review || expiredChoice || policyPending || pendingWrite) return;
       const validation = validateAdminTipDraft(draft, state.assets);
       setErrors(validation);
       if (incomplete || Object.keys(validation).length) return;
@@ -298,14 +314,15 @@ export function TipProposalForm({state, recipient = ""}: {state: AdminTippingSta
       {state.settingsChecking && <p role="status" className={styles.note}>Checking proposal expiration…</p>}
       {state.settingsReadError && <Alert onRetry={state.onRetry}>Unable to verify the current proposal policy.</Alert>}
       {expiredChoice && <Alert>Proposal expiration changed. {canChoose ? "Choose an available duration." : "Refresh the current proposal policy."}</Alert>}
-      {!review && <OperationFeedback state={state} error={error}/>}
+      {!review && !busy && <OperationFeedback state={state} error={error}/>}
       <div className={styles.formActions}>
         <RevampButton asChild variant="secondary" disabled={busy}>
           <Link href="/revamp/admin/tipping" prefetch={false} aria-disabled={busy || undefined} onClick={event => {if (busy) event.preventDefault();}}>Cancel</Link>
         </RevampButton>
-        <RevampButton type="submit" disabled={busy || incomplete || policyPending || expiredChoice}>Submit for review</RevampButton>
+        <RevampButton type="submit" disabled={busy || incomplete || policyPending || expiredChoice || pendingWrite}>Submit for review</RevampButton>
       </div>
-      {review && <Modal title="Review tip proposal" description={reviewTipMessage}
+      {busy && <TipWriteProgress title="Submit tip proposal" operation={state.operation}/>}
+      {review && !busy && <Modal title="Review tip proposal" description={reviewTipMessage}
         busy={busy} onClose={() => setReview(null)}>
         <dl className={styles.preview}>
           <dt>Title</dt><dd>{review.title}</dd>
@@ -323,7 +340,9 @@ export function TipProposalForm({state, recipient = ""}: {state: AdminTippingSta
             setBusy(true);
             setError(null);
             void state.createProposal(review).then(created => {
-              if (run.current === id) router.push(`/revamp/admin/tipping/${created}`);
+              if (run.current !== id) return;
+              setReview(null);
+              router.push(`/revamp/admin/tipping/${created}`);
             }, reason => {
               if (run.current === id) setError(errorText(reason));
             }).finally(() => { if (run.current === id) setBusy(false); });
@@ -450,7 +469,7 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
   const proposal = row?.cell.outPoint, protocol = state.scope?.protocolCell.outPoint;
   const version = [protocol?.txHash,protocol?.index,proposal?.txHash,proposal?.index,
     row?.status,row?.supporters.length,row?.requiredApprovals,row?.expiresAt].join(":");
-  const processing = state.operation?.phase==="preparing" || state.operation?.phase==="signing" || state.operation?.phase==="confirming";
+  const processing = state.operation?.phase==="preparing" || state.operation?.phase==="signing" || state.operation?.phase==="submitting" || state.operation?.phase==="confirming";
   const blocked = busy || processing || Boolean(state.pendingReceipt || state.pendingReceiptError);
   const refreshing = state.recordsLoading || state.poolLoading || state.settingsChecking;
   const allowRejection = state.canManage && row?.status === "pending";
@@ -499,12 +518,12 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
     {(showApproval || allowRejection) && (
       <div className={styles.reviewActions}>
         {allowRejection && (
-          <RevampButton variant="secondary" intent="danger" disabled={blocked || state.recordsLoading} onClick={()=>openDialog("reject")}>
+          <RevampButton variant="secondary" intent="danger" disabled={blocked || funding || Boolean(rejectionOpen) || state.recordsLoading} onClick={()=>openDialog("reject")}>
             Reject proposal
           </RevampButton>
         )}
         {showApproval && (
-          <RevampButton disabled={!state.pool || blocked || refreshing || !state.canApprove} title={state.supportUnavailableReason??undefined} onClick={()=>openDialog("approve")}>
+          <RevampButton disabled={!state.pool || blocked || funding || Boolean(rejectionOpen) || refreshing || !state.canApprove} title={state.supportUnavailableReason??undefined} onClick={()=>openDialog("approve")}>
             {row.supporters.length ? "Endorse" : "Approve"}
           </RevampButton>
         )}
@@ -514,7 +533,7 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
     </>}
     {canCheckRejection && !rejectionOpen && state.viewerLockHash &&
       <CheckSavedRejection id={row.id} actor={state.viewerLockHash} onOpen={()=>openDialog("receipt")}/>}
-    </div></section>{state.canManage&&shortages&&shortages.length>0&&["pending","endorsing"].includes(row.status)&&<button className={styles.textLink} type="button" onClick={()=>setFunding(true)}><Glyph name="plus"/>Add funds</button>}{!reviewOpen&&!funding&&<OperationFeedback state={state} error={error}/>}</div></article><aside className={styles.proposalHistory}><h2>Proposal history</h2>{state.historyLoading&&<p className={styles.note}><LoadingSkeleton label="Loading confirmed history…" lines={3}/></p>}{state.historyError&&<Alert onRetry={state.onRefreshHistory}>{state.historyError}</Alert>}{state.history?.map(event=><div key={event.id} className={styles.historyEvent}><span className={styles.eventIcon} data-kind={event.kind} aria-hidden="true">
+    </div></section>{state.canManage&&shortages&&shortages.length>0&&["pending","endorsing"].includes(row.status)&&<button className={styles.textLink} type="button" disabled={blocked||funding||Boolean(rejectionOpen)} onClick={()=>setFunding(true)}><Glyph name="plus"/>Add funds</button>}{!reviewOpen&&!funding&&!busy&&<OperationFeedback state={state} error={error}/>}</div></article><aside className={styles.proposalHistory}><h2>Proposal history</h2>{state.historyLoading&&<p className={styles.note}><LoadingSkeleton label="Loading confirmed history…" lines={3}/></p>}{state.historyError&&<Alert onRetry={state.onRefreshHistory}>{state.historyError}</Alert>}{state.history?.map(event=><div key={event.id} className={styles.historyEvent}><span className={styles.eventIcon} data-kind={event.kind} aria-hidden="true">
       {event.kind==="created" ? <Glyph name="plus"/> :
        event.kind==="rejected" ? <Glyph name="close" size={18}/> :
        event.kind==="resubmitted" ? <Glyph name="edit" size={18}/> :
@@ -522,7 +541,10 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
     </span><span><strong>{event.kind==="created"?"Proposal created":event.kind==="approved"?"Approved by admin":event.kind==="endorsed"?"Endorsement recorded":event.kind==="rejected"?"Proposal rejected":event.kind==="resubmitted"?"Proposal resubmitted":"Rewards granted"}</strong><small title={event.actorLockHash??undefined}>{event.actorLockHash?state.people.get(event.actorLockHash)?.name??short(event.actorLockHash):"Actor unavailable"}</small></span><a href={`https://pudge.explorer.nervos.org/transaction/${event.transactionHash}`} target="_blank" rel="noopener noreferrer" title={event.transactionHash}>{mounted?<time dateTime={new Date(event.at).toISOString()} title={utcDate(event.at)}>
       {new Date(event.at).toLocaleString("en-US",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})}
     </time>:<LoadingSkeleton label="Loading local time…"/>}</a></div>)}{state.history&&!state.history.length&&<p className={styles.note}>No confirmed proposal events are available.</p>}</aside></div>}
-    {rejectionOpen&&row&&state.scope&&<TipRejectionModal scope={state.scope} row={row} onClose={()=>setDialog(null)} onConfirmed={state.onRefresh}/>} {funding&&state.canManage&&<TipFundingModal key={state.scopeKey} state={state} onClose={()=>setFunding(false)}/>} {reviewOpen&&row&&<Modal title={row.supporters.length?"Endorse proposal":"Approve proposal"} description={reviewTipMessage} busy={busy} onClose={()=>setDialog(null)}>
+    {rejectionOpen&&row&&state.scope&&<TipRejectionModal scope={state.scope} row={row} onClose={()=>setDialog(null)} onConfirmed={state.onRefresh}/>} {funding&&state.canManage&&<TipFundingModal key={state.scopeKey} state={state} onClose={()=>setFunding(false)}/>}
+    {busy&&<TipWriteProgress title={row?.supporters.length?"Endorse proposal":"Approve proposal"}
+      operation={state.operation} detail={!reviewOpen&&state.operation?.phase==="signing"?"Review conditions changed. Do not sign any open request.":undefined}/>}
+    {reviewOpen&&row&&!busy&&<Modal title={row.supporters.length?"Endorse proposal":"Approve proposal"} description={reviewTipMessage} busy={busy} onClose={()=>setDialog(null)}>
       <ApprovalSummary row={row}/>
       <OperationFeedback state={state} error={error}/>
       <div className={styles.formActions}>
@@ -659,7 +681,8 @@ export function TipSettingsForm({state}:{state:AdminTippingState}){
       <RevampButton variant="secondary" disabled={busy} onClick={cancelChanges}>Cancel changes</RevampButton>
       <RevampButton disabled={disabled||!!stale||editing!==null} onClick={reviewChanges}>Save changes</RevampButton>
     </div>}
-    {confirm&&draft&&<Modal title="Confirm tip settings" description="Only the tip approval policy will change." busy={busy} onClose={()=>setConfirm(false)}>
+    {confirm&&busy&&<TipWriteProgress title="Save tip settings" operation={state.operation}/>}
+    {confirm&&draft&&!busy&&<Modal title="Confirm tip settings" description="Only the tip approval policy will change." busy={busy} onClose={()=>setConfirm(false)}>
       <dl className={styles.preview}>
         <dt>Expiry</dt><dd>{value.expirationDays==="never"?"Never":value.expirationDays.startsWith("current:")?`Keep current ${settings?.expirationSeconds} seconds`:`${value.expirationDays} days`}</dd>
         {removed.length>0&&<><dt>Removing</dt><dd>{removed.map(hash=><p key={hash}>{hash}</p>)}</dd></>}

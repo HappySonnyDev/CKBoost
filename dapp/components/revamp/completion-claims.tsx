@@ -1,4 +1,5 @@
 "use client";
+import { useRewardSigning } from "./use-reward-signing";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useCallback,useEffect,useRef,useState} from "react";
 import Link from "next/link";
@@ -9,7 +10,7 @@ import {RevampButton,RevampTag} from "./ui";
 import { FigmaIcon } from "./figma-icon";
 import styles from "./reward-qa-workspace.module.css";
 type Loaded=Awaited<ReturnType<typeof readCompletionClaims>>;
-type View={scope:object;data?:Loaded;prepared?:CompletionClaimPrepared;receipt?:CompletionClaimReceipt;error?:string;notice?:string};
+type View={scope:object;confirmed?:boolean;data?:Loaded;prepared?:CompletionClaimPrepared;receipt?:CompletionClaimReceipt;error?:string;notice?:string};
 const message=(e:unknown)=>e instanceof Error?e.message:"The original task reward claim failed.";
 function assertSelfClient(signer: ccc.Signer, client: ccc.Client) {
   if (typeof window === "undefined" || !["http://localhost:9004", "http://127.0.0.1:9004"].includes(window.location.origin)) {
@@ -42,6 +43,7 @@ export function CompletionClaims({ selfPoints = false }: { selfPoints?: boolean 
  const active=useRef({signer,client,attempt,selfPoints}),mounted=useRef(true),running=useRef(false);
  if(active.current.signer!==signer||active.current.client!==client||active.current.attempt!==attempt||active.current.selfPoints!==selfPoints)active.current={signer,client,attempt,selfPoints};
  const scope=active.current,current=useCallback(()=>mounted.current&&active.current===scope,[scope]),view=state?.scope===scope?state:null,data=view?.data,receipt=view?.receipt,preview=receipt??view?.prepared;
+ const signing = useRewardSigning(scope);
  const allowed = !!data && (selfPoints ? data.actor.hash() === data.points.claimantLockHash : data.actor.hash() === COMPLETION_ACCEPTANCE_ACCOUNT);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
  useEffect(() => {
@@ -73,6 +75,7 @@ export function CompletionClaims({ selfPoints = false }: { selfPoints?: boolean 
    if (running.current || !current()) return;
    running.current = true;
    setBusy(true);
+   signing.show("preparing");
    setState(previous => ({...previous, scope, error:undefined}));
    try {
      if (selfPoints) {
@@ -138,13 +141,14 @@ export function CompletionClaims({ selfPoints = false }: { selfPoints?: boolean 
      if (!saved) {
        if (!view?.prepared) throw Error("Review this original task reward claim first.");
        if (selfPoints) setState({scope,data,prepared:view.prepared,notice:"Confirm your task points claim in your wallet."});
-       saved = await signCompletionClaim(signer, view.prepared, current);
+       saved = await signCompletionClaim(signer, view.prepared, current, undefined, signing.wallet);
        if (!current()) return;
        if (selfPoints) assertSelfPoints(saved, actor);
        setState({scope,data,receipt:saved});
      }
      if (saved.phase === "signed") {
        if (selfPoints) setState({scope,data,receipt:saved,notice:"Your signature is saved. Submitting the claim…"});
+       signing.show("submitting");
        saved = await broadcastCompletionClaim(signer, actor, current);
      }
      if (current()) setState({scope,data,receipt:saved,notice:selfPoints
@@ -157,6 +161,7 @@ export function CompletionClaims({ selfPoints = false }: { selfPoints?: boolean 
    void run(async () => {
      if (!receipt) return;
      if (selfPoints) setState({scope,data,receipt,notice:"Checking confirmation…"});
+     signing.show("confirming");
      const result = await checkCompletionClaim(client, receipt, current, localStorage);
      if (!current()) return;
      if (result.status !== "confirmed" || !(result.confirmations >= 6)) {
@@ -168,7 +173,7 @@ export function CompletionClaims({ selfPoints = false }: { selfPoints?: boolean 
      setState({scope,notice:"Claim confirmed. Refreshing task rewards…"});
      const next = signer ? await readCompletionClaims(signer, current) : data;
      if (selfPoints && next && signer) checkOwner(next, signer, receipt.actorLockHash);
-     if (current()) setState({scope,data:next,notice:selfPoints
+     if (current()) setState({scope,data:next,confirmed:true,notice:selfPoints
        ? `Claim confirmed. Received ${pointLabel(receipt.amountUnits)}.`
        : `${receipt.amountUnits} ${receipt.asset==="points"?"Points":"QAUDT"} claim confirmed. The recipient balances are refreshed.`});
    });
@@ -178,6 +183,7 @@ export function CompletionClaims({ selfPoints = false }: { selfPoints?: boolean 
  function save(){if(!receipt)return;const url=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)],{type:"application/json"})),a=document.createElement("a");a.href=url;a.download="original-task-claim.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
  let description:ReturnType<typeof describeCompletionClaim>|null=null,previewError:string|undefined;try{if(preview)description=describeCompletionClaim(preview);}catch(e){previewError=message(e);}
  return <RevampSiteShell><main id="revamp-main" className={styles.main} data-personal-points={selfPoints || undefined}>
+  {signing.progress("Claim task rewards", busy, receipt, view?.confirmed, view?.error)}
   <Link className={styles.back} href="/revamp/rewards/qa">← QA reward workspace</Link><RevampTag tone="teal">Independent Testnet QA</RevampTag>
   <div className={styles.heading}>
     <div><h1>{selfPoints ? "Claim your task points" : "Claim original task rewards"}</h1>
@@ -187,7 +193,7 @@ export function CompletionClaims({ selfPoints = false }: { selfPoints?: boolean 
   </div>
   <p>{selfPoints ? "This claim includes your available task points across all QA campaigns. Winner bonuses are separate." : "These are the original fixed completion rewards. Claim Points first, confirm it, then claim QAUDT. Already tested winner bonuses use their separate reward pool."}</p>
   {!signer&&<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>}{loading&&<p><LoadingSkeleton label="Loading current original reward pools and recipient token cells…" lines={3}/></p>}
-  {(view?.error||previewError)&&<p role="alert" className={styles.error}>{view?.error??previewError}</p>}{view?.notice&&<p role="status">{view.notice}</p>}
+  {(view?.error||previewError)&&<p role="alert" className={styles.error}>{view?.error??previewError}</p>}{!busy&&view?.notice&&<p role="status">{view.notice}</p>}
   {data && selfPoints && !preview && <section className={styles.panel}>
     <h2>Available to claim</h2>
     <span className={styles.points}><FigmaIcon name="trophy" size={20} />{pointLabel(data.points.totalAmount.toString())}</span>
