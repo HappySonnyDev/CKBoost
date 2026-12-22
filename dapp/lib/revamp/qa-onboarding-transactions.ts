@@ -13,6 +13,11 @@ import { verifyQaAchievementClaimSignature } from "./qa-achievements-claim-trans
 import { QA_ACHIEVEMENTS_OWNER, QA_ACHIEVEMENTS_PROTOCOL } from "./qa-achievements-pins";
 import { qaNameEnabled } from "./qa-profile-name-scope";
 import { validOnboardingName } from "./onboarding-name";
+import { readOnboardingPreview, readPreviewAccount } from "./qa-onboarding-reads";
+import { assertJoyIdOwner, isJoyId, joyIdDeps, JOY_ID_EMPTY, verifyJoyIdSignature } from "./qa-joyid";
+import { isSecp, SECP_EMPTY, verifySecpSignature } from "./qa-secp";
+import { isBtcOrDoge, verifyBtcOrDogeSignature } from "./qa-omni-wallet";
+import { isNostr, nostrDeps, NOSTR_EMPTY, verifyNostrSignature } from "./qa-nostr-wallet";
 import { workflowOperatorLock, workflowWalletDeps } from "./reward-workflow-code";
 
 export const QA_ONBOARDING_ADMIN_HASH = QA_ACHIEVEMENTS_OWNER;
@@ -84,21 +89,22 @@ function scope(client: ccc.Client) {
     codePoint: ccc.OutPoint.from({ txHash: code.transactionHash, index: code.index }),
   };
 }
-function ownerLock(script: ccc.Script) {
+function profileWallet(script: ccc.Script) {
+  if (isJoyId(script)) return { empty: JOY_ID_EMPTY, deps: joyIdDeps(), verify: verifyJoyIdSignature };
+  if (isSecp(script)) return { empty: SECP_EMPTY, deps: [], verify: verifySecpSignature };
+  if (isBtcOrDoge(script)) return { empty: EMPTY, deps: [], verify: verifyBtcOrDogeSignature };
+  if (isNostr(script)) return { empty: NOSTR_EMPTY, deps: nostrDeps(), verify: verifyNostrSignature };
   check(
     script.codeHash === ADMIN.codeHash && script.hashType === ADMIN.hashType && /^0x12[0-9a-f]{40}00$/.test(script.args),
-    "Use a Testnet EVM OmniLock wallet for QA onboarding."
+    "This Testnet wallet lock is not supported for profile signing. Use a standard CKB, JoyID main key, EVM, BTC, Doge or Nostr wallet."
   );
-  return script;
+  return { empty: EMPTY, deps: [], verify: verifyQaAchievementClaimSignature };
 }
 function same(a: ccc.Cell | undefined, b: ccc.Cell) {
   return a && a.outPoint.eq(b.outPoint) && a.cellOutput.eq(b.cellOutput) && a.outputData === b.outputData;
 }
-async function parent(client: ccc.Client, point: ccc.OutPoint, live: boolean) {
-  const [rec, current] = await Promise.all([
-    client.getTransactionNoCache(point.txHash),
-    live ? client.getCellLiveNoCache(point, true, true) : undefined,
-  ]);
+async function parent(client: ccc.Client, point: ccc.OutPoint) {
+  const rec = await client.getTransactionNoCache(point.txHash);
   const i = Number(point.index);
   check(
     rec?.status === "committed" &&
@@ -110,9 +116,7 @@ async function parent(client: ccc.Client, point: ccc.OutPoint, live: boolean) {
       (await client.getHeaderByNumberNoCache(rec.blockNumber))?.hash === rec.blockHash,
     "Unverified QA input or protocol."
   );
-  const cell = ccc.Cell.from({ outPoint: point, cellOutput: rec.transaction.outputs[i], outputData: rec.transaction.outputsData[i] });
-  check(!live || same(current, cell), "A reviewed cell was spent. Refresh your profile.");
-  return cell;
+  return ccc.Cell.from({ outPoint: point, cellOutput: rec.transaction.outputs[i], outputData: rec.transaction.outputsData[i] });
 }
 async function currentUser(client: ccc.Client, owner: ccc.Script) {
   const { cells } = await client.findCellsPagedNoCache(
@@ -147,7 +151,7 @@ function plain(c: ccc.Cell, lock: ccc.Script) {
     c.cellOutput.capacity >= ccc.CellOutput.from({ lock }, "0x").capacity
   );
 }
-async function funding(client: ccc.Client, lock: ccc.Script, extra = 0n) {
+async function funding(client: ccc.Client, lock: ccc.Script, extra = 0n, member?: ccc.Script) {
   const { cells } = await client.findCellsPagedNoCache(
     {
       script: lock,
@@ -159,9 +163,17 @@ async function funding(client: ccc.Client, lock: ccc.Script, extra = 0n) {
     "asc",
     100
   );
-  const cell = cells.find((c) => plain(c, lock) && c.cellOutput.capacity >= ccc.CellOutput.from({ lock }, "0x").capacity + extra);
-  check(cell, "No suitable ordinary Testnet funding input.");
-  return cell;
+  const candidates = cells.filter((c) => plain(c, lock) && c.cellOutput.capacity >= ccc.CellOutput.from({ lock }, "0x").capacity + extra);
+  check(candidates.length, member ? "No QA administrator input is available. Please contact the QA administrator."
+    : "This wallet needs an ordinary Testnet CKB cell for profile storage and fees.");
+  // Spread independent reviews over available admin cells. An indexer can
+  // still report an input already reserved by a transaction in the pool.
+  const start = member ? Number.parseInt(member.hash().slice(2, 10), 16) % candidates.length : 0;
+  for (let i = 0; i < Math.min(candidates.length, 5); i++) {
+    const cell = candidates[(start + i) % candidates.length];
+    if (same(await client.getCellLiveNoCache(cell.outPoint, true, true), cell)) return cell;
+  }
+  throw Error("The Testnet funding index is catching up. Please try again shortly.");
 }
 function requiresAdmin(client: ccc.Client, protocol: ccc.Cell, owner: ccc.Script) {
   const { script, lock } = scope(client);
@@ -198,6 +210,7 @@ function compose(
 ) {
   validFields(name, avatar);
   const dual = requiresAdmin(client, protocol, owner);
+  const wallet = profileWallet(owner);
   check(plain(funds, owner) && (dual ? admin && plain(admin, ADMIN) : !admin), "Invalid QA funding or administrator input.");
   const first = user ?? funds;
   const inputs = [first, ...(admin ? [admin] : []), ...(user ? [funds] : [])];
@@ -262,8 +275,9 @@ function compose(
       { outPoint: scope(client).codePoint, depType: "code" },
       { outPoint: protocol.outPoint, depType: "code" },
       ...workflowWalletDeps(),
+      ...wallet.deps,
     ],
-    witnesses: inputs.map((_, i) => (i === 0 || (dual && i === 1) ? witness(i) : "0x")),
+    witnesses: inputs.map((_, i) => i === 0 ? witness(i, wallet.empty) : dual && i === 1 ? witness(i) : "0x"),
   });
   const fee = BigInt(tx.toBytes().length + 4) * 2n;
   check(
@@ -308,7 +322,7 @@ function parse(value: QaOnboardingPlan) {
       tx.inputs.length === 1 + Number(value.mode === "update") + Number(value.requiresAdmin) &&
       tx.outputs.length === 2 + Number(value.requiresAdmin) &&
       tx.outputsData.length === tx.outputs.length &&
-      tx.cellDeps.length === 4 &&
+      tx.cellDeps.length === 4 + profileWallet(tx.outputs[0].lock).deps.length &&
       tx.witnesses.length === tx.inputs.length,
     "Unexpected profile transaction shape."
   );
@@ -319,8 +333,10 @@ function parse(value: QaOnboardingPlan) {
     }
     const signed = value.phase !== "preview" && (i === 0 || value.phase !== "owner-signed");
     const lock = ccc.WitnessArgs.fromBytes(tx.witnesses[i]).lock;
+    const empty = i === 0 ? profileWallet(tx.outputs[0].lock).empty : EMPTY;
     check(
-      lock && ccc.bytesFrom(lock).length === 85 && (lock !== EMPTY) === signed && tx.witnesses[i] === witness(i, lock),
+      lock && (signed ? lock !== empty && lock !== "0x" && lock.length <= empty.length : lock === empty) &&
+        tx.witnesses[i] === witness(i, lock),
       "Unexpected wallet witness or verification recipe."
     );
   }
@@ -328,24 +344,34 @@ function parse(value: QaOnboardingPlan) {
 }
 
 async function signatures(value: QaOnboardingPlan, tx: ccc.Transaction, inputs: ccc.Cell[]) {
-  if (value.phase !== "preview") await verifyQaAchievementClaimSignature(tx, inputs, tx.outputs[0].lock, 0);
+  if (value.phase !== "preview") await profileWallet(tx.outputs[0].lock).verify(tx, inputs, tx.outputs[0].lock, 0);
   if (value.requiresAdmin && (value.phase === "signed" || value.phase === "broadcast-attempted")) {
     await verifyQaAchievementClaimSignature(tx, inputs, ADMIN, 1);
   }
 }
+class UnavailableInput extends Error {
+  constructor(readonly cell: ccc.Cell, readonly role: string) {
+    super(`The ${role} is unavailable on Testnet. Check again before signing.`);
+  }
+}
+class TransactionSeen extends Error {
+  constructor() { super("This transaction is already known to Testnet. Reopen My profile to check its status."); }
+}
 async function validate(client: ccc.Client, value: QaOnboardingPlan) {
   const { codePoint } = scope(client);
   const tx = parse(value);
-  const owner = ownerLock(tx.outputs[0].lock);
+  const owner = tx.outputs[0].lock;
   const live = value.phase !== "broadcast-attempted";
   check(tx.cellDeps[0].outPoint.eq(codePoint), "Unexpected QA code reference.");
-  const [genesis, code, protocol, inputs, indexed, known] = await Promise.all([
+  const points = [tx.cellDeps[1].outPoint, ...tx.inputs.map(c => c.previousOutput)];
+  const [genesis, code, protocol, inputs, indexed, known, available] = await Promise.all([
     client.getHeaderByNumberNoCache(0),
     client.getCellLiveNoCache(codePoint, true, true),
-    parent(client, tx.cellDeps[1].outPoint, live),
-    Promise.all(tx.inputs.map((c) => parent(client, c.previousOutput, live))),
+    parent(client, points[0]),
+    Promise.all(tx.inputs.map((c) => parent(client, c.previousOutput))),
     live ? currentUser(client, owner) : undefined,
     live ? client.getTransactionNoCache(value.transactionHash) : undefined,
+    live ? Promise.all(points.map(p => client.getCellLiveNoCache(p, true, true))) : undefined,
   ]);
   check(
     genesis?.hash === GENESIS &&
@@ -355,10 +381,6 @@ async function validate(client: ccc.Client, value: QaOnboardingPlan) {
     "The QA chain or UserType changed."
   );
   const user = value.mode === "update" ? inputs[0] : undefined;
-  if (live) {
-    check(!known || known.status === "unknown", "Already submitted. Check confirmation.");
-    check(user ? same(indexed, user) : !indexed, "This wallet's profile has changed.");
-  }
   const records = UserData.decode(tx.outputsData[0]).profile_data;
   check(records.length > 0, "Missing profile record.");
   const { plan } = compose(
@@ -376,10 +398,82 @@ async function validate(client: ccc.Client, value: QaOnboardingPlan) {
     if (k !== "phase" && k !== "transactionHex") check(plan[k] === value[k], "The reviewed profile, transaction or costs changed.");
   }
   await signatures(value, tx, inputs);
+  if (available) {
+    if (known && known.status !== "unknown") throw new TransactionSeen();
+    const expected = [protocol, ...inputs];
+    // A missing pool-aware read can be transient. It is not proof of a spend.
+    for (let i = 0; i < expected.length; i++) {
+      if (available[i]) {
+        check(same(available[i], expected[i]), "The Testnet input data is inconsistent. Retry verification.");
+        continue;
+      }
+      const role = i === 0 ? "QA protocol reference" : i === 1 && user ? "previous profile input"
+        : i === 2 && value.requiresAdmin ? "QA administrator input" : "wallet funding input";
+      throw new UnavailableInput(expected[i], role);
+    }
+    check(user ? same(indexed, user) : !indexed, "This wallet's profile has changed.");
+  }
   return { tx, inputs, owner, protocol };
 }
 export async function verifyQaOnboarding(client: ccc.Client, plan: QaOnboardingPlan): Promise<void> {
   await withProfileDeadline(() => validate(client, { ...plan }), undefined, 45_000);
+}
+
+// A cell omitted by get_live_cell may just be in the mempool. Require an
+// independently confirmed competing spend before offering to retire a receipt.
+async function confirmedConflict(client: ccc.Client, missing: ccc.Cell, hash: ccc.Hex) {
+  if (await client.getCellLiveNoCache(missing.outPoint, true, false)) return;
+  const { transactions } = await client.findTransactionsPaged({
+    script: missing.cellOutput.lock, scriptType: "lock", scriptSearchMode: "exact", groupByTransaction: true,
+  }, "desc", 32);
+  const candidates = transactions.filter(t => t.txHash !== hash && t.cells.some(c => c.isInput));
+  const tip = await client.getTipHeader();
+  for (let i = 0; i < candidates.length; i += 4) {
+    const records = await Promise.all(candidates.slice(i, i + 4).map(t => client.getTransactionNoCache(t.txHash)));
+    for (const [j, rec] of records.entries()) {
+      if (rec?.status !== "committed" || !rec.blockHash || rec.blockNumber == null ||
+          tip.number < rec.blockNumber + 5n || rec.transaction.hash() !== candidates[i + j].txHash ||
+          !rec.transaction.inputs.some(input => input.previousOutput.eq(missing.outPoint))) continue;
+      const header = await client.getHeaderByNumberNoCache(rec.blockNumber);
+      if (header?.hash === rec.blockHash) return rec.transaction.hash();
+    }
+  }
+}
+
+export type ProfileRestore = { submitted: QaOnboardingPlan } | { conflict: ccc.Hex; role: string };
+
+// Shared by localhost and the hosted QA. No signing, broadcasting or storage
+// mutations here. The caller must still check its tab, wallet and saved bytes.
+export async function restoreQaOnboarding(client: ccc.Client, plan: QaOnboardingPlan): Promise<ProfileRestore | undefined> {
+  const saved = { ...plan };
+  return withProfileDeadline(async () => {
+    try {
+      await validate(client, saved);
+      return;
+    } catch (reason) {
+      if (!(reason instanceof TransactionSeen || reason instanceof UnavailableInput) ||
+          (saved.phase !== "owner-signed" && saved.phase !== "signed")) throw reason;
+      const known = await client.getTransactionNoCache(saved.transactionHash);
+      if (known && ["pending", "proposed", "committed"].includes(known.status)) {
+        // The transaction hash excludes witnesses. The administrator may only
+        // have filled their own slot on a second device.
+        const tx = known.transaction;
+        const original = parse(saved);
+        check(tx.hash() === saved.transactionHash && tx.witnesses.length === original.witnesses.length &&
+          tx.witnesses.every((w, i) => (saved.phase === "owner-signed" && i === 1) || w === original.witnesses[i]),
+          "The Testnet transaction differs from your signed profile. Keep the receipt for review.");
+        const submitted: QaOnboardingPlan = {
+          ...saved, phase: "broadcast-attempted", transactionHex: ccc.hexFrom(tx.toBytes()),
+        };
+        await validate(client, submitted);
+        return { submitted };
+      }
+      if (reason instanceof TransactionSeen) throw new Error("Unable to confirm this Testnet transaction. Keep your receipt and check again.");
+      const conflict = await confirmedConflict(client, reason.cell, saved.transactionHash);
+      if (conflict) return { conflict, role: reason.role };
+      throw new Error(`The ${reason.role} is temporarily unavailable. Your receipt is safe. Retry verification before signing again.`);
+    }
+  }, undefined, 45_000);
 }
 async function account(signer: ccc.Signer, client: ccc.Client, actor: ccc.Script, guard: Guard) {
   scope(client);
@@ -390,16 +484,21 @@ async function account(signer: ccc.Signer, client: ccc.Client, actor: ccc.Script
 }
 
 export async function prepareQaOnboarding(signer: ccc.Signer, name: string, avatar: string, guard: Guard): Promise<QaOnboardingPlan> {
-  const client = signer.client;
-  const { script } = scope(client);
+  const walletClient = signer.client;
+  scope(walletClient);
   validFields(name, avatar);
-  return withProfileDeadline(
-    async () => {
-      const owner = ownerLock((await signer.getRecommendedAddressObj()).script);
-      const [{ cells }, user] = await Promise.all([
+  const owner = (await readPreviewAccount(() => signer.getRecommendedAddressObj())).script;
+  profileWallet(owner);
+  if (isJoyId(owner)) await readPreviewAccount(() => assertJoyIdOwner(signer));
+  const preview = await readOnboardingPreview(
+    walletClient,
+    () => signer.client === walletClient && guard(),
+    async (client, step) => {
+      const { script } = scope(client);
+      const [{ cells }, user] = await step("profile", () => Promise.all([
         client.findCellsPagedNoCache({ script, scriptType: "type", scriptSearchMode: "exact", withData: true }, "asc", 2),
         currentUser(client, owner),
-      ]);
+      ]));
       check(cells.length === 1, "Missing or ambiguous QA protocol.");
       const dual = requiresAdmin(client, cells[0], owner);
       const entry = ccc.hexFrom(createDisplayNameRecord(name, avatar));
@@ -425,15 +524,17 @@ export async function prepareQaOnboarding(signer: ccc.Signer, name: string, avat
               profile_data: [entry],
             })
           ).capacity;
-      const [funds, admin] = await Promise.all([funding(client, owner, extra + MAX_FEE), dual ? funding(client, ADMIN) : undefined]);
+      const [funds, admin] = await step("funding", () => Promise.all([
+        funding(client, owner, extra + MAX_FEE),
+        dual ? funding(client, ADMIN, 0n, owner) : undefined,
+      ]));
       const { plan } = compose(client, cells[0], owner, user, funds, admin, name, avatar, entry);
-      await validate(client, plan);
-      await account(signer, client, owner, guard);
+      await step("verification", () => validate(client, plan));
       return plan;
-    },
-    undefined,
-    45_000
+    }
   );
+  await readPreviewAccount(() => account(signer, walletClient, owner, guard));
+  return preview;
 }
 
 export async function signQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPlan, guard: Guard): Promise<QaOnboardingPlan> {
@@ -444,12 +545,19 @@ export async function signQaOnboarding(signer: ccc.Signer, plan: QaOnboardingPla
   const admin = value.phase === "owner-signed";
   const actor = admin ? ADMIN : owner;
   await account(signer, client, actor, guard);
-  const prepared = await signer.prepareTransaction(tx.clone());
+  if (isJoyId(actor)) await assertJoyIdOwner(signer);
+  const request = tx.clone();
+  request.inputs.forEach((input, i) => {
+    input.cellOutput = inputs[i].cellOutput.clone();
+    input.outputData = inputs[i].outputData;
+  });
+  const prepared = await signer.prepareTransaction(request);
   check(ccc.hexFrom(prepared.toBytes()) === value.transactionHex, "Wallet preparation changed the reviewed profile.");
   await account(signer, client, actor, guard);
   const signed = await signer.signOnlyTransaction(prepared);
   check(
-    signed.witnesses.every((w, i) => i === Number(admin) || w === tx.witnesses[i]),
+    ccc.hexFrom(signed.rawToBytes()) === ccc.hexFrom(tx.rawToBytes()) &&
+      signed.witnesses.length === tx.witnesses.length && signed.witnesses.every((w, i) => i === Number(admin) || w === tx.witnesses[i]),
     "The wallet changed another witness."
   );
   const next: QaOnboardingPlan = {

@@ -2,11 +2,13 @@
  * @jest-environment jsdom
  * @jest-environment-options {"url": "http://localhost:9014"}
  */
+import { createHash, generateKeyPairSync, sign, webcrypto } from "node:crypto";
 import { ccc } from "@ckb-ccc/connector-react";
 import { ConnectedTypeID, ProtocolData, UserData } from "ssri-ckboost/types";
 import publicQa from "@/config/qa/ckboost-testnet-admin-v4.json";
 import { adminUsersFixture, userHash } from "./admin-users-fixtures";
 import { verifyQaAchievementClaimSignature } from "../qa-achievements-claim-transactions";
+import { joyIdDeps, JOY_ID_EMPTY } from "../qa-joyid";
 
 import { createDisplayNameRecord } from "@/lib/profile/profile-data";
 import {
@@ -14,6 +16,7 @@ import {
   signQaOnboarding,
   submitQaOnboarding,
   verifyQaOnboarding,
+  restoreQaOnboarding,
   confirmQaOnboarding,
   type QaOnboardingPlan,
 } from "../qa-onboarding-transactions";
@@ -46,8 +49,8 @@ const connected = (type_id: ccc.Hex) => ConnectedTypeID.encode({ type_id, connec
 
 const ok = () => true;
 const genesis = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606";
-function fixture(mode: "create" | "update" = "create", self = false) {
-  const owner = self ? admin : member;
+function fixture(mode: "create" | "update" = "create", self = false, memberScript = member) {
+  const owner = self ? admin : memberScript;
   const { protocol } = adminUsersFixture();
   protocol.protocol_config.admin_lock_hash_vec = [admin.hash()];
   protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash = ccc.hexFrom(code.typeHash);
@@ -69,7 +72,7 @@ function fixture(mode: "create" | "update" = "create", self = false) {
   );
 
   const adminCell = cell(admin),
-    memberCell = cell(member);
+    memberCell = cell(memberScript);
   const old = {
     total_points_earned: 42n,
     last_bonus_streak_at: 0n,
@@ -102,6 +105,7 @@ function fixture(mode: "create" | "update" = "create", self = false) {
   const send = jest.fn(async (tx: ccc.Transaction) => tx.hash());
   const estimate = jest.fn(async () => 1n);
   const rpc = {
+    findTransactionsPaged: jest.fn(async (): Promise<{transactions: {txHash: string; cells: {isInput: boolean}[]}[]}> => ({transactions: []})),
     addressPrefix: "ckt",
     url: "https://testnet.ckbapp.dev/",
     findCellsPaged: async () => ({ cells: users }),
@@ -215,6 +219,70 @@ it.each([
   expect(f.send).toHaveBeenCalledTimes(1);
 });
 
+it.each(["create", "update"] as const)("restores a JoyID %s receipt and verifies the member before admin approval", async mode => {
+  if (!globalThis.crypto?.subtle) Object.defineProperty(globalThis.crypto, "subtle", { value: webcrypto.subtle });
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const { x, y } = publicKey.export({ format: "jwk" });
+  const pub = Buffer.concat([Buffer.from(x!, "base64url"), Buffer.from(y!, "base64url")]);
+  const owner = ccc.Script.from({
+    codeHash: "0xd23761b364210735c19c60561d213fb3beae2fd6172743719eff6920e020baac",
+    hashType: "type",
+    args: `0x0001${ccc.hashCkb(pub).slice(2, 42)}`,
+  });
+  const f = fixture(mode, false, owner);
+  Object.assign(f.b.signer, {
+    signType: ccc.SignerSignType.JoyId,
+    getIdentity: async () => JSON.stringify({ keyType: "main_key", publicKey: pub.toString("hex") }),
+  });
+  f.b.sign.mockImplementationOnce(async tx => {
+    const first = tx.getWitnessArgsAt(0)!;
+    expect(first.lock).toBe(JOY_ID_EMPTY);
+    expect(first.outputType).toBeTruthy();
+    expect(tx.cellDeps.slice(-5).every((dep, i) => dep.eq(joyIdDeps()[i]))).toBe(true);
+    first.lock = ccc.hexFrom(new Uint8Array(129));
+    tx.setWitnessArgsAt(0, first);
+    // getSignHashInfo uses the actual reviewed inputs attached by the app.
+    const digest = await tx.getSignHashInfo(owner, f.client);
+    const challenge = Buffer.from(digest!.message.slice(2)).toString("base64url");
+    const client = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: "https://testnet.joyid.dev", crossOrigin: false }));
+    const auth = Buffer.concat([createHash("sha256").update("testnet.joyid.dev").digest(), Buffer.from([5, 0, 0, 0, 1])]);
+    const payload = Buffer.concat([auth, createHash("sha256").update(client).digest()]);
+    const signature = sign("sha256", payload, { key: privateKey, dsaEncoding: "ieee-p1363" });
+    first.lock = ccc.hexFrom(Buffer.concat([Buffer.from([1]), pub, signature, auth, client]));
+    tx.setWitnessArgsAt(0, first);
+    return ccc.Transaction.fromBytes(tx.toBytes());
+  });
+
+  const preview = await f.review();
+  expect(preview).toMatchObject({ mode, requiresAdmin: true, phase: "preview", previousName: mode === "update" ? "Yuqi" : null });
+  const saved = await signQaOnboarding(f.b.signer, preview, ok);
+  expect(saved.phase).toBe("owner-signed");
+  const restored: QaOnboardingPlan = JSON.parse(JSON.stringify(saved));
+  await expect(restoreQaOnboarding(f.client, restored)).resolves.toBeUndefined();
+  expect(verifyQaAchievementClaimSignature).not.toHaveBeenCalled();
+
+  const altered = ccc.Transaction.fromBytes(restored.transactionHex);
+  const witness = altered.getWitnessArgsAt(0)!;
+  const bytes = ccc.bytesFrom(witness.lock!);
+  bytes[65] ^= 1;
+  altered.setWitnessArgsAt(0, { ...witness, lock: ccc.hexFrom(bytes) });
+  const forged = { ...restored, transactionHex: ccc.hexFrom(altered.toBytes()) };
+  await expect(restoreQaOnboarding(f.client, forged)).rejects.toThrow(/JoyID signature/);
+  await expect(signQaOnboarding(f.a.signer, forged, ok)).rejects.toThrow(/JoyID signature/);
+  expect(f.a.sign).not.toHaveBeenCalled();
+
+  const approved = await signQaOnboarding(f.a.signer, restored, ok);
+  expect(approved.phase).toBe("signed");
+  const finalTx = ccc.Transaction.fromBytes(approved.transactionHex);
+  expect(finalTx.witnesses[0]).toBe(ccc.Transaction.fromBytes(restored.transactionHex).witnesses[0]);
+  expect(finalTx.outputs[0].lock.eq(owner)).toBe(true);
+  expect(UserData.decode(finalTx.outputsData[0]).total_points_earned).toBe(mode === "update" ? 42n : 0n);
+  expect(verifyQaAchievementClaimSignature).toHaveBeenCalledWith(expect.anything(), expect.anything(), admin, 1);
+  expect(f.b.sign).toHaveBeenCalledTimes(1);
+  expect(f.a.sign).toHaveBeenCalledTimes(1);
+  expect(f.send).not.toHaveBeenCalled();
+});
+
 it("binds every review field and the owner's entire transaction before admin approval", async () => {
   const f = fixture("update");
   const plan = await f.own();
@@ -304,6 +372,115 @@ it("accepts only preset IDs or a digest of a local crop", async () => {
   }
   const digest = "sha256:" + "a".repeat(64);
   expect((await f.review(digest)).avatar).toBe(digest);
+});
+
+it("recovers a remote co-signature before classifying consumed inputs and rejects a replaced member witness", async () => {
+  const f = fixture("update");
+  const owner = await f.own();
+  const full = await signQaOnboarding(f.a.signer, owner, ok);
+  const tx = ccc.Transaction.fromBytes(full.transactionHex);
+  f.live.splice(1, 2);
+  f.users.length = 0;
+  f.output(tx);
+  expect(await restoreQaOnboarding(f.client, owner)).toEqual({submitted: {...full, phase:"broadcast-attempted"}});
+  await expect(verifyQaOnboarding(f.client, owner)).rejects.toThrow(/already known/);
+  const w = ccc.WitnessArgs.fromBytes(tx.witnesses[0]);
+  w.lock = ccc.hexFrom(new Uint8Array(85).fill(3));
+  tx.witnesses[0] = ccc.hexFrom(w.toBytes());
+  await expect(restoreQaOnboarding(f.client, owner)).rejects.toThrow(/differs/);
+  expect(f.rpc.findTransactionsPaged).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it("only offers recovery for a competing spend proven six blocks deep, never a pool miss or an unrelated transfer", async () => {
+  const f = fixture();
+  const owner = await f.own();
+  f.live.splice(1, 1);
+  await expect(restoreQaOnboarding(f.client, owner)).rejects.toThrow(/administrator input is temporarily unavailable/);
+  const spend = ccc.Transaction.from({
+    inputs:[{previousOutput:f.adminCell.outPoint, since:0}],
+    outputs:[f.adminCell.cellOutput], outputsData:["0x"],
+  });
+  f.output(spend);
+  const entry = (txHash: string) => ({txHash, cells:[{isInput:true}]});
+  f.rpc.findTransactionsPaged.mockResolvedValue({transactions:[entry(f.memberCell.outPoint.txHash),entry(spend.hash())]});
+  f.getTipHeader.mockResolvedValueOnce({number:24n});
+  await expect(restoreQaOnboarding(f.client, owner)).rejects.toThrow(/temporarily unavailable/);
+  expect(await restoreQaOnboarding(f.client, owner)).toEqual({conflict:spend.hash(),role:"QA administrator input"});
+  await expect(signQaOnboarding(f.a.signer, owner, ok)).rejects.toThrow(/unavailable/);
+  expect(f.a.sign).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+describe("QA preview reads", () => {
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it("allows healthy sequential Testnet rounds to finish beyond the old shared 45s deadline", async () => {
+    jest.useFakeTimers();
+    const f = fixture();
+    const delay = () => new Promise(resolve => setTimeout(resolve, 10_000));
+    const rpc = { ...f.rpc };
+    f.rpc.findCellsPagedNoCache = async key => { await delay(); return rpc.findCellsPagedNoCache(key); };
+    f.rpc.getCellLiveNoCache = async point => { await delay(); return rpc.getCellLiveNoCache(point); };
+    f.rpc.getTransactionNoCache = async hash => { await delay(); return rpc.getTransactionNoCache(hash); };
+    f.rpc.getHeaderByNumberNoCache = async n => { await delay(); return rpc.getHeaderByNumberNoCache(n); };
+    const review = expect(f.review()).resolves.toMatchObject({ name: "Yuqi", phase: "preview" });
+    await jest.advanceTimersByTimeAsync(51_000);
+    await review;
+    expect(f.b.sign).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("rebuilds the whole preview on one bounded backup after a late transport abort, keeping the wallet client", async () => {
+    const f = fixture("update");
+    const alternate = {
+      ...f.rpc, url: "https://testnet.ckb.dev/",
+      findCellsPagedNoCache: jest.fn(f.rpc.findCellsPagedNoCache),
+      getHeaderByNumberNoCache: jest.fn(f.rpc.getHeaderByNumberNoCache),
+    };
+    const backup = jest.spyOn(ccc, "ClientPublicTestnet").mockImplementation(() => alternate as unknown as ccc.ClientPublicTestnet);
+    jest.spyOn(f.rpc, "getHeaderByNumberNoCache").mockRejectedValueOnce(new DOMException("Aborted", "AbortError"));
+    const account = jest.spyOn(f.b.signer, "getRecommendedAddressObj");
+    await expect(f.review()).resolves.toMatchObject({ phase: "preview", mode: "update" });
+    expect(backup).toHaveBeenCalledTimes(1);
+    expect(backup).toHaveBeenCalledWith({ url: alternate.url, fallbacks: [], timeout: 12_000 });
+    expect(alternate.findCellsPagedNoCache.mock.calls[0][0].scriptType).toBe("type");
+    expect(alternate.getHeaderByNumberNoCache).toHaveBeenCalledWith(0);
+    expect(account).toHaveBeenCalledTimes(2);
+    expect(f.b.signer.client).toBe(f.client);
+    expect(f.b.sign).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("stops after the second failed read, with a specific pre-signature error", async () => {
+    const f = fixture();
+    jest.spyOn(f.rpc, "findCellsPagedNoCache").mockRejectedValue(new TypeError("Failed to fetch"));
+    const backup = jest.spyOn(ccc, "ClientPublicTestnet").mockImplementation(() =>
+      ({ ...f.rpc, url: "https://testnet.ckb.dev/" }) as unknown as ccc.ClientPublicTestnet);
+    await expect(f.review()).rejects.toThrow(/Testnet profile check.*No signature was requested/);
+    expect(backup).toHaveBeenCalledTimes(1);
+    expect(f.b.sign).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("never retries a stalled wallet or switches RPCs on invalid data", async () => {
+    jest.useFakeTimers();
+    const f = fixture();
+    const backup = jest.spyOn(ccc, "ClientPublicTestnet").mockImplementation(() => { throw Error("Unexpected backup"); });
+    const account = jest.spyOn(f.b.signer, "getRecommendedAddressObj").mockImplementationOnce(() => new Promise(() => {}));
+    const review = expect(f.review()).rejects.toThrow(/wallet did not return.*No signature was requested/);
+    await jest.advanceTimersByTimeAsync(15_000);
+    await review;
+    expect(account).toHaveBeenCalledTimes(1);
+    jest.spyOn(f.rpc, "getHeaderByNumberNoCache").mockResolvedValueOnce({ hash: userHash("4") });
+    await expect(f.review()).rejects.toThrow("The QA chain or UserType changed.");
+    expect(backup).not.toHaveBeenCalled();
+    expect(f.b.sign).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
 });
 
 it.each([true, false])("preserves the reviewed bytes through CCC EVM wallet preparation (self %s)", async (self) => {

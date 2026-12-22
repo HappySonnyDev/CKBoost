@@ -8,7 +8,7 @@ import {avatarUrl, isPhoto} from "@/lib/profile/avatar";
 import {qaNameEnabled} from "@/lib/revamp/qa-profile-name-scope";
 import {makeProfileReadScope, readProfileIdentity, withProfileDeadline, type ProfileIdentity} from "@/lib/revamp/profile-model";
 import {QA_ACHIEVEMENTS_OWNER, QA_ACHIEVEMENTS_PROTOCOL} from "@/lib/revamp/qa-achievements-pins";
-import {exclusiveProfile, savedOnboarding, saveReceipt, unchanged} from "@/lib/revamp/onboarding-receipts";
+import {archiveConflictedReceipt, exclusiveProfile, savedOnboarding, saveReceipt, unchanged} from "@/lib/revamp/onboarding-receipts";
 import type {QaOnboardingPlan as Plan} from "@/lib/revamp/qa-onboarding-transactions";
 import {OnboardingDialog, ProfileSavedNotice, type OnboardingDraft} from "./onboarding-dialog";
 import {ProfileAvatar} from "./profile-avatar";
@@ -79,6 +79,8 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
   const [success, setSuccess] = useState<"member" | "self">();
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [conflict, setConflict] = useState<{conflict: string; role: string}>();
+  const [recoveredDraft, setRecoveredDraft] = useState<OnboardingDraft>();
   const [retry, setRetry] = useState(0);
   const session = useRef(0);
   const processing = useRef(false);
@@ -104,14 +106,19 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     if (!editing && prompted.current && !retry) return;
     const restore = async () => {
       try {
-        const saved = savedOnboarding(actor, localStorage);
+        let saved = savedOnboarding(actor, localStorage);
         if (!saved && !editing && (!home || !missing || sessionStorage.getItem(dismissal(actor)))) return;
+        let provenConflict;
         if (saved) {
-          await (await transactions()).verifyQaOnboarding(signer.client, saved);
+          const result = await (await transactions()).restoreQaOnboarding(signer.client, saved);
           if (session.current !== id || !unchanged(saved, localStorage)) return;
+          if (result && "submitted" in result) {
+            saveReceipt(saved, result.submitted, localStorage);
+            saved = result.submitted;
+          } else if (result) provenConflict = result;
         }
         if (id !== session.current) return;
-        setBlocked(false); setError(""); setMessage(""); setPlan(saved); setOpen(true);
+        setBlocked(false); setError(""); setMessage(""); setConflict(provenConflict); setPlan(saved); setOpen(true);
       } catch (reason) {
         if (id !== session.current) return;
         setError(feedback(reason)); setBlocked(true); setOpen(true);
@@ -132,7 +139,8 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     if (home) {
       try {sessionStorage.setItem(dismissal(actor), "1");} catch { /* Optional preference */ }
     }
-    setOpen(false); setPhoto(undefined); setPlan(undefined); setError(""); setMessage("");
+    setOpen(false); setPhoto(undefined); setPlan(undefined); setConflict(undefined); setRecoveredDraft(undefined);
+    setError(""); setMessage("");
     setRetry(0); dismiss?.();
   }
 
@@ -158,7 +166,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     });
   }
   function advance() {
-    if (!signer || !plan) return;
+    if (!signer || !plan || conflict) return;
     void perform(async active => {
       const api = await transactions();
       await exclusiveProfile(plan, async () => {
@@ -215,6 +223,26 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     });
   }
 
+  function archive() {
+    if (!signer || !plan || !conflict) return;
+    void perform(async active => {
+      await exclusiveProfile(plan, async () => {
+        const status = await (await transactions()).restoreQaOnboarding(signer.client, plan);
+        const wallet = await signer.getRecommendedAddressObj();
+        if (!active() || wallet.script.hash() !== actor) throw new Error(walletError);
+        if (!status || !("conflict" in status) || status.conflict !== conflict.conflict)
+          throw new Error("The transaction status changed. Reopen My profile before continuing.");
+        archiveConflictedReceipt(plan, status.conflict, localStorage);
+        void cache.invalidateQueries({queryKey:["revamp-profile"]});
+        if (actor !== plan.lockHash) {close(); return;}
+        setRecoveredDraft({name:plan.name, avatar:plan.avatar});
+        setPlan(undefined); setConflict(undefined); setPhoto(undefined);
+        // Return to the draft. Preparing and signing a replacement both
+        // require explicit user actions.
+      });
+    });
+  }
+
   if (!open || !signer) {
     if (success === "self") return <ProfileSavedNotice />;
     return success === "member" ? <div role="status" className={styles.success}>The member’s profile update has been confirmed.</div> : null;
@@ -227,6 +255,19 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
   const content = blocked ? <>
     <p role="alert">{error}</p>
     <RevampButton onClick={() => setRetry(n => n + 1)}>Retry verification</RevampButton>
+  </> : plan && conflict ? <>
+    <div className={styles.review}>
+      <p>Another confirmed Testnet transaction used the {conflict.role}. This receipt can no longer be submitted.</p>
+      <p>{own ? "Archive it in this browser to review a new transaction with your saved name and avatar."
+        : "Archive this copy and ask the member for a new receipt."}</p>
+      <p>Profile receipt</p><code dir="ltr">{plan.transactionHash}</code>
+      <p>Conflicting transaction</p><code>{conflict.conflict}</code>
+      {error && <p role="alert">{error}</p>}
+    </div>
+    <div className={styles.actions}>
+      <RevampButton variant="secondary" disabled={busy} onClick={close}>Close</RevampButton>
+      <RevampButton loading={busy} onClick={archive}>{own ? "Archive and edit" : "Archive receipt"}</RevampButton>
+    </div>
   </> : plan ? <>
     <div className={styles.review}>
       <div className={styles.row}>
@@ -250,9 +291,11 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
       {plan.phase === "preview" ? <RevampButton variant="secondary" disabled={busy}
         onClick={() => {setPlan(undefined); setError("");}}>Back</RevampButton> :
         <RevampButton variant="secondary" disabled={busy} onClick={close}>Close</RevampButton>}
-      {!waiting && <RevampButton loading={busy} onClick={advance}>{action}</RevampButton>}
+      {waiting ? <RevampButton disabled={busy} onClick={() => setRetry(n => n + 1)}>Check status</RevampButton>
+        : <RevampButton loading={busy} onClick={advance}>{action}</RevampButton>}
     </div>
   </> : undefined;
-  return <OnboardingDialog avatarOnly={avatarOnly} initial={{name, avatar:identity.avatar ?? ""}} busy={busy} error={error}
+  return <OnboardingDialog key={recoveredDraft ? "recovered" : "initial"} avatarOnly={avatarOnly && !recoveredDraft}
+    initial={{name, avatar:identity.avatar ?? ""}} draft={recoveredDraft} busy={busy} error={error}
     onReview={review} review={content} onClose={close} />;
 }

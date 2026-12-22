@@ -35,13 +35,13 @@ jest.mock("@/lib/revamp/profile-model", () => ({}));
 jest.mock("@/lib/revamp/qa-profile-name-scope", () => ({ qaNameEnabled: jest.fn() }));
 jest.mock("@/lib/revamp/qa-onboarding-transactions", () => ({
   prepareQaOnboarding: jest.fn(),
-  verifyQaOnboarding: jest.fn(),
+  restoreQaOnboarding: jest.fn(),
   signQaOnboarding: jest.fn(),
   submitQaOnboarding: jest.fn(),
   confirmQaOnboarding: jest.fn(),
 }));
 const prepare = jest.mocked(tx.prepareQaOnboarding);
-const verify = jest.mocked(tx.verifyQaOnboarding);
+const verify = jest.mocked(tx.restoreQaOnboarding);
 const sign = jest.mocked(tx.signQaOnboarding);
 const submit = jest.mocked(tx.submitQaOnboarding);
 const confirm = jest.mocked(tx.confirmQaOnboarding);
@@ -315,7 +315,7 @@ it("hands off the member-signed receipt to Account 1 only after independent veri
   let resolve!: () => void;
   verify.mockReturnValueOnce(
     new Promise((r) => {
-      resolve = r;
+      resolve = () => r(undefined);
     })
   );
   view.rerender(page(admin, "profile"));
@@ -491,7 +491,7 @@ it("never restores another wallet's verification result after an account switch"
   let resolve!: () => void;
   verify.mockReturnValueOnce(
     new Promise((r) => {
-      resolve = r;
+      resolve = () => r(undefined);
     })
   );
   const view = render(page(admin, "profile"));
@@ -502,4 +502,46 @@ it("never restores another wallet's verification result after an account switch"
   expect(screen.queryByText("ckt1member")).toBeNull();
   expect(sign).not.toHaveBeenCalled();
   expect(submit).not.toHaveBeenCalled();
+});
+
+it("rechecks a proven conflict, archives the original receipt and restores the member's draft without signing", async () => {
+  const owner = signed(preview(member));
+  saveReceipt(preview(member), owner, localStorage);
+  verify.mockResolvedValue({conflict:hash("7"), role:"QA administrator input"});
+  render(page(member, "profile", true));
+  await click("Archive and edit");
+  expect(verify).toHaveBeenCalledTimes(2);
+  expect(savedOnboarding(member, localStorage)).toBeUndefined();
+  expect(localStorage.length).toBe(1);
+  expect(JSON.parse(localStorage.getItem(localStorage.key(0)!)!)).toEqual({plan:owner, conflict:hash("7")});
+  expect(await screen.findByRole("textbox", {name:"Display name"})).toHaveValue("Yuqi");
+  expect(button("Continue to wallet")).toBeEnabled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(sign).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("keeps the original if a conflict cannot be independently reproduced", async () => {
+  const owner = signed(preview(member));
+  saveReceipt(preview(member), owner, localStorage);
+  verify.mockResolvedValueOnce({conflict:hash("7"), role:"QA administrator input"});
+  render(page(admin, "profile"));
+  await click("Archive receipt");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/status changed/i);
+  expect(savedOnboarding(member,localStorage)).toEqual(owner);
+  expect(sign).not.toHaveBeenCalled();
+});
+
+it("shows a verified external submission as ready to check instead of inviting another signature", async () => {
+  const owner = signed(preview(member));
+  saveReceipt(preview(member), owner, localStorage);
+  render(page(member, "profile"));
+  const submitted = attempted(signed(owner));
+  await screen.findByRole("button", {name:"Check status"});
+  verify.mockResolvedValueOnce({submitted});
+  await click("Check status");
+  expect(await screen.findByRole("button", {name:"Check confirmation"})).toBeEnabled();
+  expect(savedOnboarding(member,localStorage)).toEqual(submitted);
+  expect(submit).not.toHaveBeenCalled();
+  expect(sign).not.toHaveBeenCalled();
 });

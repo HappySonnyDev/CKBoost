@@ -4,6 +4,12 @@
   z-index: 90;
   background: rgb(0 0 0 / 60%);
 }
+/* The JoyID SDK mounts its popup retry prompt on body, outside Radix's
+   modal. Keep its controls clickable during the profile request. */
+body:has(.modal[aria-busy="true"]) :global(.joyid-block-dialog),
+body:has(.modal[aria-busy="true"]) :global(.joyid-block-dialog-bg) {
+  pointer-events: auto;
+}
 .modal, .form {
   display: flex;
   flex-direction: column;

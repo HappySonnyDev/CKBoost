@@ -1,6 +1,5 @@
 // Manual transfer only. Never upload, auto-sign or auto-submit a receipt.
 import { useState, useEffect, useRef } from "react";
-import { ccc } from "@ckb-ccc/connector-react";
 import { qaNameEnabled } from "@/lib/revamp/qa-profile-name-scope";
 import { QA_ACHIEVEMENTS_OWNER as admin, QA_ACHIEVEMENTS_PROTOCOL as protocol } from "@/lib/revamp/qa-achievements-pins";
 import { exclusiveProfile, savedOnboarding, saveReceipt, unchanged } from "@/lib/revamp/onboarding-receipts";
@@ -91,23 +90,4 @@ export function ImportProfile({signer, onLoaded}) {
     {busy && <p role="status">Verifying the member signature and Testnet inputs…</p>}
     {error && <p role="alert">Could not verify or store this file. Check the wallet, pending reviews and current Testnet inputs.</p>}
   </section>;
-}
-
-// The administrator may have submitted on another device. Restore the exact
-// committed body only after checking that the member's witness is unchanged.
-// The existing confirmation screen still enforces six blocks and index parity.
-export async function refreshMember(client, actor, saved, active) {
-  if (saved?.phase !== "owner-signed" || actor !== saved.lockHash) return saved;
-  member(saved);
-  requireValid(qaNameEnabled(location.host) && client.addressPrefix === "ckt" &&
-    /^(?:https:\/\/testnet\.ckb(?:app)?\.dev\/?|wss:\/\/testnet\.ckb(?:app)?\.dev\/ws)$/.test(client.url));
-  const result = await client.getTransactionNoCache(saved.transactionHash);
-  if (result?.status !== "committed") return saved;
-  const tx = result.transaction;
-  requireValid(tx.hash() === saved.transactionHash && tx.witnesses[0] === ccc.Transaction.fromBytes(saved.transactionHex).witnesses[0]);
-  const receipt = {...saved, phase:"broadcast-attempted", transactionHex:ccc.hexFrom(tx.toBytes())};
-  await verifyQaOnboarding(client, receipt);
-  requireValid(active());
-  saveReceipt(saved, receipt, localStorage);
-  return receipt;
 }

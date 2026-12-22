@@ -14,9 +14,10 @@ export interface OnboardingDraft {name: string; avatar: string; photo?: Uint8Arr
 // Keep the original in this dialog only. The review receives just the cropped JPEG.
 type DraftPhoto = {id: string; preview?: string; bytes?: Uint8Array; source?: File; position?: CropPosition};
 
-export function OnboardingDialog({initial, onClose, onReview, busy, error, review, avatarOnly, localOnly}: {
+export function OnboardingDialog({initial, draft = initial, onClose, onReview, busy, error, review, avatarOnly, localOnly}: {
   avatarOnly?: boolean; localOnly?: boolean;
   initial: Omit<OnboardingDraft, "photo">;
+  draft?: Omit<OnboardingDraft, "photo">;
   onClose: () => void;
   onReview: (draft: OnboardingDraft) => void;
   busy: boolean;
@@ -24,10 +25,10 @@ export function OnboardingDialog({initial, onClose, onReview, busy, error, revie
   review?: ReactNode;
 }) {
   const {portalContainer} = useRevampTheme();
-  const [name, setName] = useState(initial.name);
-  const [avatar, setAvatar] = useState(initial.avatar || avatarPresets[0].id);
+  const [name, setName] = useState(draft.name);
+  const [avatar, setAvatar] = useState(draft.avatar || avatarPresets[0].id);
   const [custom, setCustom] = useState<DraftPhoto | null>(
-    isPhoto(initial.avatar) ? {id: initial.avatar} : null);
+    isPhoto(draft.avatar) ? {id: draft.avatar} : null);
   const [photo, setPhoto] = useState<File>();
   const [issue, setIssue] = useState("");
   const [render, setRender] = useState<RenderCrop | null>(null);
@@ -163,6 +164,7 @@ export function OnboardingDialog({initial, onClose, onReview, busy, error, revie
               placeholder="Enter a name or nickname" maxLength={80} disabled={busy} autoComplete="nickname" />
           </label>}
           {showNameError && <p id={nameHint} role="alert">Remove hidden control or formatting characters from your display name.</p>}
+          {busy && !localOnly && <p role="status">Checking your wallet and Testnet profile. You’ll review the transaction before signing.</p>}
           {error && <p role="alert">{error}</p>}
           <div className={styles.footer}>
             <span>{localOnly ? "Saved in this browser only." : avatarOnly ? "Saving your avatar requires an on-chain transaction." : "Saving your name requires an on-chain transaction."}</span>

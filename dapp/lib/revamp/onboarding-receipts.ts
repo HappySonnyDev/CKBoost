@@ -49,6 +49,16 @@ export function saveReceipt(previous: Plan, next: Plan | null, storage: Storage)
   if (!unchanged(next, storage)) throw new Error(changed);
 }
 
+export function archiveConflictedReceipt(plan: Plan, conflict: string, storage: Storage) {
+  if ((plan.phase !== "owner-signed" && plan.phase !== "signed") || !validHash(conflict) ||
+      conflict === plan.transactionHash || !unchanged(plan, storage)) throw new Error(changed);
+  const archive = key(plan.lockHash) + ":conflict:" + plan.transactionHash;
+  const entry = JSON.stringify({plan, conflict});
+  storage.setItem(archive, entry);
+  if (storage.getItem(archive) !== entry) throw new Error(changed);
+  saveReceipt(plan, null, storage);
+}
+
 export async function exclusiveProfile(plan: Plan, run: () => Promise<void>) {
   const operation = async () => {
     if (!unchanged(plan, localStorage)) throw new Error(changed);
