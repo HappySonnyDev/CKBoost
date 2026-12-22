@@ -35,8 +35,11 @@ async function load(offline) {
       export {QA_ACHIEVEMENTS_OWNER} from "./lib/revamp/qa-achievements-pins";
     `},
     external:["@ckb-ccc/core","@ckb-ccc/connector-react","ethers"],
+    // Match the hosting and signer builds on a clean checkout, before any
+    // local contract package has a compiled dist directory.
     alias:{"ssri-ckboost/types":join(dapp,"../packages/ssri-ckboost/src/generated"),
-      "ssri-ckboost":join(dapp,"../packages/ssri-ckboost/src")},
+      "ssri-ckboost":join(dapp,"../packages/ssri-ckboost/src"),
+      "ckb-claimable-pool-lock":join(dapp,"../contracts/contracts/claimable-pool-lock/ts/src")},
     define:{"process.env.NODE_ENV":'"production"',"process.env.NEXT_PUBLIC_QA_PROFILE_AUTO":'"1"',
       "process.env.QA_PROFILE_SIGNER_RUNTIME":'"1"'},
     plugins:[{name:"isolated-fixture",setup(b){
