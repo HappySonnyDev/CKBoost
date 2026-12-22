@@ -29,7 +29,7 @@ run(join(tools,"node_modules/.bin/esbuild"),[join(sdk,"src/generated/ckboost.ts"
 run(process.execPath,["--test","release-scope.test.mjs","runtime.test.mjs",
   ...["storage","executor"].flatMap(dir => readdirSync(join(here,dir))
     .filter(name => name.endsWith(".test.mjs")).map(name => join(dir,name))),
-  "../ssri-compat-bridge.test.cjs"]);
+  "../ssri-compat-bridge.test.cjs","../qa-profile-signer/e2e.test.mjs"]);
 
 const build = JSON.parse(execFileSync(process.execPath,["build.mjs"],{
   cwd:here,encoding:"utf8",stdio:["ignore","pipe","inherit"],

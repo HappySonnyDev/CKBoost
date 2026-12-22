@@ -37,6 +37,11 @@ const reads=new Set(["get_cells","get_cells_capacity","get_transactions","get_tr
     async function visit(name){
       await page.goto(site+"/revamp"+name,{waitUntil:"domcontentloaded"});
       await page.locator("#app").getByText(/Connect wallet|access denied|connect your wallet|page is unavailable|wallet required|Connect a wallet/i).first().waitFor({timeout:4000}).catch(()=>{});
+      // Avoid interrupting the protocol lookup with the next navigation.
+      // Leaderboard and Tipping can continue polling beyond this window.
+      await page.waitForLoadState("networkidle",{timeout:9500}).catch(error=>{
+        if (error.name!=="TimeoutError") throw error;
+      });
       const t=await page.locator("body").innerText();
       report.routes[name||"/"]=t.replace(/^[\s\S]*?personal information\./,"").trim().slice(-128);
     }

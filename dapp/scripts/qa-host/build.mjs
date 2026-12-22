@@ -109,6 +109,12 @@ const app = await build({
   }}],
 });
 const inputs = Object.keys(app.metafile.inputs);
+const javascript = app.outputFiles.find(file=>file.path.endsWith(".js"))?.text;
+if (!javascript?.includes("/api/qa/profile-signer") ||
+    /Save QA receipt|Review a member.s signed profile receipt|Switch to QA Account 1 in this browser|QA_PROFILE_SIGNING_KEY/.test(javascript) ||
+    inputs.some(path=>path.includes("scripts/qa-profile-signer/"))) {
+  throw Error("The QA profile flow must use the isolated verifier without a file handoff or a client-side key.");
+}
 if(inputs.some(i=>!i.startsWith("qa:") && /(\.qa-local\/|\/deployments\.json|\/isolated-runtime\.mjs|\/nostr-provider\.tsx|\/testnet-setup\/|\/testnet-.*-upgrade\/)/.test(i))) throw Error("Non-QA dependency in site");
 const version = createHash("sha256");
 for(const file of app.outputFiles) {

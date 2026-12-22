@@ -11,7 +11,8 @@ Keep this service separate from the public CKBoost site, its authenticator, and 
    `QA_PROFILE_SIGNING_KEY` as a secret for Functions on the signer site's primary deploy only.
    Never enter an existing wallet key or put a secret in a build argument, source file, log or browser.
 2. With Node 22 and the project's installed dapp and SDK dependencies, install the pinned tools with
-   `npm ci --prefix ../qa-host/ci-tools --ignore-scripts`. Run `node build.mjs` here and deploy only the
+   `npm ci --prefix ../qa-host/ci-tools --ignore-scripts`. Run `node --test e2e.test.mjs` and
+   `node build.mjs` here and deploy only the
    printed temporary directory using `netlify deploy --prod --no-build --site f48d3813-307f-4e4c-90e1-d7df15f1ea4b --dir public --functions functions`.
    Keep preview deployments protected. A deployment without the secret returns 503 for identity requests.
 3. Check the returned public lock arguments against the intended account. Provide several small plain
