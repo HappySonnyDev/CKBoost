@@ -2,7 +2,7 @@
 import { FigmaIcon } from "./figma-icon";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {Breadcrumb} from "./breadcrumb";
-import {type ReactNode, useEffect, useId, useMemo, useRef, useState} from "react";
+import {type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {tipExpirationOptions} from "@/lib/revamp/tip-expiration-options";
 import Link from "next/link";
 import {useRouter} from "next/navigation";
@@ -295,6 +295,14 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   }, [row, tipId, mayEdit, address, state.registry, detailed, previous, state.description, state.descriptionError, state.descriptionLoading]);
 
   const [editingReward, setEditingReward] = useState<number | null>(null);
+  // Removing group separators can collapse the browser's selection at the
+  // end of the field. Restore it before the first keystroke can append a digit.
+  const ungrouping = useRef<HTMLInputElement | null>(null);
+  useLayoutEffect(() => {
+    const input = ungrouping.current;
+    ungrouping.current = null;
+    if (input && input === document.activeElement) input.select();
+  }, [editingReward]);
   const addRewardButton = useRef<HTMLButtonElement>(null);
   const lastRewardAmount = useRef<HTMLInputElement>(null);
   const rewardFocus = useRef<"add" | "amount" | null>(null);
@@ -805,7 +813,10 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                     inputMode="decimal"
                     value={editingReward === i ? reward.amount : reward.amount.replace(/^\d{1,39}(?=\.|$)/,
                       digits => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ","))}
-                    onFocus={() => setEditingReward(i)}
+                    onFocus={event => {
+                      if (event.currentTarget.value !== reward.amount) ungrouping.current = event.currentTarget;
+                      setEditingReward(i);
+                    }}
                     onBlur={() => setEditingReward(null)}
                     onChange={(e) => {
                       // Keep the draft ungrouped and exact. Never reinterpret malformed separators as larger amounts.

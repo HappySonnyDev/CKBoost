@@ -1030,6 +1030,17 @@ test("focus follows the new reward even at the asset limit and returns to Add af
   expect(prepareCommunityTipAction).not.toHaveBeenCalled();
 });
 
+test("refocusing a grouped reward keeps the ungrouped amount selected for replacement", () => {
+  mount();
+  const amount = screen.getByLabelText("Reward 1 amount") as HTMLInputElement;
+  fill("Reward 1 amount", "1500.00000001");
+  expect(amount).toHaveValue("1,500.00000001");
+  act(() => amount.focus());
+  expect(amount).toHaveValue("1500.00000001");
+  expect(amount.selectionStart).toBe(0);
+  expect(amount.selectionEnd).toBe(amount.value.length);
+});
+
 test("reward rows keep exact grouped values, prevent duplicate assets and preserve the remaining amount", async () => {
   mount();
   const first = screen.getByLabelText("Reward 1 amount");
