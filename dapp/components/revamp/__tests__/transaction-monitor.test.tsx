@@ -82,18 +82,64 @@ it("keeps a recovered authorization actionable, with one panel across distinct s
   expect(register).not.toHaveBeenCalled();
 });
 
-it("does not lose the eleventh pending receipt, does not retry rejected transactions",()=>{
-  setLedger([...Array.from({length:10},(_,i)=>record(i+1,i===0?"rejected":"finalized")),record(11,"rpc_seen")]);
+it("keeps the eleventh receipt in the ledger only, without retrying rejected transactions",()=>{
+  const records=[...Array.from({length:10},(_,i)=>record(i+1,i===0?"rejected":"finalized")),record(11,"rpc_seen")];
+  setLedger(records);
   render(view());
+  expect(trigger()).not.toHaveTextContent("1");
   fireEvent.click(trigger());
   expect(within(dialog()).getAllByRole("region")).toHaveLength(10);
   click("Transaction 1");
   expect(dialog()).toHaveTextContent("Transaction rejected");
   expect(screen.queryByText("Retry")).toBeNull();
   fireEvent.click(screen.getByRole("button",{name:/^In progress/}));
-  expect(dialog()).toHaveTextContent("Transaction 11");
-  expect(within(dialog()).getAllByRole("region")).toHaveLength(1);
+  expect(dialog()).not.toHaveTextContent("Transaction 11");
+  expect(dialog()).toHaveTextContent("No transactions in progress");
+  expect(within(dialog()).queryAllByRole("region")).toHaveLength(0);
+  expect(records).toHaveLength(11);
   expect(register).not.toHaveBeenCalled();
+});
+
+it("finishes the on-chain count while retaining the flow's own verification and recovery",()=>{
+  const check=jest.fn();
+  const flow=<SigningProgress title="Send direct tip" stage="confirming" txHash={hash}
+    detail="Awaiting six confirmations."><button onClick={check}>Check confirmation</button></SigningProgress>;
+  setLedger([record(1,"confirming")]);
+  const r=render(view(flow));
+  expect(trigger()).toHaveTextContent("1");
+  expect(dialog()).toHaveTextContent("Awaiting six confirmations.");
+  setLedger([record(1,"finalized")]);
+  r.rerender(view(flow));
+  expect(trigger()).not.toHaveTextContent("1");
+  expect(dialog()).toHaveTextContent("Confirmed on CKB. Check the result on the original page.");
+  expect(dialog()).not.toHaveTextContent("Awaiting six confirmations.");
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(check).not.toHaveBeenCalled();
+  click("Check confirmation");
+  expect(check).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button",{name:/^In progress/}));
+  expect(dialog()).toHaveTextContent("No transactions in progress");
+});
+
+it("does not mark a second authorization as submitted just because the hash is known",()=>{
+  setLedger([record(1,"finalized")]);
+  render(view(<SigningProgress title="Link Telegram" stage="submitting" txHash={hash} paused
+    detail="Waiting for QA verification."><button>Continue verification</button></SigningProgress>));
+  expect(trigger()).toHaveTextContent("1");
+  expect(dialog()).toHaveTextContent("Waiting for QA verification.");
+  expect(dialog()).not.toHaveTextContent(/Confirmed|Submitted|Explorer/);
+  expect(screen.getByText("Continue verification")).toBeVisible();
+  expect(register).not.toHaveBeenCalled();
+});
+
+it("prioritizes network rejection over the mounted page's stale progress",()=>{
+  setLedger([record(1,"rejected")]);
+  render(view(<SigningProgress title="Claim reward" stage="confirming" txHash={hash}>
+    <button>Review receipt</button></SigningProgress>));
+  expect(trigger()).not.toHaveTextContent("1");
+  expect(dialog()).toHaveTextContent("Transaction rejected by the network.");
+  expect(dialog()).not.toHaveTextContent(/Waiting for CKB confirmation|Transaction confirmed/);
+  expect(screen.getByText("Review receipt")).toBeVisible();
 });
 
 it("only retries an upload after a user click, retaining other actions independently",()=>{

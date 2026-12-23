@@ -783,7 +783,7 @@ describe("public proposal interactions on isolated QA", () => {
     expect(screen.getByText("2m ago")).toBeVisible();
     expect(screen.queryByText("Moderate")).toBeNull();
     expect(screen.queryByRole("heading",{name:"Proposal history"})).toBeNull();
-    expect(!!screen.queryByText("Proposal expiration")).toBe(status==="endorsing");
+    expect(!!screen.queryByText("Expires in 3 days")).toBe(status==="endorsing");
   });
 
   it("uses the current wallet's like and removes its event after unlike", () => {

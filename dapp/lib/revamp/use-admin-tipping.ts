@@ -54,6 +54,8 @@ function writeError(stage:TipWriteStage,error:unknown):Error {
   return new Error(cancelled?`${stage} did not finish because a request timed out or was cancelled. No automatic retry was made.`:`${stage}: ${detail}`,{cause:error});
 }
 const pendingInMemory=new Map<string,Receipt>();
+const tipLabel=(action:string)=>action.startsWith("fund:")?"Add funds":
+  action.startsWith("create:")?"Submit tip proposal":"Proposal approval";
 const sameReceipt=(a:Receipt,b:Receipt)=>JSON.stringify(a)===JSON.stringify(b);
 function readPendingTip(key:string):Receipt|null {
   const memory=pendingInMemory.get(key);let raw:string|null=null;
@@ -71,7 +73,10 @@ function clearPendingTip(key:string,saved:Receipt){
 }
 
 export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;historyRequested?:boolean}={}) {
-  const signer=ccc.useSigner(),{client:walletClient,signerInfo,open}=ccc.useCcc(),protocol=useProtocol(),queryClient=useQueryClient(),{confirmationTarget,register,remove}=usePendingTransactions();
+  const signer=ccc.useSigner(),{client:walletClient,signerInfo,open}=ccc.useCcc(),protocol=useProtocol(),queryClient=useQueryClient(),{confirmationTarget,register,remove,pendingTransactions}=usePendingTransactions();
+  // A saved diagnostic may have failed before dispatch. Checking it must not
+  // create a submitted entry in the shared monitor.
+  const trackedHash=(hash:string)=>pendingTransactions?.find(tx=>tx.txHash===hash)?.txHash;
   const [revision,setRevision]=useState(0),[operation,setOperation]=useState<{key:string;phase:"preparing"|"signing"|"validating"|"submitting"|"confirming"|"confirmed"|"invalid"|"error";transactionHash?:string;error?:string}|null>(null);
   const [pending,setPending]=useState<{key:string;receipt:Receipt|null;error:string|null}>({key:"",receipt:null,error:null});
   const [capacityArchive,setCapacityArchive]=useState<{key:string;proof:AdminTipInvalidCapacityProof}|null>(null);
@@ -165,12 +170,29 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
     const step:TipWriteStep=async(next,read)=>{const previous=stage;stage=next;const result=await read();stage=previous;return result;};
     try{
       let receipt:Receipt|null=readPendingTip(receiptKey);
+      const recovering=Boolean(receipt);
       if(receipt&&receipt.action!==action)throw new Error(`Confirm the previous tipping transaction before another action: ${receipt.transactionHash}`);
       if(!receipt){assertSupportOpen();setOperation({key:captured.session,phase:"preparing"});const fresh=await step("Current protocol verification",()=>freshScope(captured));assertAdminQaScope(fresh);if(purpose==="manage")assertTippingAdmin(fresh);const authorization=purpose==="support"||expiry?await supportAuthorization(fresh,step):null;await guard(captured);stage="Transaction construction";const {guardPrivilegedActorSigner,assertActorNetCapacitySpend}=await import("ssri-ckboost");
         const check=()=>step("Current protocol verification",async()=>{const latest=await freshScope(captured);assertAdminQaScope(latest);if(purpose==="manage")assertTippingAdmin(latest);if(latest.protocolCell.outPoint.txHash!==fresh.protocolCell.outPoint.txHash||latest.protocolCell.outPoint.index!==fresh.protocolCell.outPoint.index||ccc.hashCkb(latest.protocolCell.outputData)!==ccc.hashCkb(fresh.protocolCell.outputData))throw new Error("The protocol changed during transaction preparation. Review again.");
           if(authorization){const current=await supportAuthorization(latest,step),before=authorization.registry.cell,after=current.registry.cell;if(expiry)assertReviewedExpiration(latest,expiry,current);if(Boolean(before)!==Boolean(after)||before&&after&&(!before.outPoint.eq(after.outPoint)||ccc.hashCkb(before.outputData)!==ccc.hashCkb(after.outputData)))throw new Error("The tip registry changed during transaction preparation. Review again.");}await guard(captured);assertSupportOpen();
         });
-        const remember=(actual:ccc.Transaction)=>{const next=makeAdminTipReceipt(action,actual),existing=readPendingTip(receiptKey);if(existing&&!sameReceipt(existing,next)||receipt&&!sameReceipt(receipt,next))throw new Error("Another tipping body or receipt is already saved. Confirm it before another submission.");const first=!receipt;receipt=next;pendingInMemory.set(receiptKey,next);if(current.current.session===captured.session){setPending({key:receiptKey,receipt:next,error:null});setOperation({key:captured.session,phase:"submitting",transactionHash:next.transactionHash});}if(typeof localStorage==="undefined")throw new Error("Public receipt storage is unavailable. Submission was blocked; the actual body remains in memory.");localStorage.setItem(receiptKey,JSON.stringify(next));const stored=localStorage.getItem(receiptKey);if(!stored||!sameReceipt(parseAdminTipReceipt(stored),next))throw new Error("The actual public receipt could not be durably verified. Submission was blocked; inspect the retained body.");if(first)register(next.transactionHash,{description:"Admin tipping update"});};
+        const remember=(actual:ccc.Transaction)=>{
+          const next=makeAdminTipReceipt(action,actual),existing=readPendingTip(receiptKey);
+          if(existing&&!sameReceipt(existing,next)||receipt&&!sameReceipt(receipt,next))
+            throw new Error("Another tipping body or receipt is already saved. Confirm it before another submission.");
+          const first=!receipt;
+          receipt=next;
+          pendingInMemory.set(receiptKey,next);
+          if(current.current.session===captured.session){
+            setPending({key:receiptKey,receipt:next,error:null});
+            setOperation({key:captured.session,phase:"submitting",transactionHash:next.transactionHash});
+          }
+          if(typeof localStorage==="undefined")throw new Error("Public receipt storage is unavailable. Submission was blocked; the actual body remains in memory.");
+          localStorage.setItem(receiptKey,JSON.stringify(next));
+          const stored=localStorage.getItem(receiptKey);
+          if(!stored||!sameReceipt(parseAdminTipReceipt(stored),next))throw new Error("The actual public receipt could not be durably verified. Submission was blocked; inspect the retained body.");
+          return first;
+        };
         const observed=observeAdminTransactionAttempt(captured.signer!,async actual=>{
           // Wallet signing has returned. Leave the wallet step before the final
           // protocol checks, but only expose an ID once the receipt is retained.
@@ -178,7 +200,19 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
           const exact=ccc.Transaction.fromBytes(actual.toBytes());await check();if(expiry)assertExpirationOutput(fresh,expiry,exact);await assertActorNetCapacitySpend(captured.signer!,exact,fresh.lockHash);await guard(captured);
           // Keep the last wallet/deadline check next to recording and dispatch.
           // An async wait after saving could strand a receipt for an expired vote.
-          assertSupportOpen();stage="Saving the public transaction receipt";remember(exact);exact.outputs.forEach((output,index)=>{const required=ccc.CellOutput.from({lock:output.lock,type:output.type},exact.outputsData[index]).capacity;if(output.capacity<required)throw new Error(`Actual signed output ${index} has ${output.capacity} shannons but requires ${required}. Submission stopped without changing the body; inspect and archive the saved diagnostic.`);});if(purpose==="manage")await guard(captured);stage="Transaction broadcast";});
+          assertSupportOpen();
+          stage="Saving the public transaction receipt";
+          const first=remember(exact);
+          exact.outputs.forEach((output,index)=>{
+            const required=ccc.CellOutput.from({lock:output.lock,type:output.type},exact.outputsData[index]).capacity;
+            if(output.capacity<required)throw new Error(`Actual signed output ${index} has ${output.capacity} shannons but requires ${required}. Submission stopped without changing the body; inspect and archive the saved diagnostic.`);
+          });
+          if(purpose==="manage")await guard(captured);
+          // All preflight checks passed. The observer now dispatches this exact
+          // body, so a lost node acknowledgement must retain its hash.
+          stage="Transaction broadcast";
+          if(first)register(exact.hash(),{label:tipLabel(action)});
+        });
         const walletEntry=new Proxy(observed,{get(target,key,receiver){
           if(key==="sendTransaction")return async(...args:Parameters<ccc.Signer["sendTransaction"]>)=>{await guard(captured);assertSupportOpen();if(expiry)assertExpirationOutput(fresh,expiry,ccc.Transaction.from(args[0]));stage="Wallet preparation, signing or submission";if(current.current.session===captured.session)setOperation({key:captured.session,phase:"signing"});return target.sendTransaction.apply(receiver,args);};
           return Reflect.get(target,key,receiver);
@@ -187,11 +221,14 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
         const transactionHash=await send(fresh,safe,authorization,step),recorded=readPendingTip(receiptKey);if(!/^0x[0-9a-f]{64}$/.test(transactionHash)||!recorded||recorded.schema!=="ckboost-admin-tip-pending/v2"||recorded.transactionHash!==transactionHash)throw new Error("The node acknowledgement has no matching durably captured public transaction. Inspect the existing receipt before another wallet action.");receipt=recorded;
       }
       if(!receipt)throw new Error("The tipping submission receipt is unavailable. Inspect it before signing again.");
-      stage="Transaction confirmation";await guard(captured);setOperation({key:captured.session,phase:"confirming",transactionHash:receipt.transactionHash});
+      stage="Transaction confirmation";await guard(captured);
+      const monitored=recovering?trackedHash(receipt.transactionHash):receipt.transactionHash;
+      setOperation({key:captured.session,phase:"confirming",transactionHash:monitored});
       const confirmation=await captured.signer!.client.waitTransaction(receipt.transactionHash,confirmationTarget,300_000,2000);if(!confirmation)throw new Error("The tipping transaction is awaiting confirmation. Retry confirmation before signing again.");
       stage="Confirmed transaction verification";
       await guard(captured);const response=await captured.scope!.client.getTransaction(receipt.transactionHash);if(!response||response.status!=="committed"||response.blockNumber==null||response.transaction.hash()!==receipt.transactionHash)throw new Error("The confirmed tipping transaction has not been independently verified yet.");
       const fresh=await freshScope(captured),result=await verify(fresh,response.transaction);await guard(captured);
+      if(!monitored)register(receipt.transactionHash,{label:tipLabel(action)});
       clearPendingTip(receiptKey,receipt);setPending({key:receiptKey,receipt:null,error:null});setOperation({key:captured.session,phase:"confirmed",transactionHash:receipt.transactionHash});
       await refreshConfirmedTip(fresh);return result;
     }catch(error){const failure=writeError(stage,error),attempted=pendingInMemory.get(receiptKey);const detail=attempted?`${failure.message} Pending transaction: ${attempted.transactionHash}. Retry confirmation before signing again.`:failure.message;if(current.current.session===captured.session)setOperation(previous=>({key:captured.session,phase:"error",transactionHash:attempted?.transactionHash??previous?.transactionHash,error:detail}));throw new Error(detail,{cause:error});}finally{busy.current=false;}
@@ -201,10 +238,13 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
     const key=`ckboost:admin-tip-pending:${captured.scope!.network}:${captured.scope!.protocolHash}:${captured.scope!.lockHash}`;let receipt:Receipt|null=null;
     try{
       receipt=readPendingTip(key);if(!receipt)throw new Error("No saved tipping transaction is awaiting confirmation.");
-      setPending({key,receipt,error:null});setOperation({key:captured.session,phase:"confirming",transactionHash:receipt.transactionHash});
+      const monitored=trackedHash(receipt.transactionHash);
+      setPending({key,receipt,error:null});setOperation({key:captured.session,phase:"confirming",transactionHash:monitored});
       const fresh=await freshScope(captured),saved=receipt;
       const confirmed=await withProfileDeadline(signal=>confirmAdminTipReceipt(fresh,saved,{confirmationTarget,signal,assertCurrent:async()=>{await guard(captured);}}),undefined,25_000);
-      await guard(captured);clearPendingTip(key,saved);setPending({key,receipt:null,error:null});setOperation({key:captured.session,phase:"confirmed",transactionHash:saved.transactionHash});
+      await guard(captured);
+      if(!monitored)register(saved.transactionHash,{label:tipLabel(saved.action)});
+      clearPendingTip(key,saved);setPending({key,receipt:null,error:null});setOperation({key:captured.session,phase:"confirmed",transactionHash:saved.transactionHash});
       await refreshConfirmedTip(fresh);return confirmed.result;
     }catch(error){if(current.current.session===captured.session)setOperation({key:captured.session,phase:"error",transactionHash:receipt?.transactionHash,error:message(error)});throw error;}finally{busy.current=false;}
   }
@@ -213,7 +253,7 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
     const key=`ckboost:admin-tip-pending:${captured.scope!.network}:${captured.scope!.protocolHash}:${captured.scope!.lockHash}`;let saved:Receipt|null=null;
     try{
       saved=readPendingTip(key);if(!saved)throw new Error("No saved tipping transaction is available for inspection.");
-      setOperation({key:captured.session,phase:"confirming",transactionHash:saved.transactionHash});
+      setOperation({key:captured.session,phase:"confirming",transactionHash:trackedHash(saved.transactionHash)});
       const fresh=await freshScope(captured),proof=await withProfileDeadline(signal=>inspectInvalidAdminTipReceipt(fresh,saved!,publicTransactionText,{signal,assertCurrent:async()=>{await guard(captured);}}),undefined,25_000);
       await guard(captured);const latest=readPendingTip(key);if(!latest||!sameReceipt(latest,saved))throw new Error("The saved tipping receipt changed during inspection. Nothing was cleared.");
       if(proof.schema!=="ckboost-admin-tip-invalid-capacity/v1"||proof.network!==fresh.network||proof.protocolTypeHash!==fresh.protocolHash||proof.walletLockHash!==fresh.lockHash||proof.action!==saved.action||proof.transactionHash!==saved.transactionHash||proof.diagnosticReceipt.action!==saved.action||proof.diagnosticReceipt.transactionHash!==saved.transactionHash)throw new Error("The diagnostic belongs to another wallet, protocol or saved body. Nothing was cleared.");
@@ -327,6 +367,9 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
           onStage:progress,
           onPending:hash=>{
             progressHash=hash;
+            // The registry has completed its final checks at this boundary.
+            // A lost acknowledgement may never reach the confirming stage.
+            register(hash,{label:"Save tip settings"});
             if(current.current.session===session)queryClient.setQueryData(settingsReceiptKey,hash);
           },
         });

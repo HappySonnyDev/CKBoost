@@ -127,7 +127,7 @@ export function ProposalDiscussion({state,social,disabled,connect,children}:Prop
         return <article className={styles.comment} key={comment.id}>
           {avatar}
           <div>
-            <header><span title={address}>{name}</span>
+            <header><span title={address}>{comment.actor===actor ? "You" : name}</span>
               <time dateTime={new Date(comment.at).toISOString()} title={new Date(comment.at).toLocaleString()}>
                 {relative(comment.at,state.now)}
               </time>

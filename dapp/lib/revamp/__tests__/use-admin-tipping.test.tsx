@@ -117,6 +117,7 @@ describe("Admin tip settings receipt recovery",()=>{
     act(()=>{saving=first.result.current.saveSettings(draft);});
     await waitFor(()=>expect(first.result.current.settingsPendingHash).toBe(hash));
     expect(first.result.current.operation).toMatchObject({phase:"confirming",transactionHash:hash});
+    expect(mockRegister).toHaveBeenCalledWith(hash,{label:"Save tip settings"});
     await expect(first.result.current.checkSettingsConfirmation()).rejects.toThrow(/already in progress/);
     await act(async()=>{
       acknowledgement.reject(Error("offline"));
@@ -266,8 +267,62 @@ describe("Durable public Tip diagnostics and explicit invalid-capacity recovery"
     await act(async()=>{await expect(result.current.createProposal(draft())).rejects.toMatchObject({message:expect.stringMatching(/Transaction broadcast.*timed out or was cancelled.*Pending transaction/),cause:abort});});
     const key=`ckboost:admin-tip-pending:testnet:${mockFixture.scope.protocolHash}:${mockFixture.scope.lockHash}`,saved=JSON.parse(localStorage.getItem(key)!);
     expect(saved.schema).toBe("ckboost-admin-tip-pending/v2");expect(saved.transactionHash).toBe(mockTransaction!.hash());expect(saved.transactionHex).toBe(ccc.hexFrom(mockTransaction!.toBytes()));expect(result.current.pendingReceipt?.transactionHash).toBe(saved.transactionHash);
+    expect(mockRegister).toHaveBeenCalledWith(saved.transactionHash,{label:"Submit tip proposal"});
+    expect(mockRegister).toHaveBeenCalledTimes(1);
     await act(async()=>{await expect(result.current.createProposal(draft())).resolves.toBe(mockCurrent[0].id);});
     expect(mockPublish).toHaveBeenCalledTimes(1);expect(mockSigner!.sendTransaction).toHaveBeenCalledTimes(1);expect(mockFixture.client.sendTransaction).toHaveBeenCalledTimes(1);expect(localStorage.getItem(key)).toBeNull();expect(result.current.operation?.phase).toBe("confirmed");
+  });
+  it.each(["capacity","account"])("retains a local %s diagnostic without adding a submission to the monitor",async reason=>{
+    const f=mockFixture,type=ccc.Script.from({...f.protocolCell.cellOutput.type!,args:h(reason==="capacity"?"8":"9")});
+    f.protocolCell=ccc.Cell.from({...f.protocolCell,cellOutput:{...f.protocolCell.cellOutput,type}});
+    f.scope=makeProfileReadScope(f.client,f.protocolCell,f.address,"testnet");
+    mockQa={network:"testnet",protocol:{typeHash:f.scope.protocolHash}};
+    const key="ckboost:admin-tip-pending:testnet:"+f.scope.protocolHash+":"+f.scope.lockHash;
+    // CCC normalizes undersized outputs during construction. Model the
+    // pre-dispatch occupancy check without mutating the saved transaction.
+    const from=ccc.CellOutput.from;
+    let saved=false;
+    const capacity=jest.spyOn(ccc.CellOutput,"from").mockImplementation((output,data)=>{
+      const actual=from(output,data);
+      if(reason==="capacity"&&saved&&output.capacity===undefined&&output.type&&data)
+        actual.capacity=50000000001n;
+      return actual;
+    });
+    const set=Storage.prototype.setItem;
+    const spy=jest.spyOn(Storage.prototype,"setItem").mockImplementation(function(this:Storage,k,v){
+      set.call(this,k,v);
+      if(k===key)saved=true;
+      if(k===key&&reason==="account")
+        jest.mocked(mockSigner!.getRecommendedAddressObj).mockResolvedValue(ccc.Address.fromScript({...f.lock,args:"0x99"},f.client));
+    });
+    try {
+      const {result}=setup();
+      await waitFor(()=>expect(result.current.access).toBe("allowed"));
+      await act(async()=>{await expect(result.current.createProposal(draft())).rejects.toThrow(
+        reason==="capacity"?/requires .*Submission stopped/:/wallet account changed/);});
+      const diagnostic=JSON.parse(localStorage.getItem(key)!);
+      expect(diagnostic.schema).toBe("ckboost-admin-tip-pending/v2");
+      if(reason==="capacity")expect(result.current.pendingReceipt?.transactionHash).toBe(diagnostic.transactionHash);
+      else expect(result.current.pendingReceipt).toBeNull();
+      expect(f.client.sendTransaction).not.toHaveBeenCalled();
+      expect(mockRegister).not.toHaveBeenCalled();
+      expect(mockRemove).not.toHaveBeenCalled();
+    } finally {spy.mockRestore();capacity.mockRestore();}
+  });
+  it("does not publish an untracked receipt to the monitor during a read-only check",async()=>{
+    const f=actualLegacyPending();
+    const late=deferred<undefined>();
+    mockFixture.client.getTransaction=jest.fn().mockReturnValue(late.promise);
+    const {result}=setup();
+    await waitFor(()=>expect(result.current.pendingReceipt?.transactionHash).toBe(f.saved.transactionHash));
+    let checking!:Promise<string>;
+    act(()=>{checking=result.current.checkPendingConfirmation();});
+    await waitFor(()=>expect(result.current.operation?.phase).toBe("confirming"));
+    expect(result.current.operation?.transactionHash).toBeUndefined();
+    await act(async()=>{late.resolve(undefined);await expect(checking).rejects.toThrow(/pending or unavailable/);});
+    expect(result.current.pendingReceipt?.transactionHash).toBe(f.saved.transactionHash);
+    expect(mockRegister).not.toHaveBeenCalled();
+    expect(mockFixture.client.sendTransaction).not.toHaveBeenCalled();
   });
   it("captures V2 public bytes before the client sends, with verified storage readback",async()=>{
     const send=mockFixture.client.sendTransaction;mockFixture.client.sendTransaction=jest.fn(async(...args)=>{const key=`ckboost:admin-tip-pending:testnet:${mockFixture.scope.protocolHash}:${mockFixture.scope.lockHash}`,saved=JSON.parse(localStorage.getItem(key)!);expect(saved.schema).toBe("ckboost-admin-tip-pending/v2");expect(saved.transactionHash).toBe(ccc.Transaction.from(args[0]).hash());expect(saved.transactionHex).toBe(ccc.hexFrom(ccc.Transaction.from(args[0]).toBytes()));return send(...args);});

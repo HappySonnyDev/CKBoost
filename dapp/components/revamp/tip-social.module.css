@@ -21,9 +21,9 @@
   background: var(--ckb-status-success-surface);
 }
 .expiration[data-urgent=true] {
-  border-color: var(--ckb-status-warning-border);
-  color: var(--ckb-status-warning-text);
-  background: var(--ckb-status-warning-surface);
+  border-color: var(--ckb-brand-text);
+  color: var(--ckb-brand-text);
+  background: var(--ckb-brand-subtle);
 }
 .likes,.likers li,.tabs,.tabs button,.avatar {
   display: flex;
@@ -146,6 +146,12 @@
 .tools summary { cursor: pointer; width: fit-content; }
 .tools button, .error button, .comments a { color: var(--ckb-text-link); text-decoration: underline; }
 .tools button { padding: 8px 12px 8px 0; }
+@media (max-width: 800px) {
+  /* Keep the payment action above an unbounded list of comments. */
+  .mainColumn:has(> .discussion) { display: contents; }
+  .mainColumn + aside[hidden] { display: none; }
+  .discussion { order: 1; }
+}
 @media (max-width: 600px) {
   .comments { padding: 16px; }
   .comment { gap: 8px; }

@@ -18,8 +18,13 @@ const defaultSteps = ["Sign in your wallet", "Submit transaction to CKB", "Confi
 const hashOf = (value?: string) => value && /^0x[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : undefined;
 const complete = (live: LiveProgress) => live.count === live.steps.length;
 const submitted = (live: LiveProgress) => live.submitted ?? (complete(live) || live.count === live.steps.length - 1);
-const failed = ({live, tx}: Row) => tx?.status === "rejected" || Boolean(live?.error && !live.unverified && !live.txHash);
-const finished = ({live, tx}: Row) => live ? complete(live) : tx?.status === "finalized";
+// An unsigned or partially signed step can already know the final hash.
+// Only combine its status with a ledger entry after the submission boundary.
+const chainStatus = ({live, tx}: Row) => !live || submitted(live) ? tx?.status : undefined;
+const failed = (row: Row) => chainStatus(row) === "rejected" ||
+  Boolean(row.live?.error && !row.live.unverified && !row.live.txHash);
+const finished = (row: Row) => !failed(row) && (chainStatus(row) === "finalized" ||
+  Boolean(row.live && submitted(row.live) && complete(row.live) && !row.live.error && !row.live.unverified));
 
 export function monitorRows(history: PendingTransactionRecord[], active: LiveProgress[], scope: string) {
   const rows = new Map<string, Row>();
@@ -104,8 +109,10 @@ function Activity({row, expanded, toggle, ledger, now}: {
   useEffect(()=>{setHint(false);},[live?.wallet,live?.error]);
   const canRetry=error && !hash && live?.onRetry;
   const canCancel=!done && !error && !live?.paused && (live?.wallet || live?.onCancel);
-  const summary=live ? hint ? "Reject the signature request in your wallet to cancel." : live.status :
-    relativeTime(row.createdAt,now);
+  const summary=!live ? relativeTime(row.createdAt,now) :
+    chainStatus(row)==="rejected" ? "Transaction rejected by the network." :
+    done && (!complete(live) || live.error || live.unverified) ? "Confirmed on CKB. Check the result on the original page." :
+    hint ? "Reject the signature request in your wallet to cancel." : live.status;
   return <section className={styles.row} data-state={state} data-signing-progress={live?"":undefined}
     aria-label={row.title+" progress"} ref={live?.panelRef} tabIndex={-1}>
     <div className={styles.summary}>
@@ -124,17 +131,16 @@ function Activity({row, expanded, toggle, ledger, now}: {
       </button>
     </div>
     <div id={contentId} className={styles.details} hidden={!expanded}>
-      {!done && <Stages row={row}/>}
+      {!done && !(error && live && complete(live)) && <Stages row={row}/>}
       {live?.error && <p role="alert">{live.error}</p>}
       {live?.children}
       {hash && !live?.hasReceipt &&
-        <Receipt key={hash} time={tx || (live && submitted(live)) ? row.createdAt : undefined} hash={hash} base={ledger.explorerBaseUrl}
+        <Receipt key={hash} time={!live || submitted(live) ? row.createdAt : undefined} hash={hash} base={ledger.explorerBaseUrl}
           network={ledger.scopeKey?.startsWith("testnet:")?"CKB Testnet":"CKB Mainnet"}/>}
-      {live && tx && !done && !error && <small role="status">{tx.status==="finalized" ?
-        "Confirmed on CKB. Check the result on the original page." :
+      {live && submitted(live) && tx && !done && !error && <small role="status">{
         tx.lastError ? "Unable to verify right now. Check the original transaction." :
         tx.confirmations+" / "+ledger.confirmationTarget+" confirmations"}</small>}
-      {tx && !done && (!live || error) && (error ? <p role="alert">Transaction rejected by the network.</p> :
+      {tx && !done && !live && (error ? <p role="alert">Transaction rejected by the network.</p> :
         <p>{tx.lastError ? "Unable to verify right now. " : tx.confirmations+" / "+ledger.confirmationTarget+" confirmations · "}
           <button type="button" className={styles.link} onClick={()=>void ledger.refresh()}>Check confirmation</button>
         </p>)}
@@ -163,9 +169,11 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
   const previous=useRef(new Map<string,LiveProgress>());
   const registered=useRef(new Set<string>());
   const openedFlow=useRef<string | undefined>(undefined);
-  const rows=monitorRows(ledger.pendingTransactions,live,scope);
+  // Both filters and the count share the same ten most recent entries.
+  // The ledger continues checking older pending receipts for their own pages.
+  const rows=monitorRows(ledger.pendingTransactions,live,scope).slice(0,10);
   const active=rows.filter(row=>!failed(row) && !finished(row));
-  const shown=(onlyActive?active:rows).slice(0,10);
+  const shown=onlyActive?active:rows;
   const uploadFailure=live.find(r=>r.scope===scope && r.onRetry && r.error && !r.txHash && r.count===0);
   useEffect(()=>{
     if (!uploadFailure) {setToast(false);return;}

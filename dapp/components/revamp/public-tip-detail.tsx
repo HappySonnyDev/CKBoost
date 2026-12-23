@@ -91,9 +91,15 @@ function Expiration({at, now, exact = false, banner = false}: {at: number; now: 
   }).format(at);
   const when = `${date} at ${time} UTC`;
   const label = days > 0 ? `Expires in ${days} ${days === 1 ? "day" : "days"}` : "Expired";
+  if (banner) return (
+    <div className={socialStyles.expiration} data-urgent={remaining <= 3 * day}>
+      <span>{remaining <= 3 * day ? label : "Proposal expiration"}</span>
+      <time dateTime={iso}>{when}</time>
+    </div>
+  );
   return (
     <time dateTime={iso} className={remaining <= 3 * day ? detail.urgent : undefined}>
-      {underOneDay || remaining > 3 * day ? (banner ? when : `Expires ${when}`) : `${label} (${when})`}
+      {underOneDay || remaining > 3 * day ? `Expires ${when}` : `${label} (${when})`}
     </time>
   );
 }
@@ -352,146 +358,143 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
           {row && (
             <div className={styles.detailColumns + " " + detail.detailPage}>
               <div className={socialStyles.mainColumn}>
-              {showDiscussion && row.status !== "granted" && row.expiresAt != null && (
-                <div className={socialStyles.expiration} data-urgent={row.expiresAt - state.now <= 3 * 86400000}>
-                  Proposal expiration
+                {showDiscussion && row.status !== "granted" && row.expiresAt != null && (
                   <Expiration at={row.expiresAt} now={state.now} banner />
-                </div>
-              )}
-              <article className={styles.proposal}>
-                <div className={styles.statusBar} data-social={showDiscussion || undefined}>
-                  <CommunityTipStatus row={expired && (row.status === "pending" || row.status === "endorsing") ? {...row, status: "expired"} : row} />
-                  {showDiscussion && <ProposalLikes key={row.id + lockHash} {...socialProps} />}
-                  {!showDiscussion && !underReview && row.status !== "granted" && row.expiresAt != null && (
-                    <Expiration at={row.expiresAt} now={expired ? Math.max(state.now, row.expiresAt) : state.now} />
-                  )}
-                </div>
-                {row.status === "rejected" && (
-                  <div className={detail.rejection}>
-                    <div>
-                      <strong>Reason for rejection</strong>
-                      <p>{row.rejectionReason || "No reason provided."}</p>
-                    </div>
-                    {own && (
-                      <RevampButton asChild>
-                        <Link prefetch={false} href={`/revamp/tipping/${row.id}/edit`}>
-                          Edit and resubmit
-                        </Link>
-                      </RevampButton>
-                    )}
-                  </div>
                 )}
-                <div className={styles.proposalBody}>
-                  <section className={detail.intro}>
-                    {underReview ? <h2>{row.title}</h2> : row.data.metadata.contribution_type_tags.some((t) => !t.startsWith("ckboost:")) && (
-                      <h2>{row.data.metadata.contribution_type_tags.find((t) => !t.startsWith("ckboost:"))}</h2>
+                <article className={styles.proposal}>
+                  <div className={styles.statusBar} data-social={showDiscussion || undefined}>
+                    <CommunityTipStatus row={expired && (row.status === "pending" || row.status === "endorsing") ? {...row, status: "expired"} : row} />
+                    {showDiscussion && <ProposalLikes key={row.id + lockHash} {...socialProps} />}
+                    {!showDiscussion && !underReview && row.status !== "granted" && row.expiresAt != null && (
+                      <Expiration at={row.expiresAt} now={expired ? Math.max(state.now, row.expiresAt) : state.now} />
                     )}
-                    <p>{intro}</p>
-                  </section>
-                  <div className={styles.people + " " + detail.people}>
-                    <div>
-                      <p>Proposed by</p>
-                      {proposer ? (
-                        <ContributorIdentity
-                          person={proposer}
-                          own={proposer.lockHash === state.account.lockHash}
-                          onTip={actionBusy ? undefined : directTip}
-                        />
-                      ) : (
-                        <span title={row.proposer.lockHash}>{row.proposer.name ?? "Anonymous"}</span>
-                      )}
-                    </div>
-                    <div>
-                      <p>Recipient</p>
-                      {recipient ? (
-                        <ContributorIdentity
-                          person={recipient}
-                          own={recipient.lockHash === state.account.lockHash}
-                          onTip={actionBusy ? undefined : directTip}
-                        />
-                      ) : (
-                        <span title={row.recipient.lockHash}>
-                          {state.peopleError ? "Address unavailable" : "Resolving recipient…"}
-                        </span>
-                      )}
-                    </div>
                   </div>
-                  {row.data.metadata.long_description && (
-                    <section>
-                      <h2>Contribution</h2>
-                      <div className={styles.contribution}>
-                        {state.descriptionLoading ? (
-                          <p><LoadingSkeleton label="Loading contribution…" lines={3}/></p>
-                        ) : state.descriptionError ? (
-                          <p className={common.error} role="alert">
-                            {state.localDescription ? "This description is unavailable in this browser. The on-chain summary is shown above." : "The contribution could not be loaded."}{" "}
-                            <button type="button" onClick={() => void state.retryDescription()}>
-                              Retry
-                            </button>
-                          </p>
-                        ) : state.localDescription ? (
-                          <ProposalText text={state.description ?? ""} />
-                        ) : (
-                          <ContributorRichText content={state.description || "No full description provided."} />
-                        )}
+                  {row.status === "rejected" && (
+                    <div className={detail.rejection}>
+                      <div>
+                        <strong>Reason for rejection</strong>
+                        <p>{row.rejectionReason || "No reason provided."}</p>
                       </div>
-                    </section>
-                  )}
-                  <section className={styles.requested + " " + detail.requested}>
-                    <h2>{payment.grant ? "Community tip paid" : "Requested community tip"}</h2>
-                    <ProposalRewards rewards={payment.grant?.rewards ?? row.rewards} />
-                    {row.status === "granted" &&
-                      !payment.grant &&
-                      (payment.error ? (
-                        <p role="alert">
-                          Payment could not be verified.{" "}
-                          <button type="button" onClick={() => void payment.retry()}>
-                            Retry payment
-                          </button>
-                        </p>
-                      ) : (
-                        <p role="status">
-                          {state.peopleError
-                            ? "Payment verification needs the recipient address."
-                            : "Verifying community payment…"}
-                        </p>
-                      ))}
-                  </section>
-                  {canReview && reviewKey && (
-                    <div className={styles.reviewActions}>
-                      <RevampButton disabled={actionBusy} onClick={() => {
-                        if (!deadlinePassed()) setApprove({key: reviewKey, terms});
-                      }}>
-                        {row.status === "pending" ? "Approve proposal" : "Endorse proposal"}
-                      </RevampButton>
-                      {rejectionKey && row.status === "pending" && (
-                        <RevampButton variant="secondary" disabled={actionBusy} onClick={() => {
-                          if (!deadlinePassed()) setReject(rejectionKey);
-                        }}>
-                          Reject proposal
+                      {own && (
+                        <RevampButton asChild>
+                          <Link prefetch={false} href={`/revamp/tipping/${row.id}/edit`}>
+                            Edit and resubmit
+                          </Link>
                         </RevampButton>
                       )}
                     </div>
                   )}
-                  {!actionBusy && rejectionKey && lockHash && scope?.network === "testnet" && scope.client.addressPrefix === "ckt" &&
-                    (row.status === "expired" || row.status === "rejected") && (
-                      <CheckSavedRejection id={row.id} actor={lockHash} onOpen={() => setReject(rejectionKey)} />
+                  <div className={styles.proposalBody}>
+                    <section className={detail.intro}>
+                      {underReview ? <h2>{row.title}</h2> : row.data.metadata.contribution_type_tags.some((t) => !t.startsWith("ckboost:")) && (
+                        <h2>{row.data.metadata.contribution_type_tags.find((t) => !t.startsWith("ckboost:"))}</h2>
+                      )}
+                      <p>{intro}</p>
+                    </section>
+                    <div className={styles.people + " " + detail.people}>
+                      <div>
+                        <p>Proposed by</p>
+                        {proposer ? (
+                          <ContributorIdentity
+                            person={proposer}
+                            own={proposer.lockHash === state.account.lockHash}
+                            onTip={actionBusy ? undefined : directTip}
+                          />
+                        ) : (
+                          <span title={row.proposer.lockHash}>{row.proposer.name ?? "Anonymous"}</span>
+                        )}
+                      </div>
+                      <div>
+                        <p>Recipient</p>
+                        {recipient ? (
+                          <ContributorIdentity
+                            person={recipient}
+                            own={recipient.lockHash === state.account.lockHash}
+                            onTip={actionBusy ? undefined : directTip}
+                          />
+                        ) : (
+                          <span title={row.recipient.lockHash}>
+                            {state.peopleError ? "Address unavailable" : "Resolving recipient…"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {row.data.metadata.long_description && (
+                      <section>
+                        <h2>Contribution</h2>
+                        <div className={styles.contribution}>
+                          {state.descriptionLoading ? (
+                            <p><LoadingSkeleton label="Loading contribution…" lines={3}/></p>
+                          ) : state.descriptionError ? (
+                            <p className={common.error} role="alert">
+                              {state.localDescription ? "This description is unavailable in this browser. The on-chain summary is shown above." : "The contribution could not be loaded."}{" "}
+                              <button type="button" onClick={() => void state.retryDescription()}>
+                                Retry
+                              </button>
+                            </p>
+                          ) : state.localDescription ? (
+                            <ProposalText text={state.description ?? ""} />
+                          ) : (
+                            <ContributorRichText content={state.description || "No full description provided."} />
+                          )}
+                        </div>
+                      </section>
                     )}
-                  {(active || savedVote) && (!approvalOpen || busy) && approvalFeedback}
-                  {savedVote && (
-                    <RevampButton variant="secondary" disabled={actionBusy} onClick={() => void handleApproval("check")}>
-                      Check confirmation
-                    </RevampButton>
-                  )}
-                </div>
-              </article>
-              {showDiscussion && (
-                <ProposalDiscussion key={row.id + lockHash} {...socialProps}>
-                  <ProposalHistory state={state} row={row} grant={payment.grant} tips={tips} social={social.data} />
-                </ProposalDiscussion>
-              )}
+                    <section className={styles.requested + " " + detail.requested}>
+                      <h2>{payment.grant ? "Community tip paid" : "Requested community tip"}</h2>
+                      <ProposalRewards rewards={payment.grant?.rewards ?? row.rewards} />
+                      {row.status === "granted" &&
+                        !payment.grant &&
+                        (payment.error ? (
+                          <p role="alert">
+                            Payment could not be verified.{" "}
+                            <button type="button" onClick={() => void payment.retry()}>
+                              Retry payment
+                            </button>
+                          </p>
+                        ) : (
+                          <p role="status">
+                            {state.peopleError
+                              ? "Payment verification needs the recipient address."
+                              : "Verifying community payment…"}
+                          </p>
+                        ))}
+                    </section>
+                    {canReview && reviewKey && (
+                      <div className={styles.reviewActions}>
+                        <RevampButton disabled={actionBusy} onClick={() => {
+                          if (!deadlinePassed()) setApprove({key: reviewKey, terms});
+                        }}>
+                          {row.status === "pending" ? "Approve proposal" : "Endorse proposal"}
+                        </RevampButton>
+                        {rejectionKey && row.status === "pending" && (
+                          <RevampButton variant="secondary" disabled={actionBusy} onClick={() => {
+                            if (!deadlinePassed()) setReject(rejectionKey);
+                          }}>
+                            Reject proposal
+                          </RevampButton>
+                        )}
+                      </div>
+                    )}
+                    {!actionBusy && rejectionKey && lockHash && scope?.network === "testnet" && scope.client.addressPrefix === "ckt" &&
+                      (row.status === "expired" || row.status === "rejected") && (
+                        <CheckSavedRejection id={row.id} actor={lockHash} onOpen={() => setReject(rejectionKey)} />
+                      )}
+                    {(active || savedVote) && (!approvalOpen || busy) && approvalFeedback}
+                    {savedVote && (
+                      <RevampButton variant="secondary" disabled={actionBusy} onClick={() => void handleApproval("check")}>
+                        Check confirmation
+                      </RevampButton>
+                    )}
+                  </div>
+                </article>
+                {showDiscussion && (
+                  <ProposalDiscussion key={row.id + lockHash} {...socialProps}>
+                    <ProposalHistory state={state} row={row} grant={payment.grant} tips={tips} social={social.data} />
+                  </ProposalDiscussion>
+                )}
               </div>
-              <aside className={styles.detailAside}>
+              <aside className={styles.detailAside} hidden={showDiscussion && row.status === "granted"}>
                 {!underReview && row.status !== "granted" && (
                   <section className={styles.personal + " " + detail.personal}>
                     <div>
