@@ -4,10 +4,12 @@ import {useEffect, useEffectEvent, useRef, useState} from "react";
 import Link from "next/link";
 import {useQueryClient} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
+import {usePendingTransactions} from "@/lib/providers/pending-transaction-provider";
 import {beginTelegramLogin, openTelegramLogin} from "@/lib/revamp/hosted-telegram";
 import type {QaOnboardingPlan as Plan} from "@/lib/revamp/qa-onboarding-transactions";
 import {archiveReceipt, exclusive, readTelegramReceipt, unchanged, updateReceipt} from "./qa-telegram-login-receipts";
 import {IdentityView} from "./identity-view";
+import {SigningProgress, type SigningStage} from "./signing-progress";
 import {RevampButton, RevampTag} from "./ui";
 import styles from "./qa-telegram-login.module.css";
 
@@ -22,6 +24,7 @@ type Step =
 
 const amount = (shannons: string) => ccc.fixedPointToString(BigInt(shannons)) + " tCKB";
 const signIn = "Sign in to Telegram, then confirm the link in your wallet.";
+const transactionTitle = "Link Telegram";
 
 function feedback(reason: unknown) {
   if (reason instanceof Error && reason.name === "QuotaExceededError")
@@ -35,11 +38,13 @@ export function QaTelegramLogin({actor, verified, onConfirmed}: {
   actor: ccc.Hex; verified: boolean; onConfirmed: () => Promise<void>;
 }) {
   const signer = ccc.useSigner();
+  const {register} = usePendingTransactions();
   const cache = useQueryClient();
   const [step, setStep] = useState<Step>({kind:"initial"});
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState<SigningStage>();
   const [retry, setRetry] = useState(0);
   const session = useRef(0);
   const processing = useRef(false);
@@ -61,7 +66,7 @@ export function QaTelegramLogin({actor, verified, onConfirmed}: {
   useEffect(() => {
     const id = ++session.current;
     const active = () => id === session.current;
-    setStep({kind:"initial"}); setError(""); setMessage(""); setBusy(false);
+    setStep({kind:"initial"}); setError(""); setMessage(""); setBusy(false); setStage(undefined);
     processing.current = false;
     async function restore() {
       if (!signer) throw Error("Reconnect your Testnet wallet.");
@@ -137,6 +142,10 @@ export function QaTelegramLogin({actor, verified, onConfirmed}: {
     if (!signer || (step.kind !== "review" && step.kind !== "conflict")) return;
     const reviewed = step;
     void perform(async active => {
+      if (reviewed.kind === "review") {
+        setStage(reviewed.plan.phase === "preview" ? "preparing" :
+          reviewed.plan.phase === "broadcast-attempted" ? "confirming" : "submitting");
+      }
       const api = await transactions();
       await exclusive(reviewed.plan, async () => {
         if (!active()) return;
@@ -156,6 +165,7 @@ export function QaTelegramLogin({actor, verified, onConfirmed}: {
           if (result.status === "rejected") throw Error(result.message);
           if (result.status !== "confirmed") {setMessage(result.message); return;}
           updateReceipt(current, null);
+          register(current.transactionHash, {label:transactionTitle});
           setStep({kind:"confirmed"});
           void cache.invalidateQueries({queryKey:["revamp-profile"]});
           void cache.invalidateQueries({queryKey:["revamp-public-tipping"]});
@@ -180,10 +190,14 @@ export function QaTelegramLogin({actor, verified, onConfirmed}: {
           if (current.phase === "preview") {
             setMessage("Checking the transaction before opening your wallet…");
             save(await api.signQaOnboarding(signer, current, () => guard() && proof.expiresAt > Date.now(), () => {
-              if (active()) setMessage("Confirm the link in your wallet.");
+              if (active()) {
+                setStage("wallet");
+                setMessage("Confirm the link in your wallet.");
+              }
             }));
             if (!active()) return;
           }
+          setStage("submitting");
           setMessage("Your signature is saved. The QA service is verifying the link.");
           if (proof.expiresAt <= Date.now()) {
             setStep({kind:"retry"});
@@ -194,7 +208,11 @@ export function QaTelegramLogin({actor, verified, onConfirmed}: {
         }
         setMessage("Checking and submitting the signed transaction to CKB Testnet…");
         await api.submitQaOnboarding(signer, current, guard, save);
-        if (active()) setMessage("Waiting for six confirmations. No further signature is needed.");
+        register(current.transactionHash, {label:transactionTitle});
+        if (active()) {
+          setStage("confirming");
+          setMessage("Waiting for six confirmations. No further signature is needed.");
+        }
       });
     });
   }
@@ -222,7 +240,17 @@ export function QaTelegramLogin({actor, verified, onConfirmed}: {
     plan?.phase === "preview" ? "Continue to wallet" :
     plan?.phase === "owner-signed" && error ? "Retry verification" : "Continue submission";
 
-  return <IdentityView
+  // Telegram login itself isn't a transaction. Keep proof, tag, errors and
+  // recovery controls in this view. Only the CKB action goes to Transactions.
+  const progress = step.kind === "review" && stage && (busy || step.plan.phase !== "preview") &&
+    <SigningProgress title={transactionTitle} stage={submitted && !busy ? "confirming" : stage}
+      steps={["Check verification transaction", "Sign in your wallet", "Verify and submit to CKB", "Confirm on CKB"]}
+      txHash={step.plan.phase !== "preview" ? step.plan.transactionHash : undefined} hasReceipt
+      paused={!busy && (!submitted || !!error)}
+      detail={error ? "Check the saved receipt on the verification page." :
+        step.plan.phase === "owner-signed" ? "Waiting for QA verification. No further wallet signature is needed." :
+        !busy && step.plan.phase === "signed" ? "Signature saved. Continue from the verification page." : undefined}/>;
+  return <>{progress}<IdentityView
     message={<p>{message || description}</p>}
     tag={confirmed && <RevampTag pill tone="green">Verified</RevampTag>}
     actions={confirmed ? <RevampButton asChild><Link prefetch={false} href="/revamp/profile">My profile</Link></RevampButton> :
@@ -247,5 +275,5 @@ export function QaTelegramLogin({actor, verified, onConfirmed}: {
       </div>}
       {error && <p className={styles.error} role="alert">{error}</p>}
     </>}
-  />;
+  /></>;
 }

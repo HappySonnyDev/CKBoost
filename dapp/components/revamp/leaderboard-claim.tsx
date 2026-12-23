@@ -2,6 +2,7 @@
 import { SigningProgress, type SigningStage } from "./signing-progress";
 import { useEffect, useRef, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
+import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import type { ProfileReadScope } from "@/lib/revamp/profile-model";
 import { claimWalletDeclined, leaderboardClaimReceiptKey } from "@/lib/revamp/leaderboard-claim-key";
 import { formatRewardAmount, type AdminRewardPeriod } from "@/lib/revamp/admin-rewards-model";
@@ -49,6 +50,7 @@ const claimProgress: Record<LeaderboardClaimStatus, string> = {
 // by protocol, period and the connected recipient's allocation.
 export function LeaderboardClaimModal({ scope, period, allocation, address, onClose, onConfirmed, onNext, progress }: ClaimProps) {
   const signer = ccc.useSigner();
+  const {register} = usePendingTransactions();
   const actor = allocation.recipient.hash();
   const { amount, storageCkbShannons: storage } = allocation.payout;
   const native = scope.network === "testnet" ? "tCKB" : "CKB";
@@ -115,6 +117,7 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
         const done = await confirmLeaderboardClaim(scope, receipt, report);
         if (!mounted.current) return;
         if (done) {
+          register(receipt.transactionHash, {label: "Claim reward"});
           setConfirmed(true);
           onConfirmed(period.asset.kind);
         }
@@ -135,6 +138,7 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
             if (mounted.current) setAction(phase);
           }, report);
         } else return;
+        register(result.transactionHash, {label: "Claim reward"});
         if (!mounted.current) return;
         setSaved({ receipt: result, blocked: false });
         // The service can recognise a transaction already on chain while the
@@ -190,9 +194,10 @@ export function LeaderboardClaimModal({ scope, period, allocation, address, onCl
           onClick={() => void run(prepared ? "wallet" : "preview")}>{prepared ? "Continue to wallet" : "Review reward claim"}</RevampButton>}
     </div>;
   if (action || receipt) {
-    const stage = action ? stages[action] : confirmed ? "confirmed" : canSubmit ? "submitting" : "confirming";
-    return <SigningProgress title={confirmed ? "Reward claimed" : "Claim reward"} stage={stage}
-      paused={!busy && !confirmed} detail={status ?? undefined} error={issue}
+    const signedOnly = receipt?.phase === "signed" && !submissionSeen && !confirmed;
+    const stage = signedOnly ? "submitting" : action ? stages[action] : confirmed ? "confirmed" : "confirming";
+    return <SigningProgress title={confirmed ? "Reward claimed" : "Claim reward"} stage={stage} txHash={receipt?.transactionHash}
+      paused={(!busy && !confirmed) || (signedOnly && action === "check")} detail={status ?? undefined} error={issue}
       onClose={busy ? undefined : onClose}>
       <div className={styles.modalText}>
         {progress && <span>Reward {progress.position} of {progress.total} · {symbol}</span>}

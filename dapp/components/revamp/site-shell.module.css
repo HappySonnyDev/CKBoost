@@ -77,7 +77,6 @@
 .header .actions .theme { background: var(--ckb-background-raised); color: var(--ckb-text-primary); border: 0; }
 .header .actions .theme { border-radius: 8px; }
 .header .actions .theme:hover { background: var(--ckb-background-hover); }
-.pending { position: absolute; right: -4px; top: -4px; min-width: 18px; height: 18px; padding-inline: 4px; border-radius: 24px; background: var(--ckb-tag-amber-surface); color: var(--ckb-tag-amber-text); font-size: 12px; line-height: 18px; }
 .footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; padding: 24px max(72px, calc((100% - 1296px) / 2)); margin-top: auto; background: var(--ckb-background-surface); color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; }
 .footer div { white-space: pre; color: var(--ckb-text-secondary); }
 .footer a:hover { color: var(--ckb-text-link); text-decoration: underline; }
@@ -85,7 +84,7 @@
 .skip:not(:focus) { clip-path:inset(50%); }
 .skip:focus { top: 8px; }
 /* Allow for all four links and the full 128px Points label. */
-@media (max-width: 1279px) {
+@media (max-width: 1375px) {
   .header { gap: 24px; padding-inline: 24px; }
   .navigation a { padding-inline: 12px; }
   .actions { gap: 8px; }
@@ -168,7 +167,9 @@
 @media (max-width: 899px) {
   .header { flex-wrap: nowrap; justify-content: space-between; gap: 16px; padding: 4px 16px; }
   .brand { order: 0; }
-  .navigation, .actions { display: none; }
+  .navigation, .actions .walletGroup, .header .actions .theme { display: none; }
+  .actions { order: 0; }
+  .header .menuToggle { margin-left: 0; }
   .footer { padding-inline: 16px; }
   .header .menuToggle { display: inline-flex; }
 }

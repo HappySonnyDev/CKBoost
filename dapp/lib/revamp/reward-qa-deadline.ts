@@ -102,7 +102,7 @@ export async function submitRewardQaDeadline(signer:ccc.Signer,review:RewardQaDe
     check(!readRewardQaDeadlineReceipt(review.signerLockHash,review.campaignTypeId,storage),"This deadline transaction was already broadcast-attempted. Check its status; no automatic retry is allowed.");
     const hash=ccc.Transaction.from(args[0] as ccc.TransactionLike).hash();
     saveRewardQaDeadlineReceipt({version:1,profileHash:REWARD_QA_PROFILE,actor:review.signerLockHash,campaignTypeId:review.campaignTypeId,transactionHash:hash,newEndSeconds:review.newEndSeconds},storage);
-    registerPendingTransaction(hash,{label:"Extend QA campaign deadline",description:review.title,context:"revamp-reward-qa"});
+    registerPendingTransaction(hash,{actorLockHash:review.signerLockHash,label:"Extend QA campaign deadline",description:review.title,context:"revamp-reward-qa"});
    }
    onStage("broadcasting","Submitting the reviewed QA deadline update…");return fn.apply(key==="sendTransaction"?receiver:target,args);
   };return typeof fn==="function"?fn.bind(target):fn;}});
@@ -113,6 +113,6 @@ export async function submitRewardQaDeadline(signer:ccc.Signer,review:RewardQaDe
   // The existing service updates its already-bound SSRI instance; passing a
   // type ID here is the legacy, explicitly rejected overload.
   const hash=await service.updateCampaign(expected);
-  registerPendingTransaction(hash,{label:"Extend QA campaign deadline",description:review.title,context:"revamp-reward-qa"});return hash;
+  registerPendingTransaction(hash,{actorLockHash:review.signerLockHash,label:"Extend QA campaign deadline",description:review.title,context:"revamp-reward-qa"});return hash;
  }finally{busy.delete(signer);}
 }

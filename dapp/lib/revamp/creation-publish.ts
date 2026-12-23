@@ -284,7 +284,7 @@ export async function publishCreation(options:CreationPublishOptions):Promise<st
   await assertAccount();
   const txHash=funding?await service.updateCampaign(data,undefined,undefined,undefined,undefined,funding.funding):await service.updateCampaign(data,undefined,undefined);
   if (!sending) onStage("broadcast","Transaction sent to the network.");
-  registerPendingTransaction(txHash,{label:campaignTypeId?"Update campaign":"Launch campaign",description:model.title,context:"revamp-creation"});
+  registerPendingTransaction(txHash,{actorLockHash:options.expectedSignerLockHash,label:campaignTypeId?"Update campaign":"Launch campaign",description:model.title,context:"revamp-creation"});
   onStage("confirming","Waiting for CKB confirmation");
   return txHash;
 }

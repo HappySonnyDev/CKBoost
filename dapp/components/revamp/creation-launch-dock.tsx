@@ -109,6 +109,8 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onRe
   return <>
     {!closed && <ProgressDock title={title} label="Campaign publishing" controlsLabel="publishing"
       count={count} steps={steps} status={status} underReview={confirmed && !editing}
+      txHash={txHash} hasReceipt={!!txHash} unverified={!!txHash && !!launch.error && stage === "broadcast"}
+      onRetry={stage === "storage" && launch.error && !txHash ? onRetry : undefined}
       minimized={minimized} onMinimize={onMinimize} wallet={waitingForWallet}
       onCancel={canCancel ? onCancel : undefined} onClose={confirmed ? () => setClosedReceipt(receipt) : undefined}
       error={confirmed ? undefined : launch.error}>
@@ -116,7 +118,7 @@ export function LaunchDock({launch, editing, explorer, onMinimize, onCheck, onRe
         <ReferenceRow key={txHash} label="CKB transaction ID" id={txHash} explorer={explorer} compact={false}/>
         <button type="button" className={styles.cancel} onClick={onCheck}>{launch.error ? "Retry confirmation" : "Check confirmation"}</button>
       </div>}
-      {(launch.stage==="storage" || launch.stage==="wallet") && launch.error && !txHash && onRetry &&
+      {launch.stage==="wallet" && launch.error && !txHash && onRetry &&
         <button type="button" className={styles.cancel} onClick={onRetry}>Retry</button>}
       {confirmed && references && references.length > 0 && <div className={styles.events}>
         <strong>{launch.localContent?"Local QA event IDs":"Nostr event IDs"}</strong>

@@ -19,8 +19,8 @@ export function useRewardSigning(scope: object | null) {
     // The page already exposes errors and recovery actions in its live region.
     if (!busy && (error || (!confirmed && !receipt))) return null;
     const saved = receipt?.phase === "signed";
-    const stage = confirmed ? "confirmed" : busy ? active.stage : saved ? "submitting" : "confirming";
-    return <SigningProgress title={title} stage={stage}
+    const stage = confirmed ? "confirmed" : saved ? "submitting" : busy ? active.stage : "confirming";
+    return <SigningProgress title={title} stage={stage} txHash={receipt?.transactionHash} hasReceipt={!!receipt}
       paused={!busy && !confirmed}
       detail={!busy && !confirmed ? saved
         ? "Signature saved. Review the saved transaction on this page before submitting."

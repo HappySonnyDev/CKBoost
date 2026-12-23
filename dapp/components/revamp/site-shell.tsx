@@ -14,6 +14,7 @@ import { RevampButton, RevampIcon } from "./ui";
 import { darkSurfaceStyle } from "./tokens";
 import { ProfileMenuLabel, WalletFooter, WalletMenu } from "./wallet-menu";
 import { useRevampTheme } from "./theme";
+import { TransactionMonitor } from "./transaction-monitor";
 import { FigmaIcon } from "./figma-icon";
 import styles from "./site-shell.module.css";
 // Keep the dialog styles mounted across hot updates and lazy wallet chunks.
@@ -91,7 +92,6 @@ function WalletControls({account, isPlatformAdmin, activeCount, onOpenChange}: {
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
     ) : walletButton}
-    {account.isConnected && activeCount > 0 && <span aria-hidden className={styles.pending}>{activeCount}</span>}
     {notice && (
       <span className={styles.copyNotice} role={notice.failed ? "alert" : "status"}>{notice.message}</span>
     )}
@@ -150,7 +150,7 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
     <div className={styles.actions}>
       <WalletControls key={account.isConnected ? account.address ?? "connecting" : "disconnected"}
         account={account} isPlatformAdmin={isPlatformAdmin} activeCount={activeCount} onOpenChange={setWalletMenuOpen} />
-      {/* TODO: Add the notification bell when notifications are available. */}
+      {account.isConnected && <TransactionMonitor lockHash={account.lockHash}/>}
       <RevampButton variant="secondary" size="icon" className={styles.theme}
         onClick={toggleTheme} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}>
         <RevampIcon name={theme === "dark" ? "sun" : "moon"} />

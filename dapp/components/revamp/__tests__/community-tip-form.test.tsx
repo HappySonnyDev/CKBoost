@@ -399,7 +399,6 @@ describe("rejected local QA descriptions on the regular edit route", () => {
       .mockResolvedValueOnce({...prepared, action: "resubmit", expiresAt: renewedAt});
     mount(id);
     await review();
-    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
     const next = await screen.findByRole("button", {name: "Continue to wallet"});
     expect(next).toBeEnabled();
     expect(screen.getByText(/ UTC$/)).toHaveAttribute("datetime", new Date(expiresAt).toISOString());
@@ -428,7 +427,6 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     jest.mocked(prepareCommunityTipAction).mockResolvedValue({...prepared, action:"resubmit", expiresAt});
     mount(id);
     await review();
-    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
     const next = await screen.findByRole("button", {name: "Continue to wallet"});
     const clock = jest.spyOn(Date, "now").mockReturnValue(expiresAt + 1);
     try {
@@ -442,14 +440,13 @@ describe("rejected local QA descriptions on the regular edit route", () => {
   test("reuses its own matching event, rechecks it at signing and never silently falls back", async () => {
     mount(id);
     await review();
-    const next = await screen.findByRole("button", {name: "Review transaction"});
+    expect(screen.queryByRole("button", {name: "Review transaction"})).toBeNull();
     expect(local.readProposalDescription).toHaveBeenCalledWith(original, {actor, draft: {
       title: row.title, summary: row.summary, recipient: address, rewards: [{assetId: "ckb", amount: "100"}],
       expirationSeconds: "2592000",
     }});
-    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
-    fireEvent.click(next);
     const sign = await screen.findByRole("button", {name: "Continue to wallet"});
+    expect(prepareCommunityTipAction).toHaveBeenCalledTimes(1);
     expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "resubmit", {
       expectedActor: actor, row, draft: expect.objectContaining({descriptionNevent: original}),
     });
@@ -468,7 +465,7 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     const pasted = "\n" + row.summary + "\n ";
     fill("Contribution summary", pasted);
     await review();
-    await screen.findByRole("button", {name: "Review transaction"});
+    await screen.findByRole("button", {name: "Continue to wallet"});
     expect(local.readProposalDescription).toHaveBeenCalledWith(original, {actor,
       draft: expect.objectContaining({title: row.title, summary: row.summary, recipient: address}),
     });
@@ -476,7 +473,9 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     await waitFor(() => expect(screen.getByRole("button", {name: "Resubmit for review"})).toHaveFocus());
     expect(screen.getByLabelText("Contribution summary")).toHaveValue(pasted);
     expect(local.authorizeProposalComments).not.toHaveBeenCalled();
-    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    expect(prepareCommunityTipAction).toHaveBeenCalledTimes(1);
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
   });
 
   test("keeps the paragraph and link together in the new authorization and resubmission", async () => {
@@ -491,7 +490,6 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     fill("Contribution summary", " " + summary + "\n");
     await review();
     fireEvent.click(await screen.findByRole("button", {name: "Sign new version"}));
-    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
     await screen.findByRole("button", {name: "Continue to wallet"});
     expect(local.authorizeProposalComments).toHaveBeenCalledWith(mockSigner, actor,
       expect.objectContaining({summary}), expect.any(Function));
@@ -518,12 +516,11 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     expect(local.authorizeProposalComments).not.toHaveBeenCalled();
     expect(prepareCommunityTipAction).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", {name: "Sign new version"}));
-    await screen.findByRole("button", {name: "Review transaction"});
+    await screen.findByRole("button", {name: "Continue to wallet"});
     expect(local.authorizeProposalComments).toHaveBeenCalledWith(mockSigner, actor,
       expect.objectContaining({rewards: [{assetId: "ckb", amount: "101"}]}), expect.any(Function));
     fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
     await review();
-    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
     await screen.findByRole("button", {name: "Continue to wallet"});
     expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
     expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "resubmit", {
@@ -1127,20 +1124,19 @@ describe("isolated proposal comments", () => {
     const {sign, changeAccount} = await localReview();
     changeAccount({rows: []});
     fireEvent.click(sign);
-    await screen.findByRole("button", {name: "Review transaction"});
+    await screen.findByRole("button", {name: "Continue to wallet"});
     fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
     fireEvent.click(screen.getByRole("button", {name: "Submit for review"}));
     expect(screen.getByLabelText("Local Nostr event ID")).toHaveValue(description.reference);
     fireEvent.click(screen.getByRole("button", {name: "Verify saved description"}));
-    const review = await screen.findByRole("button", {name: "Review transaction"});
+    const wallet = await screen.findByRole("button", {name: "Continue to wallet"});
     expect(local.readProposalDescription).toHaveBeenCalledWith(description.reference, {
       actor, draft: expect.objectContaining({title: "QA local", summary: description.text, recipient: address}),
     });
     expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
     expect(local.storeProposalDescription).toHaveBeenCalledTimes(1);
-    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
-    fireEvent.click(review);
-    const wallet = await screen.findByRole("button", {name: "Continue to wallet"});
+    expect(prepareCommunityTipAction).toHaveBeenCalledTimes(2);
+    expect(transport.sign).not.toHaveBeenCalled();
     localStorage.setItem(lastKey, other);
     transport.read.mockReturnValue({...attempted, campaignTypeId: other});
     fireEvent.click(wallet);
@@ -1168,17 +1164,18 @@ describe("isolated proposal comments", () => {
     expect(transport.sign).not.toHaveBeenCalled();
   });
 
-  test("requires two independent reviews, and never signs after a failed local re-read", async () => {
+  test("combines verified content and costs in one chain review and rechecks the event before signing", async () => {
     const {sign} = await localReview();
     expect(screen.getByText("Requested reward · 100 CKB")).toBeInTheDocument();
     expect(screen.getByText("Proposal expiration · 1 month")).toBeInTheDocument();
     fireEvent.click(sign);
-    const review = await screen.findByRole("button", {name:"Review transaction"});
-    expect(screen.getByText("Requested reward · 100 CKB")).toBeInTheDocument();
-    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
-    expect(local.storeProposalDescription).toHaveBeenCalledWith(authorization, expect.any(Function));
-    fireEvent.click(review);
     const wallet = await screen.findByRole("button", {name:"Continue to wallet"});
+    expect(screen.queryByText("Review verified description")).toBeNull();
+    expect(screen.queryByRole("button", {name:"Review transaction"})).toBeNull();
+    expect(screen.getByText("Requested reward · 100 CKB")).toBeInTheDocument();
+    expect(screen.getByText(/Network fee/)).toBeVisible();
+    expect(prepareCommunityTipAction).toHaveBeenCalledTimes(1);
+    expect(local.storeProposalDescription).toHaveBeenCalledWith(authorization, expect.any(Function));
     expect(screen.getByText("Verified local Nostr event")).toBeInTheDocument();
     expect(screen.getByText("Proposal expiration · 1 month")).toBeInTheDocument();
     expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "create", expect.objectContaining({
@@ -1199,11 +1196,12 @@ describe("isolated proposal comments", () => {
       new Promise((_resolve, fail) => { dispatch = onRequest!; reject = fail; }));
     const {sign} = await localReview();
     fireEvent.click(sign);
-    fireEvent.click(await screen.findByRole("button", {name: "Review transaction"}));
     fireEvent.click(await screen.findByRole("button", {name: "Continue to wallet"}));
     expect(await screen.findByText(/Checking the transaction before/)).toBeVisible();
-    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
+    expect(screen.queryByText("Confirm the transaction in your wallet")).toBeNull();
     act(() => dispatch());
+    expect(screen.getByText("Confirm the transaction in your wallet")).toBeVisible();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
     fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
     expect(screen.getByText(/Reject the signature request in your wallet/)).toBeVisible();

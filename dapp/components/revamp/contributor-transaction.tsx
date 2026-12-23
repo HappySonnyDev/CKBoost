@@ -2,8 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import type { useContributorSubmit } from "@/lib/revamp/contributor-hooks";
-import { LaunchSteps, ProgressWheel } from "./publication-steps";
-import { SigningPortal } from "./signing-tray";
+import { ProgressDock } from "./signing-progress";
 import { RevampButton } from "./ui";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { ContributorCopyButton } from "./contributor-evidence";
@@ -43,16 +42,14 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
     checkingSigned ? "Checking your signed submission…" :
     preparing ? "Preparing your submission…" :
     tx.stage==="uploading" ? "Uploading quest response…" : tx.stage==="signing" ? "Waiting for wallet signature" : tx.stage==="broadcasting" ? "Sending transaction to CKB…" : tx.stage==="submitted" ? "Waiting for CKB confirmation" : tx.stage==="confirmed" ? "Quest submitted · Pending review" : "Submission needs attention.";
-  return <SigningPortal><aside data-signing-progress="" data-operation={tx.operation} className={`${styles.dock} ${tx.stage==="confirmed"?styles.dockConfirmed:""}`} aria-label={`Quest #${tx.questId} submission${deleting ? " deletion" : ""} progress`} aria-live="polite">
-    <div className={styles.dockHeader}>
-      <ProgressWheel count={progress} steps={labels} label={`${progress} of 4 steps complete`}/>
-      <div className={styles.dockHeading}><h2>{deleting ? "Delete submission" : "Quest submission"}</h2><p className={styles.dockSummary}>{subtitle}</p></div><div className={styles.dockControls}>
-      {canCancel && <button type="button" onClick={submission.cancel}>Cancel</button>}
-      {(tx.minimized || tx.stage!=="confirmed") && <button onClick={submission.minimize} aria-expanded={!tx.minimized} aria-label={tx.minimized ? "Expand submission progress" : "Minimize submission progress"}>{tx.minimized ? "+" : <img src="/assets/revamp/contributor-minimize.svg" alt="" width="16" height="16"/>}</button>}
-      {(tx.stage==="confirmed" || (tx.stage==="error" && !tx.txHash)) && <button ref={close} onClick={submission.dismiss} aria-label="Close submission progress"><img src="/assets/revamp/contributor-close.svg" alt="" width="16" height="16"/></button>}
-    </div></div>
-    {!tx.minimized && <div className={styles.dockBody}>{tx.stage!=="confirmed" && <LaunchSteps steps={labels} count={progress}
-      unverified={unverified} failed={!unverified && tx.stage==="error"} paused={tx.cancelling}/>}
+  const canClose = tx.stage === "confirmed" ? !tx.minimized : tx.stage === "error" && !tx.txHash;
+  return <ProgressDock title={deleting ? "Delete submission" : "Quest submission"}
+      label={`Quest #${tx.questId} submission${deleting ? " deletion" : ""}`} controlsLabel="submission"
+      steps={labels} count={progress} status={tx.checking ? "Checking confirmation…" : subtitle} txHash={tx.txHash} hasReceipt={!!tx.txHash}
+      unverified={unverified} error={tx.error} paused={tx.cancelling}
+      minimized={tx.minimized} onMinimize={submission.minimize}
+      onCancel={canCancel ? submission.cancel : undefined}
+      closeRef={close} onClose={canClose ? submission.dismiss : undefined}>
       {!deleting && tx.stage==="confirmed" && tx.neventId && <div className={`${styles.reference} ${responseStyles.reference}`}>
         <strong>Nostr event IDs</strong>
         <div className={styles.responseReference}>
@@ -74,7 +71,6 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
           </div>
         </div>}
       {tx.message && <p role="status" className={styles.dockSummary}>{tx.message}</p>}
-      {tx.error && <p className={styles.error} role="alert">{tx.error}</p>}
       {tx.receiptChanged ? <RevampButton variant="secondary" size="small" onClick={()=>window.location.reload()}>Refresh campaign</RevampButton>
       : (tx.stage==="error" || (tx.stage==="submitted" && (deleting || tx.checking!=null))) && tx.txHash && (
         <RevampButton variant="secondary" size="small" aria-disabled={tx.checking || undefined}
@@ -84,8 +80,7 @@ export function ContributorTransactionDock({submission}:{submission:ReturnType<t
             checkingFrom.current=event.currentTarget===document.activeElement ? tx.txHash??null : null;
             void submission.retry();
           }}>
-          {tx.checking ? <span role="status">Checking confirmation…</span> : deleting ? "Check confirmation" : "Retry confirmation"}
+          {tx.checking ? "Checking…" : deleting ? "Check confirmation" : "Retry confirmation"}
         </RevampButton>)}
-    </div>}
-  </aside></SigningPortal>;
+  </ProgressDock>;
 }

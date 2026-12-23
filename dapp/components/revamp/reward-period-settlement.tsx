@@ -167,7 +167,7 @@ export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
         </dl><p>Storage and record capacity are separate from reward amounts.{showInstructions&&" The connected Admin wallet funds this transaction. Review its final fee in your wallet."}</p></div>
       </>}
       {error&&<p className={styles.error} role="alert">{error}</p>}
-      {hash&&<div className={styles.transaction}><span>Settlement transaction</span><code>{hash}</code>{!completed&&!inProgress&&
+      {hash&&!progress&&<div className={styles.transaction}><span>Settlement transaction</span><code>{hash}</code>{!completed&&!inProgress&&
         <p role="status" className={styles.notice}>{phase==="awaiting"&&props.confirmationNotice
           ? props.confirmationNotice
           : savedAction ? "Review the saved transaction before its first submission. No new signature is needed."
@@ -180,7 +180,8 @@ export function RewardPeriodSettlement(props:RewardPeriodSettlementProps) {
           <div><dt>Unallocated</dt><dd>{amount(settled.remainderAmount,period.asset.decimals)} {period.asset.symbol}</dd></div>
         </dl>}
       </div>}
-      {progress && <SigningProgress title="Reward settlement" stage={progress[0]} detail={progress[1]}/>}
+      {progress && <SigningProgress title="Reward settlement" stage={progress[0]} detail={progress[1]}
+        txHash={props.transactionHash ?? undefined} paused={phase === "signed"}/>}
       {!completed&&<div className={styles.actions}>{hash?<>
         <RevampButton variant="secondary" disabled={busy} onClick={()=>void act("check")}>Check confirmation</RevampButton>
         {savedAction&&<RevampButton disabled={busy} onClick={()=>void act("saved")}>{savedAction.label}</RevampButton>}

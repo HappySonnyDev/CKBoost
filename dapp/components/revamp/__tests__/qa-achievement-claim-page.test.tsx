@@ -10,6 +10,8 @@ import D08WinRoute, { dynamic as d08Mode } from "@/app/revamp/admin/rewards/achi
 import D05WinRoute, { dynamic as d05Mode } from "@/app/revamp/admin/rewards/achievements/first-win/claim/d05/page";
 
 const mockRuntime = jest.fn();
+const mockRegister = jest.fn();
+jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:()=>({register:mockRegister})}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs", () => ({ getIsolatedRuntime: () => mockRuntime() }));
 jest.mock("next/navigation", () => ({ notFound: () => { throw Error("404"); } }));
 
@@ -78,6 +80,7 @@ test("explicit review checks eligibility; admin signature is saved without broad
   expect(claim.signQaAchievementClaimAdmin).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Sign admin approval" }));
   await screen.findByText(/Administrator approval is saved/);
+  expect(mockRegister).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Confirm & sign" })).toBeDisabled();
   expect(screen.getByLabelText("Contributor wallet address")).toBeDisabled();
   expect(claim.signQaAchievementClaimContributor).not.toHaveBeenCalled();
@@ -97,6 +100,7 @@ test("contributor explicitly signs before a single broadcast; duplicate clicks c
   await act(async () => { mockReceipt = saved("contributor-signed"); complete(mockReceipt); });
   await screen.findByRole("button", { name: "Check confirmation" });
   expect(claim.broadcastQaAchievementClaim).toHaveBeenCalledTimes(1);
+  expect(mockRegister).toHaveBeenCalledWith(prepared.transactionHash,{label:"First Submission claim"});
   expect(claim.signQaAchievementClaimAdmin).not.toHaveBeenCalled();
 });
 

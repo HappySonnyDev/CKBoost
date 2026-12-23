@@ -254,7 +254,7 @@ export async function broadcastWorkflowInitialization(signer:ccc.Signer,guard:Gu
   }});
   const result=await proxy.sendTransaction(tx);
   check(attempted&&result===receipt.transactionHash,"The node returned a different hash or bypassed the final submission check. Keep the receipt.");
-  registerPendingTransaction(result,{label:"Initialize QA campaign reward pool",context:"revamp-reward-workflow"});return attempted;
+  registerPendingTransaction(result,{actorLockHash:receipt.ownerLockHash,label:"Initialize QA campaign reward pool",context:"revamp-reward-workflow"});return attempted;
 });}
 export async function checkWorkflowInitialization(client:ccc.Client,receipt:WorkflowInitializationReceipt,guard:Guard=()=>true){
   const reviewed=validateWorkflowInitialization(receipt);current(guard);check(client.addressPrefix==="ckt","Use the independent QA Testnet client.");

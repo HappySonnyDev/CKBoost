@@ -76,7 +76,7 @@ export function createWorkflowSignedAction<P extends WorkflowActionIdentity,R ex
       return typeof fn==="function"?fn.bind(key==="sendTransaction"?receiver:target):fn;
     }});
     const result=await proxy.sendTransaction(tx);check(attempted&&result===receipt.transactionHash,"The node returned a different hash or bypassed the final submission check. Keep the receipt.");
-    registerPendingTransaction(result,{label:definition.label,context:"revamp-reward-workflow"});return attempted;
+    registerPendingTransaction(result,{actorLockHash:receipt.actorLockHash,label:definition.label,context:"revamp-reward-workflow"});return attempted;
   });}
   async function confirmation(client:ccc.Client,receipt:R,guard:Guard=()=>true){
     const {tx}=definition.validate(receipt);current(guard);check(client.addressPrefix==="ckt","Use the independent QA Testnet client.");

@@ -144,7 +144,7 @@ export function RewardQaWorkspace({campaignTypeId}:{campaignTypeId?:string}) {
     <p>The organizer publishes tCKB and Points together after the campaign ends. Each winner collects their own allocation in one claim.</p>:reviewerCase?
     <p>This campaign uses its own reviewer permissions. Only the accepted Edit reviewer can close it without winners. There are no rewards to fund, claim or return.</p>:
     <p>Reward reviewer invitations use the separate QA reward pool. Campaign editing and submission review keep their current permissions. Native bonus funding, result publication and winner claims use the separate QA reward pool. Non-native reward integration remains separate.</p>}</section>
-  {busy && view && <SigningProgress title="Extend campaign deadline" stage={view.receipt ? "confirming" : view.stage ?? "preparing"}
+  {busy && view && <SigningProgress title="Extend campaign deadline" txHash={view.receipt?.transactionHash} stage={view.receipt ? "confirming" : view.stage ?? "preparing"}
     detail={view.receipt ? undefined : view.progress}/>}
   <Dialog.Root open={!busy && Boolean(view?.review)} onOpenChange={value=>{if(!value&&!busy)setState(null);}}><Dialog.Portal container={portalContainer??undefined}><Dialog.Overlay className={styles.overlay}/><Dialog.Content className={styles.modal} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onInteractOutside={event=>{if(busy)event.preventDefault();}}>
    <Dialog.Title>Extend campaign deadline</Dialog.Title><Dialog.Description>This updates the current QA campaign. Your wallet will confirm the transaction.</Dialog.Description>

@@ -2,7 +2,7 @@
 import { FigmaIcon } from "./figma-icon";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {Breadcrumb} from "./breadcrumb";
-import {type ReactNode, useEffect, useMemo, useRef, useState} from "react";
+import {type ReactNode, useEffect, useId, useMemo, useRef, useState} from "react";
 import {tipExpirationOptions} from "@/lib/revamp/tip-expiration-options";
 import Link from "next/link";
 import {useRouter} from "next/navigation";
@@ -143,9 +143,13 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const missingAmount = Boolean(errors.rewards && !Object.keys(errors).some(key => key.startsWith("reward-")));
   const [review, setReview] = useState(false);
+  const formId = useId();
+  const [attempt, setAttempt] = useState(0);
+  const flowId = `${formId}-${attempt}`;
+  const transactionTitle = tipId ? "Resubmit proposal" : "Submit tip proposal";
   const [progress, setProgress] = useState<0 | 1 | 2 | 3 | "preparing" | null>(null);
-  const [localStage, setLocalStage] = useState<"comments" | "description" | null>(null);
-  const [verified, setVerified] = useState<{reference: string; text: string} | null>(null);
+  const [reviewComments, setReviewComments] = useState(false);
+  const [verified, setVerified] = useState<string | null>(null);
   const [localReference, setLocalReference] = useState("");
   const [prepared, setPrepared] = useState<CommunityTipPrepared | null>(null);
   const [receipt, setReceipt] = useState<CommunityTipReceipt | null>(null);
@@ -213,7 +217,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     generation.current++;
     running.current = false;
     setProgress(null);
-    setLocalStage(null);
+    setReviewComments(false);
     setVerified(null);
     setReview(false);
     setPrepared(null);
@@ -353,7 +357,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     setBusy(false);
     setReview(false);
     setProgress(null);
-    setLocalStage(null);
+    setReviewComments(false);
     setVerified(null);
     setPrepared(null);
     setError(null);
@@ -371,8 +375,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
       if (!guard()) return;
       if (result.text !== draft.summary) throw new Error("The verified description does not match your proposal.");
       setLocalReference(result.reference);
-      setVerified(result);
-      setLocalStage("description");
+      await prepareUnsigned(guard, result.reference);
     });
   }
 
@@ -385,7 +388,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     if (!saved || saved.action === "reject") return false;
     setPrepared(null);
     setVerified(null);
-    setLocalStage(null);
+    setReviewComments(false);
     setReceipt(saved);
     return true;
   }
@@ -398,15 +401,32 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   }
 
   function resumeDescription() {
-    if (!canWrite || !actor || tipId || busy || receipt || localStage !== "comments" || !qaProposalStorageEnabled()) return;
-    void run(async () => {
+    if (!canWrite || !actor || tipId || busy || receipt || !reviewComments || !qaProposalStorageEnabled()) return;
+    void run(async (guard) => {
       if (resumePendingTransaction()) return;
       if (!state.rows || state.error || state.loading) throw new Error("Wait for existing proposals to load before resuming.");
-      const reference = localReference.trim();
-      checkDescription(reference);
-      setVerified({reference, text: draft.summary});
-      setLocalStage("description");
+      await prepareUnsigned(guard, localReference.trim());
     });
+  }
+
+  // Verification only prepares an unsigned preview. Include the verified
+  // event alongside actual fees and expiry, then require a separate wallet
+  // action and re-read the event once more before requesting a signature.
+  async function prepareUnsigned(guard: () => boolean, reference: string | null) {
+    if (!guard() || !scope || !signer || !actor || !canWrite || !mayEdit || receipt) return;
+    if (reference !== null) {
+      if (resumePendingTransaction()) return;
+      checkDescription(reference);
+    }
+    setVerified(reference);
+    setReviewComments(false);
+    const action = tipId ? "resubmit" : "create";
+    const payload = reference !== null ? {...draft, descriptionNevent: reference} : draft;
+    const next = await prepareCommunityTipAction(scope, signer, action, {draft: payload, row: tipId ? row ?? undefined : undefined, expectedActor: actor});
+    if (!guard()) return;
+    if (next.actorLockHash !== actor || next.action !== action || (tipId && next.campaignTypeId !== tipId))
+      throw new Error("The wallet or proposal changed. Review it again.");
+    setPrepared(next);
   }
 
   function prepare() {
@@ -415,13 +435,14 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     focusInvalid.current = Object.keys(found).length > 0;
     setErrors(found);
     if (focusInvalid.current) return;
+    if (!review) setAttempt(value => value + 1);
     setReview(true);
     setPrepared(null);
     // Resubmissions do not inherit the new form's query string. A previous QA
     // reference must be verified or explicitly replaced, never silently dropped.
     if (priorReference && !verified) {
-      setLocalStage("comments");
-      void run(async () => {
+      setReviewComments(true);
+      void run(async (guard) => {
         if (resumePendingTransaction()) return;
         if (!qaProposalStorageEnabled()) throw new Error("Local proposal storage is unavailable on this site.");
         const reference = localReference || priorReference;
@@ -433,30 +454,16 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
           if (reference === priorReference && error instanceof ProposalDraftMismatch) return;
           throw error;
         }
-        setVerified({reference, text: draft.summary});
-        setLocalStage("description");
+        await prepareUnsigned(guard, reference);
       });
       return;
     }
     if (!tipId && !verified && new URLSearchParams(window.location.search).get("qaComments") === "local") {
-      setLocalStage("comments");
+      setReviewComments(true);
       if (!qaProposalStorageEnabled()) setError("Local proposal storage is unavailable on this site.");
       return;
     }
-    setLocalStage(null);
-    void run(async (guard) => {
-      if (verified) {
-        if (resumePendingTransaction()) return;
-        checkDescription(verified.reference);
-      }
-      const action = tipId ? "resubmit" : "create";
-      const payload = verified ? {...draft, descriptionNevent: verified.reference} : draft;
-      const next = await prepareCommunityTipAction(scope, signer, action, {draft: payload, row: tipId ? row ?? undefined : undefined, expectedActor: actor});
-      if (!guard()) return;
-      if (next.actorLockHash !== actor || next.action !== action || (tipId && next.campaignTypeId !== tipId))
-        throw new Error("The wallet or proposal changed. Review it again.");
-      setPrepared(next);
-    });
+    void run(guard => prepareUnsigned(guard, verified));
   }
 
   function submit() {
@@ -470,7 +477,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
           markExpired();
           return;
         }
-        if (verified) checkDescription(verified.reference);
+        if (verified) checkDescription(verified);
         if (!tipId) localStorage.setItem(lastKey, prepared.campaignTypeId);
         setProgress("preparing");
         setNotice("Checking the transaction before requesting a signature…");
@@ -826,22 +833,21 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
             </div>
           </form>
         )}
-        {progress === 0 || progress === 1 || (verified && (progress === 2 || progress === 3)) ? (
-          <ProposalProgress step={progress} onCancel={closeReview} />
+        {progress === 0 || progress === 1 || (verified && progress !== null) ? (
+          <ProposalProgress step={progress} onCancel={closeReview} flowId={flowId} title={transactionTitle}
+            txHash={receipt?.transactionHash}/>
         ) : progress !== null ? (
-          <SigningProgress title={tipId ? "Resubmit proposal" : "Submit tip proposal"}
+          <SigningProgress title={transactionTitle} flowId={flowId}
             stage={progress === 2 ? "wallet" : progress === 3 ? "submitting" : progress}
             detail={notice ?? undefined} txHash={receipt?.transactionHash}/>
-        ) : review && localStage ? (
-          <CommunityModal title={verified ? "Review verified description" : "Review proposal"} onClose={closeReview}>
+        ) : review && reviewComments ? (
+          <CommunityModal title="Review proposal" onClose={closeReview}>
             <div className={common.modalText}>
               <h3>{draft.title}</h3>
               <p>Recipient {draft.recipient}</p>
-              <p style={{whiteSpace: "pre-wrap"}}>{verified?.text ?? draft.summary}</p>
+              <p style={{whiteSpace: "pre-wrap"}}>{draft.summary}</p>
               {proposalTerms}
-              {verified ? (
-                <details><summary>Verified local Nostr event</summary><code>{verified.reference}</code></details>
-              ) : priorReference ? (
+              {priorReference ? (
                 <>
                   <p>{error
                     ? "Check the original draft and browser before signing a new version."
@@ -874,19 +880,17 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
             <div className={common.modalActions}>
               <RevampButton variant="secondary" onClick={closeReview}>Cancel</RevampButton>
               <RevampButton disabled={busy || !canWrite || !mayEdit || !qaProposalStorageEnabled()}
-                onClick={verified ? prepare : !priorReference && localReference.trim() ? resumeDescription : initializeComments}>
-                {verified ? "Review transaction" : priorReference ? "Sign new version" : localReference.trim() ? "Verify saved description" : "Sign comments request"}
+                onClick={!priorReference && localReference.trim() ? resumeDescription : initializeComments}>
+                {priorReference ? "Sign new version" : localReference.trim() ? "Verify saved description" : "Sign comments request"}
               </RevampButton>
             </div>
           </CommunityModal>
         ) : review && (
-          <ProposalTransactionPanel receipt={receipt} busy={busy} notice={notice} error={error} onClose={closeReview}>
+          <ProposalTransactionPanel receipt={receipt} busy={busy} notice={notice} error={error} onClose={closeReview}
+            flowId={flowId} title={transactionTitle}>
             <div className={common.modalText}>
               {receipt ? (
                 <>
-                  <p>
-                    Transaction <code>{receipt.transactionHash}</code>
-                  </p>
                   <p>
                     {receipt.phase === "signed"
                       ? "Your signature is saved."
@@ -906,7 +910,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                       </time>. The duration starts when you prepare the transaction.
                     </p>
                   )}
-                  {verified && <details><summary>Verified local Nostr event</summary><code>{verified.reference}</code></details>}
+                  {verified && <details><summary>Verified local Nostr event</summary><code>{verified}</code></details>}
                   {prepared && (
                     <details style={{overflowWrap: "anywhere"}}>
                       <summary>Transaction details</summary>
@@ -957,6 +961,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                 </>
               ) : prepared ? (
                 <>
+                  {verified && <RevampButton variant="secondary" disabled={busy} onClick={closeReview}>Cancel</RevampButton>}
                   {deadline !== null && (
                     <RevampButton variant="secondary" disabled={busy || !canWrite || !mayEdit} onClick={prepare}>
                       Refresh preview
@@ -981,17 +986,18 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   );
 }
 
-function ProposalTransactionPanel({receipt, busy, notice, error, onClose, children}: {
+function ProposalTransactionPanel({receipt, busy, notice, error, onClose, children, flowId, title}: {
+  flowId: string; title: string;
   receipt: CommunityTipReceipt | null; busy: boolean; onClose: () => void; children: ReactNode;
   notice: string | null; error: string | null;
 }) {
   if (!receipt) return <CommunityModal title="Review proposal transaction" busy={busy} onClose={onClose}>
     {children}
   </CommunityModal>;
-  const signed = !busy && receipt.phase === "signed";
-  return <SigningProgress title="Proposal transaction" stage={signed ? "submitting" : "confirming"}
+  const signed = receipt.phase === "signed";
+  return <SigningProgress title={title} flowId={flowId} txHash={receipt.transactionHash} stage={signed ? "submitting" : "confirming"}
     paused={signed} error={error} onClose={busy ? undefined : onClose}
-    detail={notice ?? (signed ? "Signature saved. Check the proposal before submission." : undefined)}>
+    detail={notice ?? (signed ? busy ? "Checking the saved transaction…" : "Signature saved. Check the proposal before submission." : undefined)}>
     {children}
   </SigningProgress>;
 }

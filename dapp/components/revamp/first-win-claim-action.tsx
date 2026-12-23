@@ -4,6 +4,7 @@ import { SigningProgress, type SigningStage } from "./signing-progress";
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ccc } from "@ckb-ccc/connector-react";
+import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { getIsolatedRuntime } from "@/lib/ckb/isolated-runtime.mjs";
 import {
   QA_ACHIEVEMENTS_PROFILE, QA_ACHIEVEMENTS_PROTOCOL, QA_FIRST_WIN_REGISTRY,
@@ -44,7 +45,7 @@ type Receipt = QaFirstWinClaimReceipt | QaTelegramBadgeClaimReceipt | QaAchievem
 type Action = "load" | "refresh" | "review" | "sign" | "submit";
 type View =
   | { kind: "unapproved" | "waiting" | "confirmed" }
-  | { kind: "checking" | "error" | "tracking"; message: string; detail?: string }
+  | { kind: "checking" | "error" | "tracking"; message: string; detail?: string; txHash?: string }
   | { kind: "ready" | "review"; receipt: Receipt };
 
 const confirmationDetail = "This badge will appear in Claimed after six confirmations.";
@@ -108,6 +109,7 @@ function ClaimAction({ address, onConfirmed, claim, renderInfo }: Props & { clai
 
 function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props, "address"> & { signer: ccc.Signer; claim: Claim }) {
   const { address } = claim;
+  const {register} = usePendingTransactions();
   const client = signer.client;
   const [stage, setStage] = useState<SigningStage>();
   const [view, setView] = useState<View>({ kind: "checking", message: "Checking approval…" });
@@ -141,6 +143,7 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
     const confirming = action === "refresh" && tracked.current !== null;
     setStage(action === "sign" ? "preparing" : action === "submit" ? "submitting" : confirming ? "confirming" : undefined);
     setView({ kind: "checking", detail: confirming ? confirmationDetail : undefined,
+      txHash: confirming ? tracked.current ?? undefined : action === "submit" ? reviewed?.transactionHash : undefined,
       message: action === "sign" ? "Checking your claim before signing…" : action === "submit" ?
         "Checking your signed claim…" : confirming ? "Checking confirmation…" : "Checking approval…" });
     try {
@@ -200,8 +203,9 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
             JSON.stringify(saved(claim)) !== JSON.stringify(signed)) throw Error("Check your saved claim before submitting.");
         setView({ kind: "review", receipt: signed });
       } else if (action === "submit" && receipt.phase === "contributor-signed") {
-        setView({ kind: "checking", message: "Submitting your signed claim…", detail: "After submission, you can check confirmation here." });
-        await claim.broadcast(signer, address, current);
+        setView({ kind: "checking", txHash: receipt.transactionHash, message: "Submitting your signed claim…", detail: "After submission, you can check confirmation here." });
+        const attempted = await claim.broadcast(signer, address, current);
+        register(attempted.transactionHash, {label:claim.title + " claim"});
         if (!current()) return;
         tracked.current = receipt.transactionHash;
         setView({ kind: "tracking", message: "Claim submitted. Check for six confirmations." });
@@ -211,7 +215,7 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
     } finally {
       if (active.current === token) active.current = null;
     }
-  }, [address, signer, client, claim]);
+  }, [address, signer, client, claim, register]);
 
   useLayoutEffect(() => {
     const key = claim.key(address);
@@ -239,7 +243,7 @@ function ContributorClaim({ signer, claim, onConfirmed, renderInfo }: Omit<Props
       <span>Refresh after approval on this device.</span>
     </>}
     {view.kind === "confirmed" && <span role="status">Badge claimed</span>}
-    {view.kind === "checking" && stage ? <SigningProgress title={claim.title + " claim"} stage={stage}
+    {view.kind === "checking" && stage ? <SigningProgress title={claim.title + " claim"} stage={stage} txHash={view.txHash} flowId={reviewId}
       detail={stage === "preparing" ? undefined : view.message}/> :
       "message" in view && <span ref={statusTarget} tabIndex={-1} role={view.kind === "error" ? "alert" : "status"}>{view.message}</span>}
     {view.kind === "review" && <>

@@ -11,6 +11,8 @@ import {DirectTipModal,ProfileTipButton} from "../personal-tip";
 
 let mockAccount: {address:string|null;lockHash:ccc.Hex|null;isConnected:boolean};
 const mockSigner={getRecommendedAddressObj:jest.fn()};
+const mockRegister=jest.fn();
+jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:()=>({register:mockRegister})}));
 jest.mock("@ckb-ccc/connector-react",()=>({
   ccc:{...jest.requireActual("@ckb-ccc/core"),useSigner:()=>mockSigner,useCcc:()=>({open:jest.fn()})},
 }));
@@ -196,7 +198,10 @@ test("tracks a personal tip from preflight to confirmation without opening anoth
   await act(async()=>signed());
   progress(2);
   fireEvent.click(screen.getByRole("button",{name:"Expand signing progress"}));
+  expect(screen.getByText(f.receipt.transactionHash)).toBeVisible();
+  expect(mockRegister).not.toHaveBeenCalled();
   await act(async()=>submitted());
+  expect(mockRegister).toHaveBeenCalledWith(f.receipt.transactionHash,{label:"Send personal tip"});
   progress(3);
   expect(screen.getByRole("button",{name:"Check confirmation"})).toBeEnabled();
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -228,6 +233,7 @@ test("closure between signing and broadcast leaves the signed tip checkable with
   expect(await screen.findByText(/Six confirmations could not be verified/)).toBeVisible();
   expect(screen.queryByText(/Awaiting six confirmations/)).toBeNull();
   expect(localStorage.getItem(f.key)).toBe(JSON.stringify(f.receipt));
+  expect(mockRegister).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Check confirmation"));
   expect(await screen.findByText("Done")).toBeEnabled();
   expect(signPersonalTip).toHaveBeenCalledTimes(1);

@@ -19,7 +19,6 @@ import { CreationDraftDialog, CreationTemplatesMenu, SaveTemplateDialog, LeaveCa
 import { creationBlocker } from "./creation-blocker";
 import { ccc } from "@ckb-ccc/connector-react";
 import { CampaignData, ConnectedTypeID } from "ssri-ckboost/types";
-import {registerPendingTransaction} from "@/lib/pending-transactions";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { useNostrFetch } from "@/hooks/use-nostr-fetch";
 import { useNostrStorage } from "@/hooks/use-nostr-storage";
@@ -558,7 +557,7 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
         onSubmissionAttempt:txHash=>{
           saveReceipt(txHash);
           if(currentOperation())setLaunch(value=>value?{...value,txHash,references,stage:"broadcast",detail:"Sending transaction to CKB…"}:value);
-          registerPendingTransaction(txHash,{label:campaignTypeId?"Update campaign":needsFunding?"Fund & Launch campaign":"Launch campaign",context:"revamp-creation"});
+          pending.register(txHash,{label:campaignTypeId?"Update campaign":needsFunding?"Fund & Launch campaign":"Launch campaign",context:"revamp-creation"});
         },
         onSubmissionRejected:txHash=>{
           const key=`${scope}:receipt`;

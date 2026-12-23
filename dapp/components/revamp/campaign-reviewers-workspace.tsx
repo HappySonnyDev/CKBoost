@@ -130,7 +130,7 @@ export function CampaignReviewersWorkspace({campaignTypeId}:{campaignTypeId:stri
  return <RevampSiteShell><main id="revamp-main" className={styles.main} data-reviewers>
   {currentSnapshot && (!transaction || actor===transaction.actorLockHash) && (
    confirmed ? <SigningProgress title={progressTitle} stage="confirmed" txHash={confirmed.transactionHash} onClose={()=>setConfirmed(null)}/> :
-   receipt ? <SigningProgress title={progressTitle}
+   receipt ? <SigningProgress title={progressTitle} txHash={receipt.transactionHash}
      stage={activity==="submit" || receipt.phase==="signed" ? "submitting" : "confirming"}
      paused={!busy && !!receipt}
      detail={activity==="check" ? "Checking the saved transaction…"

@@ -7,6 +7,10 @@ import {QaIdentityPage} from "../qa-identity-page";
 import {readTelegramReceipt, updateReceipt} from "../qa-telegram-login-receipts";
 
 const mockCheck = jest.fn();
+const mockRegister = jest.fn();
+jest.mock("@/lib/providers/pending-transaction-provider", () => ({
+  usePendingTransactions: () => ({register: mockRegister}),
+}));
 const mockInvalidate = jest.fn();
 const mockAccount = jest.fn();
 const mockSigner = {client: {addressPrefix:"ckt"}};
@@ -89,6 +93,8 @@ it("opens Telegram directly on click, reviews costs separately and confirms with
   expect(screen.getByText("1.25 tCKB")).toBeVisible();
   expect(screen.getByText("0.00002758 tCKB")).toBeVisible();
   expect(sign).not.toHaveBeenCalled();
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(mockRegister).not.toHaveBeenCalled();
   expect(localStorage.length).toBe(0);
   const review = await ready("Continue to wallet");
   await act(async () => {fireEvent.click(review); fireEvent.click(review);});
@@ -96,6 +102,7 @@ it("opens Telegram directly on click, reviews costs separately and confirms with
   expect(sign).toHaveBeenCalledTimes(1);
   expect(cosign).toHaveBeenCalledWith(mockSigner, member, proof().proof, expect.any(Function));
   expect(submit).toHaveBeenCalledTimes(1);
+  expect(mockRegister).toHaveBeenCalledWith(attempted.transactionHash, {label:"Link Telegram"});
   expect(JSON.stringify(localStorage)).not.toMatch(/memory-only-proof|private-nonce/);
   expect(mockCheck).not.toHaveBeenCalled();
   confirm.mockResolvedValueOnce({status:"pending",message:"4 of 6 confirmations on CKB."});
@@ -159,6 +166,8 @@ it("retries a transient service failure with the same in-memory proof and no new
   await click(loginLabel);
   await click("Continue to wallet");
   expect(await screen.findByRole("alert")).toHaveTextContent("Verification failed");
+  expect(mockRegister).not.toHaveBeenCalled();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
   expect(readTelegramReceipt(wallet)).toEqual(member);
   await click("Retry verification");
   await ready("Check confirmation");

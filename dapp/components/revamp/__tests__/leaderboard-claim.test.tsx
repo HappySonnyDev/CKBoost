@@ -14,6 +14,8 @@ import {
 } from "@/lib/revamp/leaderboard-claims";
 
 let mockSigner:unknown;
+const mockRegister = jest.fn();
+jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:()=>({register:mockRegister})}));
 const cell={outPoint:ccc.OutPoint.from({txHash:userHash("1"),index:0})};
 beforeEach(() => jest.resetAllMocks());
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{...jest.requireActual("@ckb-ccc/core"),useSigner:()=>mockSigner}}));
@@ -41,7 +43,9 @@ test("confirmed Points replace the submitted and waiting notices without signing
     await act(async()=>{fireEvent.click(button);});
   }
   await click("Review reward claim");
+  expect(mockRegister).not.toHaveBeenCalled();
   await click("Continue to wallet");
+  expect(mockRegister).toHaveBeenCalledWith(receipt.transactionHash,{label:"Claim reward"});
   expect(await screen.findByText(/Submitted. Check confirmation/)).toBeInTheDocument();
   await click("Check confirmation");
   expect(await screen.findByText(/Awaiting six/)).toBeInTheDocument();

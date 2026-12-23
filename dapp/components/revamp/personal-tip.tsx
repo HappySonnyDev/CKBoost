@@ -2,6 +2,7 @@
 import {type RefObject,useEffect,useRef,useState,useSyncExternalStore} from "react";
 import {useQuery,useQueryClient} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
+import {usePendingTransactions} from "@/lib/providers/pending-transaction-provider";
 import type {ProfileReadScope} from "@/lib/revamp/profile-model";
 import {makeProfileReadScope} from "@/lib/revamp/profile-model";
 import type {PublicContributor} from "@/lib/revamp/public-leaderboard-model";
@@ -90,6 +91,7 @@ function ProposalReceipt({scope,recipient,sender,receipt,amount,onClose}:Pick<Di
 
 function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onConfirmed,onDirectTipSent,poolDeposit=false,account,opener}:DirectTipProps&{account:ReturnType<typeof useHeaderAccount>;opener:RefObject<HTMLElement|null>}){
  const {show,snackbar}=useRevampSnackbar();
+ const {register}=usePendingTransactions();
  const signer=ccc.useSigner(),{open,wallet:connectedWallet}=ccc.useCcc(),queries=useQueryClient();
  const [assetId,setAssetId]=useState("ckb"),[amount,setAmount]=useState(""),[message,setMessage]=useState(""),[prepared,setPrepared]=useState<PersonalTipPrepared|null>(null);
  const [pending,setPending]=useState(()=>pendingTip(scope,account.lockHash));
@@ -148,6 +150,7 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
     :"Awaiting six confirmations. No further signature is needed.");return;
   }
   if(!active.current)return;
+  register(receipt.transactionHash,{label:saved?.poolDeposit?"Add funds":receipt.memo.proposalId?"Send personal tip":"Send direct tip"});
   if(sameTarget&&saved){
    setConfirmed(receipt);
    if(!poolDeposit&&!proposal&&savedAmount){
@@ -164,6 +167,7 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
   if(!signer)return;
   setStage("submitting");
   await submitPersonalTip(scope,signer,savedReceipt);
+  register(savedReceipt.transactionHash,{label:title});
   setNotice("Submitted. Check confirmation to continue.");
  }
  async function reviewOrSign(){
@@ -177,7 +181,12 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
   let signed:PersonalTipReceipt|undefined;
   try{
    signed=await signPersonalTip(scope,signer,prepared,()=>setStage("wallet"));
-   if(active.current)await submit(signed);
+   if(active.current){
+    // Surface the signed receipt while the transport performs its final
+    // checks. A saved signature alone is not evidence of submission.
+    setPending(pendingTip(scope,account.lockHash));
+    await submit(signed);
+   }
   }catch(cause){
    if(!proposal||cause instanceof ProposalTipUnavailable)throw cause;
    const latest=pendingTip(scope,account.lockHash);
@@ -193,9 +202,10 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
  if(saved&&receipt&&!confirmed){
   const destination=saved.poolDeposit?"Community tip pool":receipt.memo.proposalId?"Proposal recipient":"Direct tip recipient";
   const needsSubmit=receipt.phase==="signed";
-  return <SigningProgress title={title} stage={busy?stage:needsSubmit?"submitting":"confirming"}
-    paused={!busy&&needsSubmit} error={error} onClose={busy?undefined:onClose}
-    detail={notice??(!busy&&needsSubmit&&!blocked&&!error?"Signature saved. Check the payment before submission.":undefined)}>
+  return <SigningProgress title={title} stage={needsSubmit?"submitting":busy?stage:"confirming"} txHash={receipt.transactionHash}
+    paused={needsSubmit&&(!busy||stage==="confirming")} error={error} onClose={busy?undefined:onClose}
+    detail={notice??(busy&&needsSubmit&&stage==="confirming"?"Checking the saved transaction…":
+      !busy&&needsSubmit&&!blocked&&!error?"Signature saved. Check the payment before submission.":undefined)}>
    {!sameTarget&&<p className={styles.note}>This wallet has a different pending payment. Check it before starting a new one.</p>}
    <div className={styles.recipient}><small>{destination}</small>
     {sameTarget&&<strong>{recipient.name||"Anonymous"}</strong>}

@@ -9,6 +9,8 @@ import {
 import * as api from "@/lib/revamp/qa-achievements-claim-transactions";
 
 const mockClient = { addressPrefix: "ckt" };
+const mockRegister = jest.fn();
+jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:()=>({register:mockRegister})}));
 const mockLock: api.QaFirstWinClaimReceipt["targetLockHash"] = "0xabc";
 const account = (address = QA_FIRST_WIN_ADDRESS as string,
   lock = address === QA_FIRST_WIN_ADDRESS ? QA_FIRST_WIN_LOCK : mockLock) => ({
@@ -235,10 +237,12 @@ it("refreshes an approval, reviews costs and requires separate manual signing an
   click("Confirm & sign");
   await screen.findByText("Submit signed claim");
   expect(screen.getByText("Signature saved")).toHaveFocus();
+  expect(mockRegister).not.toHaveBeenCalled();
   expect(sign).toHaveBeenCalledTimes(1);
   expect(broadcast).not.toHaveBeenCalled();
   click("Submit signed claim");
   await screen.findByText("Check confirmation");
+  expect(mockRegister).toHaveBeenCalledWith(tx.transactionHash, {label:"First Quest Win claim"});
   expect(broadcast).toHaveBeenCalledTimes(1);
   expect(confirmed).not.toHaveBeenCalled();
   click("Check confirmation");

@@ -1,22 +1,89 @@
 "use client";
 
-import {createContext, useContext, useState, type ReactNode} from "react";
+import {createContext, useContext, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode} from "react";
 import {createPortal} from "react-dom";
+import type {DockProps} from "./signing-progress";
 import styles from "./creation-launch-dock.module.css";
 
-// Keep progress outside page-specific overflow, stacking and transform rules.
-// Several independently recoverable transactions may be pending at once.
-const SigningContainer = createContext<HTMLDivElement | null>(null);
+// Only mounted flows own actions and live data. The durable ledger contains
+// hashes and short labels, never callbacks, drafts or signing material.
+export type LiveProgress = DockProps & {id: string; createdAt: number; scope: string};
+const empty: LiveProgress[] = [];
+function createTray() {
+  let scope: string | null = null;
+  let rows = empty;
+  const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach(fn => fn());
+  return {
+    subscribe(fn: () => void) {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    },
+    scope: () => scope,
+    rows: () => rows,
+    attach(next: string | null) {
+      if (next === scope) return;
+      rows = empty;
+      scope = next;
+      notify();
+    },
+    publish(id: string, owner: string, props: DockProps) {
+      if (owner !== scope) return;
+      const prev = rows.find(row => row.id === id);
+      const entry = {...props, id, scope: owner, createdAt: prev?.createdAt ?? Date.now()};
+      rows = prev ? rows.map(row => row === prev ? entry : row) : [entry, ...rows];
+      notify();
+    },
+    remove(id: string) {
+      if (!rows.some(row => row.id === id)) return;
+      rows = rows.filter(row => row.id !== id);
+      notify();
+    },
+  };
+}
 
+const Tray = createContext<ReturnType<typeof createTray> | null>(null);
+const noop = () => () => {};
+const noScope = () => null;
+const noRows = () => empty;
+
+export function useSigningRows(scope: string | null) {
+  const tray = useContext(Tray);
+  useLayoutEffect(() => {
+    tray?.attach(scope);
+    return () => tray?.attach(null);
+  }, [scope, tray]);
+  return useSyncExternalStore(tray?.subscribe ?? noop, tray?.rows ?? noRows, noRows);
+}
+
+export function useProgressOutlet(props: DockProps) {
+  const tray = useContext(Tray);
+  const scope = useSyncExternalStore(tray?.subscribe ?? noop, tray?.scope ?? noScope, noScope);
+  const owner = useRef<string | null>(null);
+  const id = useId();
+  useLayoutEffect(() => {
+    if (!scope) return;
+    owner.current ??= scope;
+    if (owner.current === scope) tray?.publish(id, scope, props);
+  }, [tray, id, scope, props]);
+  useLayoutEffect(() => () => tray?.remove(id), [tray, id]);
+  // Once registered, never fall back to showing another account's receipt.
+  return Boolean(scope || owner.current);
+}
+
+const SigningContainer = createContext<HTMLDivElement | null>(null);
 export function SigningPortal({children}: {children: ReactNode}) {
   const container = useContext(SigningContainer);
   return container ? createPortal(children, container) : children;
 }
 
 export function SigningTray({children}: {children: ReactNode}) {
+  const [tray] = useState(createTray);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
-  return <SigningContainer.Provider value={container}>
-    {children}
-    <div className={styles.tray} ref={setContainer}/>
-  </SigningContainer.Provider>;
+  return <Tray.Provider value={tray}>
+    <SigningContainer.Provider value={container}>
+      {children}
+      <div className={styles.tray} ref={setContainer}/>
+    </SigningContainer.Provider>
+  </Tray.Provider>;
 }

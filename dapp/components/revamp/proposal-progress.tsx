@@ -12,12 +12,14 @@ const steps = [
 ] as const;
 const instructions = [
   "Sign the comments request in your wallet",
-  "Review the verified Nostr description",
+  "Storing and checking the description…",
   "Confirm the transaction in your wallet",
   "Sending transaction to CKB…",
 ] as const;
 
-export function ProposalProgress({step, onCancel}: {step: 0 | 1 | 2 | 3; onCancel: () => void}) {
+export function ProposalProgress({step, onCancel, title, txHash, flowId}: {
+  step: 0 | 1 | 2 | 3 | "preparing"; onCancel: () => void; title: string; txHash?: string; flowId: string;
+}) {
   const [collapsed, setCollapsed] = useState(false);
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -25,10 +27,11 @@ export function ProposalProgress({step, onCancel}: {step: 0 | 1 | 2 | 3; onCance
     if (document.activeElement === document.body) panel.current?.focus({preventScroll: true});
   }, []);
   return (
-    <ProgressDock title="Submit tip proposal" label="Tip proposal" controlsLabel="proposal"
+    <ProgressDock title={title} txHash={txHash} submitted={false} flowId={flowId} label="Tip proposal" controlsLabel="proposal"
       panelRef={panel} className={styles.proposalDock} headerClassName={form.progressHeader}
-      steps={steps} count={step} status={instructions[step]} wallet={step === 2}
+      steps={steps} count={step === "preparing" ? 2 : step} wallet={step === 2}
+      status={step === "preparing" ? "Checking the transaction before requesting a signature…" : instructions[step]}
       minimized={collapsed} onMinimize={() => setCollapsed(!collapsed)}
-      onCancel={step < 2 ? onCancel : undefined}/>
+      onCancel={step === 0 || step === 1 ? onCancel : undefined}/>
   );
 }

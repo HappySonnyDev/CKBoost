@@ -1,7 +1,7 @@
 "use client";
 
 import {useEffect, useId, useRef, useState, type ReactNode, type Ref} from "react";
-import {SigningPortal} from "./signing-tray";
+import {SigningPortal, useProgressOutlet} from "./signing-tray";
 import {ThemeIcon} from "./theme-icon";
 import {LaunchSteps, ProgressWheel, type FourSteps} from "./publication-steps";
 import styles from "./creation-launch-dock.module.css";
@@ -27,6 +27,8 @@ type Props = {
   paused?: boolean;
   error?: string | null;
   txHash?: string;
+  hasReceipt?: boolean;
+  flowId?: string;
   onCancel?: () => void;
   onClose?: () => void;
   children?: ReactNode;
@@ -35,7 +37,7 @@ type Props = {
 // The flow owns its receipt, callbacks and transaction state. The dock only
 // controls its presentation. Expanding it can never retry a wallet request.
 export function SigningProgress({title, stage, steps = transactionSteps, detail, paused, error,
-  txHash, onCancel, onClose, children}: Props) {
+  txHash, flowId, hasReceipt, onCancel, onClose, children}: Props) {
   const [minimized, setMinimized] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const panel = useRef<HTMLElement>(null);
@@ -49,23 +51,22 @@ export function SigningProgress({title, stage, steps = transactionSteps, detail,
   }, [done]);
   if (dismissed && done) return null;
   if (dismissed) setDismissed(false);
-  return <ProgressDock title={title} label={title} controlsLabel="signing" panelRef={panel}
+  return <ProgressDock txHash={txHash} hasReceipt={hasReceipt} flowId={flowId} title={title} submitted={stage === "confirming" || done} label={title} controlsLabel="signing" panelRef={panel}
     count={completed[stage]} steps={steps} paused={paused} error={error}
     status={detail || (error ? "Check the step below before continuing." : status[stage])}
     minimized={minimized} onMinimize={() => setMinimized(value => !value)}
     wallet={stage === "wallet" && !paused && !error}
     onCancel={onCancel} onClose={canExpandReceipt ? undefined : onClose ?? (done ? () => setDismissed(true) : undefined)}>
-    {txHash && <div className={styles.transaction}>
-      <div className={styles.reference}>
-        <span>CKB transaction ID</span>
-        <code className={styles.fullId} dir="ltr">{txHash}</code>
-      </div>
-    </div>}
     {children}
   </ProgressDock>;
 }
 
-type DockProps = Pick<Props, "title" | "error" | "paused" | "onCancel" | "onClose" | "children"> & {
+export type DockProps = Pick<Props, "txHash" | "flowId" | "title" | "error" | "paused" | "onCancel" | "onClose" | "children"> & {
+  submitted?: boolean;
+  hasReceipt?: boolean;
+  unverified?: boolean;
+  closeRef?: Ref<HTMLButtonElement>;
+  onRetry?: () => void;
   steps: FourSteps;
   count: number;
   status: string;
@@ -80,7 +81,13 @@ type DockProps = Pick<Props, "title" | "error" | "paused" | "onCancel" | "onClos
   headerClassName?: string;
 };
 
-export function ProgressDock({title, label, controlsLabel, steps, count, status, minimized,
+export function ProgressDock(props: DockProps) {
+  const inMonitor = useProgressOutlet(props);
+  return inMonitor ? null : <StandaloneDock {...props}/>;
+}
+
+// QA tools and embedded forms can run without the site header.
+function StandaloneDock({title, txHash, hasReceipt, unverified, closeRef, onRetry, label, controlsLabel, steps, count, status, minimized,
   onMinimize, onCancel, onClose, wallet, error, paused, underReview, children, panelRef, className, headerClassName}: DockProps) {
   const id = useId();
   const [cancelHint, setCancelHint] = useState(false);
@@ -102,16 +109,23 @@ export function ProgressDock({title, label, controlsLabel, steps, count, status,
       {wallet ? <button type="button" className={styles.cancel} title="Cancel in your wallet"
         onClick={() => setCancelHint(!cancelHint)}>{cancelHint ? "Back" : "Cancel"}</button>
         : onCancel && <button type="button" className={styles.cancel} onClick={onCancel}>Cancel</button>}
-      {!done && onClose && <button type="button" className={styles.cancel} onClick={onClose}>Close</button>}
-      <button type="button" className={styles.toggle} onClick={close || onMinimize}
+      {!done && onClose && <button type="button" className={styles.cancel} aria-label={closeRef ? "Close "+controlsLabel+" progress" : undefined} onClick={onClose}>Close</button>}
+      <button type="button" className={styles.toggle} ref={close ? closeRef : undefined} onClick={close || onMinimize}
         aria-expanded={close ? undefined : !minimized} aria-controls={minimized || close ? undefined : id}
         aria-label={(close ? "Close" : minimized ? "Expand" : "Minimize") + " " + controlsLabel + " progress"}>
         <ThemeIcon name={"creation-" + icon} size={16}/>
       </button>
     </div>
     {!minimized && <div className={styles.body} id={id} data-confirmed={done}>
-      {!done && <LaunchSteps steps={steps} count={count} failed={Boolean(error)} paused={paused}/>}
+      {!done && <LaunchSteps steps={steps} count={count} failed={Boolean(error) && !unverified} unverified={unverified} paused={paused}/>}
       {error && <p role="alert" className={styles.error}>{error}</p>}
+      {txHash && !hasReceipt && <div className={styles.transaction}>
+        <div className={styles.reference}>
+          <span>CKB transaction ID</span>
+          <code className={styles.fullId} dir="ltr">{txHash}</code>
+        </div>
+      </div>}
+      {onRetry && error && !txHash && <button className={styles.cancel} onClick={onRetry} type="button">Retry</button>}
       {children}
     </div>}
   </section>;

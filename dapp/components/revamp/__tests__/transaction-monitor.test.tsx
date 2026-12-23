@@ -1,0 +1,126 @@
+import "@testing-library/jest-dom";
+import {fireEvent, render, screen, within} from "@testing-library/react";
+import {usePendingTransactions, type PendingTransactionRecord} from "@/lib/providers/pending-transaction-provider";
+import {SigningTray} from "../signing-tray";
+import {ProgressDock, SigningProgress, type SigningStage} from "../signing-progress";
+import {TransactionMonitor} from "../transaction-monitor";
+
+jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:jest.fn()}));
+const actor="0x"+"a".repeat(64);
+const hash="0x"+"b".repeat(64);
+const register=jest.fn(), refresh=jest.fn();
+const record=(n:number,status:PendingTransactionRecord["status"]="finalized"):PendingTransactionRecord=>({
+  txHash:n===1?hash:"0x"+n.toString(16).padStart(64,"0"),createdAt:Date.now()-n*60000,
+  status,metadata:{label:"Transaction "+n},checkAttempts:1,confirmations:status==="finalized"?6:0
+});
+function setLedger(records: PendingTransactionRecord[]=[], owner=actor,storageUnavailable=false) {
+  jest.mocked(usePendingTransactions).mockReturnValue({
+    register,refresh,scopeKey:"testnet:protocol:"+owner,storageUnavailable,
+    explorerBaseUrl:"https://pudge.explorer.nervos.org/transaction/",pendingTransactions:records,confirmationTarget:6,
+  } as unknown as ReturnType<typeof usePendingTransactions>);
+}
+function view(child?:React.ReactNode, owner=actor) {
+  return <SigningTray><TransactionMonitor lockHash={owner}/><main>{child}</main></SigningTray>;
+}
+const trigger=()=>screen.getByRole("button",{name:"Transactions"});
+const dialog=()=>screen.getByRole("dialog",{name:"Transactions"});
+const click=(text:string)=>fireEvent.click(screen.getByText(text));
+beforeEach(()=>{jest.clearAllMocks();setLedger();});
+
+it("keeps history and wallet controls separate and returns keyboard focus on Escape",()=>{
+  render(view());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(trigger());
+  expect(dialog()).toHaveTextContent("No recent transactions");
+  fireEvent.click(screen.getByRole("button",{name:/^In progress/}));
+  expect(dialog()).toHaveTextContent("No transactions in progress");
+  fireEvent.keyDown(document,{key:"Escape"});
+  expect(trigger()).toHaveFocus();
+  fireEvent.click(trigger());
+  fireEvent.pointerDown(screen.getByRole("main"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("opens once before upload and never registers an unbroadcast signed receipt",()=>{
+  const flow=(stage:SigningStage, signed=false)=>view(<SigningProgress title="Submit quest" stage={stage}
+    txHash={signed?hash:undefined} paused={signed&&stage==="submitting"}/>);
+  const r=render(flow("preparing"));
+  expect(dialog()).toHaveTextContent("Prepare transaction");
+  fireEvent.click(trigger());
+  r.rerender(flow("wallet"));
+  r.rerender(flow("submitting",true));
+  expect(register).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  r.rerender(flow("confirming",true));
+  expect(register).toHaveBeenCalledWith(hash,expect.objectContaining({label:"Submit quest"}));
+  setLedger([record(1,"confirming")]);
+  r.rerender(flow("confirmed",true));
+  expect(register).toHaveBeenCalledTimes(1);
+  fireEvent.click(trigger());
+  expect(within(dialog()).getAllByRole("region")).toHaveLength(1);
+  expect(dialog()).toHaveTextContent("Transaction confirmed.");
+  r.rerender(view());
+  click("Transaction 1");
+  expect(screen.getByRole("link",{name:/View on Explorer/})).toHaveAttribute("href",expect.stringContaining(hash));
+  click("Check confirmation");
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a recovered authorization actionable, with one panel across distinct signature steps",()=>{
+  const flow=(stage:SigningStage)=>view(<SigningProgress flowId="proposal-12" key={stage} title="Submit tip proposal" stage={stage}
+    paused={stage==="submitting"} txHash={stage==="submitting"?hash:undefined}>
+    <button>Review saved signature</button>
+  </SigningProgress>);
+  const r=render(flow("wallet"));
+  click("Cancel");
+  expect(dialog()).toHaveTextContent("Reject the signature request in your wallet");
+  fireEvent.click(trigger());
+  r.rerender(flow("submitting"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(trigger());
+  expect(screen.getByText("Review saved signature")).toBeVisible();
+  expect(register).not.toHaveBeenCalled();
+});
+
+it("does not lose the eleventh pending receipt, does not retry rejected transactions",()=>{
+  setLedger([...Array.from({length:10},(_,i)=>record(i+1,i===0?"rejected":"finalized")),record(11,"rpc_seen")]);
+  render(view());
+  fireEvent.click(trigger());
+  expect(within(dialog()).getAllByRole("region")).toHaveLength(10);
+  click("Transaction 1");
+  expect(dialog()).toHaveTextContent("Transaction rejected");
+  expect(screen.queryByText("Retry")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:/^In progress/}));
+  expect(dialog()).toHaveTextContent("Transaction 11");
+  expect(within(dialog()).getAllByRole("region")).toHaveLength(1);
+  expect(register).not.toHaveBeenCalled();
+});
+
+it("only retries an upload after a user click, retaining other actions independently",()=>{
+  const retry=jest.fn();
+  render(view(<><ProgressDock title="Campaign launch" label="Publish" controlsLabel="publish" count={0} status="Upload failed"
+    steps={["Upload","Sign","Submit","Confirm"]} error="Could not upload." onRetry={retry} minimized={false} onMinimize={()=>{}}/>
+    <SigningProgress title="Send personal tip" stage="wallet"/></>));
+  fireEvent.click(screen.getByText(/Campaign upload failed/));
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not upload.");
+  expect(retry).not.toHaveBeenCalled();
+  click("Retry");
+  expect(retry).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button",{name:/^In progress/}));
+  expect(dialog()).not.toHaveTextContent("Campaign launch");
+  click("Send personal tip");
+  expect(within(dialog()).getByRole("progressbar")).toHaveAttribute("aria-valuemax","3");
+});
+
+it("hides stale callbacks and history when the owner changes and reports storage errors",()=>{
+  const flow=<SigningProgress title="Sensitive" stage="wallet"/>;
+  const r=render(view(flow));
+  expect(dialog()).toHaveTextContent("Sensitive");
+  setLedger([record(1)],"other",true);
+  r.rerender(view(flow,"other"));
+  expect(screen.queryByText("Sensitive")).toBeNull();
+  fireEvent.click(trigger());
+  expect(dialog()).not.toHaveTextContent("Sensitive");
+  expect(dialog()).toHaveTextContent("Browser storage is unavailable");
+  expect(register).not.toHaveBeenCalled();
+});

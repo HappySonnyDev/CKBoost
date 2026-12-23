@@ -77,7 +77,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
   const [photo, setPhoto] = useState<Uint8Array>();
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState<"member" | "self">();
+  const [success, setSuccess] = useState<{actor:string; own:boolean; txHash:string}>();
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<SigningStage>("preparing");
   const [blocked, setBlocked] = useState(false);
@@ -199,7 +199,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
           }
           saveReceipt(current, null, localStorage);
           close();
-          setSuccess(current.lockHash === actor ? "self" : "member");
+          setSuccess({actor, own:current.lockHash === actor, txHash:current.transactionHash});
           void cache.invalidateQueries({queryKey:["revamp-profile"]});
           // Public pages cache names and avatars independently. A co-signer
           // confirms the member's identity, not their own. Keep claim ledgers intact.
@@ -291,8 +291,8 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
   }, [open, check, checking, busy, blocked, conflict, error, signer, actor]);
 
   if (!open || !signer) {
-    return success && signer ? <SigningProgress title="Public profile" stage="confirmed"
-      detail={success === "self" ? "Your display name and avatar have been saved." : "The member’s profile update has been confirmed."}
+    return success?.actor === actor && signer ? <SigningProgress title="Public profile" stage="confirmed" txHash={success.txHash}
+      detail={success.own ? "Your display name and avatar have been saved." : "The member’s profile update has been confirmed."}
       onClose={() => setSuccess(undefined)} /> : null;
   }
   const waiting = !automatic && plan?.requiresAdmin && plan.phase !== "preview" && !check && !manualAdmin;
@@ -360,7 +360,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
       {process.env.NEXT_PUBLIC_QA_PROFILE_AUTO !== "1" && plan.requiresAdmin && <p>{waiting ? "Your signature is saved. Switch to QA Account 1 in this browser to review and co-sign." :
         own ? "QA Account 1 must co-sign after you sign." :
         "You are reviewing another member’s profile. The member pays storage and fees. The full administrator input of " + amount(plan.adminRefundShannons) + " is returned."}</p>}
-      <details><summary>Transaction ID</summary><code dir="ltr">{plan.transactionHash}</code></details>
+      {preview && <details><summary>Transaction ID</summary><code dir="ltr">{plan.transactionHash}</code></details>}
     </div>}
     <div className={styles.actions}>
       {preview && <RevampButton variant="secondary"
@@ -374,7 +374,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
     steps={["Prepare public profile", "Sign in your wallet",
       plan?.requiresAdmin ? "Co-sign and submit to CKB" : "Submit transaction to CKB", "Confirm on CKB"]}
     stage={progressStage()} detail={progressDetail()} paused={validating || (!busy && !checking && !check)}
-    error={checking ? undefined : error} txHash={check && !conflict ? plan.transactionHash : undefined}
+    error={checking ? undefined : error} txHash={!preview && !conflict && !checking ? plan?.transactionHash : undefined}
     onClose={busy || checking || conflict ? undefined : close}>
     {content}
   </SigningProgress>;

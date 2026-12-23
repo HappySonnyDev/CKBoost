@@ -3,6 +3,7 @@ import { SigningProgress, type SigningStage } from "./signing-progress";
 
 import { useEffect, useRef, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
+import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
 import { RevampButton } from "./ui";
 import {
   prepareQaAchievementClaim, signQaAchievementClaimAdmin, signQaAchievementClaimContributor,
@@ -85,6 +86,7 @@ export function QaAchievementClaimPage({ initialTargetAddress, firstWin, telegra
 function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?: string; kind: keyof typeof claims }) {
   const { title, evidence, address, prepare, readReceipt, signContributor, broadcast, check } = claims[kind];
   const signer = ccc.useSigner();
+  const {register} = usePendingTransactions();
   const { open, client } = ccc.useCcc();
   const [enteredAddress, setTarget] = useState(initialTargetAddress || QA_CONTRIBUTOR);
   const target = address ?? enteredAddress;
@@ -183,7 +185,11 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
   const amount = (value: string) => ccc.fixedPointToString(BigInt(value));
 
   return <main id="revamp-main" className={styles.workspace}>
-    {busy && stage && <SigningProgress title={title + " claim"} stage={stage}
+    {busy && stage && <SigningProgress title={title + " claim"}
+      stage={stage === "confirming" && receipt?.phase !== "broadcast-attempted" ? "submitting" : stage}
+      detail={stage === "confirming" ? "Checking the saved claim…" : undefined}
+      txHash={receipt && receipt.phase !== "admin-signed" ? receipt.transactionHash : undefined} hasReceipt
+      paused={stage === "confirming" && receipt?.phase !== "broadcast-attempted"}
       steps={["Check badge eligibility", isAdmin ? "Sign admin approval" : "Sign in your wallet", "Submit claim to CKB", "Confirm on CKB"]}/>}
     <p className={styles.eyebrow}>QA TESTNET{isWin && kind !== "win" && ` · ${kind.toUpperCase()}`}</p>
     <h1>Claim {title}</h1>
@@ -253,8 +259,10 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
               throw Error("The First Quest Win approval changed. Check the saved receipt.");
           }
           if (guard()) {
+            setReceipt(signed);
             setStage("submitting");
-            await broadcast(signer, target, guard);
+            const attempted = await broadcast(signer, target, guard);
+            register(attempted.transactionHash, {label:title + " claim"});
           }
         })}>Confirm &amp; sign</RevampButton>
       </>}
@@ -263,7 +271,9 @@ function ClaimWorkspace({ initialTargetAddress, kind }: { initialTargetAddress?:
         <RevampButton disabled={!ready || busy || !isContributor} onClick={() => void run(async guard => {
           setConfirmation(null);
           setStage("submitting");
-          if (signer) await broadcast(signer, target, guard);
+          if (!signer) return;
+          const attempted = await broadcast(signer, target, guard);
+          register(attempted.transactionHash, {label:title + " claim"});
         })}>Submit saved claim</RevampButton>
       </>}
       {receipt?.phase === "broadcast-attempted" && !confirmation && <p role="status">Submission was attempted. Check confirmation; no further signature is needed.</p>}
