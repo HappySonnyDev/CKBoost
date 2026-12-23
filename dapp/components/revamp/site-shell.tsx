@@ -43,11 +43,10 @@ function NavigationLinks({pathname, admin, onNavigate}: {pathname:string; admin:
   </>;
 }
 
-function WalletControls({account, isPlatformAdmin, activeCount, onOpenChange}: {
+function WalletControls({account, isPlatformAdmin, onOpenChange}: {
   onOpenChange: (open:boolean)=>void;
   account: ReturnType<typeof useHeaderAccount>;
   isPlatformAdmin: boolean;
-  activeCount: number;
 }) {
   const { open } = ccc.useCcc();
   const { portalContainer } = useRevampTheme();
@@ -73,7 +72,7 @@ function WalletControls({account, isPlatformAdmin, activeCount, onOpenChange}: {
 
   const walletButton = (
     <RevampButton onClick={account.isConnected ? undefined : () => open()} variant={account.isConnected ? "secondary" : "primary"} className={`${styles.wallet} ${account.isConnected ? styles.connectedWallet : ""}`}
-      aria-label={`${account.isConnected ? `Open wallet${account.address ? ` ${account.address}` : ""}` : 'Connect wallet'}${activeCount ? `, ${activeCount} pending transactions` : ''}`}>
+      aria-label={account.isConnected ? `Open wallet${account.address ? ` ${account.address}` : ""}` : "Connect wallet"}>
       {account.isConnected && <span className={styles.walletPoints} title={account.error ?? (account.isLoading ? "Loading Points balance" : account.points === null ? "Points balance unavailable" : `${points} spendable Points`)} aria-label={account.points === null ? "Points balance unavailable" : `${points} spendable Points`}>
         <FigmaIcon name="trophy" size={18} /><span>{points}</span>
       </span>}
@@ -149,7 +148,7 @@ export function RevampHeaderAccount(scope: HeaderAccountScope) {
     </nav>
     <div className={styles.actions}>
       <WalletControls key={account.isConnected ? account.address ?? "connecting" : "disconnected"}
-        account={account} isPlatformAdmin={isPlatformAdmin} activeCount={activeCount} onOpenChange={setWalletMenuOpen} />
+        account={account} isPlatformAdmin={isPlatformAdmin} onOpenChange={setWalletMenuOpen} />
       {account.isConnected && <TransactionMonitor lockHash={account.lockHash}/>}
       <RevampButton variant="secondary" size="icon" className={styles.theme}
         onClick={toggleTheme} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}>

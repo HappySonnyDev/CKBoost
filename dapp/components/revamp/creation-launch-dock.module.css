@@ -7,6 +7,14 @@
   max-height: calc(100dvh - 64px);
 }
 .tray:empty { display: none; }
+.dock[data-inline] {
+  position: static;
+  z-index: auto;
+  width: 100%;
+  min-width: 0;
+  max-height: none;
+  margin-block: 16px;
+}
 .tray {
   display: flex;
   flex-direction: column;

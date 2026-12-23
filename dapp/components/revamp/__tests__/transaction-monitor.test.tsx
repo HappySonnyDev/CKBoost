@@ -87,6 +87,7 @@ it("keeps the eleventh receipt in the ledger only, without retrying rejected tra
   setLedger(records);
   render(view());
   expect(trigger()).not.toHaveTextContent("1");
+  expect(trigger()).not.toHaveAttribute("aria-describedby");
   fireEvent.click(trigger());
   expect(within(dialog()).getAllByRole("region")).toHaveLength(10);
   click("Transaction 1");
@@ -100,6 +101,56 @@ it("keeps the eleventh receipt in the ledger only, without retrying rejected tra
   expect(register).not.toHaveBeenCalled();
 });
 
+it("keeps recovery for older receipts on their original page without changing the last ten",()=>{
+  const recent=Array.from({length:10},(_,i)=>record(i+1));
+  const older=record(11,"rpc_seen");
+  const check=jest.fn();
+  const flow=<SigningProgress title="Old receipt" stage="confirming" txHash={older.txHash}>
+    <button onClick={check}>Check older receipt</button></SigningProgress>;
+  setLedger([...recent,older]);
+  const r=render(view(flow));
+  const page=within(screen.getByRole("main"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(page.getByRole("region",{name:"Old receipt progress"})).toHaveAttribute("data-inline");
+  expect(check).not.toHaveBeenCalled();
+  fireEvent.click(page.getByRole("button",{name:"Check older receipt"}));
+  expect(check).toHaveBeenCalledTimes(1);
+  fireEvent.click(trigger());
+  expect(within(dialog()).getAllByRole("region")).toHaveLength(10);
+  expect(dialog()).not.toHaveTextContent("Old receipt");
+  expect(trigger()).not.toHaveAttribute("aria-describedby");
+  // The ledger removes older entries after confirmation. A mounted page may
+  // still need to independently verify the receipt before it can continue.
+  setLedger(recent);
+  r.rerender(view(flow));
+  expect(page.getByText("Check older receipt")).toBeVisible();
+  expect(dialog()).not.toHaveTextContent("Old receipt");
+  r.rerender(view());
+  r.rerender(view(flow));
+  expect(page.getByText("Check older receipt")).toBeVisible();
+  expect(dialog()).not.toHaveTextContent("Old receipt");
+  expect(register).not.toHaveBeenCalled();
+  setLedger([],"other");
+  r.rerender(view(flow,"other"));
+  expect(screen.queryByText("Check older receipt")).toBeNull();
+});
+
+it("returns a new receipt from the same flow to Transactions after an inline recovery",()=>{
+  const older=record(11,"rpc_seen");
+  const flow=(txHash:string)=>view(<SigningProgress title="Claim reward" stage="confirming" txHash={txHash}>
+    <button>Review receipt</button></SigningProgress>);
+  setLedger([...Array.from({length:10},(_,i)=>record(i+1)),older]);
+  const r=render(flow(older.txHash));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(register).not.toHaveBeenCalled();
+  const next=record(12).txHash;
+  r.rerender(flow(next));
+  expect(screen.getByRole("main")).toBeEmptyDOMElement();
+  expect(within(dialog()).getByText("Review receipt")).toBeVisible();
+  expect(register).toHaveBeenCalledTimes(1);
+  expect(register).toHaveBeenCalledWith(next,expect.objectContaining({label:"Claim reward"}));
+});
+
 it("finishes the on-chain count while retaining the flow's own verification and recovery",()=>{
   const check=jest.fn();
   const flow=<SigningProgress title="Send direct tip" stage="confirming" txHash={hash}
@@ -107,10 +158,12 @@ it("finishes the on-chain count while retaining the flow's own verification and 
   setLedger([record(1,"confirming")]);
   const r=render(view(flow));
   expect(trigger()).toHaveTextContent("1");
+  expect(trigger()).toHaveAccessibleDescription("1 transaction in progress");
   expect(dialog()).toHaveTextContent("Awaiting six confirmations.");
   setLedger([record(1,"finalized")]);
   r.rerender(view(flow));
   expect(trigger()).not.toHaveTextContent("1");
+  expect(trigger()).not.toHaveAttribute("aria-describedby");
   expect(dialog()).toHaveTextContent("Confirmed on CKB. Check the result on the original page.");
   expect(dialog()).not.toHaveTextContent("Awaiting six confirmations.");
   expect(screen.queryByRole("progressbar")).toBeNull();

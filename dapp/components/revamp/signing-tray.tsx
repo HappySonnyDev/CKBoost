@@ -7,7 +7,7 @@ import styles from "./creation-launch-dock.module.css";
 
 // Only mounted flows own actions and live data. The durable ledger contains
 // hashes and short labels, never callbacks, drafts or signing material.
-export type LiveProgress = DockProps & {id: string; createdAt: number; scope: string};
+export type LiveProgress = DockProps & {id: string; createdAt: number; scope: string; showInline: (hash: string) => void};
 const empty: LiveProgress[] = [];
 function createTray() {
   let scope: string | null = null;
@@ -27,10 +27,10 @@ function createTray() {
       scope = next;
       notify();
     },
-    publish(id: string, owner: string, props: DockProps) {
+    publish(id: string, owner: string, props: DockProps, showInline: LiveProgress["showInline"]) {
       if (owner !== scope) return;
       const prev = rows.find(row => row.id === id);
-      const entry = {...props, id, scope: owner, createdAt: prev?.createdAt ?? Date.now()};
+      const entry = {...props, id, scope: owner, showInline, createdAt: prev?.createdAt ?? Date.now()};
       rows = prev ? rows.map(row => row === prev ? entry : row) : [entry, ...rows];
       notify();
     },
@@ -61,14 +61,21 @@ export function useProgressOutlet(props: DockProps) {
   const scope = useSyncExternalStore(tray?.subscribe ?? noop, tray?.scope ?? noScope, noScope);
   const owner = useRef<string | null>(null);
   const id = useId();
+  // Keep the original page's recovery controls available even when the ledger
+  // retires an older receipt. A new hash in the same flow uses the header again.
+  const [inlineHash, showInline] = useState<string>();
+  const inline = Boolean(scope && scope === owner.current && inlineHash && inlineHash === props.txHash?.toLowerCase());
   useLayoutEffect(() => {
     if (!scope) return;
     owner.current ??= scope;
-    if (owner.current === scope) tray?.publish(id, scope, props);
-  }, [tray, id, scope, props]);
+    if (owner.current !== scope) return;
+    if (inline) tray?.remove(id);
+    else tray?.publish(id, scope, props, showInline);
+  }, [tray, id, scope, props, inline]);
   useLayoutEffect(() => () => tray?.remove(id), [tray, id]);
   // Once registered, never fall back to showing another account's receipt.
-  return Boolean(scope || owner.current);
+  if (inline) return "inline";
+  return scope || owner.current ? "monitor" : "standalone";
 }
 
 const SigningContainer = createContext<HTMLDivElement | null>(null);

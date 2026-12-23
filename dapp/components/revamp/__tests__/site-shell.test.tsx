@@ -45,7 +45,7 @@ it("shows the current address and exact spendable Points in the connected wallet
   render(<RevampSiteHeader/>);
   expect(screen.getByText("ckt1...llet")).toBeInTheDocument();
   expect(screen.getByText("9,007,199,254,740,993,123")).toBeInTheDocument();
-  const wallet=screen.getByRole("button",{name:"Open wallet ckt1-current-wallet, 2 pending transactions"});
+  const wallet=screen.getByRole("button",{name:"Open wallet ckt1-current-wallet"});
   fireEvent.keyDown(wallet, {key:"ArrowDown"});
   expect(screen.getByRole("menuitem",{name:"My profile"})).toHaveAttribute("href","/revamp/profile");
   expect(mockOpen).not.toHaveBeenCalled();
@@ -77,11 +77,11 @@ it("omits the notification bell and standalone address copy button",()=>{
 it("opens the wallet connector when disconnected and closes the menu after an account change",()=>{
   jest.mocked(useHeaderAccount).mockReturnValue({isConnected:false,address:null,displayAddress:null,points:null,error:null,isLoading:false,refresh:mockRefresh} as unknown as ReturnType<typeof useHeaderAccount>);
   const {rerender}=render(<RevampSiteHeader/>);
-  fireEvent.click(screen.getByRole("button",{name:"Connect wallet, 2 pending transactions"}));
+  fireEvent.click(screen.getByRole("button",{name:"Connect wallet"}));
   expect(mockOpen).toHaveBeenCalledTimes(1);
   jest.mocked(useHeaderAccount).mockReturnValue({isConnected:true,address:"ckt1-A",displayAddress:"ckt1...A",points:1n,error:null,isLoading:false,refresh:mockRefresh} as unknown as ReturnType<typeof useHeaderAccount>);
   rerender(<RevampSiteHeader/>);
-  fireEvent.keyDown(screen.getByRole("button",{name:"Open wallet ckt1-A, 2 pending transactions"}),{key:"ArrowDown"});
+  fireEvent.keyDown(screen.getByRole("button",{name:"Open wallet ckt1-A"}),{key:"ArrowDown"});
   expect(screen.getByRole("menuitem",{name:"My profile"})).toBeInTheDocument();
   jest.mocked(useHeaderAccount).mockReturnValue({isConnected:true,address:"ckt1-B",displayAddress:"ckt1...B",points:2n,error:null,isLoading:false,refresh:mockRefresh} as unknown as ReturnType<typeof useHeaderAccount>);
   rerender(<RevampSiteHeader/>);
@@ -102,7 +102,7 @@ it("shows admin entry only for the current wallet's current protocol grant",()=>
   jest.mocked(useHeaderAccount).mockReturnValue({isConnected:true,address:"ckt1-admin",lockHash,displayAddress:"ckt1...admin",points:1n,pointsStatus:"ready",error:null,isLoading:false,refresh:mockRefresh,refreshPoints:jest.fn()});
   const {rerender} = render(<RevampHeaderAccount protocolCell={protocolCell} />);
   expect(screen.getByRole("link",{name:"Admin console"})).toHaveAttribute("href","/revamp/admin");
-  fireEvent.keyDown(screen.getByRole("button",{name:"Open wallet ckt1-admin, 2 pending transactions"}),{key:"ArrowDown"});
+  fireEvent.keyDown(screen.getByRole("button",{name:"Open wallet ckt1-admin"}),{key:"ArrowDown"});
   expect(screen.getByRole("menuitem",{name:"Admin console"})).toHaveAttribute("href","/revamp/admin");
   rerender(<RevampHeaderAccount protocolCell={protocolCell} protocolError="Current protocol unavailable" />);
   expect(screen.queryByRole("link",{name:"Admin console"})).not.toBeInTheDocument();

@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useId, useLayoutEffect, useRef, useState} from "react";
+import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {usePendingTransactions, type PendingTransactionRecord} from "@/lib/providers/pending-transaction-provider";
 import {useSigningRows, type LiveProgress} from "./signing-tray";
 import {ThemeIcon} from "./theme-icon";
@@ -14,6 +14,7 @@ type Row = {
   live?: LiveProgress;
 };
 
+const RECENT_LIMIT = 10;
 const defaultSteps = ["Sign in your wallet", "Submit transaction to CKB", "Confirm on CKB"];
 const hashOf = (value?: string) => value && /^0x[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : undefined;
 const complete = (live: LiveProgress) => live.count === live.steps.length;
@@ -168,10 +169,11 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
   const id=useId();
   const previous=useRef(new Map<string,LiveProgress>());
   const registered=useRef(new Set<string>());
+  const olderReceipts=useRef(new Set<string>());
   const openedFlow=useRef<string | undefined>(undefined);
   // Both filters and the count share the same ten most recent entries.
   // The ledger continues checking older pending receipts for their own pages.
-  const rows=monitorRows(ledger.pendingTransactions,live,scope).slice(0,10);
+  const rows=useMemo(()=>monitorRows(ledger.pendingTransactions,live,scope).slice(0,RECENT_LIMIT),[ledger.pendingTransactions,live,scope]);
   const active=rows.filter(row=>!failed(row) && !finished(row));
   const shown=onlyActive?active:rows;
   const uploadFailure=live.find(r=>r.scope===scope && r.onRetry && r.error && !r.txHash && r.count===0);
@@ -183,10 +185,19 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
   },[uploadFailure?.id,uploadFailure?.error]);
   useLayoutEffect(()=>{
     const current=new Map<string,LiveProgress>();
+    // The ledger retires older confirmed hashes. Remember them for this wallet
+    // session so returning to their source page does not create new history.
+    for (const tx of ledger.pendingTransactions.slice(RECENT_LIMIT)) olderReceipts.current.add(tx.txHash.toLowerCase());
     for (const flow of [...live].reverse()) {
       if (flow.scope!==scope) continue;
       const key=flow.flowId || flow.id;
       const hash=hashOf(flow.txHash);
+      const recorded=hash && ledger.pendingTransactions.some(t=>t.txHash.toLowerCase()===hash);
+      if (hash && (recorded ? !rows.some(row=>row.tx?.txHash.toLowerCase()===hash) : olderReceipts.current.has(hash))) {
+        // An older receipt must not reopen the dropdown or be registered anew.
+        flow.showInline(hash);
+        continue;
+      }
       const last=previous.current.get(key);
       current.set(key,flow);
       if (hash && submitted(flow) && !registered.current.has(hash)) {
@@ -197,7 +208,7 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
       // not undo a user's explicit dismissal of the dropdown.
       const retry=last && (last.error || complete(last)) && !flow.error && !hash;
       if (!retry && (last || openedFlow.current===key || complete(flow) || flow.minimized ||
-          (hash && !flow.children && ledger.pendingTransactions.some(t=>t.txHash.toLowerCase()===hash)))) continue;
+          (recorded && !flow.children))) continue;
       openedFlow.current=key;
       setOnlyActive(false);
       setExpanded(key);
@@ -205,7 +216,7 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
       if (list.current) list.current.scrollTop=0;
     }
     previous.current=current;
-  },[live,scope,ledger.register,ledger.pendingTransactions]);
+  },[live,scope,ledger.register,ledger.pendingTransactions,rows]);
   useEffect(()=>{
     if (!open) return;
     setNow(Date.now());
@@ -233,11 +244,13 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
   }
   return <div className={styles.anchor} ref={root}>
     <button className={styles.trigger} ref={trigger} aria-label="Transactions" aria-expanded={open} aria-controls={id}
+      aria-describedby={active.length ? id+"-count" : undefined}
       aria-haspopup="dialog" type="button" onClick={()=>{setOpen(!open);setToast(false);}}>
       <ThemeIcon name="transaction-receipt" size={20}/>
-      {active.length>0 && <span className={styles.count}>{active.length}</span>}
+      {active.length>0 && <span className={styles.count} aria-hidden="true">{active.length}</span>}
     </button>
     {!open && <span className={styles.tooltip} role="tooltip">Transactions</span>}
+    {active.length>0 && <span hidden id={id+"-count"}>{active.length} {active.length===1?"transaction":"transactions"} in progress</span>}
     {open && <div role="dialog" aria-label="Transactions" id={id} className={styles.panel}>
       <h2><ThemeIcon name="transaction-receipt" size={18}/>Transactions</h2>
       <div className={styles.filter} role="group" aria-label="Filter transactions">

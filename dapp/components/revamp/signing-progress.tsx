@@ -82,13 +82,13 @@ export type DockProps = Pick<Props, "txHash" | "flowId" | "title" | "error" | "p
 };
 
 export function ProgressDock(props: DockProps) {
-  const inMonitor = useProgressOutlet(props);
-  return inMonitor ? null : <StandaloneDock {...props}/>;
+  const outlet = useProgressOutlet(props);
+  return outlet === "monitor" ? null : <StandaloneDock {...props} inline={outlet === "inline"}/>;
 }
 
 // QA tools and embedded forms can run without the site header.
-function StandaloneDock({title, txHash, hasReceipt, unverified, closeRef, onRetry, label, controlsLabel, steps, count, status, minimized,
-  onMinimize, onCancel, onClose, wallet, error, paused, underReview, children, panelRef, className, headerClassName}: DockProps) {
+function StandaloneDock({inline, title, txHash, hasReceipt, unverified, closeRef, onRetry, label, controlsLabel, steps, count, status, minimized,
+  onMinimize, onCancel, onClose, wallet, error, paused, underReview, children, panelRef, className, headerClassName}: DockProps & {inline: boolean}) {
   const id = useId();
   const [cancelHint, setCancelHint] = useState(false);
   if (!wallet && cancelHint) setCancelHint(false);
@@ -96,7 +96,7 @@ function StandaloneDock({title, txHash, hasReceipt, unverified, closeRef, onRetr
   const close = done && onClose;
   const icon = close ? "close" : minimized ? "expand-progress" : "minimize";
   const panel = <section className={[styles.dock, className].filter(Boolean).join(" ")} data-signing-progress="" aria-label={label + " progress"}
-    ref={panelRef} tabIndex={panelRef ? -1 : undefined}>
+    data-inline={inline || undefined} ref={panelRef} tabIndex={panelRef ? -1 : undefined}>
     <div className={[styles.header, headerClassName].filter(Boolean).join(" ")}>
       <ProgressWheel count={count} steps={steps} label={label + " steps"}/>
       <div className={styles.heading}>
@@ -129,5 +129,5 @@ function StandaloneDock({title, txHash, hasReceipt, unverified, closeRef, onRetr
       {children}
     </div>}
   </section>;
-  return <SigningPortal>{panel}</SigningPortal>;
+  return inline ? panel : <SigningPortal>{panel}</SigningPortal>;
 }
