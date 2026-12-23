@@ -5,6 +5,8 @@ import {decode, neventEncode} from "nostr-tools/nip19";
 import {COMMUNITY_RELEASE as release} from "@/lib/ckb/community-release-pins.mjs";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import type {CommunityTipDraft} from "./community-tipping-transactions";
+import {resolveCommunityRecipientHash, validateCommunityFields} from "./community-tip-fields";
+import type {ProfileReadScope} from "./profile-model";
 
 const revision = "0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7";
 const origins = new Set([
@@ -62,8 +64,12 @@ const sessions = new WeakMap<Authorization, Session>();
 function hashDraft(draft: CommunityTipDraft) {
   check(!draft.descriptionNevent && draft.summary.trim() && draft.summary.length <= 4000,
     "Enter the proposal summary before authorizing comments.");
-  const fields = [draft.title, draft.recipient, draft.summary,
+  const fields: unknown[] = [draft.title, draft.recipient, draft.summary,
     draft.rewards.map(r => [r.assetId, r.amount]), draft.expirationSeconds];
+  // Keep the five original fields byte-for-byte for previously signed drafts.
+  // A new draft also binds the exact text, recipient mode and ordered tags.
+  const extra = [draft.fullDescription, draft.contributionType, draft.additionalTags, draft.recipientMode];
+  if (extra.some(value => value !== undefined)) fields.push("community-tip/v2", ...extra);
   return ccc.hashCkb(ccc.bytesFrom(JSON.stringify(fields), "utf8"));
 }
 
@@ -85,14 +91,22 @@ async function checkWallet(auth: Authorization, session: Session, guard: Guard) 
 
 export async function authorizeProposalComments(
   signer: ccc.Signer, actor: ccc.Hex, draft: CommunityTipDraft, guard: Guard,
+  scope?: ProfileReadScope,
 ): Promise<Authorization> {
   const origin = qaOrigin();
+  const errors = validateCommunityFields(draft);
+  check(!Object.keys(errors).length, Object.values(errors)[0]);
   const nonce = ccc.hexFrom(crypto.getRandomValues(new Uint8Array(16)));
   const auth = Object.freeze({actor, draftHash: hashDraft(draft)});
   const session = {draft, origin, nonce, signer, client: signer.client};
   current(auth, session, guard);
-  const recipient = await ccc.Address.fromString(draft.recipient.trim(), session.client).catch(() => null);
-  check(recipient?.prefix === "ckt", "Enter a complete CKB Testnet recipient address.");
+  if (draft.recipientMode === "lockHash") {
+    check(scope, "A QA Testnet scope is required to verify the recipient lock hash.");
+    await resolveCommunityRecipientHash(scope, draft.recipient);
+  } else {
+    const recipient = await ccc.Address.fromString(draft.recipient.trim(), session.client).catch(() => null);
+    check(recipient?.prefix === "ckt", "Enter a complete CKB Testnet recipient address.");
+  }
   await checkWallet(auth, session, guard);
   const message = [
     "CKBoost QA · CKB Testnet",
@@ -160,7 +174,7 @@ export function readProposalDescription(
     if (expected) {
       check(actor === expected.actor, invalidDescription);
       if (draftHash !== hashDraft(expected.draft)) throw new ProposalDraftMismatch();
-      check(description.content === expected.draft.summary, invalidDescription);
+      check(description.content === (expected.draft.fullDescription ?? expected.draft.summary), invalidDescription);
     }
     return description.content;
   } catch (error) {
@@ -181,7 +195,7 @@ export async function storeProposalDescription(
   qaOrigin();
   const tags = binding(session.origin, authorization.actor, authorization.draftHash);
   const created_at = Math.floor(Date.now() / 1000);
-  const text = session.draft.summary;
+  const text = session.draft.fullDescription ?? session.draft.summary;
   const secret = generateSecretKey();
   try {
     const comments = finalizeEvent({

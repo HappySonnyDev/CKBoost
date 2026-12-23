@@ -26,6 +26,8 @@ import {
 import {RevampSiteShell} from "./site-shell";
 import {CommunityModal} from "./community-shared";
 import {TippingVerification} from "./tipping-verification";
+import {ProposalContributionFields} from "./proposal-contribution-fields";
+import {communityContributionTypes, validateCommunityFields} from "@/lib/revamp/community-tip-fields";
 import {ProposalProgress} from "./proposal-progress";
 import {SigningProgress} from "./signing-progress";
 import {
@@ -124,9 +126,13 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   );
   const previous = qa && tipId && row?.id === tipId ? row.data.metadata.long_description : null;
   const priorReference = previous && localProposalEventId(previous) ? previous : null;
+  // Only sites with the isolated signed-description store can save a
+  // separate full description. Do not silently drop it on a fallback path.
+  const detailed = Boolean(qa && qaProposalStorageEnabled());
   const title = tipId ? "Edit tip proposal" : "Add a tip proposal";
   const [fields, setFields] = useState<Draft>({
     title: "",
+    ...(detailed ? {contributionType: "", additionalTags: [], fullDescription: "", recipientMode: "address" as const} : {}),
     recipient: "",
     summary: "",
     rewards: [{assetId: "ckb", amount: ""}],
@@ -139,6 +145,12 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     title: fields.title.trim(),
     recipient: fields.recipient.trim(),
     summary: fields.summary.trim(),
+    ...(detailed ? {
+      fullDescription: fields.fullDescription?.trim() ?? "",
+      contributionType: fields.contributionType ?? "",
+      recipientMode: fields.recipientMode ?? "address" as const,
+      additionalTags: (fields.additionalTags ?? []).map(tag => tag.trim()),
+    } : {}),
   };
   const [errors, setErrors] = useState<Record<string, string>>({});
   const missingAmount = Boolean(errors.rewards && !Object.keys(errors).some(key => key.startsWith("reward-")));
@@ -192,6 +204,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   const current = useRef(0),
     running = useRef(false),
     loaded = useRef<string | null>(null),
+    descriptionEdited = useRef(false),
     recipientEdited = useRef(false);
   const lastKey = `ckboost:community-tip:last:${scope?.protocolHash}:${actor}`;
   const available = qa && !capability.isError && capability.data?.available === true;
@@ -251,13 +264,25 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   useEffect(() => {
     if (!row || row.id !== tipId || !mayEdit) return;
     if (loaded.current === row.id) {
-      if (address && !recipientEdited.current) setFields((d) => (d.recipient ? d : {...d, recipient: address}));
+      if (address && !recipientEdited.current) setFields(d => d.recipient ? d : {...d, recipient: address});
+      if (detailed && !descriptionEdited.current && state.description && !state.descriptionError && !state.descriptionLoading) {
+        setFields(d => d.fullDescription === state.description ? d : {...d, fullDescription: state.description!});
+      }
       return;
     }
     loaded.current = row.id;
+    const tags = row.data.metadata.contribution_type_tags.filter(tag => !tag.startsWith("ckboost:"));
+    const type = communityContributionTypes.find(value => value.toLowerCase() === tags[0]?.toLowerCase());
+    const byHash = detailed && !address;
     setFields({
+      ...(detailed ? {
+        contributionType: type ?? "",
+        additionalTags: type ? tags.slice(1) : tags,
+        fullDescription: state.description || (previous ? "" : row.summary),
+        recipientMode: byHash ? "lockHash" as const : "address" as const,
+      } : {}),
       title: row.title,
-      recipient: address,
+      recipient: byHash ? row.recipient.lockHash : address,
       summary: row.summary,
       rewards: row.rewards.map((r) => ({assetId: r.asset.id, amount: formatRewardAmount(r.amount, r.asset.decimals)})),
       expirationSeconds:
@@ -267,7 +292,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
         state.registry?.data?.tipping.expirationSeconds ??
         "2592000",
     });
-  }, [row, tipId, mayEdit, address, state.registry]);
+  }, [row, tipId, mayEdit, address, state.registry, detailed, previous, state.description, state.descriptionError, state.descriptionLoading]);
 
   const [editingReward, setEditingReward] = useState<number | null>(null);
   const addRewardButton = useRef<HTMLButtonElement>(null);
@@ -302,14 +327,24 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     }
   }, [max, draft.expirationSeconds, review]);
 
+  function validate(next: Draft) {
+    return {...validateAdminTipDraft(next, assets), ...(detailed ? validateCommunityFields(next) : {})};
+  }
+
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     if (busy || receipt || review) return;
-    if (key === "recipient") recipientEdited.current = true;
+    if (key === "recipient" || key === "recipientMode") recipientEdited.current = true;
+    if (key === "fullDescription") descriptionEdited.current = true;
+    const patch = key === "recipientMode" ? {[key]: value, recipient: ""}
+      : key === "contributionType" && typeof value === "string" ? {
+        [key]: value, additionalTags: fields.additionalTags?.filter(tag =>
+          tag.trim().normalize("NFKC").toLowerCase() !== value.toLowerCase()),
+      } : {[key]: value};
     setLocalReference("");
-    setFields((d) => ({...d, [key]: value}));
+    setFields(d => ({...d, ...patch}));
     setPrepared(null);
     // Keep outstanding errors visible and re-index reward errors after removing a row.
-    if (Object.keys(errors).length) setErrors(validateAdminTipDraft({...draft, [key]: value}, assets));
+    if (Object.keys(errors).length) setErrors(validate({...draft, ...patch}));
     setError(null);
   }
 
@@ -364,16 +399,18 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   }
 
   function initializeComments() {
-    if (!canWrite || !signer || !actor || busy || receipt || !mayEdit || (tipId && !priorReference) || !qaProposalStorageEnabled()) return;
+    if (!canWrite || !signer || !actor || busy || receipt || !mayEdit || !scope || !qaProposalStorageEnabled()) return;
     void run(async (guard) => {
-      if (tipId && resumePendingTransaction()) return;
+      if (resumePendingTransaction()) return;
       setProgress(0);
-      const authorization = await authorizeProposalComments(signer, actor, draft, guard);
+      const authorization = draft.recipientMode === "lockHash"
+        ? await authorizeProposalComments(signer, actor, draft, guard, scope)
+        : await authorizeProposalComments(signer, actor, draft, guard);
       if (!guard()) return;
       setProgress(1);
       const result = await storeProposalDescription(authorization, guard);
       if (!guard()) return;
-      if (result.text !== draft.summary) throw new Error("The verified description does not match your proposal.");
+      if (result.text !== (draft.fullDescription ?? draft.summary)) throw new Error("The verified description does not match your proposal.");
       setLocalReference(result.reference);
       await prepareUnsigned(guard, result.reference);
     });
@@ -394,14 +431,14 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   }
 
   function checkDescription(reference: string) {
-    if (!actor || readProposalDescription(reference, {actor, draft}) !== draft.summary)
+    if (!actor || readProposalDescription(reference, {actor, draft}) !== (draft.fullDescription ?? draft.summary))
       throw new Error("The local description has changed. Close this review and check the draft.");
     if (state.rows?.some(r => (!tipId || r.id !== tipId) && r.proposer.lockHash === actor && r.data.metadata.long_description === reference))
       throw new Error("This description is already attached to a proposal. Check your proposals before continuing.");
   }
 
   function resumeDescription() {
-    if (!canWrite || !actor || tipId || busy || receipt || !reviewComments || !qaProposalStorageEnabled()) return;
+    if (!canWrite || !actor || priorReference || busy || receipt || !reviewComments || !qaProposalStorageEnabled()) return;
     void run(async (guard) => {
       if (resumePendingTransaction()) return;
       if (!state.rows || state.error || state.loading) throw new Error("Wait for existing proposals to load before resuming.");
@@ -431,7 +468,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
 
   function prepare() {
     if (!canWrite || !mayEdit || !scope || !signer || !actor || receipt || busy) return;
-    const found = validateAdminTipDraft(draft, assets);
+    const found = validate(draft);
     focusInvalid.current = Object.keys(found).length > 0;
     setErrors(found);
     if (focusInvalid.current) return;
@@ -458,7 +495,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
       });
       return;
     }
-    if (!tipId && !verified && new URLSearchParams(window.location.search).get("qaComments") === "local") {
+    if (!verified && (detailed || (!tipId && new URLSearchParams(window.location.search).get("qaComments") === "local"))) {
       setReviewComments(true);
       if (!qaProposalStorageEnabled()) setError("Local proposal storage is unavailable on this site.");
       return;
@@ -528,6 +565,16 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   }
 
   const transaction = receipt ?? prepared;
+  const proposalContent = review && !receipt && (
+    <>
+      <h3>{draft.title}</h3>
+      {detailed && <p>Contribution type · {draft.contributionType}</p>}
+      {!!draft.additionalTags?.length && <p>Additional tags · {draft.additionalTags.join(", ")}</p>}
+      <p>{draft.recipientMode === "lockHash" ? "Recipient lock hash" : "Recipient"} {draft.recipient}</p>
+      <p style={{whiteSpace: "pre-wrap"}}>{draft.summary}</p>
+      {detailed && <div><strong>Full description</strong><p style={{whiteSpace: "pre-wrap"}}>{draft.fullDescription}</p></div>}
+    </>
+  );
   const proposalTerms = review && !receipt && (
     <>
       {draft.rewards.map(({assetId, amount}) => {
@@ -670,44 +717,54 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
               />
               {errors.title && <small id="proposal-title-error" role="alert">{errors.title}</small>}
             </label>
-            <label className={styles.field}>
-              <span>
-                Recipient <b>*</b>
-              </span>
-              <RevampTextarea
-                rows={1}
-                className={form.recipient}
-                aria-label="Recipient CKB address"
-                aria-required="true"
-                aria-describedby={errors.recipient ? "proposal-recipient-error" : undefined}
-                spellCheck={false}
-                autoCapitalize="none"
-                placeholder="Enter recipient’s CKB address"
-                value={fields.recipient}
-                onChange={(e) => update("recipient", e.target.value)}
-                disabled={busy}
-                aria-invalid={Boolean(errors.recipient)}
-              />
-              {errors.recipient && <small id="proposal-recipient-error" role="alert">{errors.recipient}</small>}
-            </label>
-            <label className={styles.field}>
-              <span>
-                Contribution summary <b>*</b>
-              </span>
-              <RevampTextarea
-                aria-label="Contribution summary"
-                rows={3}
-                className={form.summary}
-                aria-required="true"
-                aria-describedby={errors.summary ? "proposal-summary-error" : undefined}
-                maxLength={4000}
-                value={fields.summary}
-                onChange={(e) => update("summary", e.target.value)}
-                disabled={busy}
-                aria-invalid={Boolean(errors.summary)}
-              />
-              {errors.summary && <small id="proposal-summary-error" role="alert">{errors.summary}</small>}
-            </label>
+            {detailed ? <>
+              {previous && state.descriptionError && (
+                <p className={common.error} role="alert">
+                  Could not load the previous full description. Retry or enter a replacement.{" "}
+                  <button type="button" className={common.textLink} onClick={() => void state.retryDescription()}>Retry</button>
+                </p>
+              )}
+              <ProposalContributionFields fields={fields} busy={busy} errors={errors} update={update} />
+            </> : <>
+              <label className={styles.field}>
+                <span>
+                  Recipient <b>*</b>
+                </span>
+                <RevampTextarea
+                  rows={1}
+                  className={form.recipient}
+                  aria-label="Recipient CKB address"
+                  aria-required="true"
+                  aria-describedby={errors.recipient ? "proposal-recipient-error" : undefined}
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  placeholder="Enter recipient’s CKB address"
+                  value={fields.recipient}
+                  onChange={(e) => update("recipient", e.target.value)}
+                  disabled={busy}
+                  aria-invalid={Boolean(errors.recipient)}
+                />
+                {errors.recipient && <small id="proposal-recipient-error" role="alert">{errors.recipient}</small>}
+              </label>
+              <label className={styles.field}>
+                <span>
+                  Contribution summary <b>*</b>
+                </span>
+                <RevampTextarea
+                  aria-label="Contribution summary"
+                  rows={3}
+                  className={form.summary}
+                  aria-required="true"
+                  aria-describedby={errors.summary ? "proposal-summary-error" : undefined}
+                  maxLength={4000}
+                  value={fields.summary}
+                  onChange={(e) => update("summary", e.target.value)}
+                  disabled={busy}
+                  aria-invalid={Boolean(errors.summary)}
+                />
+                {errors.summary && <small id="proposal-summary-error" role="alert">{errors.summary}</small>}
+              </label>
+            </>}
             <section className={form.rewards} aria-labelledby="proposal-rewards">
               <div>
                 <h2 id="proposal-rewards">Requested reward</h2>
@@ -843,9 +900,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
         ) : review && reviewComments ? (
           <CommunityModal title="Review proposal" onClose={closeReview}>
             <div className={common.modalText}>
-              <h3>{draft.title}</h3>
-              <p>Recipient {draft.recipient}</p>
-              <p style={{whiteSpace: "pre-wrap"}}>{draft.summary}</p>
+              {proposalContent}
               {proposalTerms}
               {priorReference ? (
                 <>
@@ -899,9 +954,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                 </>
               ) : (
                 <>
-                  <h3>{draft.title}</h3>
-                  <p>Recipient {draft.recipient}</p>
-                  <p style={{whiteSpace: "pre-wrap"}}>{draft.summary}</p>
+                  {proposalContent}
                   {proposalTerms}
                   {deadline != null && (
                     <p>

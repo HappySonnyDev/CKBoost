@@ -756,6 +756,19 @@ it.each([{descriptionLoading: true}, {descriptionError: new Error("offline")}, {
   }
 );
 
+it.each(["pending","endorsing"])("shows both descriptions and the visible tags of a %s proposal", status => {
+  const fixture = tipDetailFixture("endorsing");
+  const {selected} = fixture.state;
+  Object.assign(selected, {status, summary: "Short contribution", supporters: []});
+  selected.data.metadata.contribution_type_tags = ["Tutorial", "Fiber", "Education", "ckboost:expiration-seconds:2592000"];
+  Object.assign(fixture.state, {description: "Long **contribution**", localDescription: true});
+  setup(fixture);
+  for (const text of ["Tutorial","Fiber","Education","Long **contribution**","Short contribution"]) {
+    expect(screen.getByText(text)).toBeVisible();
+  }
+  expect(screen.queryByText(/ckboost:expiration/)).toBeNull();
+});
+
 describe("public proposal interactions on isolated QA", () => {
   function discussion(status: "endorsing" | "granted" = "endorsing") {
     const fixture = tipDetailFixture(status);

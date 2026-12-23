@@ -2,6 +2,15 @@ import { render,screen } from "@testing-library/react";
 import { ContributorRichText } from "../contributor-rich-text";
 
 describe("campaign rich text",()=>{
+  it("can preview public proposal formatting without loading third-party images",()=>{
+    const content = "**proof** ![evidence](https://example.test/qa.png)";
+    const {container,rerender}=render(<ContributorRichText content={content} imagesAsLinks/>);
+    expect(container.querySelector("strong")?.textContent).toBe("proof");
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByRole("link",{name:"evidence"}).getAttribute("href")).toBe("https://example.test/qa.png");
+    rerender(<ContributorRichText content={content}/>);
+    expect(container.querySelector("img")?.getAttribute("alt")).toBe("evidence");
+  });
   it("only maps the four paragraph alignments and never copies arbitrary attributes",()=>{
     const {container}=render(<ContributorRichText content={'<p align="right" onclick="evil()" style="position:fixed">Test</p><p align="left;position:fixed">Bad</p><div align="center">Other</div>'}/>);
     expect(container.querySelector("p")?.getAttribute("style")).toBe("text-align: right;");

@@ -22,7 +22,8 @@ import {CommunityModal, ContributorIdentity} from "./community-shared";
 import {ContributorRichText} from "./contributor-rich-text";
 import {ProposalText} from "./proposal-text";
 import {RevampSiteShell} from "./site-shell";
-import {RevampButton} from "./ui";
+import {RevampButton, RevampTag} from "./ui";
+import {communityContributionTypes} from "@/lib/revamp/community-tip-fields";
 import {CommunityTipStatus, TipRewardAmounts} from "./public-tipping";
 import {CheckSavedRejection, TipRejectionModal} from "./tip-rejection";
 import {DirectTipModal} from "./personal-tip";
@@ -135,7 +136,9 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
       : null;
   const proposer = row && state.people.get(row.proposer.lockHash);
   const own = !!row && row.proposer.lockHash === state.account.lockHash;
-  // The local flow stores the entire contribution as its on-chain fallback.
+  const tags = row?.data.metadata.contribution_type_tags.filter(tag => !tag.toLowerCase().startsWith("ckboost:")) ?? [];
+  const formatted = communityContributionTypes.some(type => type === tags[0]);
+  // Older drafts stored the entire contribution as the on-chain fallback.
   // Show the lead paragraph only once we can render the matching full text below.
   const intro = row?.data.metadata.long_description && state.localDescription &&
     !state.descriptionLoading && !state.descriptionError && state.description?.trim() === row.summary.trim()
@@ -386,8 +389,12 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                   )}
                   <div className={styles.proposalBody}>
                     <section className={detail.intro}>
-                      {underReview ? <h2>{row.title}</h2> : row.data.metadata.contribution_type_tags.some((t) => !t.startsWith("ckboost:")) && (
-                        <h2>{row.data.metadata.contribution_type_tags.find((t) => !t.startsWith("ckboost:"))}</h2>
+                      {underReview ? <h2>{row.title}</h2> : tags[0] && <h2>{tags[0]}</h2>}
+                      {(tags.length > 1 || (underReview && formatted)) && (
+                        <div className={detail.tags} aria-label="Contribution tags">
+                          {tags.slice(underReview ? 0 : 1).map((tag, index) =>
+                            <RevampTag key={index}>{tag}</RevampTag>)}
+                        </div>
                       )}
                       <p>{intro}</p>
                     </section>
@@ -432,6 +439,8 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                                 Retry
                               </button>
                             </p>
+                          ) : state.localDescription && formatted ? (
+                            <ContributorRichText content={state.description ?? ""} imagesAsLinks />
                           ) : state.localDescription ? (
                             <ProposalText text={state.description ?? ""} />
                           ) : (

@@ -22,8 +22,8 @@ const markdown=new Marked({extensions:[{
 }]});
 /** Reconstruct a small HTML vocabulary as React nodes. Untrusted attributes,
  * scripts, styles and non-HTTP resources never enter the rendered document. */
-export function ContributorRichText({content}:{content:string}) {
-  const [parsed,setParsed]=useState<{source:string;nodes:ReactNode}|null>(null);
+export function ContributorRichText({content,imagesAsLinks=false}:{content:string;imagesAsLinks?:boolean}) {
+  const [parsed,setParsed]=useState<{source:string;imagesAsLinks:boolean;nodes:ReactNode}|null>(null);
   useEffect(()=>{
     // Markdown produces HTML, then the same allowlist rebuilds safe React
     // nodes. Raw legacy HTML stays compatible and never bypasses sanitation.
@@ -44,10 +44,16 @@ export function ContributorRichText({content}:{content:string}) {
           return <p key={key} style={{textAlign:align}}>{children}</p>;
       }
       if (tag==="a") {const href=safeEvidenceUrl(element.getAttribute("href") ?? "");return href ? <a key={key} href={href} target="_blank" rel="noopener noreferrer">{children}</a> : children;}
-      if (tag==="img") {const src=safeEvidenceUrl(element.getAttribute("src") ?? "");return src ? <img key={key} src={src} alt={element.getAttribute("alt") ?? ""} loading="lazy" /> : null;}
+      if (tag==="img") {
+        const src=safeEvidenceUrl(element.getAttribute("src") ?? "");
+        const alt=element.getAttribute("alt") ?? "";
+        if (!src) return null;
+        if (imagesAsLinks) return <a key={key} href={src} target="_blank" rel="noopener noreferrer">{alt || "View image"}</a>;
+        return <img key={key} src={src} alt={alt} loading="lazy" />;
+      }
       return createElement(tag,{key},...children);
     }
-    setParsed({source:content,nodes:Array.from(document.body.childNodes).map((node,index)=>walk(node,String(index)))});
-  },[content]);
-  return <div className={styles.rich}>{parsed?.source===content ? parsed.nodes : content.replace(/<!--[\s\S]*?-->/g,"").replace(/<[^>]*>/g,"")}</div>;
+    setParsed({source:content,imagesAsLinks,nodes:Array.from(document.body.childNodes).map((node,index)=>walk(node,String(index)))});
+  },[content,imagesAsLinks]);
+  return <div className={styles.rich}>{parsed?.source===content && parsed.imagesAsLinks===imagesAsLinks ? parsed.nodes : content.replace(/<!--[\s\S]*?-->/g,"").replace(/<[^>]*>/g,"")}</div>;
 }

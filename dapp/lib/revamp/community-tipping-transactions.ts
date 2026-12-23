@@ -10,14 +10,22 @@ import {personalTipScope,personalTipAssets} from "./personal-tip-transactions";
 import {readProtocolAdminRegistry,type AdminRegistrySnapshot} from "./admin-registry-service";
 import {decodeAdminRegistry} from "./admin-registry-model";
 import {communityDeploymentError,readAdminTipCapability,makeAdminTipExecutionPolicy} from "./admin-tipping-capability";
-import {adminTipId,tipExpirationTag,readProtocolTip,readProtocolTipTransactionInputs,validateAdminTipDraft,type AdminTipDraft,type AdminTipRow} from "./admin-tipping-model";
+import {adminTipId,tipExpirationTag,tipPoolLock,readProtocolTip,readProtocolTipTransactionInputs,validateAdminTipDraft,type AdminTipDraft,type AdminTipRow} from "./admin-tipping-model";
+import {communityContributionTags,resolveCommunityRecipientHash,validateCommunityFields} from "./community-tip-fields";
 import {parseRewardAmount} from "./admin-rewards-model";
 import {createWorkflowSignedAction} from "./reward-workflow-signed-action";
 import {workflowCellJson} from "./reward-workflow-code";
 import type {WorkflowDeploymentCell} from "./reward-workflow-deployment";
 
 export type CommunityTipAction="create"|"reject"|"resubmit";
-export interface CommunityTipDraft extends AdminTipDraft {expirationSeconds:string;descriptionNevent?:string}
+export interface CommunityTipDraft extends AdminTipDraft {
+ expirationSeconds:string;
+ descriptionNevent?:string;
+ fullDescription?:string;
+ contributionType?:string;
+ additionalTags?:string[];
+ recipientMode?:"address"|"lockHash";
+}
 const check:(v:unknown,m:string)=>asserts v=(v,m)=>{if(!v)throw new Error(m);};
 export async function readCommunityTipCapability(scope:ProfileReadScope,signal?:AbortSignal){
  const reason=communityDeploymentError(scope);
@@ -30,11 +38,21 @@ export async function makeCommunityTipData(scope:ProfileReadScope,draft:Communit
 }
 async function buildCommunityTipData(scope:ProfileReadScope,draft:CommunityTipDraft,now:bigint,registry:AdminRegistrySnapshot){
  const identity=await readProfileIdentity(scope);check(identity.userCell&&identity.verifiedTelegram,"Verify your Telegram identity before submitting a community proposal.");
- const assets=personalTipAssets(scope),points={id:"points",kind:"points" as const,symbol:"Points",decimals:0},all=[points,...assets],errors=validateAdminTipDraft(draft,all);check(!Object.keys(errors).length,Object.values(errors)[0]);
+ const assets=personalTipAssets(scope),points={id:"points",kind:"points" as const,symbol:"Points",decimals:0},all=[points,...assets];
+ const errors={...validateAdminTipDraft(draft,all),...validateCommunityFields(draft)};
+ check(!Object.keys(errors).length,Object.values(errors)[0]);
  check(registry.available&&registry.data,"The current proposal policy is unavailable.");
  const expirationTag=tipExpirationTag(draft.expirationSeconds,registry.data.tipping.expirationSeconds);
- const recipient=await ccc.Address.fromString(draft.recipient.trim(),scope.client);check(!draft.descriptionNevent||/^nevent1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(draft.descriptionNevent),"The saved description reference is invalid.");
- const data:TippingDataLike={target_lock_hash:recipient.script.hash(),proposer_lock_hash:scope.lockHash,supporter_lock_hashes:[],metadata:{contribution_title:draft.title.trim(),short_description:draft.summary.trim(),long_description:draft.descriptionNevent??"",contribution_type_tags:[expirationTag],creation_timestamp:now},rewards:{points_amount:0n,ckb_amount:0n,udt_assets:[],nft_assets:[]},status:"created",granted_at:0n};
+ check(draft.fullDescription===undefined || draft.descriptionNevent,"Save the signed full description before submitting this proposal.");
+ check(!draft.descriptionNevent||/^nevent1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(draft.descriptionNevent),"The saved description reference is invalid.");
+ const recipientHash=draft.recipientMode==="lockHash"
+   ? await resolveCommunityRecipientHash(scope,draft.recipient)
+   : (await ccc.Address.fromString(draft.recipient.trim(),scope.client)).script.hash();
+ check(recipientHash!==tipPoolLock(scope).hash(),"A tip recipient cannot be the community pool.");
+ const data:TippingDataLike={target_lock_hash:recipientHash,proposer_lock_hash:scope.lockHash,supporter_lock_hashes:[],metadata:{
+   contribution_title:draft.title.trim(),short_description:draft.summary.trim(),long_description:draft.descriptionNevent??"",
+   contribution_type_tags:[...communityContributionTags(draft),expirationTag],creation_timestamp:now,
+ },rewards:{points_amount:0n,ckb_amount:0n,udt_assets:[],nft_assets:[]},status:"created",granted_at:0n};
  for(const r of draft.rewards){const asset=all.find(a=>a.id===r.assetId)!,amount=parseRewardAmount(r.amount,asset.decimals,true);if(asset.kind==="points")data.rewards.points_amount=amount;else if(asset.kind==="ckb")data.rewards.ckb_amount=amount;else if(amount>0n)data.rewards.udt_assets.push({udt_script:asset.typeScript!,amount});}
  check(ccc.numFrom(data.rewards.ckb_amount)<=0xffffffffffffffffn,"The requested CKB reward exceeds the maximum cell capacity.");
  return {data,user:identity.userCell};

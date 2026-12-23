@@ -377,10 +377,10 @@ describe("rejected local QA descriptions on the regular edit route", () => {
   const replacement = neventEncode({id: "cd".repeat(32)});
   const row = {
     ...rejected, recipient: {...rejected.recipient, address},
-    data: {metadata: {...rejected.data.metadata, long_description: original}},
+    data: {metadata: {...rejected.data.metadata, long_description: original, contribution_type_tags: ["Tutorial", "Fiber", "ckboost:expiration-seconds:2592000"]}},
   };
   beforeEach(() => {
-    setState({selected: row, rows: [row]});
+    setState({selected: row, rows: [row], description: row.summary, localDescription: true});
     local.qaProposalStorageEnabled.mockReturnValue(true);
     local.readProposalDescription.mockReturnValue(row.summary);
     jest.mocked(prepareCommunityTipAction).mockResolvedValue({...prepared, action: "resubmit"});
@@ -390,6 +390,17 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     await waitFor(() => expect(submit).toBeEnabled());
     await act(async () => {fireEvent.click(submit);});
   }
+
+  test("a delayed full description never overwrites a manual revision", async () => {
+    setState({selected: row, rows: [row], descriptionLoading: true});
+    const change = mount(id);
+    expect(screen.getByLabelText("Full description")).toHaveValue("");
+    fill("Full description", "My revision");
+    change({selected: row, rows: [row], localDescription: true, description: "Delayed content"});
+    expect(screen.getByLabelText("Full description")).toHaveValue("My revision");
+    expect(screen.getByLabelText("Short description")).toHaveValue(row.summary);
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+  });
 
   test("refreshes an expired unsigned preview while retaining the verified local event", async () => {
     const expiresAt = Date.now() + 60_000;
@@ -443,7 +454,8 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     expect(screen.queryByRole("button", {name: "Review transaction"})).toBeNull();
     expect(local.readProposalDescription).toHaveBeenCalledWith(original, {actor, draft: {
       title: row.title, summary: row.summary, recipient: address, rewards: [{assetId: "ckb", amount: "100"}],
-      expirationSeconds: "2592000",
+      expirationSeconds: "2592000", contributionType: "Tutorial", additionalTags: ["Fiber"],
+      fullDescription: row.summary, recipientMode: "address",
     }});
     const sign = await screen.findByRole("button", {name: "Continue to wallet"});
     expect(prepareCommunityTipAction).toHaveBeenCalledTimes(1);
@@ -463,7 +475,7 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     fill("Proposal title", " " + row.title + " ");
     fill("Recipient CKB address", " " + address + "\n");
     const pasted = "\n" + row.summary + "\n ";
-    fill("Contribution summary", pasted);
+    fill("Full description", pasted);
     await review();
     await screen.findByRole("button", {name: "Continue to wallet"});
     expect(local.readProposalDescription).toHaveBeenCalledWith(original, {actor,
@@ -471,7 +483,7 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     });
     fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
     await waitFor(() => expect(screen.getByRole("button", {name: "Resubmit for review"})).toHaveFocus());
-    expect(screen.getByLabelText("Contribution summary")).toHaveValue(pasted);
+    expect(screen.getByLabelText("Full description")).toHaveValue(pasted);
     expect(local.authorizeProposalComments).not.toHaveBeenCalled();
     expect(prepareCommunityTipAction).toHaveBeenCalledTimes(1);
     expect(transport.sign).not.toHaveBeenCalled();
@@ -487,14 +499,14 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     local.authorizeProposalComments.mockResolvedValue({actor, draftHash: hash("6")});
     local.storeProposalDescription.mockResolvedValue({text: summary, reference: replacement});
     mount(id);
-    fill("Contribution summary", " " + summary + "\n");
+    fill("Full description", " " + summary + "\n");
     await review();
     fireEvent.click(await screen.findByRole("button", {name: "Sign new version"}));
     await screen.findByRole("button", {name: "Continue to wallet"});
     expect(local.authorizeProposalComments).toHaveBeenCalledWith(mockSigner, actor,
-      expect.objectContaining({summary}), expect.any(Function));
+      expect.objectContaining({summary: row.summary, fullDescription: summary}), expect.any(Function));
     expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "resubmit", {
-      expectedActor: actor, row, draft: expect.objectContaining({descriptionNevent: replacement, summary}),
+      expectedActor: actor, row, draft: expect.objectContaining({descriptionNevent: replacement, summary: row.summary, fullDescription: summary}),
     });
     expect(transport.sign).not.toHaveBeenCalled();
     expect(transport.broadcast).not.toHaveBeenCalled();
@@ -1106,11 +1118,60 @@ describe("isolated proposal comments", () => {
     local.readProposalDescription.mockReturnValue(description.text);
   });
   afterEach(() => window.history.replaceState(null, "", "/"));
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  beforeAll(() => {HTMLElement.prototype.scrollIntoView = jest.fn();});
+  afterAll(() => {HTMLElement.prototype.scrollIntoView = scroll;});
+  async function choose(label: string, value: string) {
+    fireEvent.keyDown(screen.getByRole("combobox", {name: label}), {key: "Enter"});
+    fireEvent.click(await screen.findByRole("option", {name: value}));
+  }
+
+  test("the regular QA route binds the selected type, tags, lock hash and both descriptions to the same draft", async () => {
+    window.history.replaceState(null, "", "/revamp/tipping/new");
+    mount();
+    fill("Proposal title", "QA local");
+    fireEvent.click(screen.getByRole("combobox", {name: "Additional tags"}));
+    fireEvent.click(await screen.findByRole("option", {name: "Fiber"}));
+    fireEvent.keyDown(screen.getByRole("combobox", {name:"Search or add tags"}), {key:"Escape"});
+    await choose("Contribution type", "Tutorial");
+    fill("Recipient CKB address", address);
+    await choose("Input method", "Lock hash");
+    expect(screen.getByLabelText("Recipient lock hash")).toHaveValue("");
+    fill("Recipient lock hash", "0x1234");
+    fill("Short description", "Short text");
+    fill("Full description", description.text);
+    fill("Reward 1 amount", "100");
+    const start = screen.getByRole("button", {name: "Submit for review"});
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    expect(await screen.findByText(/complete nonzero 32-byte lock hash/)).toBeVisible();
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+    fill("Recipient lock hash", other);
+    fireEvent.click(start);
+    const sign = await screen.findByRole("button", {name:"Sign comments request"});
+    expect(screen.getByText("Additional tags · Fiber")).toBeVisible();
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+    fireEvent.click(sign);
+    await screen.findByRole("button", {name:"Continue to wallet"});
+    const draft = {title: "QA local", contributionType: "Tutorial", additionalTags: ["Fiber"],
+      recipientMode: "lockHash", recipient: other, summary: "Short text", fullDescription: description.text};
+    expect(local.authorizeProposalComments).toHaveBeenCalledWith(mockSigner, actor,
+      expect.objectContaining(draft), expect.any(Function), scope);
+    expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "create", expect.objectContaining({
+      draft: expect.objectContaining({...draft, descriptionNevent: description.reference}),
+    }));
+    expect(transport.sign).not.toHaveBeenCalled();
+  });
+
   async function localReview() {
     const changeAccount = mount();
     fill("Proposal title", "QA local");
     fill("Recipient CKB address", address);
-    fill("Contribution summary", description.text);
+    if (local.qaProposalStorageEnabled()) {
+      await choose("Contribution type", "Tutorial");
+      fill("Short description", description.text);
+      fill("Full description", description.text);
+    } else fill("Contribution summary", description.text);
     fill("Reward 1 amount", "100");
     const start = screen.getByRole("button", {name: "Submit for review"});
     await waitFor(() => expect(start).toBeEnabled());
@@ -1224,7 +1285,7 @@ describe("isolated proposal comments", () => {
     await act(async () => finish(authorization));
     expect(local.storeProposalDescription).not.toHaveBeenCalled();
     expect(prepareCommunityTipAction).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("Contribution summary")).toHaveValue(action === "switch" ? "" : description.text);
+    expect(screen.getByLabelText("Short description")).toHaveValue(action === "switch" ? "" : description.text);
   });
 
   test("can cancel a pending write without advancing the proposal", async () => {

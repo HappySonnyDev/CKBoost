@@ -1,6 +1,7 @@
 import {readFileSync} from "node:fs";
 import path from "node:path";
 import {ccc} from '@ckb-ccc/connector-react';
+import {neventEncode} from 'nostr-tools/nip19';
 import {Tipping} from 'ssri-ckboost';
 import {ConnectedTypeID,ProtocolData,TippingData,UserData} from 'ssri-ckboost/types';
 import base from './fixtures/community-base-v5.json';
@@ -327,6 +328,57 @@ describe("community proposals on the isolated v6 release",()=>{
   await expect(makeCommunityTipData(scope,{...draft,rewards:[{assetId:"ckb",amount:"184467440737.09551616"}]},now)).rejects.toThrow(/maximum cell capacity/);
   const data=UserData.decode(user.outputData);data.verification_data.telegram_personal_chat_id=0n;user.outputData=ccc.hexFrom(UserData.encode(data));
   await expect(makeCommunityTipData(scope,draft,now)).rejects.toThrow(/Telegram/);
+ });
+ test("encodes the category and unique tags before the expiration, with only a short description and a pointer on chain",async()=>{
+  const {scope,draft}=qa(),now=BigInt(Date.now());
+  const extra={...draft,contributionType:"Analysis",additionalTags:["CKB"," 文档 ","ckb","analysis"],
+   fullDescription:"Full text kept in the signed event",recipientMode:"address" as const};
+  await expect(makeCommunityTipData(scope,extra,now)).rejects.toThrow(/signed full description/);
+  const descriptionNevent=neventEncode({id:"ab".repeat(32)});
+  const {data}=await makeCommunityTipData(scope,{...extra,descriptionNevent},now);
+  const decoded=TippingData.decode(TippingData.encode(data));
+  expect(decoded.metadata).toEqual({contribution_title:draft.title,short_description:draft.summary,
+   long_description:descriptionNevent,contribution_type_tags:["Analysis","CKB","文档","ckboost:expiration-seconds:604800"],
+   creation_timestamp:now});
+  expect(ccc.hexFrom(decoded.target_lock_hash)).toBe(scope.lockHash);
+  const legacy=await makeCommunityTipData(scope,draft,now);
+  expect(legacy.data.metadata.contribution_type_tags).toEqual(["ckboost:expiration-seconds:604800"]);
+  for(const change of [{contributionType:"Other"},{additionalTags:["ckboost:expiration-seconds:5"]},
+    {fullDescription:" "},{recipientMode:"lockHash" as const,recipient:h("0")}]){
+   await expect(makeCommunityTipData(scope,{...extra,descriptionNevent,...change},now)).rejects.toThrow();
+  }
+ });
+ test("a lock hash resolves through a committed and live User Cell and rejects stale evidence without a public fallback",async()=>{
+  const {scope,draft,user,client,indexed,live}=qa();
+  const target=adminUsersFixture().targetLock;
+  const parent=ccc.Transaction.from({outputs:[{...user.cellOutput,lock:target}],outputsData:[user.outputData]});
+  const cell=ccc.Cell.from({outPoint:{txHash:parent.hash(),index:0},cellOutput:parent.outputs[0],outputData:user.outputData});
+  indexed.mockImplementation(async search=>({cells:search.scriptType==="lock"?[user]:[cell],lastCursor:"done"}));
+  client.getTransactionNoCache=jest.fn().mockResolvedValue({status:"committed",transaction:parent,blockNumber:1n});
+  live.mockResolvedValueOnce(cell).mockResolvedValueOnce(undefined);
+  const input={...draft,recipientMode:"lockHash" as const,recipient:"0x"+target.hash().slice(2).toUpperCase()};
+  const {data}=await makeCommunityTipData(scope,input,BigInt(Date.now()));
+  expect(data.target_lock_hash).toBe(target.hash());
+  await expect(makeCommunityTipData(scope,input,BigInt(Date.now()))).rejects.toThrow(/no longer live/);
+ });
+ test("only a missing profile may use the exact public script and a mismatched preimage cannot become a recipient",async()=>{
+  const {scope,draft,client}=qa(), target=adminUsersFixture().targetLock;
+  client.getTransactionNoCache=jest.fn();
+  const original=global.fetch,timeout=AbortSignal.timeout;
+  // This Jest DOM version omits the static timeout constructor.
+  if(!timeout) AbortSignal.timeout=()=>new AbortController().signal;
+  const request=jest.fn().mockResolvedValue({ok:true,json:async()=>({code_hash:target.codeHash,hash_type:target.hashType,args:target.args})});
+  global.fetch=request;
+  try{
+   const input={...draft,recipientMode:"lockHash" as const,recipient:target.hash()};
+   const {data}=await makeCommunityTipData(scope,input,BigInt(Date.now()));
+   expect(data.target_lock_hash).toBe(target.hash());
+   expect(request).toHaveBeenCalledWith("/api/resolve-lock-script?hash="+target.hash(),expect.anything());
+   await expect(makeCommunityTipData(scope,{...input,recipient:h("5")},BigInt(Date.now()))).rejects.toThrow(/does not match/);
+  }finally{
+   global.fetch=original;
+   if(!timeout) Reflect.deleteProperty(AbortSignal,"timeout");
+  }
  });
  test("does not prepare a proposal with a switched wallet",async()=>{
   const {scope,signer,draft}=qa();

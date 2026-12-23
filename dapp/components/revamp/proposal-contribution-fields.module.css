@@ -1,0 +1,125 @@
+.fields, .field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 24px;
+}
+.fields { container-type: inline-size; }
+.field {
+  gap: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--ckb-text-primary);
+  overflow-wrap: anywhere;
+}
+.field b, .field small, .error {
+  font-weight: 400;
+  color: var(--ckb-status-error-text);
+}
+.field small, .error { font-size: 12px; line-height: 16px; }
+.row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 216px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px 16px;
+}
+.field button.select { padding: 7px 8px 7px 16px; }
+.options [role="option"] { padding-inline: 12px 4px; }
+.options [role="option"][aria-selected="true"] { color: var(--ckb-text-primary); }
+.field textarea.single {
+  field-sizing: content;
+  resize: none;
+  min-height: 40px;
+  padding-block: 9px;
+  max-height: max(240px, 50vh);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.field button.select[aria-invalid=true], .tagControl:has(button[aria-invalid=true]),
+.editor:has(textarea[aria-invalid=true]) [data-description-editor] {
+  border-color: var(--ckb-status-error-border);
+}
+.tagControl {
+  border: 1px solid var(--ckb-border-subtle);
+  border-radius: 8px;
+  padding: 7px 11px;
+  background: var(--ckb-background-surface);
+}
+.tagControl:has(.tagTrigger:enabled:hover) { border-color: var(--ckb-border-strong); }
+.tagControl:has(.tagTrigger:is(:focus-visible,[aria-expanded=true])) { border-color: var(--ckb-focus-ring); }
+.tagControl[data-disabled=true] { background: var(--ckb-action-disabled); }
+.tagTrigger {
+  order: 1;
+  display: grid;
+  place-items: center;
+  flex: none;
+  align-self: stretch;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.tagTrigger:disabled { cursor: not-allowed; }
+.tagTrigger::before { content: ""; position: absolute; inset: 0; }
+.tagControl > div { z-index: 1; }
+.editTag {
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 0;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  pointer-events: auto;
+}
+.editTag:hover:enabled { text-decoration: underline; }
+.editTag:disabled { cursor: not-allowed; }
+.editor { position: relative; }
+.editor > label { width: fit-content; }
+/* Keep the Markdown preview available without adding a second toolbar. */
+.editor [data-description-editor] > [role=tablist] {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 0;
+  border: none;
+  opacity: 0;
+}
+.editor:is(:hover, :focus-within) [data-description-editor] > [role=tablist],
+.editor [data-description-editor] > [role=tablist]:has(button:last-child[aria-selected=true]) { opacity: 1; }
+.editor [role=tablist] button {
+  height: 20px;
+  padding-inline: 6px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.editor textarea.full {
+  min-height: 78px;
+  field-sizing: content;
+  max-height: max(320px, 60vh);
+  resize: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 570px) {
+  .row { grid-template-columns: minmax(0, 1fr); }
+}
+@media (min-width: 768px) {
+  .editor [role=toolbar] { height: auto; min-height: 40px; padding-block: 3px 4px; }
+  .editor [role=toolbar] > div:first-child {
+    flex-wrap: wrap;
+    overflow: visible;
+    row-gap: 4px;
+  }
+}
+@media (hover: none) {
+  .editor [data-description-editor] > [role=tablist] { opacity: 1; }
+}
+@container (max-width: 235px) {
+  .editor [data-description-editor] > [role=tablist] { position: static; opacity: 1; }
+}

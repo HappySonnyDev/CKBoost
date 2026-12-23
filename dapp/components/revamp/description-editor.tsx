@@ -10,6 +10,7 @@ import styles from "./description-editor.module.css";
 const quickActions = new Set<Action>(["bold", "italic", "link", "list"]);
 
 type Props = Omit<ComponentProps<"textarea">, "value" | "onChange" | "ref"> & {
+  imagesAsLinks?: boolean;
   value: string;
   onValueChange: (value: string) => void;
 };
@@ -23,7 +24,7 @@ function webUrl(value: string) {
   return null;
 }
 
-export function DescriptionEditor({value, onValueChange, className, ...props}: Props) {
+export function DescriptionEditor({value, onValueChange, className, imagesAsLinks, ...props}: Props) {
   const mobile = useIsMobile();
   const [more, setMore] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -212,7 +213,7 @@ export function DescriptionEditor({value, onValueChange, className, ...props}: P
       }}/>
     </Tabs.Content>
     <Tabs.Content value="preview" className={styles.preview}>
-      {value.trim() ? <ContributorRichText content={value}/> : <p>Nothing to preview yet.</p>}
+      {value.trim() ? <ContributorRichText content={value} imagesAsLinks={imagesAsLinks}/> : <p>Nothing to preview yet.</p>}
     </Tabs.Content>
   </Tabs.Root>;
 }

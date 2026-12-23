@@ -6,12 +6,17 @@ import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import {COMMUNITY_RELEASE} from "@/lib/ckb/community-release-pins.mjs";
 import publicQa from "@/config/qa/ckboost-testnet-admin-v4.json";
 import {installMemoryStorage} from "@/lib/nostr/memory-storage.test-helper";
+import {resolveCommunityRecipientHash} from "../community-tip-fields";
+import type {ProfileReadScope} from "../profile-model";
 import {
   ProposalDraftMismatch, authorizeProposalComments, localProposalEventId, qaProposalStorageEnabled, readProposalDescription, storeProposalDescription,
 } from "../qa-proposal-description";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs", () => ({getIsolatedRuntime: jest.fn()}));
+jest.mock("../community-tip-fields", () => ({
+  ...jest.requireActual("../community-tip-fields"), resolveCommunityRecipientHash: jest.fn(),
+}));
 
 const revisionHash = "0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7";
 const runtime = {
@@ -112,6 +117,68 @@ test("resuming a local description binds both signed events to this wallet and e
   ]) expect(() => read({...f.draft, ...change})).toThrow(ProposalDraftMismatch);
   expect(f.sign).toHaveBeenCalledTimes(1);
   expect(localStorage.length).toBe(1);
+});
+
+test("legacy five-field signatures stay valid and cannot be reused for a new form", async () => {
+  const f = await fixture(), {draft} = f;
+  const auth = await f.authorize();
+  const before = [draft.title, draft.recipient, draft.summary,
+    draft.rewards.map(r => [r.assetId, r.amount]), draft.expirationSeconds];
+  expect(auth.draftHash).toBe(ccc.hashCkb(ccc.bytesFrom(JSON.stringify(before), "utf8")));
+  const {reference} = await storeProposalDescription(auth, ready);
+  expect(() => readProposalDescription(reference, {actor: f.actor, draft: {...draft, fullDescription: draft.summary}}))
+    .toThrow(ProposalDraftMismatch);
+});
+
+test("a full description is signed independently from its summary, type, ordered tags and input mode", async () => {
+  const f = await fixture();
+  const draft = {...f.draft, fullDescription: "Full text\n中文", contributionType: "Analysis",
+    additionalTags: ["first", "second"], recipientMode: "address" as const};
+  const auth = await authorizeProposalComments(f.signer, f.actor, draft, ready);
+  const {reference, text} = await storeProposalDescription(auth, ready);
+  expect(text).toBe(draft.fullDescription);
+  expect(readProposalDescription(reference, {actor: f.actor, draft})).toBe(draft.fullDescription);
+  expect(readProposalDescription(reference)).toBe(draft.fullDescription);
+  for (const change of [
+    {summary: "new"}, {fullDescription: f.draft.summary}, {contributionType: "Comment"},
+    {additionalTags: ["second", "first"]}, {recipientMode: "lockHash" as const},
+  ]) {
+    expect(() => readProposalDescription(reference, {actor: f.actor, draft: {...draft, ...change}}))
+      .toThrow(ProposalDraftMismatch);
+  }
+  const next = await authorizeProposalComments(f.signer, f.actor, draft, ready);
+  draft.additionalTags.push("changed");
+  await expect(storeProposalDescription(next, ready)).rejects.toThrow(/changed/);
+  expect(localStorage.length).toBe(1);
+});
+
+test("invalid fields or a lock hash without scope fail before requesting a wallet signature", async () => {
+  const f = await fixture();
+  for (const change of [
+    {additionalTags: ["ckboost:expiry"]}, {fullDescription: " "}, {contributionType: "Unknown"},
+    {recipient: f.actor, recipientMode: "lockHash" as const},
+  ]) {
+    await expect(authorizeProposalComments(f.signer, f.actor, {...f.draft, ...change}, ready)).rejects.toThrow();
+  }
+  expect(f.sign).not.toHaveBeenCalled();
+  expect(localStorage.length).toBe(0);
+});
+
+test("a lock hash must resolve before signing, and the same recipient remains bound to the saved description", async () => {
+  const f = await fixture();
+  const draft = {...f.draft, fullDescription: "Full text", recipient: f.actor, recipientMode: "lockHash" as const};
+  const scope = {client: f.client} as unknown as ProfileReadScope;
+  const lookup = jest.mocked(resolveCommunityRecipientHash)
+    .mockRejectedValueOnce(new Error("Recipient unavailable")).mockResolvedValue(f.actor);
+  const authorize = () => authorizeProposalComments(f.signer, f.actor, draft, ready, scope);
+  await expect(authorize()).rejects.toThrow(/Recipient unavailable/);
+  expect(f.sign).not.toHaveBeenCalled();
+  const auth = await authorize();
+  const {reference} = await storeProposalDescription(auth, ready);
+  expect(lookup).toHaveBeenCalledWith(scope, f.actor);
+  expect(readProposalDescription(reference, {actor: f.actor, draft})).toBe("Full text");
+  draft.recipient = ccc.hashCkb("0x02");
+  expect(() => readProposalDescription(reference, {actor: f.actor, draft})).toThrow(ProposalDraftMismatch);
 });
 
 test("identical drafts sign distinct nonces and authorization cannot be copied or replayed", async () => {

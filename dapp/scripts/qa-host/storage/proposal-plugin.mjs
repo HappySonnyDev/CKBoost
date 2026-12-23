@@ -33,6 +33,8 @@ export function setupProposal(build) {
     }
     if (path.endsWith("community-tip-form.tsx")) {
       change("Comments and the signed description stay in this browser. Submitting the proposal later makes the summary and event ID public on CKB Testnet.", notice);
+      change("Sign comments request", "Sign and publish description");
+      change("Sign new version", "Sign and publish revision");
       change("The signed description stays in this browser.", "The signed description is public on the QA site.");
       change("a separate local comments list", "a separate public QA comments list");
       change("to initialize comments for this proposal on this device", "to initialize public QA comments for this proposal");
@@ -45,8 +47,10 @@ export function setupProposal(build) {
     }
     change('"http://localhost:9004", "http://127.0.0.1:9004",\n  "http://localhost:9014", "http://127.0.0.1:9014",',
       '"https://ckboost-revamp-qa.netlify.app",');
-    change("const nonce = ccc.hexFrom", 'check(window.confirm("' + notice + ' Continue?"), "Publication canceled.");\n  const nonce = ccc.hexFrom');
-    change("Authorize one local comments list", "Authorize one public QA comments list");
+    // The form shows the publication notice next to the explicit signing
+    // action. Repeat its scope inside the wallet without another native modal.
+    change("Authorize one local comments list for this proposal only.",
+      "Publish the full description and empty comments list on this QA site before the proposal transaction.");
     change("const raw = window.localStorage.getItem(storagePrefix + reference);", `
       return verifyPair(window.localStorage.getItem(storagePrefix + reference), eventId, origin, expected);
     }
