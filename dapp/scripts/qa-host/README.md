@@ -44,3 +44,27 @@ Use dedicated Testnet wallets. The site grants no roles automatically. The proto
 Treat campaign content, cropped photos, task responses and proposal descriptions as public test data. Receiving an event ID can allow another person to fetch it even when the subsequent wallet request was cancelled. No production Nostr relays, bot credentials, signing keys or local storage archives belong in this deploy. Local-only content previously created on a workstation is not migrated. File attachments, deployment and contract upgrades are excluded.
 
 The [verification page](https://ckboost-revamp-qa.netlify.app/revamp/profile/identity) opens a Telegram login popup. Only the dedicated QA bot's public client ID may be used. The login token travels in a POST body through the same-origin relay to the independent verifier. The relay never receives the bot token, copies cookies, or writes login data to storage. The wallet sees a review before signing. Keep the saved receipt until the profile update has six confirmations.
+
+## Tipping interactions
+
+The QA host bundles `qa-tipping-social` alongside `qa-proposal`. The two
+functions use different site stores. A proposal's signed description and
+initial comments pointer stay immutable. Likes, comments and per-proposal
+blocks live in `revamp-qa-tipping-social-v1`, keyed by the isolated protocol
+hash and proposal Type ID. The function uses Netlify's existing site Blobs
+access and needs no additional environment variables or signing credentials.
+
+Use only public test content. A public proposal exposes the current likes,
+comments and blocked wallet lock hashes. Posting requires an existing live
+QA profile. Moderation also requires current platform administrator status
+on the isolated protocol. The member signs a short-lived message for each
+change. The function verifies the wallet identity locally and reads the
+proposal and permissions from CKB Testnet. No transaction or fee is involved.
+
+Run `node --test storage/tipping-social.test.mjs` for offline checks. The
+tests generate temporary signing identities in memory and simulate live
+cells and storage. The endpoint check uses an invalid proposal ID to test
+routing without publishing content. For manual QA, verify a like, its
+removal and a comment after reloading the same public proposal. Verify
+that a non-admin cannot remove the comment, then test moderation with
+a dedicated QA administrator.

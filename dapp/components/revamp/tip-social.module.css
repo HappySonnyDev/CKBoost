@@ -1,0 +1,154 @@
+.mainColumn, .discussion, .comments {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.mainColumn [data-social] { padding-block: 8px; }
+.expiration {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 10px 16px;
+  align-items: center;
+  min-height: 48px;
+  font-size: 14px;
+  line-height: 20px;
+  border-radius: 8px;
+  border: 1px solid var(--ckb-status-success-border);
+  color: var(--ckb-status-success-text);
+  background: var(--ckb-status-success-surface);
+}
+.expiration[data-urgent=true] {
+  border-color: var(--ckb-status-warning-border);
+  color: var(--ckb-status-warning-text);
+  background: var(--ckb-status-warning-surface);
+}
+.likes,.likers li,.tabs,.tabs button,.avatar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.likes { gap: 0; margin-inline: -4px; }
+.likes button, .tabs button, .tools button, .error button {
+  appearance: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.likes button {
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  min-width: 24px;
+  padding: 0 4px;
+  color: var(--ckb-text-primary);
+  font-size: 14px;
+  line-height: 20px;
+}
+.likes button:disabled { cursor: default; }
+.likes button[aria-pressed=true], .likes:hover button:enabled { color: var(--ckb-accent-text); }
+.likers {
+  width: min(328px, calc(100vw - 24px));
+  max-height: min(344px, var(--radix-popover-content-available-height));
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  gap: 16px;
+  border-radius: 8px;
+  border: 1px solid var(--ckb-border-subtle);
+  background: var(--ckb-background-raised);
+  padding: 16px;
+  color: var(--ckb-text-primary);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.likers strong { font-weight: 400; }
+.likers ul { overflow-y: auto; overscroll-behavior: contain; padding: 0; margin: 0; }
+.likers li + li { margin-top: 16px; }
+.likers li { color: var(--ckb-text-link); }
+.likers small,.comment time,.tools { display: block; font-size: 12px; line-height: 16px; color: var(--ckb-text-muted); }
+.avatar {
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ckb-accent-text);
+  background: var(--ckb-accent-subtle);
+}
+.likers li:nth-child(even) .avatar, .comment:nth-of-type(even) .avatar {
+  color: var(--ckb-brand-text);
+  background: var(--ckb-brand-subtle);
+}
+.discussion { color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; }
+.tabs { border-bottom: 1px solid var(--ckb-border-subtle); }
+.tabs button {
+  position: relative;
+  min-height: 40px;
+  gap: 4px;
+  padding: 0 16px;
+  color: var(--ckb-text-muted);
+  font-weight: 600;
+}
+.tabs button:hover, .tabs button[data-state=active] { color: var(--ckb-brand-text); }
+.tabs button[data-state=active]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: currentColor;
+}
+.tabs span {
+  border-radius: 12px;
+  padding-inline: 4px;
+  min-width: 16px;
+  font-size: 12px;
+  line-height: 16px;
+  background: var(--ckb-brand-text);
+  color: var(--ckb-background-canvas);
+}
+.comments {
+  padding: 24px;
+  background: var(--ckb-background-surface);
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--ckb-border-subtle);
+}
+.comments[hidden] { display: none; }
+.comments p, .notice, .error { margin: 0; }
+.comment {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ckb-border-subtle);
+}
+.comment > div { flex: 1; min-width: 0; }
+.comment header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 4px;
+  color: var(--ckb-text-link);
+}
+.error, .notice { font-size: 14px; line-height: 20px; color: var(--ckb-text-secondary); }
+.error { color: var(--ckb-status-error-text); }
+.tools { margin-top: 8px; }
+.tools summary { cursor: pointer; width: fit-content; }
+.tools button, .error button, .comments a { color: var(--ckb-text-link); text-decoration: underline; }
+.tools button { padding: 8px 12px 8px 0; }
+@media (max-width: 600px) {
+  .comments { padding: 16px; }
+  .comment { gap: 8px; }
+  .tabs button { padding-inline: 10px; }
+  .likes button { min-width: 32px; }
+}

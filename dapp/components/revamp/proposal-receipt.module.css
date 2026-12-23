@@ -360,3 +360,21 @@
     line-height: 24px;
   }
 }
+.history[data-tab] {
+  box-shadow: inset 0 0 0 1px var(--ckb-border-subtle);
+  max-height: 520px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--ckb-text-primary);
+}
+.history[data-tab] .event { flex: none; }
+.badge[data-kind="liked"] { background: var(--ckb-accent-subtle); }
+.badge[data-kind="comment"] { background: var(--ckb-tag-blue-surface); }
+.confirmation:has(.badge:is([data-kind="comment"],[data-kind="liked"])) .highlight > strong {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+}
+.quote { max-width: 100%; margin: 0; }
+.quote p:first-child::before { content: "“"; }
+.quote p:last-child::after { content: "”"; }

@@ -8,6 +8,11 @@ import {RevampThemeProvider} from "../theme";
 import {PublicTipDetail} from "../public-tip-detail";
 import {tipDetailFixture} from "./tip-detail-fixture";
 
+const mockSocial = jest.fn();
+jest.mock("@/lib/revamp/use-tip-social", () => ({
+  useTipSocial: () => mockSocial() ?? {busy: false},
+  tipSocialEnabled: () => !!mockSocial(),
+}));
 const mockOpen = jest.fn(), mockSavedTip = jest.fn(), mockReview = jest.fn();
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {useCcc: () => ({open: mockOpen})}}));
 jest.mock("@/lib/revamp/personal-tip-transactions", () => ({readSavedPersonalTip: () => mockSavedTip()}));
@@ -55,6 +60,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSocial.mockReset();
   mockSavedTip.mockReset();
   mockReview.mockReturnValue({canApprove: false});
   grantRead.mockReset();
@@ -749,3 +755,104 @@ it.each([{descriptionLoading: true}, {descriptionError: new Error("offline")}, {
     expect(screen.getByText("Updated. https://example.test/qa-proof")).toBeVisible();
   }
 );
+
+describe("public proposal interactions on isolated QA", () => {
+  function discussion(status: "endorsing" | "granted" = "endorsing") {
+    const fixture = tipDetailFixture(status);
+    const {state} = fixture;
+    const actor = state.account.lockHash;
+    const other = state.selected.proposer.lockHash;
+    const at = state.now;
+    state.people.set(actor, Object.assign({...state.selected.proposer}, {name:"My test profile", lockHash:actor, userTypeId:"test"}));
+    const social = {
+      data: {id: state.selected.id, likes: [{actor, at}], revision:2, blocked:[] as string[],
+        comments:[{actor: other, id: "c".repeat(32), text:"**Helpful** example", at:at-120000}]},
+      comment: jest.fn().mockResolvedValue(false), like: jest.fn().mockResolvedValue(true),
+      remove: jest.fn().mockResolvedValue(true), block: jest.fn().mockResolvedValue(true),
+      busy:false, error:null,
+    };
+    mockSocial.mockReturnValue(social);
+    return {fixture,state,social};
+  }
+
+  it.each(["endorsing","granted"] as const)("shows the discussion instead of the old sidebar timeline on %s", status => {
+    const {fixture} = discussion(status);
+    setup(fixture);
+    expect(screen.getByRole("tab", {name:/Comments.*1/})).toHaveAttribute("aria-selected","true");
+    expect(screen.getByText("Helpful").tagName).toBe("STRONG");
+    expect(screen.getByText("2m ago")).toBeVisible();
+    expect(screen.queryByText("Moderate")).toBeNull();
+    expect(screen.queryByRole("heading",{name:"Proposal history"})).toBeNull();
+    expect(!!screen.queryByText("Proposal expiration")).toBe(status==="endorsing");
+  });
+
+  it("uses the current wallet's like and removes its event after unlike", () => {
+    const {fixture,social} = discussion();
+    const view = setup(fixture);
+    const like = screen.getByRole("button",{name:"Like proposal"});
+    expect(like).toHaveAttribute("aria-pressed","true");
+    fireEvent.click(like);
+    expect(social.like).toHaveBeenCalledWith(false);
+    social.data.likes = [];
+    view.refreshView();
+    expect(like).toHaveAttribute("aria-pressed","false");
+    expect(screen.getByRole("button",{name:"Liked by 0"})).toBeDisabled();
+    fireEvent.mouseDown(screen.getByRole("tab",{name:"History"}),{button:0});
+    expect(screen.queryByText("Proposal liked")).toBeNull();
+    expect(screen.getByText("Comment added")).toBeVisible();
+    expect(screen.getByText("Personal tip sent")).toBeVisible();
+    expect(screen.getByText("Approved and published")).toBeVisible();
+  });
+
+  it.each([/Comment added/,/Proposal liked/])("opens %s without inventing a CKB transaction", title => {
+    const {fixture,state} = discussion();
+    setup(fixture);
+    fireEvent.mouseDown(screen.getByRole("tab",{name:"History"}),{button:0});
+    const dialog = open(title);
+    expect(dialog.getByText(state.selected.title)).toBeVisible();
+    expect(dialog.getByText("Timestamp")).toBeVisible();
+    expect(dialog.queryByText("Transaction ID")).toBeNull();
+    expect(dialog.queryByRole("link",{name:/explorer/})).toBeNull();
+    expect(dialog.getByText(title.test("Comment added") ? "Helpful" : "My test profile")).toBeVisible();
+    fireEvent.click(dialog.getByText("Done"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("preserves drafts on rejection and tab changes, clears after success", async () => {
+    const {fixture,social} = discussion();
+    setup(fixture);
+    const editor = () => screen.getByRole("textbox",{name:"Comment"});
+    const submit = () => screen.getByRole("button",{name:"Send comment"});
+    fireEvent.change(editor(),{target:{value:"A real draft"}});
+    await act(async()=>{fireEvent.click(submit());});
+    expect(social.comment).toHaveBeenCalledWith("A real draft");
+    fireEvent.mouseDown(screen.getByRole("tab",{name:"History"}),{button:0});
+    fireEvent.mouseDown(screen.getByRole("tab",{name:/Comments/}),{button:0});
+    expect(editor()).toHaveValue("A real draft");
+    social.comment.mockResolvedValue(true);
+    await act(async()=>{fireEvent.click(submit());});
+    expect(editor()).toHaveValue("");
+  });
+
+  it("restricts moderation to admins and requires confirmation", async () => {
+    const {fixture,state,social} = discussion();
+    Object.assign(state,{isAdmin:true});
+    setup(fixture);
+    fireEvent.click(screen.getByText("Moderate"));
+    fireEvent.click(screen.getByText("Delete comment"));
+    expect(social.remove).not.toHaveBeenCalled();
+    const dialog=within(screen.getByRole("dialog"));
+    await act(async()=>{fireEvent.click(dialog.getByText("Continue to wallet"));});
+    expect(social.remove).toHaveBeenCalledWith(social.data.comments[0].id);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not expose interactions when the approval has expired", () => {
+    const {fixture,state} = discussion();
+    state.selected.expiresAt = state.now - 1;
+    setup(fixture);
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("button",{name:"Like proposal"})).toBeNull();
+    expect(screen.getByText("Proposal history")).toBeVisible();
+  });
+});

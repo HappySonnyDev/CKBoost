@@ -30,6 +30,9 @@ for (const name of ["content","proposal"]) {
   assert.equal(res.status,404);
   assert(!res.headers.get("content-type")?.includes("text/html"));
 }
+const social=await request("/.netlify/functions/qa-tipping-social?id=invalid");
+assert.equal(social.status,400);
+assert(social.headers.get("content-type")?.startsWith("application/json"));
 assert.equal((await request("/api/resolve-lock-script?hash=invalid")).status,400);
 const avatar=await request("/revamp/qa/avatar/"+"0".repeat(64),{headers:{"sec-fetch-site":"same-origin"}});
 assert.equal(avatar.status,404);

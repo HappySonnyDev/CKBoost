@@ -38,7 +38,8 @@ if (preview) {
   // to application components or contracts from another worktree task.
   mkdirSync(source,{recursive:true});
   if(existsSync(join(here,"storage/proposal.mjs"))) {mkdirSync(join(source,"storage"),{recursive:true});copyFileSync(join(here,"storage/proposal.mjs"),join(source,"storage/proposal.mjs"));}
-  for (const file of ["app.jsx","history.mjs","resolve.mjs","storage/avatar.mjs","navigation.jsx","site.css","index.html","runtime.mjs","public-runtime.json","storage/client.mjs","storage/event.mjs","storage/function.mjs"]) {
+  for (const file of ["app.jsx","history.mjs","resolve.mjs","storage/avatar.mjs","navigation.jsx","site.css","index.html","runtime.mjs","public-runtime.json","storage/client.mjs","storage/event.mjs","storage/function.mjs",
+    "storage/tipping-social.mjs","storage/social-schema.mjs","storage/social-chain.mjs","release-scope.mjs"]) {
     mkdirSync(dirname(join(source,file)),{recursive:true});
     copyFileSync(join(here,file),join(source,file));
   }
@@ -133,7 +134,7 @@ writeFileSync(join(web,"index.html"),read(hosted("index.html")).replaceAll("BUIL
 writeFileSync(join(web,"qa-version.json"),JSON.stringify({branch,commit,network:"testnet",protocol:getIsolatedRuntime().protocol.typeHash,local:preview}));
 copyFileSync(join(here,"netlify.toml"),join(out,"netlify.toml"));
 // Keep the handler and static config export visible to the Netlify route parser.
-for (const [file,name] of [["function","content"],["avatar","avatar"],["proposal","proposal"]]) {
+for (const [file,name] of [["function","content"],["avatar","avatar"],["proposal","proposal"],["tipping-social","tipping-social"]]) {
   const path=hosted("storage/"+file+".mjs");
   if (preview && !existsSync(path)) continue;
   const {config}=await import(pathToFileURL(path).href);

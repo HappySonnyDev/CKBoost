@@ -1,4 +1,6 @@
 "use client";
+import type {SocialState} from "@/scripts/qa-host/storage/social-schema.mjs";
+import {TipCommentText} from "./tip-comment-editor";
 import {useCopyValue} from "./copy-feedback";
 import { ThemeIcon } from "./theme-icon";
 import {useRef, useState, type ReactNode} from "react";
@@ -19,10 +21,14 @@ import styles from "./proposal-receipt.module.css";
 
 type State = ReturnType<typeof usePublicTipping>;
 type Activity =
+  | {kind: "liked"; event: SocialState["likes"][number]}
+  | {kind: "comment"; event: SocialState["comments"][number]}
   | {kind: "personal"; event: PersonalTipEvent}
   | {kind: "granted"; event: ProfileTipGrant}
   | {kind: "proposal"; event: AdminTipHistory};
 const names = {
+  liked: "Proposal liked",
+  comment: "Comment added",
   created: "Proposal submitted",
   approved: "Approved and published",
   endorsed: "Proposal endorsed",
@@ -33,7 +39,11 @@ const names = {
 };
 const kindOf = (item: Activity) => (item.kind === "proposal" ? item.event.kind : item.kind);
 const shortId = (id: string) => (id.length > 18 ? id.slice(0, 6) + "…" + id.slice(-4) : id);
-const keyOf = (item: Activity) => item.event.transactionHash + ":" + kindOf(item);
+const keyOf = (item: Activity) => {
+  if (item.kind === "liked") return "liked:" + item.event.actor + ":" + item.event.at;
+  if (item.kind === "comment") return "comment:" + item.event.id;
+  return item.event.transactionHash + ":" + kindOf(item);
+};
 
 function timestamp(at: number, view: "history" | "receipt") {
   const format = new Intl.DateTimeFormat("en-US", {
@@ -177,6 +187,11 @@ function Identity({
 function Summary({item, state}: {item: Activity; state: State}) {
   if (item.kind === "personal") return <strong>{personalAmount(item.event, state.assets)}</strong>;
   if (item.kind === "granted") return <strong>{item.event.rewards.map(rewardLabel).join(" · ")}</strong>;
+  if (item.kind === "liked" || item.kind === "comment") return <>
+    <span>{item.kind === "liked" ? "Liked by" : "Commented by"}</span>
+    <Identity hash={item.event.actor} people={state.people} mode="approval" />
+    {item.kind === "comment" && <blockquote className={styles.quote}><TipCommentText text={item.event.text} /></blockquote>}
+  </>;
   const {kind, data, actorLockHash} = item.event;
   if (kind === "approved")
     return (
@@ -237,7 +252,8 @@ function Receipt({item, state, row, close}: {item: Activity; state: State; row: 
   const {portalContainer} = useRevampTheme();
   const invoker = useRef<HTMLElement | null>(null);
   const kind = kindOf(item),
-    {transactionHash, at} = item.event;
+    {at} = item.event;
+  const transactionHash = "transactionHash" in item.event ? item.event.transactionHash : "";
   const proposal = item.kind === "proposal" ? item.event : null;
   const request = kind === "created" || kind === "resubmitted";
   const explorer =
@@ -287,7 +303,7 @@ function Receipt({item, state, row, close}: {item: Activity; state: State; row: 
             </div>
           </div>
           <dl className={styles.details}>
-            {item.kind !== "proposal" && (
+            {(item.kind === "granted" || item.kind === "personal") && (
               <div className={styles.transfer}>
                 <dt className={styles.srOnly}>From</dt>
                 <dd>
@@ -314,7 +330,7 @@ function Receipt({item, state, row, close}: {item: Activity; state: State; row: 
               <Detail label="Proposal">
                 {item.kind === "granted"
                   ? item.event.title
-                  : item.event.data?.metadata.contribution_title || "Title unavailable"}
+                  : item.kind === "proposal" ? item.event.data?.metadata.contribution_title || "Title unavailable" : row.title}
               </Detail>
             )}
             {request && (
@@ -336,7 +352,7 @@ function Receipt({item, state, row, close}: {item: Activity; state: State; row: 
             {item.kind === "personal" && item.event.memo.message && (
               <Detail label="Message">{item.event.memo.message}</Detail>
             )}
-            {item.kind !== "proposal" && (
+            {(item.kind === "granted" || item.kind === "personal") && (
               <Detail label="Transaction ID">
                 <span className={styles.identifier} title={transactionHash}>
                   {item.kind === "personal" ? shortId(transactionHash) : transactionLink(shortId(transactionHash))}
@@ -364,16 +380,20 @@ export function ProposalHistory({
   row,
   grant,
   tips,
+  social,
 }: {
   state: State;
   row: AdminTipRow;
   grant: ProfileTipGrant | null;
   tips: PersonalTipEvent[];
+  social?: SocialState | null;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
   // A grant's final approval and payment share one transaction. Show them as
   // separate events, sourcing payment amounts only from the verified output.
   const events: Activity[] = [
+    ...(social?.likes ?? []).map(event => ({kind: "liked" as const, event})),
+    ...(social?.comments ?? []).map(event => ({kind: "comment" as const, event})),
     ...(grant ? [{kind: "granted" as const, event: grant}] : []),
     ...tips.map((event) => ({kind: "personal" as const, event})),
     ...(state.history ?? []).filter((e) => e.kind !== "granted").map((event) => ({kind: "proposal" as const, event})),
@@ -386,8 +406,8 @@ export function ProposalHistory({
   const current = events.find((item) => keyOf(item) === selected);
   const loading = state.historyLoading || state.personalLoading;
   return (
-    <section className={styles.history}>
-      <h2>Proposal history</h2>
+    <section className={styles.history} data-tab={social !== undefined || undefined}>
+      <h2 className={social === undefined ? undefined : styles.srOnly}>Proposal history</h2>
       {loading && (
         <p className={common.note} role="status">
           Loading confirmed history…
@@ -417,7 +437,7 @@ export function ProposalHistory({
             ? item.event.actorLockHash
             : item.kind === "personal"
             ? item.event.memo.sender
-            : row.recipient.lockHash;
+            : item.kind === "granted" ? row.recipient.lockHash : item.event.actor;
         const person = actor && state.people.get(actor);
         const label =
           (person && (person.name || shortWallet(person.address))) ||

@@ -13,6 +13,10 @@ import {readProfileTipGrants} from "@/lib/revamp/profile-tip-grants";
 import {readSavedPersonalTip} from "@/lib/revamp/personal-tip-transactions";
 import {withProfileDeadline} from "@/lib/revamp/profile-model";
 import {ProposalHistory, ProposalRewards} from "./proposal-receipt";
+import {useTipSocial, tipSocialEnabled} from "@/lib/revamp/use-tip-social";
+import {isPublicTip} from "@/lib/revamp/tip-review-queue";
+import {ProposalLikes, ProposalDiscussion} from "./tip-social";
+import socialStyles from "./tip-social.module.css";
 import detail from "./proposal-receipt.module.css";
 import {CommunityModal, ContributorIdentity} from "./community-shared";
 import {ContributorRichText} from "./contributor-rich-text";
@@ -63,7 +67,7 @@ function useProposalGrant({selected: row, scope}: State, recipient: PublicContri
   return {grant: active && query.isSuccess ? query.data : null, error: active && query.isError, retry: query.refetch};
 }
 
-function Expiration({at, now, exact = false}: {at: number; now: number; exact?: boolean}) {
+function Expiration({at, now, exact = false, banner = false}: {at: number; now: number; exact?: boolean; banner?: boolean}) {
   const deadline = new Date(at);
   if (!Number.isFinite(deadline.getTime())) return null;
   const iso = deadline.toISOString();
@@ -89,7 +93,7 @@ function Expiration({at, now, exact = false}: {at: number; now: number; exact?: 
   const label = days > 0 ? `Expires in ${days} ${days === 1 ? "day" : "days"}` : "Expired";
   return (
     <time dateTime={iso} className={remaining <= 3 * day ? detail.urgent : undefined}>
-      {underOneDay || remaining > 3 * day ? `Expires ${when}` : `${label} (${when})`}
+      {underOneDay || remaining > 3 * day ? (banner ? when : `Expires ${when}`) : `${label} (${when})`}
     </time>
   );
 }
@@ -161,7 +165,6 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
   if (approve && !active) setApprove(null);
   const busy = !!active?.request;
   const paymentOpen = Boolean(tipping || direct);
-  const actionBusy = busy || rejecting || paymentOpen;
   const error = active?.error;
   // A refetch can replace the policy without spending this proposal cell.
   const policy = state.registry?.cell?.outPoint;
@@ -177,6 +180,11 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
   // The write guard can detect expiry before a background tab's timer fires.
   const stopped = error?.includes("This proposal expired before submission.");
   const expired = row?.status === "expired" || (row?.expiresAt != null && state.now >= row.expiresAt) || !!stopped;
+  const showDiscussion = Boolean(row && isPublicTip(row) && (row.status === "granted" || !expired) &&
+    !state.error && tipSocialEnabled());
+  const social = useTipSocial({id: row?.id ?? null, actor: lockHash ?? null, enabled: showDiscussion});
+  const actionBusy = busy || rejecting || paymentOpen || social.busy;
+  const socialProps = {state, social, disabled: !!active?.terms || busy || rejecting || paymentOpen, connect: open};
   const underReview = (row?.status === "pending" && !expired) || row?.status === "rejected";
   const canTip =
     !!recipient &&
@@ -343,10 +351,18 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
           )}
           {row && (
             <div className={styles.detailColumns + " " + detail.detailPage}>
+              <div className={socialStyles.mainColumn}>
+              {showDiscussion && row.status !== "granted" && row.expiresAt != null && (
+                <div className={socialStyles.expiration} data-urgent={row.expiresAt - state.now <= 3 * 86400000}>
+                  Proposal expiration
+                  <Expiration at={row.expiresAt} now={state.now} banner />
+                </div>
+              )}
               <article className={styles.proposal}>
-                <div className={styles.statusBar}>
+                <div className={styles.statusBar} data-social={showDiscussion || undefined}>
                   <CommunityTipStatus row={expired && (row.status === "pending" || row.status === "endorsing") ? {...row, status: "expired"} : row} />
-                  {!underReview && row.status !== "granted" && row.expiresAt != null && (
+                  {showDiscussion && <ProposalLikes key={row.id + lockHash} {...socialProps} />}
+                  {!showDiscussion && !underReview && row.status !== "granted" && row.expiresAt != null && (
                     <Expiration at={row.expiresAt} now={expired ? Math.max(state.now, row.expiresAt) : state.now} />
                   )}
                 </div>
@@ -469,6 +485,12 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                   )}
                 </div>
               </article>
+              {showDiscussion && (
+                <ProposalDiscussion key={row.id + lockHash} {...socialProps}>
+                  <ProposalHistory state={state} row={row} grant={payment.grant} tips={tips} social={social.data} />
+                </ProposalDiscussion>
+              )}
+              </div>
               <aside className={styles.detailAside}>
                 {!underReview && row.status !== "granted" && (
                   <section className={styles.personal + " " + detail.personal}>
@@ -501,7 +523,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                     )}
                   </section>
                 )}
-                <ProposalHistory key={row.id} state={state} row={row} grant={payment.grant} tips={tips} />
+                {!showDiscussion && <ProposalHistory key={row.id} state={state} row={row} grant={payment.grant} tips={tips} />}
               </aside>
             </div>
           )}
