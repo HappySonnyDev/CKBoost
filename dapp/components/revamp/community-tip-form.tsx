@@ -33,6 +33,7 @@ import {SigningProgress} from "./signing-progress";
 import {
   ProposalDraftMismatch,
   authorizeProposalComments,
+  findSavedProposalDescription,
   localProposalEventId,
   qaProposalStorageEnabled,
   storeProposalDescription,
@@ -163,6 +164,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   const [reviewComments, setReviewComments] = useState(false);
   const [verified, setVerified] = useState<string | null>(null);
   const [localReference, setLocalReference] = useState("");
+  const [matchedReference, setMatchedReference] = useState<string | null>(null);
   const [prepared, setPrepared] = useState<CommunityTipPrepared | null>(null);
   const [receipt, setReceipt] = useState<CommunityTipReceipt | null>(null);
   const [unresolvedId, setUnresolvedId] = useState<string | null>(null);
@@ -211,8 +213,10 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
   const canWrite = available && Boolean(actor && signer) && state.verificationStatus === "verified" && !recoveryError && !confirmedHref;
   const previousProposal = unresolvedId && state.rows?.find(r => r.id === unresolvedId && r.proposer.lockHash === actor);
 
-  // Until sign() saves its receipt, closing the page loses the wallet response.
-  const awaitingReceipt = qa && review && busy && !!prepared && !receipt;
+  // A tab can lose a wallet reply during either signature, or while saving
+  // the approved description before the transaction has been prepared.
+  const awaitingReceipt = qa && review && busy && !receipt &&
+    (!!prepared || progress === 0 || progress === 1);
   useEffect(() => {
     if (!awaitingReceipt) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -349,6 +353,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
           tag.trim().normalize("NFKC").toLowerCase() !== value.toLowerCase()),
       } : {[key]: value};
     setLocalReference("");
+    setMatchedReference(null);
     setFields(d => ({...d, ...patch}));
     setPrepared(null);
     // Keep outstanding errors visible and re-index reward errors after removing a row.
@@ -504,6 +509,19 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
       return;
     }
     if (!verified && (detailed || (!tipId && new URLSearchParams(window.location.search).get("qaComments") === "local"))) {
+      if (detailed && !tipId && !localReference.trim()) {
+        // A re-opened tab has no in-memory event ID. Offer a matching signed
+        // description, but require an explicit check before preparing a tx.
+        try {
+          const match = findSavedProposalDescription(actor, draft);
+          setMatchedReference(match);
+          if (match) setLocalReference(match);
+        } catch {
+          setReview(false);
+          setRecoveryError("Cannot check for saved descriptions. Check browser storage and retry before signing again.");
+          return;
+        }
+      }
       setReviewComments(true);
       if (!qaProposalStorageEnabled()) setError("Local proposal storage is unavailable on this site.");
       return;
@@ -923,6 +941,9 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
                 </>
               ) : (
                 <>
+                  {matchedReference && localReference.trim() === matchedReference && (
+                    <p role="status">Found a signed description for this wallet and draft. Verify it to continue without signing the message again.</p>
+                  )}
                   {!localReference.trim() && <p>Sign a message to initialize comments for this proposal on this device. No transaction or fee is involved in this step.</p>}
                   {qaProposalStorageEnabled() && (
                     <details open={Boolean(localReference)}>

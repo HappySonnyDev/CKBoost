@@ -26,7 +26,7 @@ let mockConnectorOpen = false;
 jest.mock("@/lib/revamp/qa-proposal-description", () => ({
   ProposalDraftMismatch: jest.requireActual("@/lib/revamp/qa-proposal-description").ProposalDraftMismatch,
   localProposalEventId: jest.requireActual("@/lib/revamp/qa-proposal-description").localProposalEventId,
-  authorizeProposalComments: jest.fn(), storeProposalDescription: jest.fn(),
+  authorizeProposalComments: jest.fn(), storeProposalDescription: jest.fn(), findSavedProposalDescription: jest.fn(),
   qaProposalStorageEnabled: jest.fn(), readProposalDescription: jest.fn(),
 }));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: React.PropsWithChildren) => <>{children}</>}));
@@ -1174,7 +1174,7 @@ describe("isolated proposal comments", () => {
     expect(transport.sign).not.toHaveBeenCalled();
   });
 
-  async function localReview() {
+  async function localReview(action = "Sign comments request") {
     const changeAccount = mount();
     fill("Proposal title", "QA local");
     fill("Recipient CKB address", address);
@@ -1188,9 +1188,42 @@ describe("isolated proposal comments", () => {
     await waitFor(() => expect(start).toBeEnabled());
     fireEvent.click(start);
     expect(local.authorizeProposalComments).not.toHaveBeenCalled();
-    const sign = await screen.findByRole("button", {name:"Sign comments request"});
+    const sign = await screen.findByRole("button", {name: action});
     return {changeAccount, sign};
   }
+
+  test("a fresh tab offers an exact local match, requires verification and never signs twice", async () => {
+    window.history.replaceState(null, "", "/revamp/tipping/new");
+    local.findSavedProposalDescription.mockReturnValue(description.reference);
+    const {changeAccount, sign} = await localReview("Verify saved description");
+    expect(local.findSavedProposalDescription).toHaveBeenCalledWith(actor, expect.objectContaining({
+      title: "QA local", recipient: address, contributionType: "Tutorial", fullDescription: description.text,
+    }));
+    expect(screen.getByText(/Found a signed description/)).toBeVisible();
+    expect(screen.getByLabelText("Local Nostr event ID")).toHaveValue(description.reference);
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    changeAccount({rows: []});
+    fireEvent.click(sign);
+    await screen.findByRole("button", {name:"Continue to wallet"});
+    expect(local.readProposalDescription).toHaveBeenCalledWith(description.reference, {
+      actor, draft: expect.objectContaining({recipient: address, summary: description.text}),
+    });
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+    expect(local.storeProposalDescription).not.toHaveBeenCalled();
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("changing a recovered draft no longer offers the previous signed description", async () => {
+    local.findSavedProposalDescription.mockReturnValueOnce(description.reference).mockReturnValue(null);
+    await localReview("Verify saved description");
+    fireEvent.click(screen.getByRole("button", {name:"Cancel"}));
+    fill("Short description", "A different summary");
+    fireEvent.click(screen.getByRole("button", {name:"Submit for review"}));
+    expect(await screen.findByRole("button", {name:"Sign comments request"})).toBeEnabled();
+    expect(screen.queryByText(/Found a signed description/)).toBeNull();
+    expect(local.authorizeProposalComments).not.toHaveBeenCalled();
+  });
 
   test("reopens a saved description without a second comments request, then requires separate transaction review", async () => {
     const {sign, changeAccount} = await localReview();
@@ -1289,6 +1322,7 @@ describe("isolated proposal comments", () => {
     const {changeAccount, sign} = await localReview();
     fireEvent.click(sign);
     const progress = await screen.findByRole("progressbar");
+    expect(window.dispatchEvent(new Event("beforeunload", {cancelable: true}))).toBe(false);
     expect(progress).toHaveAttribute("aria-valuenow","0");
     expect(screen.getByRole("region", {name: "Tip proposal progress"})).toHaveFocus();
     if (action === "switch") changeAccount({account:{isConnected:true,lockHash:other}});

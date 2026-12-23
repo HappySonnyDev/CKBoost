@@ -16,6 +16,7 @@ const origins = new Set([
 const storagePrefix = `ckboost:qa:proposal-description:v1:${release.protocolHash}:${revision}:`;
 const emptyComments = JSON.stringify({comments: [], blacklistedSenders: []});
 const invalidDescription = "The local proposal description could not be verified.";
+const missingDescription = "This proposal description is not stored in this local QA workspace.";
 
 // Only a valid event bound to this wallet can be a previous draft.
 export class ProposalDraftMismatch extends Error {
@@ -153,7 +154,7 @@ export function readProposalDescription(
   const eventId = localProposalEventId(reference);
   check(eventId, invalidDescription);
   const raw = window.localStorage.getItem(storagePrefix + reference);
-  check(raw, "This proposal description is not stored in this local QA workspace.");
+  check(raw, missingDescription);
   check(raw.length <= 40_000, invalidDescription);
   try {
     // Parsing also discards nostr-tools' in-memory verified-event marker.
@@ -180,6 +181,46 @@ export function readProposalDescription(
   } catch (error) {
     if (error instanceof ProposalDraftMismatch) throw error;
     throw new Error(invalidDescription);
+  }
+}
+
+// Recovery only. Unverified tags and timestamps can narrow and order the
+// candidates, but only the signed pair can establish a match for this draft.
+export function findSavedProposalDescription(actor: ccc.Hex, draft: CommunityTipDraft): string | null {
+  const origin = qaOrigin();
+  const expected = JSON.stringify(binding(origin, actor, hashDraft(draft)));
+  const candidates: {reference: string; created: number}[] = [];
+  try {
+    const storage = window.localStorage;
+    for (let i = storage.length - 1; i >= 0; i--) {
+      const key = storage.key(i);
+      if (!key?.startsWith(storagePrefix)) continue;
+      const reference = key.slice(storagePrefix.length);
+      if (!localProposalEventId(reference)) continue;
+      const raw = storage.getItem(key);
+      if (!raw || raw.length > 40_000) continue;
+      try {
+        const {comments, description} = JSON.parse(raw);
+        const created = description.created_at;
+        if (Number.isSafeInteger(created) && created > 0 && Array.isArray(comments.tags) &&
+            JSON.stringify(comments.tags.slice(1)) === expected) candidates.push({reference, created});
+      } catch {
+        // A corrupt entry doesn't prevent recovery from another signed pair.
+      }
+    }
+    for (const {reference} of candidates.sort((a, b) => b.created - a.created)) {
+      try {
+        readProposalDescription(reference, {actor, draft});
+        return reference;
+      } catch (error) {
+        if (error instanceof ProposalDraftMismatch || error instanceof Error &&
+            (error.message === invalidDescription || error.message === missingDescription)) continue;
+        throw error;
+      }
+    }
+    return null;
+  } catch {
+    throw new Error("Could not check saved proposal descriptions in this browser. Check site storage and try again.");
   }
 }
 

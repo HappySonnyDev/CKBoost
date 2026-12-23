@@ -9,7 +9,7 @@ import {installMemoryStorage} from "@/lib/nostr/memory-storage.test-helper";
 import {resolveCommunityRecipientHash} from "../community-tip-fields";
 import type {ProfileReadScope} from "../profile-model";
 import {
-  ProposalDraftMismatch, authorizeProposalComments, localProposalEventId, qaProposalStorageEnabled, readProposalDescription, storeProposalDescription,
+  ProposalDraftMismatch, authorizeProposalComments, findSavedProposalDescription, localProposalEventId, qaProposalStorageEnabled, readProposalDescription, storeProposalDescription,
 } from "../qa-proposal-description";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
@@ -304,6 +304,68 @@ test("reads reject altered events, unrelated valid comments, swapped description
   }
   localStorage.clear();
   expect(() => readProposalDescription(reference)).toThrow(/not stored/);
+});
+
+test("local lookup only reads canonical proposal keys and never signs, writes or reuses another wallet or draft", async () => {
+  const f = await fixture();
+  const find = findSavedProposalDescription;
+  expect(find(f.actor, f.draft)).toBeNull();
+  const {reference} = await storeProposalDescription(await f.authorize(), ready);
+  const key = localStorage.key(0)!, prefix = key.slice(0, -reference.length);
+  const other = neventEncode({id: "ab".repeat(32), relays: ["wss://unused.example"]});
+  for (const foreign of ["unrelated", "foreign:" + key, key + ":copy", prefix + other, prefix + "nostr:" + reference]) {
+    localStorage.setItem(foreign, "unrelated");
+  }
+  const get = jest.spyOn(localStorage, "getItem"), set = jest.spyOn(localStorage, "setItem");
+  const remove = jest.spyOn(localStorage, "removeItem");
+  expect(find(f.actor, f.draft)).toBe(reference);
+  expect(find(ccc.hashCkb("0x02"), f.draft)).toBeNull();
+  expect(find(f.actor, {...f.draft, fullDescription: f.draft.summary})).toBeNull();
+  expect(find(f.actor, {...f.draft, rewards: [{assetId: "points", amount: "2"}]})).toBeNull();
+  Object.assign(window.location, {origin: "http://localhost:9014"});
+  expect(find(f.actor, f.draft)).toBeNull();
+  Object.assign(window.location, {origin: "https://example.test"});
+  expect(() => find(f.actor, f.draft)).toThrow(/isolated/);
+  expect([...new Set(get.mock.calls.map(([k]) => k))]).toEqual([key]);
+  expect(set).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+  expect(f.sign).toHaveBeenCalledTimes(1);
+});
+
+test("local lookup ranks matching full descriptions by signed creation time and skips damaged pairs", async () => {
+  const f = await fixture();
+  const draft = {...f.draft, fullDescription: "Full text", contributionType: "Analysis",
+    additionalTags: ["first", "second"], recipientMode: "address" as const};
+  const save = async () => storeProposalDescription(await authorizeProposalComments(f.signer, f.actor, draft, ready), ready);
+  const clock = jest.spyOn(Date, "now").mockReturnValue(1_800_000_010_000);
+  const latest = await save();
+  clock.mockReturnValue(1_800_000_000_000);
+  const earlier = await save();
+  const first = localStorage.key(0)!, second = localStorage.key(1)!;
+  expect(findSavedProposalDescription(f.actor, draft)).toBe(latest.reference);
+  expect(findSavedProposalDescription(f.actor, {...draft, additionalTags: ["second", "first"]})).toBeNull();
+  expect(findSavedProposalDescription(f.actor, {...draft, fullDescription: "Edited"})).toBeNull();
+  const pair = JSON.parse(localStorage.getItem(first)!);
+  pair.description.sig = "0".repeat(128);
+  localStorage.setItem(first, JSON.stringify(pair));
+  expect(findSavedProposalDescription(f.actor, draft)).toBe(earlier.reference);
+  localStorage.setItem(second, "{");
+  expect(findSavedProposalDescription(f.actor, draft)).toBeNull();
+  expect(f.sign).toHaveBeenCalledTimes(2);
+});
+
+test("storage access failures are reported without exposing storage details or prompting again", async () => {
+  const f = await fixture();
+  await storeProposalDescription(await f.authorize(), ready);
+  const error = new Error("private browser detail");
+  const get = jest.spyOn(localStorage, "getItem"), original = localStorage.getItem.bind(localStorage);
+  const lookup = () => findSavedProposalDescription(f.actor, f.draft);
+  get.mockImplementationOnce(() => { throw error; });
+  expect(lookup).toThrow(/^Could not check saved proposal descriptions in this browser\. Check site storage and try again\.$/);
+  const value = original(localStorage.key(0)!);
+  get.mockReturnValueOnce(value).mockImplementationOnce(() => { throw error; });
+  expect(lookup).toThrow(/^Could not check saved proposal descriptions in this browser\. Check site storage and try again\.$/);
+  expect(f.sign).toHaveBeenCalledTimes(1);
 });
 
 test("quota failure does not claim that a description was stored", async () => {
