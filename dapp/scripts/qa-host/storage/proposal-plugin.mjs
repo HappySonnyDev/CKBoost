@@ -4,13 +4,11 @@ const notice = "The proposal description, empty comments list, wallet lock hash 
 const remote = `
 async function sharePair(id: string, raw?: string) {
   qaOrigin();
-  const response = await fetch("/.netlify/functions/qa-proposal?id=" + id, {
+  return fetch("/.netlify/functions/qa-proposal?id=" + id, {
     method: raw ? "POST" : "GET", headers: raw ? {"Content-Type":"application/json"} : {},
     body: raw, redirect:"error", cache:"no-store", credentials:"omit", mode:"same-origin",
     signal: AbortSignal.timeout(12000),
   });
-  check(response.ok, "Could not access the public QA proposal description.");
-  return response.text();
 }
 
 // Display only. Never hydrate local signing or draft recovery from a network response.
@@ -18,9 +16,11 @@ export async function readHostedDescription(reference: string) {
   const origin = qaOrigin(), id = localProposalEventId(reference);
   check(id, invalidDescription);
   if (window.localStorage.getItem(storagePrefix + reference) !== null) return readProposalDescription(reference);
-  const raw = await sharePair(id);
+  const response = await sharePair(id);
+  check(response.ok, "Could not access the public QA proposal description.");
+  const raw = await response.text();
   check(qaOrigin() === origin, invalidDescription);
-  return verifyPair(raw, id, origin);
+  return verifyPair(raw, id, origin).description.content;
 }
 `;
 
@@ -51,19 +51,7 @@ export function setupProposal(build) {
     // action. Repeat its scope inside the wallet without another native modal.
     change("Authorize one local comments list for this proposal only.",
       "Publish the full description and empty comments list on this QA site before the proposal transaction.");
-    change("const raw = window.localStorage.getItem(storagePrefix + reference);", `
-      return verifyPair(window.localStorage.getItem(storagePrefix + reference), eventId, origin, expected);
-    }
-    function verifyPair(raw: string | null, eventId: string, origin: string,
-      expected?: {actor: ccc.Hex; draft: CommunityTipDraft}) {`);
-    change("return {reference, text};", `
-      secret.fill(0);
-      check(storage.getItem(key) === raw, invalidDescription);
-      const ack = JSON.parse(await sharePair(description.id, raw));
-      await checkWallet(authorization, session, guard);
-      qaOrigin();
-      check(ack.id === description.id && storage.getItem(key) === raw, invalidDescription);
-      return {reference, text};`);
+    change("const publication: PublicationTransport | null = null;", "const publication: PublicationTransport = sharePair;");
     return {contents: source + remote, loader: "ts"};
   });
 }

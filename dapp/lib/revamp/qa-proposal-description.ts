@@ -25,6 +25,20 @@ export class ProposalDraftMismatch extends Error {
   }
 }
 
+export class ProposalPublicationError extends Error {
+  constructor(readonly reference: string, message = "Could not verify the public QA description. Your signed copy is saved in this browser. Verify it again before signing a new message.") {
+    super(message);
+  }
+}
+
+export class ProposalPublicationMissing extends ProposalPublicationError {
+  constructor(reference: string, readonly canRetry: boolean) {
+    super(reference, canRetry
+      ? "The signed description is saved in this browser but missing from the QA site. Publish the saved copy without signing again."
+      : "The QA site has no copy of this description. The 10-minute publication window has expired. Verify again or sign a new message.");
+  }
+}
+
 function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
 }
@@ -57,6 +71,10 @@ type Session = {
   client: ccc.Client;
 };
 type Guard = () => boolean;
+type Expected = {actor: ccc.Hex; draft: CommunityTipDraft};
+type PublicationTransport = (id: string, raw?: string) => Promise<Response>;
+// Only the isolated hosted build supplies a transport. Loopback never publishes.
+const publication: PublicationTransport | null = null;
 
 // An authorization is valid for one in-memory operation only. Neither the
 // wallet signature nor the temporary Nostr secret belongs in browser storage.
@@ -148,17 +166,30 @@ export function localProposalEventId(reference: string): string | null {
 // advertises relays. No relay pool, publish queue or network fallback is used.
 export function readProposalDescription(
   reference: string,
-  expected?: {actor: ccc.Hex; draft: CommunityTipDraft},
+  expected?: Expected,
 ): string {
+  return readSavedPair(reference, expected).description.content;
+}
+
+function readSavedPair(reference: string, expected?: Expected) {
   const origin = qaOrigin();
   const eventId = localProposalEventId(reference);
   check(eventId, invalidDescription);
   const raw = window.localStorage.getItem(storagePrefix + reference);
   check(raw, missingDescription);
+  return {origin, raw, ...verifyPair(raw, eventId, origin, expected)};
+}
+
+function verifyPair(raw: string, eventId: string, origin: string, expected?: Expected) {
   check(raw.length <= 40_000, invalidDescription);
   try {
     // Parsing also discards nostr-tools' in-memory verified-event marker.
-    const {comments, description}: {comments: Event; description: Event} = JSON.parse(raw);
+    const pair = JSON.parse(raw);
+    const {comments, description}: {comments: Event; description: Event} = pair;
+    // Retry sends an existing pair. Never forward extra unsigned local fields.
+    check(Object.keys(pair).length === 2 && [comments, description].every(event =>
+      Object.keys(event).sort().join(" ") === "content created_at id kind pubkey sig tags" &&
+      Number.isSafeInteger(event.created_at) && event.created_at > 0), invalidDescription);
     check(description.id === eventId && description.kind === 1 && comments.kind === 30078 &&
       description.pubkey === comments.pubkey && description.created_at === comments.created_at &&
       description.content.trim() && description.content.length <= 4000 && comments.content === emptyComments &&
@@ -177,11 +208,66 @@ export function readProposalDescription(
       if (draftHash !== hashDraft(expected.draft)) throw new ProposalDraftMismatch();
       check(description.content === (expected.draft.fullDescription ?? expected.draft.summary), invalidDescription);
     }
-    return description.content;
+    return {comments, description, actor, draftHash};
   } catch (error) {
     if (error instanceof ProposalDraftMismatch) throw error;
     throw new Error(invalidDescription);
   }
+}
+
+// A GET of both signed events is the publication receipt. An acknowledgment
+// alone cannot prove that a later reader can retrieve exactly this pair.
+async function checkPublication(reference: string, expected: Expected, action: "verify" | "publish" | "retry", guard: Guard) {
+  const {origin, raw, description, comments, actor, draftHash} = readSavedPair(reference, expected);
+  const send = publication;
+  if (!send) {
+    check(action === "verify", "Publication is only available on the independent QA site.");
+    return;
+  }
+  const currentPair = () => {
+    check(guard() && qaOrigin() === origin && window.localStorage.getItem(storagePrefix + reference) === raw &&
+      expected.actor === actor && hashDraft(expected.draft) === draftHash,
+      "The wallet, proposal or QA session changed.");
+  };
+  const fresh = () => Math.abs(Date.now() / 1000 - description.created_at) <= 600;
+  const readBack = async () => {
+    currentPair();
+    try {
+      const response = await send(description.id);
+      if (response.status === 404) return false;
+      check(response.ok, invalidDescription);
+      const remote = verifyPair(await response.text(), description.id, origin, expected);
+      check(remote.comments.id === comments.id && remote.comments.sig === comments.sig &&
+        remote.description.sig === description.sig, invalidDescription);
+      return true;
+    } catch {
+      throw new ProposalPublicationError(reference);
+    } finally {
+      currentPair();
+    }
+  };
+  if (action !== "publish") {
+    if (await readBack()) return;
+    if (action === "verify") throw new ProposalPublicationMissing(reference, fresh());
+  }
+  currentPair();
+  if (!fresh()) throw new ProposalPublicationMissing(reference, false);
+  try {
+    // Reserialize the verified objects so discarded JSON (e.g. duplicate
+    // keys) can never carry additional data into an explicit retry.
+    await send(description.id, JSON.stringify({comments, description}));
+  } catch {
+    // A timeout may follow a successful write. Only read back, never auto-post.
+  }
+  if (!await readBack()) throw new ProposalPublicationMissing(reference, fresh());
+}
+
+export async function verifyPublishedProposalDescription(reference: string, expected: Expected): Promise<void> {
+  await checkPublication(reference, expected, "verify", () => true);
+}
+
+export async function retryProposalPublication(reference: string, expected: Expected, guard: Guard): Promise<void> {
+  await checkPublication(reference, expected, "retry", guard);
 }
 
 // Recovery only. Unverified tags and timestamps can narrow and order the
@@ -252,13 +338,22 @@ export async function storeProposalDescription(
     check(storage.getItem(key) === null, "A description with that reference already exists.");
     storage.setItem(key, raw);
     try {
-      check(readProposalDescription(reference) === text, invalidDescription);
+      check(readProposalDescription(reference, {actor: authorization.actor, draft: session.draft}) === text, invalidDescription);
       current(authorization, session, guard);
-      return {reference, text};
     } catch (error) {
       if (storage.getItem(key) === raw) storage.removeItem(key);
       throw error;
     }
+    // Once verified, retain this exact pair even if the request times out or
+    // the tab changes before its response. A retry never needs the secret.
+    secret.fill(0);
+    if (publication) {
+      await checkPublication(reference, {actor: authorization.actor, draft: session.draft}, "publish", guard);
+      await checkWallet(authorization, session, guard);
+      qaOrigin();
+      check(storage.getItem(key) === raw, invalidDescription);
+    }
+    return {reference, text};
   } finally {
     secret.fill(0);
   }

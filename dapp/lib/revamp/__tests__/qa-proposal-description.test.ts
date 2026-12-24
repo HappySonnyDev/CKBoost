@@ -10,6 +10,7 @@ import {resolveCommunityRecipientHash} from "../community-tip-fields";
 import type {ProfileReadScope} from "../profile-model";
 import {
   ProposalDraftMismatch, authorizeProposalComments, findSavedProposalDescription, localProposalEventId, qaProposalStorageEnabled, readProposalDescription, storeProposalDescription,
+  retryProposalPublication, verifyPublishedProposalDescription,
 } from "../qa-proposal-description";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
@@ -117,6 +118,18 @@ test("resuming a local description binds both signed events to this wallet and e
   ]) expect(() => read({...f.draft, ...change})).toThrow(ProposalDraftMismatch);
   expect(f.sign).toHaveBeenCalledTimes(1);
   expect(localStorage.length).toBe(1);
+});
+
+test("local verification requires an unchanged local pair and has no publishing transport", async () => {
+  const f = await fixture();
+  const {reference} = await storeProposalDescription(await f.authorize(), ready);
+  await expect(verifyPublishedProposalDescription(reference, f)).resolves.toBeUndefined();
+  await expect(verifyPublishedProposalDescription(reference, {...f, draft: {...f.draft, title: "Other"}}))
+    .rejects.toThrow(ProposalDraftMismatch);
+  await expect(retryProposalPublication(reference, f, ready)).rejects.toThrow(/independent QA site/);
+  localStorage.clear();
+  await expect(verifyPublishedProposalDescription(reference, f)).rejects.toThrow(/not stored/);
+  expect(f.sign).toHaveBeenCalledTimes(1);
 });
 
 test("legacy five-field signatures stay valid and cannot be reused for a new form", async () => {

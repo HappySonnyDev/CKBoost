@@ -25,6 +25,9 @@ const mockPush = jest.fn(),
 let mockConnectorOpen = false;
 jest.mock("@/lib/revamp/qa-proposal-description", () => ({
   ProposalDraftMismatch: jest.requireActual("@/lib/revamp/qa-proposal-description").ProposalDraftMismatch,
+  ProposalPublicationError: jest.requireActual("@/lib/revamp/qa-proposal-description").ProposalPublicationError,
+  ProposalPublicationMissing: jest.requireActual("@/lib/revamp/qa-proposal-description").ProposalPublicationMissing,
+  verifyPublishedProposalDescription: jest.fn(), retryProposalPublication: jest.fn(),
   localProposalEventId: jest.requireActual("@/lib/revamp/qa-proposal-description").localProposalEventId,
   authorizeProposalComments: jest.fn(), storeProposalDescription: jest.fn(), findSavedProposalDescription: jest.fn(),
   qaProposalStorageEnabled: jest.fn(), readProposalDescription: jest.fn(),
@@ -34,8 +37,8 @@ jest.mock("../contributor-popover", () => ({ContributorPopover: () => null}));
 jest.mock("next/navigation", () => ({useRouter: () => ({push: mockPush})}));
 jest.mock("next/link", () => ({
   __esModule: true,
-  default: ({children, href}: React.PropsWithChildren<{prefetch?: boolean; href: string}>) => (
-    <a href={href}>{children}</a>
+  default: ({children, href, onClick}: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
+    <a href={href} onClick={onClick}>{children}</a>
   ),
 }));
 jest.mock("@ckb-ccc/connector-react", () => ({
@@ -141,6 +144,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   mockConnectorOpen = false;
   localStorage.clear();
+  sessionStorage.clear();
   global.fetch = jest.fn();
   setState();
   jest.mocked(getIsolatedRuntime).mockReturnValue(runtime);
@@ -540,6 +544,33 @@ describe("rejected local QA descriptions on the regular edit route", () => {
     });
     expect(transport.sign).not.toHaveBeenCalled();
     expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("the original proposal and late content cannot overwrite a recovered revision", async () => {
+    local.readProposalDescription.mockImplementation(reference => {
+      if (reference !== replacement) throw new comments.ProposalDraftMismatch();
+      return "My revised text";
+    });
+    local.authorizeProposalComments.mockResolvedValue({actor, draftHash: hash("6")});
+    local.storeProposalDescription.mockResolvedValue({text: "My revised text", reference: replacement});
+    const change = mount(id);
+    fill("Full description", "My revised text");
+    await review();
+    fireEvent.click(await screen.findByRole("button", {name: "Sign new version"}));
+    await screen.findByRole("button", {name: "Continue to wallet"});
+    expect(sessionStorage.getItem(`ckboost:qa:tip-draft:v1:${release.protocolHash}:${actor}:new`)).toBeNull();
+    change({account: {lockHash: null, isConnected: false}});
+    change({loading: true});
+    change({selected: row, rows: [row], description: "Delayed original"});
+    expect(screen.getByLabelText("Full description")).toHaveValue("My revised text");
+    local.findSavedProposalDescription.mockReturnValue(replacement);
+    await review();
+    await screen.findByRole("button", {name: "Continue to wallet"});
+    expect(prepareCommunityTipAction).toHaveBeenLastCalledWith(scope, mockSigner, "resubmit", {
+      expectedActor: actor, row, draft: expect.objectContaining({descriptionNevent: replacement, fullDescription: "My revised text"}),
+    });
+    expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
+    expect(transport.sign).not.toHaveBeenCalled();
   });
 
   test("a missing record cannot be dropped, and a pending receipt wins over replacement", async () => {
@@ -1191,6 +1222,144 @@ describe("isolated proposal comments", () => {
     const sign = await screen.findByRole("button", {name: action});
     return {changeAccount, sign};
   }
+
+  const sessionKey = `ckboost:qa:tip-draft:v1:${release.protocolHash}:${actor}:new`;
+
+  test("a saved transaction takes precedence over the same tab’s draft after reconnecting", async () => {
+    const {changeAccount, sign} = await localReview();
+    fireEvent.click(sign);
+    await screen.findByRole("button", {name: "Continue to wallet"});
+    changeAccount({account: {lockHash: null, isConnected: false}});
+    localStorage.setItem(lastKey, id);
+    transport.read.mockReturnValue(attempted);
+    changeAccount({rows: []});
+    expect(await screen.findByRole("button", {name: "Check confirmation"})).toBeEnabled();
+    expect(screen.queryByRole("button", {name: "Submit for review"})).toBeNull();
+    expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("a pending message preserves only editable fields across wallet re-resolution, without replay", async () => {
+    let finish!: (value: typeof authorization) => void;
+    local.authorizeProposalComments.mockReturnValue(new Promise(resolve => {finish = resolve;}));
+    const {changeAccount, sign} = await localReview();
+    expect(sessionStorage.getItem(sessionKey)).toBeNull();
+    fireEvent.click(sign);
+    expect(JSON.parse(sessionStorage.getItem(sessionKey)!)).toEqual({
+      title: "QA local", contributionType: "Tutorial", additionalTags: [], fullDescription: description.text,
+      recipientMode: "address", recipient: address, summary: description.text,
+      rewards: [{assetId: "ckb", amount: "100"}], expirationSeconds: "2592000",
+    });
+    expect(localStorage.getItem(sessionKey)).toBeNull();
+    changeAccount({account: {lockHash: null, isConnected: false}});
+    changeAccount({account: {lockHash: other, isConnected: true}});
+    expect(screen.getByLabelText("Proposal title")).toHaveValue("");
+    changeAccount({rows: []});
+    await act(async () => finish(authorization));
+    expect(screen.getByText(/Restored this tab/)).toBeVisible();
+    expect(screen.getByLabelText("Full description")).toHaveValue(description.text);
+    expect(screen.getByLabelText("Reward 1 amount")).toHaveValue("100");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(local.storeProposalDescription).not.toHaveBeenCalled();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    local.findSavedProposalDescription.mockReturnValue(description.reference);
+    fireEvent.click(screen.getByRole("button", {name:"Submit for review"}));
+    expect(await screen.findByRole("button", {name:"Verify saved description"})).toBeEnabled();
+    expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test.each(["edit", "abandon", "confirm"])("clears the previous tab draft on %s", async action => {
+    const {sign, changeAccount} = await localReview();
+    fireEvent.click(sign);
+    const wallet = await screen.findByRole("button", {name:"Continue to wallet"});
+    expect(sessionStorage.getItem(sessionKey)).not.toBeNull();
+    if (action === "confirm") {
+      jest.mocked(confirmCommunityTipAction).mockResolvedValue(true);
+      fireEvent.click(wallet);
+      fireEvent.click(await screen.findByRole("button", {name: "Check confirmation"}));
+      await screen.findByRole("link", {name:"View proposal"});
+    } else {
+      fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
+      if (action === "edit") {
+        fill("Proposal title", "Edited after review");
+        changeAccount({rows: []});
+        expect(screen.getByLabelText("Proposal title")).toHaveValue("Edited after review");
+      } else {
+        const cancel = screen.getByRole("link", {name:"Cancel"});
+        cancel.addEventListener("click", event => event.preventDefault());
+        fireEvent.click(cancel);
+      }
+    }
+    expect(sessionStorage.getItem(sessionKey)).toBeNull();
+  });
+
+  test("malformed tab data cannot inject a transaction or prevent a new proposal", async () => {
+    sessionStorage.setItem(sessionKey, JSON.stringify({...signed, expirationSeconds: "bad"}));
+    mount();
+    expect(screen.getByLabelText("Proposal title")).toHaveValue("");
+    expect(screen.queryByText(/Restored this tab/)).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("a lost acknowledgement only offers a read check, without a second publication or message", async () => {
+    const {changeAccount, sign} = await localReview();
+    changeAccount({rows: []});
+    local.storeProposalDescription.mockRejectedValueOnce(new comments.ProposalPublicationError(description.reference));
+    fireEvent.click(sign);
+    const verify = await screen.findByRole("button", {name:"Verify saved description"});
+    expect(screen.getByLabelText("Local Nostr event ID")).toHaveValue(description.reference);
+    expect(screen.queryByRole("button", {name:"Publish saved description"})).toBeNull();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    fireEvent.click(verify);
+    await screen.findByRole("button", {name:"Continue to wallet"});
+    expect(local.verifyPublishedProposalDescription).toHaveBeenCalledWith(description.reference, {
+      actor, draft: expect.objectContaining({fullDescription: description.text}),
+    });
+    expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
+    expect(local.retryProposalPublication).not.toHaveBeenCalled();
+    expect(transport.sign).not.toHaveBeenCalled();
+  });
+
+  test("the same signed pair can be published explicitly only after a confirmed miss", async () => {
+    const {changeAccount, sign} = await localReview();
+    changeAccount({rows: []});
+    local.storeProposalDescription.mockRejectedValueOnce(new comments.ProposalPublicationMissing(description.reference, true));
+    fireEvent.click(sign);
+    const publish = await screen.findByRole("button", {name:"Publish saved description"});
+    expect(local.retryProposalPublication).not.toHaveBeenCalled();
+    expect(prepareCommunityTipAction).not.toHaveBeenCalled();
+    fireEvent.click(publish);
+    await screen.findByRole("button", {name:"Continue to wallet"});
+    expect(local.retryProposalPublication).toHaveBeenCalledWith(description.reference, {
+      actor, draft: expect.objectContaining({recipient: address}),
+    }, expect.any(Function));
+    expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
+    expect(local.storeProposalDescription).toHaveBeenCalledTimes(1);
+    expect(transport.sign).not.toHaveBeenCalled();
+  });
+
+  test("a missing expired publication stops at review, never asking for a wallet signature", async () => {
+    const {sign} = await localReview();
+    fireEvent.click(sign);
+    const next = await screen.findByRole("button", {name:"Continue to wallet"});
+    local.verifyPublishedProposalDescription.mockRejectedValueOnce(new comments.ProposalPublicationMissing(description.reference, false));
+    fireEvent.click(next);
+    await screen.findByRole("button", {name:"Verify saved description"});
+    expect(screen.queryByRole("button", {name:"Publish saved description"})).toBeNull();
+    expect(screen.queryByRole("button", {name:"Continue to wallet"})).toBeNull();
+    expect(localStorage.getItem(lastKey)).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name:"Review a new message"}));
+    expect(await screen.findByRole("button", {name:"Sign comments request"})).toBeEnabled();
+    expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
+    expect(local.retryProposalPublication).not.toHaveBeenCalled();
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
 
   test("a fresh tab offers an exact local match, requires verification and never signs twice", async () => {
     window.history.replaceState(null, "", "/revamp/tipping/new");
