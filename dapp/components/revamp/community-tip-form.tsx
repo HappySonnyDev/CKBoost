@@ -29,7 +29,7 @@ import {ContributorRichText} from "./contributor-rich-text";
 import {TippingVerification} from "./tipping-verification";
 import {ProposalContributionFields} from "./proposal-contribution-fields";
 import {readSessionDraft, storeSessionDraft} from "./proposal-session-draft";
-import {communityContributionTypes, validateCommunityFields} from "@/lib/revamp/community-tip-fields";
+import {communityContributionTypes, validateCommunityFields, visibleContributionTags} from "@/lib/revamp/community-tip-fields";
 import {ProposalProgress} from "./proposal-progress";
 import {SigningProgress} from "./signing-progress";
 import {
@@ -287,7 +287,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
       return;
     }
     loaded.current = row.id;
-    const tags = row.data.metadata.contribution_type_tags.filter(tag => !tag.startsWith("ckboost:"));
+    const tags = visibleContributionTags(row.data.metadata.contribution_type_tags);
     const type = communityContributionTypes.find(value => value.toLowerCase() === tags[0]?.toLowerCase());
     const byHash = detailed && !address;
     setFields({

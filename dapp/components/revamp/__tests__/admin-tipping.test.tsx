@@ -320,13 +320,17 @@ test("an unreadable settings receipt blocks a replacement and offers a read-only
 
 test.each([true, false])("QA review formats typed proposals with a readable source and preserves legacy text (typed=%s)", typed => {
   const selected = detailRow();
-  selected.data.metadata.contribution_type_tags = ["ckboost:expiration-seconds:259200", ...(typed ? ["Tutorial"] : [])];
+  const tags = typed ? ["Tutorial", "Fiber", "Payments", "Education"] : [];
+  selected.data.metadata.contribution_type_tags = ["ckboost:expiration-seconds:259200", ...tags, "CKBoost:internal"];
   mockDescription = "**Independent Testnet QA**\n\n![Evidence](https://example.test/qa.png)";
   const model = state({detailMode:true, selected});
   mount(<TipProposalDetail state={model}/>);
   expect(screen.getByText(selected.summary)).toBeVisible();
   expect(screen.queryByRole("img", {name: "Evidence"})).toBeNull();
+  expect(screen.queryByText(/ckboost:/i)).toBeNull();
   if (typed) {
+    const group = screen.getByRole("group", {name:"Contribution tags"});
+    expect(Array.from(group.children, tag => tag.textContent)).toEqual(tags);
     expect(screen.getByText("Independent Testnet QA", {selector:"strong"})).toBeVisible();
     expect(screen.getByRole("link", {name:"Evidence"})).toHaveAttribute("href", "https://example.test/qa.png");
     const summary = screen.getByText("Original text", {selector:"summary"});
@@ -334,6 +338,7 @@ test.each([true, false])("QA review formats typed proposals with a readable sour
     fireEvent.click(summary);
     expect(summary.nextElementSibling?.textContent).toBe(mockDescription);
   } else {
+    expect(screen.queryByRole("group", {name:"Contribution tags"})).toBeNull();
     expect(screen.getByText(/\*\*Independent Testnet QA\*\*/)).toBeVisible();
     expect(screen.queryByRole("link", {name:"Evidence"})).toBeNull();
     expect(screen.queryByText("Original text")).toBeNull();

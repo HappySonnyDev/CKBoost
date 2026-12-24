@@ -6,6 +6,11 @@ export const communityContributionTypes = ["Analysis", "Tutorial", "Proposal", "
 export const MAX_COMMUNITY_TAGS = 10;
 export const MAX_COMMUNITY_TAG_LENGTH = 32;
 
+/** Keep author order (contribution type first), excluding protocol metadata. */
+export function visibleContributionTags(tags: readonly string[] = []) {
+  return tags.filter(tag => !tag.trim().toLowerCase().startsWith("ckboost:"));
+}
+
 type Fields = Pick<CommunityTipDraft, "recipient" | "recipientMode" | "contributionType" | "additionalTags" | "fullDescription">;
 
 function validLockHash(value: string) {

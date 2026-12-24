@@ -11,8 +11,8 @@ import Link from "next/link";
 import {useRouter,useSearchParams} from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import {useTippingDescription} from "@/lib/revamp/use-tipping-description";
-import {communityContributionTypes} from "@/lib/revamp/community-tip-fields";
-import {ProposalText} from "./proposal-text";
+import {communityContributionTypes, visibleContributionTags} from "@/lib/revamp/community-tip-fields";
+import {ProposalTags, ProposalText} from "./proposal-text";
 import {ContributorRichText} from "./contributor-rich-text";
 import {CheckSavedRejection, TipRejectionModal} from "./tip-rejection";
 import {TippingPoolChart} from "./tipping-pool-chart";
@@ -466,9 +466,9 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
   const shortages=row&&state.pool?tipShortfalls(row,state.pool):null,already=Boolean(row?.supporters.includes(state.viewerLockHash as `0x${string}`));
   const description=useTippingDescription(row?.data.metadata.long_description);
   // Match public detail. Older QA descriptions have no contribution type and stay plain text.
-  const typeTag = row?.data.metadata.contribution_type_tags?.find(tag => !tag.toLowerCase().startsWith("ckboost:"));
+  const tags = visibleContributionTags(row?.data.metadata.contribution_type_tags);
   const formatted = description.local && !description.isPending && !description.error &&
-    communityContributionTypes.some(type => type === typeTag) ? description.data : null;
+    communityContributionTypes.some(type => type === tags[0]) ? description.data : null;
   const sameText = description.data?.trim() === row?.summary.trim();
   // A proposal keeps its ID across votes and resubmissions. A focus refresh
   // must never turn an open first-vote review into a final payout review.
@@ -519,6 +519,7 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
   return <Access state={state}>{state.recordsLoading&&<p><LoadingSkeleton label="Loading proposal…" lines={3}/></p>}{state.recordsError&&<Alert onRetry={state.onRefresh}>{state.recordsError}</Alert>}{!row&&!state.recordsLoading&&!state.recordsError&&<p className={styles.empty}>This proposal is unavailable in the current protocol.</p>}{row&&<div className={styles.columns}><article className={styles.detailCard}><TipProgress row={row}/><div className={styles.detailBody}>{row.rejectionReason&&<div className={styles.alert} role="status"><strong>Reason for rejection</strong><p>{row.rejectionReason}</p></div>}<p className={styles.typeId}>Proposal type ID: <span title={row.id}>{row.id.slice(0,6)}…{row.id.slice(-4)}</span><Copy value={row.id} label="Proposal type ID"/></p><div className={styles.people}><div><p>Proposer</p><span><Person person={row.proposer}/><Copy value={row.proposer.address??row.proposer.lockHash} label="Proposer identity"/></span></div><div><p>Recipient</p><span><Person person={row.recipient}/><Copy value={row.recipient.address??row.recipient.lockHash} label="Recipient identity"/></span></div></div>
     <section className={styles.contribution}>
       <h2>Contribution</h2>
+      <ProposalTags tags={tags} />
       {(!formatted || !sameText) && <ProposalText text={row.summary}/>}
       {description.isPending ? (
         <p><LoadingSkeleton label="Loading full contribution…" lines={3}/></p>
