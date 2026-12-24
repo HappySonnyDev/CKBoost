@@ -1,13 +1,15 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import { ConnectedTypeID, ProtocolData } from "ssri-ckboost/types";
 import points from "@/config/reward-workflow-points-test.json";
+import recovery from "@/config/reward-workflow-recovery-test.json";
+import { hasEarlyResultPool, needsConclusionCheck } from "../campaign-mutation";
 import { CKB, h, rewardQaFixture } from "./reward-qa.fixture";
 import { getCreationCapabilities, readCreationAuthorization } from "../creation-authorization";
 import { QA_UDT_TYPE_SCRIPT } from "../qa-udt-setup";
 import { REWARD_WORKFLOW_OWNER } from "../reward-workflow-deployment";
 import { readConfirmedRewardWorkflowCode, rewardWorkflowPoolScript, workflowOperatorLock, WORKFLOW_CODE } from "../reward-workflow-code";
 import {
-  pointsInitialization, unrankedInitialization, validateWorkflowInitialization,
+  pointsInitialization, recoveryInitialization, unrankedInitialization, validateWorkflowInitialization,
   prepareWorkflowInitialization, signWorkflowInitialization, workflowInitializationReceiptKey,
 } from "../reward-workflow-initialization";
 import {
@@ -69,6 +71,56 @@ function fixture(binding: typeof config | typeof points = config) {
   };
 }
 beforeEach(() => jest.clearAllMocks());
+
+describe("dedicated QA recovery pool", () => {
+  const active = () => true;
+
+  test("binds only the creation change, returns change to its organizer and requires conclusion checks", async () => {
+    const f = fixture(recovery);
+    expect(hasEarlyResultPool(recovery.campaignTypeId)).toBe(true);
+    expect(needsConclusionCheck(f.snapshot)).toBe(true);
+    const value = await recoveryInitialization.prepare(f.signer, active);
+    const { tx, state, script } = recoveryInitialization.validate(value);
+    expect(script.hash()).toBe("0x53f64d2b9a50e3ef8109e87203706ce0cc76d006a8ea863809d920631a672881");
+    expect(state).toMatchObject({ owner: points.ownerLockHash, concluded: false, revision: 0n, awards: [] });
+    expect(tx.inputs).toHaveLength(1);
+    expect(tx.inputs[0].previousOutput.eq({txHash: "0x48c7be5fad17811b6b7f2484dca250af1e0b585ad1663a6c17c961b67f84d5ef", index: 2})).toBe(true);
+    expect(tx.outputs[1].lock.eq(f.actor)).toBe(true);
+    expect(tx.getOutputsCapacity()).toBe(462299471284n - 100_000n);
+    for (const validate of [validateWorkflowInitialization, pointsInitialization.validate, unrankedInitialization.validate])
+      expect(() => validate(value)).toThrow(/dedicated QA/);
+    await expect(prepareWorkflowInitialization(f.signer, recovery.campaignTypeId)).rejects.toThrow(/dedicated QA recovery/);
+    f.addPool(ccc.Script.from({
+      ...f.pool, args: ccc.hexFrom(ccc.bytesConcat(h(2), recovery.protocolTypeHash, recovery.campaignTypeHash)),
+    }));
+    await expect(recoveryInitialization.fresh(f.signer, value, active)).rejects.toThrow(/another seed/);
+    expect(f.signOnly).not.toHaveBeenCalled();
+    expect(f.rawSend).not.toHaveBeenCalled();
+  });
+
+  test("a reserved ID with another protocol must never fall back to the default seed", () => {
+    const f = fixture(recovery);
+    const args = ccc.hexFrom(ConnectedTypeID.encode({ type_id: recovery.campaignTypeId, connected_key: h(1) }));
+    expect(() => rewardWorkflowPoolScript({ ...f.campaignCell.cellOutput.type!, args })).toThrow(/dedicated QA recovery/);
+  });
+
+  test.each(["spent", "Points seed", "capacity", "organizer", "approval", "owner", "network"])(
+    "%s mismatch blocks recovery initialization", async kind => {
+      const f = fixture(recovery);
+      if (kind === "spent") f.lives.delete(f.point(f.plain.outPoint));
+      if (kind === "Points seed") f.plain.outPoint = ccc.OutPoint.from(points.initializationSeed);
+      if (kind === "capacity") f.plain.cellOutput.capacity += 1n;
+      if (kind === "organizer") f.protocol.endorsers_whitelist = [];
+      if (kind === "approval") f.protocol.campaigns_approved = [];
+      if (kind === "owner") f.plain.cellOutput.lock = workflowOperatorLock();
+      if (kind === "network") Object.assign(f.client, { addressPrefix: "ckb" });
+      f.sync();
+      await expect(recoveryInitialization.prepare(f.signer, active)).rejects.toThrow();
+      expect(f.signOnly).not.toHaveBeenCalled();
+      expect(f.rawSend).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe("dedicated Points pool for the same organizer", () => {
   const active = () => true;

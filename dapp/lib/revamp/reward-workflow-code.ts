@@ -5,6 +5,7 @@ import qaudtTest from "@/config/reward-workflow-qaudt-test.json";
 import winnerTest from "@/config/reward-workflow-winner-test.json";
 import unrankedTest from "@/config/reward-workflow-unranked-test.json";
 import pointsTest from "@/config/reward-workflow-points-test.json";
+import recoveryTest from "@/config/reward-workflow-recovery-test.json";
 import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
 import mixedTest from "@/config/reward-workflow-mixed-test.json";
 import {CampaignData, ConnectedTypeID} from "ssri-ckboost/types";
@@ -135,24 +136,35 @@ export function workflowUnrankedOwner(){
   return owner;
 }
 
+const organizerSeedPins = [
+  { config: pointsTest, label: "Points",
+    id: "0x0c96d00224d5a9a0c46ae923707544a3fc6dd42a0eb37b705f45ed0a59b79ac1",
+    txHash: "0xd334a8fbbfc33c98b83516c8408a0b0478c393c63aaa1e26188116e8bf6638d5", index: 1n },
+  { config: recoveryTest, label: "recovery",
+    id: "0x736b88cee8fb1edf3c70d32720ff1a0d78ee466a8cbd05f76d1d78c014434cdd",
+    txHash: "0x48c7be5fad17811b6b7f2484dca250af1e0b585ad1663a6c17c961b67f84d5ef", index: 2n },
+];
+
 /** Each separate QA case has a fixed input. Spent seeds never fall back. */
 export function workflowInitializationSeed(campaignType:ccc.ScriptLike){
   const runtime=assertWorkflowBinding(),type=ccc.Script.from(campaignType);
   if (isReviewerV2Campaign(type)) return reviewerTest.initializationSeed;
   if (isMixedV2Campaign(type)) return mixedTest.initializationSeed;
-  const pointsId="0x0c96d00224d5a9a0c46ae923707544a3fc6dd42a0eb37b705f45ed0a59b79ac1";
-  const pointsArgs=ccc.hexFrom(ConnectedTypeID.encode({type_id:pointsId,connected_key:REWARD_QA_PROTOCOL}));
-  if(type.args===pointsArgs||type.hash()===pointsTest.campaignTypeHash){
-    const seed=ccc.OutPoint.from(pointsTest.initializationSeed);
-    workflowCheck(pointsTest.campaignTypeId===pointsId&&type.args===pointsArgs&&type.hashType==="type"&&
-      type.codeHash===runtime.current.testnet.ckboostCampaignType?.typeHash&&type.hash()===pointsTest.campaignTypeHash&&
-      pointsTest.ownerLockHash===workflowUnrankedOwner().hash()&&pointsTest.profileHash===REWARD_QA_PROFILE&&
-      pointsTest.protocolTypeHash===REWARD_QA_PROTOCOL&&pointsTest.codeDataHash===binding.codeDataHash&&
-      seed.txHash==="0xd334a8fbbfc33c98b83516c8408a0b0478c393c63aaa1e26188116e8bf6638d5"&&seed.index===1n&&
+  for (const {config,id,txHash,index,label} of organizerSeedPins) {
+    const args=ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:REWARD_QA_PROTOCOL}));
+    if(!type.args.startsWith(args.slice(0,-64))&&type.hash()!==config.campaignTypeHash)continue;
+    const seed=ccc.OutPoint.from(config.initializationSeed);
+    workflowCheck(config.campaignTypeId===id&&type.args===args&&type.hashType==="type"&&
+      type.codeHash===runtime.current.testnet.ckboostCampaignType?.typeHash&&type.hash()===config.campaignTypeHash&&
+      config.ownerLockHash===workflowUnrankedOwner().hash()&&config.profileHash===REWARD_QA_PROFILE&&
+      config.protocolTypeHash===REWARD_QA_PROTOCOL&&config.codeDataHash===binding.codeDataHash&&
+      seed.txHash===txHash&&seed.index===index&&
+      organizerSeedPins.every(other=>other.config===config||!seed.eq(other.config.initializationSeed))&&
       [binding.initializationSeed,binding.codeOutPoint,refundTest.initializationSeed,qaudtTest.initializationSeed,
-        winnerTest.initializationSeed,unrankedTest.initializationSeed].every(other=>!seed.eq(other)),
-    "The dedicated QA Points campaign or seed changed.");
-    return pointsTest.initializationSeed;
+        winnerTest.initializationSeed,unrankedTest.initializationSeed,reviewerTest.initializationSeed,
+        reviewerTest.codeOutPoint,mixedTest.initializationSeed,mixedTest.codeOutPoint].every(other=>!seed.eq(other)),
+    `The dedicated QA ${label} campaign or seed changed.`);
+    return config.initializationSeed;
   }
   const id="0xa8fc05983197b3a48a0cee3faa4dca28c22d329f161a20a798d1479faa9be39a";
   const args=ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:REWARD_QA_PROTOCOL}));
@@ -192,7 +204,9 @@ export function rewardWorkflowPoolScript(campaignType:ccc.ScriptLike){
   const script=ccc.Script.from({codeHash,hashType:"data2",args:ccc.hexFrom(ccc.bytesConcat(seed,REWARD_QA_PROTOCOL,campaignHash))});
   if (v2) workflowCheck(script.hash() === v2.stateTypeHash, "The pinned reviewer pool identity changed.");
   if(campaignHash===unrankedTest.campaignTypeHash)workflowCheck(script.hash()===unrankedTest.stateTypeHash,"The pinned unranked reward pool identity changed.");
-  if(campaignHash===pointsTest.campaignTypeHash)workflowCheck(script.hash()===pointsTest.stateTypeHash,"The pinned Points reward pool identity changed.");
+  for(const {config,label} of organizerSeedPins){
+    if(campaignHash===config.campaignTypeHash)workflowCheck(script.hash()===config.stateTypeHash,`The pinned ${label} reward pool identity changed.`);
+  }
   return script;
 }
 

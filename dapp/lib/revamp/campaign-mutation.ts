@@ -8,12 +8,13 @@ import qaudtTest from "@/config/reward-workflow-qaudt-test.json";
 import winnerTest from "@/config/reward-workflow-winner-test.json";
 import unrankedTest from "@/config/reward-workflow-unranked-test.json";
 import pointsTest from "@/config/reward-workflow-points-test.json";
+import recoveryTest from "@/config/reward-workflow-recovery-test.json";
 
 // The registered V1 pools and dedicated seeds in workflowInitializationSeed
 // can publish results before the campaign deadline. V2 campaign settings
 // already have separate restrictions and a specific initialization sequence.
 const earlyResultIds = new Set([
-  ...pools.pools, refundTest, qaudtTest, winnerTest, unrankedTest, pointsTest,
+  ...pools.pools, refundTest, qaudtTest, winnerTest, unrankedTest, pointsTest, recoveryTest,
 ].map(binding => binding.campaignTypeId));
 export function hasEarlyResultPool(id?: string) {
   return !!id && earlyResultIds.has(id.toLowerCase());

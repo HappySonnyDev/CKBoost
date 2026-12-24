@@ -3,6 +3,7 @@ import unrankedTest from "@/config/reward-workflow-unranked-test.json";
 import reviewerTest from "@/config/reward-workflow-reviewer-test.json";
 import mixedTest from "@/config/reward-workflow-mixed-test.json";
 import pointsTest from "@/config/reward-workflow-points-test.json";
+import recoveryTest from "@/config/reward-workflow-recovery-test.json";
 import {CampaignData,ProtocolData} from "ssri-ckboost/types";
 import {readCreationAuthorization,type CreationAuthorizationSnapshot} from "./creation-authorization";
 import {verifyCampaignOwnership} from "./campaign-permissions";
@@ -26,7 +27,7 @@ export interface WorkflowInitializationReceipt extends Omit<WorkflowInitializati
 }
 type Review=WorkflowInitializationPrepared|WorkflowInitializationReceipt;
 type Guard=()=>boolean;
-const organizerCases={unranked:unrankedTest,points:pointsTest,reviewer:reviewerTest,mixed:mixedTest};
+const organizerCases={unranked:unrankedTest,points:pointsTest,recovery:recoveryTest,reviewer:reviewerTest,mixed:mixedTest};
 type OrganizerMode=keyof typeof organizerCases;
 type Mode="operator"|OrganizerMode;
 
@@ -36,6 +37,7 @@ function initializationLock(id:string,mode:Mode){
   check((id===reviewerTest.campaignTypeId)===(mode==="reviewer"),"Use the dedicated QA reviewer initialization for its own campaign only.");
   if(mode==="reviewer")check(typeof window==="undefined"||window.location.origin==="http://localhost:9014","The reviewer acceptance test is local only.");
   check((id===pointsTest.campaignTypeId)===(mode==="points"),"Use the dedicated QA Points initialization for its own campaign only.");
+  check((id===recoveryTest.campaignTypeId)===(mode==="recovery"),"Use the dedicated QA recovery initialization for its own campaign only.");
   check((id===unrankedTest.campaignTypeId)===(mode==="unranked"),"Use the dedicated QA unranked initialization for its own campaign only.");
   if(mode==="operator")return workflowOperatorLock();
   check(typeof window==="undefined"||["localhost","127.0.0.1"].includes(window.location.hostname),"The organizer acceptance test is local only.");
@@ -135,7 +137,7 @@ export async function readWorkflowPool(client:ccc.Client,campaign:ccc.Cell,guard
   const script=rewardWorkflowPoolScript(campaign.cellOutput.type);let pool:ccc.Cell|undefined;
   // The seed precedes the protocol and campaign hashes. A full script lookup
   // alone cannot detect another seed already used for this acceptance case.
-  const verifySeed=[unrankedTest,pointsTest].some(config=>campaign.cellOutput.type!.hash()===config.campaignTypeHash);
+  const verifySeed=[unrankedTest,pointsTest,recoveryTest].some(config=>campaign.cellOutput.type!.hash()===config.campaignTypeHash);
   const query=verifySeed?{codeHash:script.codeHash,hashType:script.hashType,args:"0x"}:script;
   let scanned=0;
   for await(const found of client.findCells({script:query,scriptType:"type",scriptSearchMode:verifySeed?"prefix":"exact",withData:true})){
@@ -203,6 +205,7 @@ function organizerInitialization(mode:OrganizerMode){
 }
 export const unrankedInitialization=organizerInitialization("unranked");
 export const pointsInitialization=organizerInitialization("points");
+export const recoveryInitialization=organizerInitialization("recovery");
 export const reviewerInitialization=organizerInitialization("reviewer");
 export const mixedInitialization=organizerInitialization("mixed");
 
