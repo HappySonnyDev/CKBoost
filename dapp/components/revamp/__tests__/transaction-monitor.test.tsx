@@ -150,6 +150,30 @@ it.each(["open", "trigger", "escape", "outside", "collapse"] as const)(
   }
 );
 
+it("drops a declined proposal signature without adding it to the two existing receipts",()=>{
+  setLedger([record(1),record(2)]);
+  const proposal=(step:0|1|2)=>view(
+    <ProposalProgress title="Submit tip proposal" flowId="new-proposal" step={step} onCancel={()=>{}}/>
+  );
+  const flow=render(proposal(0));
+  flow.rerender(proposal(1));
+  flow.rerender(view());
+  flow.rerender(proposal(2));
+  expect(dialog()).toHaveTextContent("Confirm the transaction in your wallet");
+  click("Cancel");
+  expect(dialog()).toHaveTextContent("Reject the signature request in your wallet to cancel.");
+  // The wallet declined before a receipt existed. The form returns to review.
+  flow.rerender(view());
+  expect(register).not.toHaveBeenCalled();
+  expect(trigger()).not.toHaveAttribute("aria-describedby");
+  if (trigger().getAttribute("aria-expanded")==="false") fireEvent.click(trigger());
+  expect(within(dialog()).getAllByRole("region")).toHaveLength(2);
+  expect(within(dialog()).getAllByText("Confirmed")).toHaveLength(2);
+  expect(dialog()).not.toHaveTextContent("Submit tip proposal");
+  fireEvent.click(screen.getByRole("button",{name:/^In progress/}));
+  expect(dialog()).toHaveTextContent("No transactions in progress");
+});
+
 it("keeps the eleventh receipt in the ledger only, without retrying rejected transactions",()=>{
   const records=[...Array.from({length:10},(_,i)=>record(i+1,i===0?"rejected":"finalized")),record(11,"rpc_seen")];
   setLedger(records);

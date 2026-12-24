@@ -4,6 +4,8 @@ import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
 import {neventEncode} from "nostr-tools/nip19";
 import {RevampThemeProvider} from "../theme";
 import {CommunityTipFormPage} from "../community-tip-form";
+import {TransactionMonitor} from "../transaction-monitor";
+import {usePendingTransactions} from "@/lib/providers/pending-transaction-provider";
 import {usePublicTipping} from "@/lib/revamp/use-public-tipping";
 import {getIsolatedRuntime, type IsolatedRuntimeConfig} from "@/lib/ckb/isolated-runtime.mjs";
 import * as comments from "@/lib/revamp/qa-proposal-description";
@@ -33,6 +35,7 @@ jest.mock("@/lib/revamp/qa-proposal-description", () => ({
   qaProposalStorageEnabled: jest.fn(), readProposalDescription: jest.fn(),
 }));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: React.PropsWithChildren) => <>{children}</>}));
+jest.mock("@/lib/providers/pending-transaction-provider", () => ({usePendingTransactions: jest.fn()}));
 jest.mock("../contributor-popover", () => ({ContributorPopover: () => null}));
 jest.mock("next/navigation", () => ({useRouter: () => ({push: mockPush})}));
 jest.mock("next/link", () => ({
@@ -109,11 +112,12 @@ const originalFetch = global.fetch;
 function setState(overrides: Record<string, unknown> = {}) {
   jest.mocked(usePublicTipping).mockReturnValue({...state, ...overrides} as unknown as ReturnType<typeof usePublicTipping>);
 }
-function mount(tipId?: string) {
+function mount(tipId?: string, withMonitor = false) {
   const client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}});
   const page = () => (
     <QueryClientProvider client={client}>
       <RevampThemeProvider>
+        {withMonitor && <TransactionMonitor lockHash={actor}/>}
         <CommunityTipFormPage tipId={tipId} />
       </RevampThemeProvider>
     </QueryClientProvider>
@@ -1221,8 +1225,8 @@ describe("isolated proposal comments", () => {
     expect(transport.sign).not.toHaveBeenCalled();
   });
 
-  async function localReview(action = "Sign comments request") {
-    const changeAccount = mount();
+  async function localReview(action = "Sign comments request", withMonitor = false) {
+    const changeAccount = mount(undefined, withMonitor);
     fill("Proposal title", "QA local");
     fill("Recipient CKB address", address);
     if (local.qaProposalStorageEnabled()) {
@@ -1477,6 +1481,50 @@ describe("isolated proposal comments", () => {
     expect(await screen.findByText(/local description has changed/i)).toBeInTheDocument();
     expect(transport.sign).not.toHaveBeenCalled();
     expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("rejecting the CKB signature preserves the signed description without broadcasting, recording history or replaying", async () => {
+    const register = jest.fn();
+    jest.mocked(usePendingTransactions).mockReturnValue({
+      scopeKey: `testnet:${scope.protocolHash}:${actor}`, pendingTransactions: [], register,
+    } as unknown as ReturnType<typeof usePendingTransactions>);
+    let reject!: (error: Error) => void;
+    transport.sign.mockImplementationOnce((_signer, _prepared, _guard, _storage, onRequest) =>
+      new Promise((_resolve, fail) => { reject = fail; onRequest!(); }));
+    const {changeAccount, sign} = await localReview("Sign comments request", true);
+    fireEvent.click(sign);
+    const wallet = await screen.findByRole("button", {name: "Continue to wallet"});
+    expect(local.storeProposalDescription).toHaveBeenCalledWith(authorization, expect.any(Function));
+    fireEvent.click(wallet);
+    expect(await screen.findByRole("dialog", {name: "Transactions"})).toHaveTextContent("Confirm the transaction in your wallet");
+    await act(async () => reject(Object.assign(new Error("User rejected the request."), {code: 4001})));
+    expect(await screen.findByRole("alert")).toHaveTextContent("User rejected the request.");
+    expect(screen.getByRole("button", {name: "Continue to wallet"})).toBeEnabled();
+    expect(transport.read).toHaveBeenCalledWith(id, actor);
+    expect(screen.queryByRole("button", {name: "Check confirmation"})).toBeNull();
+
+    // The reserved proposal ID is not a receipt. Reconnect and verify the saved content explicitly.
+    changeAccount({account: {lockHash: null, isConnected: false}});
+    local.findSavedProposalDescription.mockReturnValue(description.reference);
+    changeAccount({rows: []});
+    expect(await screen.findByText(/Restored this tab/)).toBeVisible();
+    expect(screen.getByLabelText("Full description")).toHaveValue(description.text);
+    expect(screen.getByLabelText("Reward 1 amount")).toHaveValue("100");
+    expect(screen.queryByText("Review saved transaction")).toBeNull();
+    const submit = screen.getByRole("button", {name:"Submit for review"});
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    fireEvent.click(await screen.findByRole("button", {name: "Verify saved description"}));
+    expect(await screen.findByRole("button", {name: "Continue to wallet"})).toBeEnabled();
+    expect(prepareCommunityTipAction).toHaveBeenLastCalledWith(scope, mockSigner, "create", expect.objectContaining({
+      draft: expect.objectContaining({descriptionNevent: description.reference, fullDescription: description.text}),
+    }));
+    expect(local.authorizeProposalComments).toHaveBeenCalledTimes(1);
+    expect(local.storeProposalDescription).toHaveBeenCalledTimes(1);
+    expect(local.retryProposalPublication).not.toHaveBeenCalled();
+    expect(transport.sign).toHaveBeenCalledTimes(1);
+    expect(transport.broadcast).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
   });
 
   test("the wallet step starts only once the checked transaction reaches the signer", async () => {

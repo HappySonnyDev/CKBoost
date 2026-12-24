@@ -19,11 +19,23 @@ function load(file) {
   return contents;
 }
 
+test("QA progress distinguishes the fee-free message from the later CKB transaction", () => {
+  const progress = load("components/revamp/proposal-progress.tsx");
+  assert.match(progress, /Sign a message in your wallet\. No network fee\./);
+  assert.match(progress, /Publish and verify the QA description/);
+  assert.match(progress, /Sign the CKB transaction/);
+  assert.match(progress, /Confirm the transaction in your wallet/);
+  assert.doesNotMatch(progress, /Sign the comments request/);
+});
+
 test("QA creation discloses publication and separates hosted display from signing", () => {
   const form = load("components/revamp/community-tip-form.tsx");
   assert.match(form, /public on this QA site before the transaction, even if you cancel it/);
   assert.match(form, /Sign and publish description/);
   assert.match(form, /Sign and publish revision/);
+  assert.match(form, /Verified public QA event ID/);
+  assert.match(form, /The signed description is public on the QA site\./);
+  assert.doesNotMatch(form, /Verified local Nostr event|The signed description stays in this browser/);
   assert.match(form, /readProposalDescription\(reference, \{actor, draft\}\)/);
   assert.doesNotMatch(form, /readHostedDescription/);
   const authorization = load("lib/revamp/qa-proposal-description.ts");

@@ -25,16 +25,24 @@ export async function readHostedDescription(reference: string) {
 `;
 
 export function setupProposal(build) {
-  build.onLoad({filter:/\/revamp\/(qa-proposal-description|use-tipping-description|community-tip-form)\.tsx?$/}, ({path}) => {
+  build.onLoad({filter:/\/revamp\/(qa-proposal-description|use-tipping-description|community-tip-form|proposal-progress)\.tsx?$/}, ({path}) => {
     let source = readFileSync(path, "utf8");
     function change(before, after) {
       if (source.split(before).length !== 2) throw Error("Review QA proposal adapter for " + path);
       source = source.replace(before, () => after);
     }
+    if (path.endsWith("proposal-progress.tsx")) {
+      change("Initialize proposal comments", "Authorize the QA description and comments");
+      change("Sign the comments request in your wallet", "Sign a message in your wallet. No network fee.");
+      change("Store and verify the description", "Publish and verify the QA description");
+      change("Storing and checking the description…", "Publishing and checking the QA description…");
+      return {contents: source, loader: "tsx"};
+    }
     if (path.endsWith("community-tip-form.tsx")) {
       change("Comments and the signed description stay in this browser. Submitting the proposal later makes the summary and event ID public on CKB Testnet.", notice);
       change("Sign comments request", "Sign and publish description");
       change("Sign new version", "Sign and publish revision");
+      change("Verified local Nostr event", "Verified public QA event ID");
       change("The signed description stays in this browser.", "The signed description is public on the QA site.");
       change("a separate local comments list", "a separate public QA comments list");
       change("to initialize comments for this proposal on this device", "to initialize public QA comments for this proposal");
