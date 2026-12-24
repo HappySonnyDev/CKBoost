@@ -16,7 +16,7 @@ export interface RewardSettlementClaimablePoolIdentity {
 export interface RewardSettlementReadOptions {
   scope:ProfileReadScope;registryCell:ccc.Cell;periodId:string;rankAllWallets?:boolean;confirmationTarget?:number;ledgerType?:ccc.ScriptLike;
   /** Required for pool payloads. Omitting it fails instead of dropping them. */
-  claimablePool?:RewardSettlementClaimablePoolIdentity;
+  claimablePool?:RewardSettlementClaimablePoolIdentity | RewardSettlementClaimablePoolIdentity[];
   /** Revalidation preserves reviewed metadata but re-proves canonicality,
    * confirmation depth and every current eligibility Cell at this anchor. */
   anchor?:RewardSettlementAnchor;
@@ -98,8 +98,12 @@ export async function readRewardSettlementSnapshot(options:RewardSettlementReadO
     const snapshotCells=new Map<string,ccc.Cell>();
     async function proveCell(cell:ccc.Cell){const p=await parent(cell.outPoint.txHash),index=Number(cell.outPoint.index),output=p.transaction.outputs[index],data=p.transaction.outputsData[index];if(!Number.isSafeInteger(index)||!output||data===undefined||ccc.hexFrom(output.toBytes())!==ccc.hexFrom(cell.cellOutput.toBytes())||data!==cell.outputData||p.transaction.outputs.filter(o=>o.type?.eq(cell.cellOutput.type!)).length!==1)throw new Error("A snapshot Cell differs from its unique canonical parent output.");if(!same(await read(()=>client.getCellLiveNoCache(cell.outPoint,true,true)),cell))throw new Error("A snapshot Cell is spent or changed. No partial settlement is allowed.");snapshotCells.set(point(cell),copy(cell));}
     await Promise.all([proveCell(protocolCell),proveCell(registryCell)]);
-    const poolPin=options.claimablePool?{codeHash:registryHash(options.claimablePool.codeHash),codeOutPoint:ccc.OutPoint.fromBytes(ccc.OutPoint.from(options.claimablePool.codeOutPoint).toBytes()),codeDataHash:registryHash(options.claimablePool.codeDataHash),codeBytes:bounded(options.claimablePool.codeBytes,0,1000000)}:null;
-    if(poolPin){
+    const configured = options.claimablePool;
+    const poolPins = (Array.isArray(configured) ? configured : configured ? [configured] : []).map(pin => ({
+      codeHash: registryHash(pin.codeHash), codeOutPoint: ccc.OutPoint.fromBytes(ccc.OutPoint.from(pin.codeOutPoint).toBytes()),
+      codeDataHash: registryHash(pin.codeDataHash), codeBytes: bounded(pin.codeBytes,0,1000000),
+    }));
+    for (const poolPin of poolPins) {
       const code=await read(()=>client.getCellLiveNoCache(poolPin.codeOutPoint,true,true)),type=code?.cellOutput.type;
       if(!code||!code.outPoint.eq(poolPin.codeOutPoint)||type?.hash()!==poolPin.codeHash||type.hashType!=="type"||type.codeHash!=="0x00000000000000000000000000000000000000000000000000545950455f4944"||ccc.bytesFrom(type.args).length!==32||ccc.bytesFrom(code.outputData).length!==poolPin.codeBytes||ccc.hashCkb(code.outputData)!==poolPin.codeDataHash)throw new Error("The reviewed ClaimablePool code identity, binary or liveness could not be proven.");
       await proveCell(code);
@@ -114,7 +118,7 @@ export async function readRewardSettlementSnapshot(options:RewardSettlementReadO
     function score(hash:ccc.Hex,amount:bigint,lock:ccc.Script|null){const old=scores.get(hash);if(old?.lock&&lock&&!old.lock.eq(lock))throw new Error("Conflicting complete recipient locks.");scores.set(hash,{points:(old?.points??0n)+amount,lock:old?.lock??lock});if(scores.size>maxCells)throw new Error("Settlement recipient budget exceeded.");}
     function pointsValue(output:ccc.CellOutput,data:ccc.Hex){
       if(!output.type?.eq(pointsType))return null;
-      if(poolPin&&output.lock.codeHash===poolPin.codeHash){
+      if(poolPins.some(pin=>output.lock.codeHash===pin.codeHash)){
         if(output.lock.hashType!=="type"||ccc.bytesFrom(output.lock.args).length!==32)throw new Error("Malformed exact ClaimablePool lock identity.");
         const recycler=registryHash(output.lock.args),decoded=decodeClaimablePoolData(data),seen=new Set<ccc.Hex>();let sum=0n;
         if(decoded.entries.length>maxCells)throw new Error("ClaimablePool entry budget exceeded.");

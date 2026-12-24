@@ -1381,7 +1381,7 @@ export class UserService {
     }
 
     this.addPointsUdtCellDep(tx);
-    addClaimablePoolLockCellDep(tx);
+    addClaimablePoolLockCellDep(tx, poolCells);
 
     const claimedAmountHex = ccc.numToBytes(claimedAmount, 16);
     const existingPointsCell =
@@ -1474,7 +1474,7 @@ export class UserService {
       throw new Error("No claimable entries found for the current signer");
     }
 
-    addClaimablePoolLockCellDep(tx);
+    addClaimablePoolLockCellDep(tx, poolCells);
 
     if (poolType) {
       await options.addUdtCellDeps?.(tx, poolType);

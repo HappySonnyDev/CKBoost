@@ -7,6 +7,10 @@ import {fetchProtocolCell} from "@/lib/ckb/protocol-cells";
 import {verifyOriginalClaimPins} from "../completion-claim-code";
 import {qaCompletionTokenDependency} from "../qa-completion-token";
 import {QA_UDT_CODE_PIN,QA_UDT_TYPE_SCRIPT} from "../qa-udt-setup";
+import release from "@/config/qa/reward-pool-code.json";
+import type {PoolCode} from "../reward-pool-deployment";
+import {getClaimablePoolLockCodeHash} from "@/lib/ckb/claimable-pool";
+import {claimSteps} from "../profile-task-rewards";
 import {UserService} from "@/lib/services/user-service";
 import {readCompletionClaims,prepareCompletionClaim,validateCompletionClaim,describeCompletionClaim,signCompletionClaim,broadcastCompletionClaim,readCompletionClaimReceipt,checkCompletionClaim,hasArchivedCompletionClaim} from "../completion-claims";
 let mockRuntime: ReturnType<typeof rewardQaFixture>["runtime"] | null;
@@ -190,4 +194,36 @@ test("a native receipt can be recovered, and a forged equal-fee payout cannot pa
  f.lives.delete(f.point(f.pools[2].outPoint));
  await expect(broadcastCompletionClaim(f.signer,f.actorHash,()=>true,f.storage)).rejects.toThrow(/spent/);
  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test("an independent QA release keeps old rewards claimable, with the exact dependency for each generation", async () => {
+ const f=fixture(),old=f.runtime.claimablePool as PoolCode;
+ const next={...old,typeHash:h(810),transactionHash:h(811)};
+ const codes=jest.replaceProperty(release as {independent:PoolCode | null},"independent",next);
+ try {
+  expect(getClaimablePoolLockCodeHash()).toBe(next.typeHash);
+  const oldPool=f.pools[0];
+  const second=ccc.Cell.from({outPoint:{txHash:h(812),index:0},cellOutput:oldPool.cellOutput.clone(),outputData:oldPool.outputData});
+  second.cellOutput.lock.codeHash=next.typeHash;
+  f.pools.push(second);f.sync();
+  const originalFind=f.client.findCells.bind(f.client);
+  f.client.findCells=async function*(q:Parameters<typeof originalFind>[0]){
+   if(q.scriptType==="lock" && [next.typeHash,old.typeHash].includes(ccc.Script.from(q.script).codeHash)){
+    for(const cell of f.pools)if(cell.cellOutput.lock.codeHash===ccc.Script.from(q.script).codeHash)yield cell;
+   } else yield* originalFind(q);
+  };
+  const claimed=await readCompletionClaims(f.signer);
+  expect(claimed.points.totalAmount).toBe(2n);
+  expect(claimSteps([{pools:claimed.points.cells.map(({cell,amount})=>({
+   asset:"points", recycler:cell.cellOutput.lock.args, outPoint:cell.outPoint, amount,poolCode:cell.cellOutput.lock.codeHash,
+  }))}])).toHaveLength(2);
+  for (const [pool,pin] of [[oldPool,old],[second,next]] as const) {
+   const prepared=await prepareCompletionClaim(f.signer,"points",()=>true,[pool.outPoint]);
+   const v=validateCompletionClaim(prepared);
+   expect(v.tx.cellDeps[0].outPoint.txHash).toBe(pin.transactionHash);
+   expect(v.tx.outputs[0].lock.eq(pool.cellOutput.lock)).toBe(true);
+  }
+  await expect(prepareCompletionClaim(f.signer,"points")).rejects.toThrow("separately");
+  expect(f.signOnly).not.toHaveBeenCalled();
+ } finally {codes.restore();}
 });

@@ -76,6 +76,7 @@ export type ProfileWorkspaceProps = {
   rewardsDescription?: string;
   rewardsActions?: ReactNode;
   claimsPanel?: ReactNode;
+  rewardViews?: (personalRewards: ReactNode) => ReactNode;
   claimCount?: number;
   confirmedClaims?: ProfileRewardRow[];
   taskClaimHistory?: ProfileResource<ProfileRewardRow[]>;
@@ -342,6 +343,7 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
   function sortCampaign(key: "title" | "questsSubmitted" | "pointsEarned") {setSort(previous => ({key, direction: previous?.key === key && previous.direction === "ascending" ? "descending" : "ascending"}));}
   function sortable(label: string, key: "title" | "questsSubmitted" | "pointsEarned") {return <th scope="col" aria-sort={sort?.key === key ? sort.direction : "none"}><button type="button" onClick={() => sortCampaign(key)} aria-label={`Sort by ${label.toLowerCase()}`}>{label}<AssetIcon kind="sort" /></button></th>;}
 
+  const personalRewards = tab === "rewards" && <RewardTransactions props={props} mounted={mounted} copy={copy} />;
   return <main className={styles.main} id="revamp-main" tabIndex={-1}>
     <div className={styles.container} data-claims={props.claimsPanel ? true : undefined}>
       {props.publicView?props.breadcrumb:<h1>My profile</h1>}
@@ -417,7 +419,7 @@ export function ProfileWorkspace(props: ProfileWorkspaceProps) {
               {tab === "activities" && (props.activitiesContent ?? <div className={styles.panel} aria-busy={activities.loading}><h2>Contribution activity</h2><ResourceNotice resource={activities} label="activities" retry={props.onRetryActivities} />
                 {activityRows.length > 0 ? <div className={styles.tableScroll}><table className={styles.activityTable} aria-label="Contribution activity"><colgroup><col /><col className={styles.dateColumn} /><col className={styles.statusColumn} /></colgroup><thead><tr><th scope="col">Campaign / Quest</th><th scope="col" aria-sort={activityDirection ?? "none"}><button type="button" onClick={() => setActivityDirection(previous => previous === "ascending" ? "descending" : "ascending")} aria-label="Sort by submitted time">Submitted (local time)<AssetIcon kind="sort" /></button></th><th scope="col">Current status</th></tr></thead><tbody>{activityRows.map(row => <tr key={row.id}><td><Link prefetch={false} href={`/revamp/campaign/${encodeURIComponent(row.campaignId)}?tab=quests`}>{row.campaignTitle} · {row.questTitle || `Quest ${row.questId}`}</Link></td><td>{dateLabel(row.submittedAt, mounted)}</td><td><RevampTag pill tone={row.status === "approved" ? "green" : "amber"}>{row.status === "approved" ? "Approved" : "Under review"}</RevampTag></td></tr>)}</tbody></table></div> : activities.data && !activities.loading && !activities.error ? <Empty>No submissions yet.</Empty> : !activities.loading && !activities.error && <Empty retry={props.onRetryActivities}>Submission activity unavailable.</Empty>}
               </div>)}
-              {tab === "rewards" && <RewardTransactions props={props} mounted={mounted} copy={copy} />}
+              {personalRewards && (props.rewardViews && !props.publicView ? props.rewardViews(personalRewards) : personalRewards)}
             </div>
           </section>
         </div>

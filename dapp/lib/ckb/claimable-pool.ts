@@ -12,6 +12,7 @@ import { udtRegistry } from "../services/udt-registry";
 import { fetchProtocolCell } from "./protocol-cells";
 import {qaCompletionTokenDependency} from "../revamp/qa-completion-token";
 import {QA_UDT_TYPE_SCRIPT} from "../revamp/qa-udt-setup";
+import {poolCodesFor} from "../revamp/reward-pool-deployment";
 import {REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "../revamp/reward-qa-scope";
 
 const log = createScopedLogger("ClaimablePool");
@@ -72,7 +73,7 @@ export function getClaimablePoolLockDeployment(
   const isolated = getIsolatedRuntime();
   if (isolated) {
     if (network !== "testnet") throw new Error("Isolated QA cannot read mainnet pool deployments.");
-    return isolated.claimablePool as unknown as ClaimablePoolDeployment;
+    return poolCodesFor(isolated)[0];
   }
   return (
     (claimablePoolDeployments as unknown as {
@@ -98,7 +99,17 @@ export function getClaimablePoolLockOutPoint(
   };
 }
 
-export function addClaimablePoolLockCellDep(tx: ccc.Transaction): void {
+export function addClaimablePoolLockCellDep(tx: ccc.Transaction, pools?: readonly ccc.Cell[]): void {
+  const runtime = getIsolatedRuntime();
+  if (runtime && pools?.length) {
+    const codes = poolCodesFor(runtime);
+    for (const hash of new Set(pools.map(cell => cell.cellOutput.lock.codeHash))) {
+      const pin = codes.find(code => code.typeHash === hash);
+      if (!pin) throw new Error("Unrecognized isolated QA pool lock.");
+      tx.addCellDeps({outPoint: {txHash: pin.transactionHash, index: pin.index}, depType: "code"});
+    }
+    return;
+  }
   const outPoint = getClaimablePoolLockOutPoint();
   if (!outPoint) {
     throw new Error(
@@ -234,6 +245,26 @@ export async function queryClaimableCkbPools(params: {
   });
 }
 
+// Exact QA approvals can span a fresh Type ID and historical pools. Read
+// both generations without widening a query to arbitrary lock scripts.
+async function* findPoolCells(client: ccc.Client, query: Parameters<ccc.Client["findCells"]>[0]) {
+  const runtime = getIsolatedRuntime();
+  if (!runtime) {
+    yield* client.findCells(query);
+    return;
+  }
+  for (const {typeHash} of poolCodesFor(runtime)) {
+    const script = ccc.Script.from(query.script).clone();
+    script.codeHash = typeHash;
+    for await (const cell of client.findCells({...query, script})) {
+      if (cell.cellOutput.lock.codeHash !== typeHash || cell.cellOutput.lock.hashType !== "type") {
+        throw new Error("Unexpected lock returned by the QA pool index.");
+      }
+      yield cell;
+    }
+  }
+}
+
 export async function queryAllClaimablePoolCells(params: {
   client: ccc.Client;
   recyclerLockHash?: ccc.HexLike;
@@ -262,7 +293,7 @@ export async function queryAllClaimablePoolCells(params: {
   };
   const cells: ClaimablePoolAdminCell[] = [];
 
-  for await (const cell of client.findCells(searchKey)) {
+  for await (const cell of findPoolCells(client, searchKey)) {
     try {
       const cellRecyclerLockHash = normalizeByte32Hex(cell.cellOutput.lock.args);
       const decoded = decodeClaimablePoolData(cell.outputData);
@@ -385,7 +416,7 @@ export async function queryClaimablePools(params: {
 
   const cells: ClaimablePoolClaimCell[] = [];
 
-  for await (const cell of client.findCells(searchKey)) {
+  for await (const cell of findPoolCells(client, searchKey)) {
     if (expectedType === null && cell.cellOutput.type) {
       continue;
     }
@@ -463,7 +494,7 @@ export async function recycleClaimablePoolCells(params: {
       cell.outputData
     );
   }
-  addClaimablePoolLockCellDep(tx);
+  addClaimablePoolLockCellDep(tx, params.cells);
   for (const typeScript of typedPools.values()) {
     await params.addAssetCellDeps?.(tx, typeScript);
   }

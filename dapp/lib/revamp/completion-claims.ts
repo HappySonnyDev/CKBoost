@@ -5,6 +5,7 @@ import {UserService} from "@/lib/services/user-service";
 import {queryClaimablePools,queryClaimableCkbPools,addClaimablePoolAssetCellDep} from "@/lib/ckb/claimable-pool";
 import {readCreationAuthorization} from "./creation-authorization";
 import {assertRewardQaRuntime,assertRewardQaScope,REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "./reward-qa-scope";
+import {poolCodesFor} from "./reward-pool-deployment";
 import {verifyOriginalClaimPins} from "./completion-claim-code";
 import {QA_UDT_CODE_PIN,QA_UDT_TYPE_SCRIPT} from "./qa-udt-setup";
 import {workflowRewardActor} from "./reward-workflow-funding";
@@ -31,13 +32,16 @@ export interface CompletionClaimReceipt extends Omit<CompletionClaimPrepared,"sc
 type Review=CompletionClaimPrepared|CompletionClaimReceipt;
 const point=(c:ccc.Cell)=>ccc.hexFrom(c.outPoint.toBytes());
 function tokenAmount(c:ccc.Cell){check(ccc.bytesFrom(c.outputData).length===16,"A recipient token cell must have an exact sixteen-byte amount.");return ccc.numFromBytes(c.outputData);}
-function context(protocol:ccc.Cell,asset:CompletionClaimAsset){
+function context(protocol:ccc.Cell,asset:CompletionClaimAsset,lockCode?:ccc.Hex){
  const r=assertRewardQaRuntime(),data=ProtocolData.decode(protocol.outputData),codes=data.protocol_config.script_code_hashes;
  check(protocol.cellOutput.type?.eq(r.protocol.typeScript)&&protocol.cellOutput.lock.eq(r.sources.protocolManifest.protocolLockScript as ccc.ScriptLike)&&ccc.hexFrom(ProtocolData.encode(data))===protocol.outputData,"The claim Protocol is outside the exact QA scope.");
  for(const [name,hash]of [["ckboostProtocolType",codes.ckb_boost_protocol_type_code_hash],["ckboostProtocolLock",codes.ckb_boost_protocol_lock_code_hash],["ckboostCampaignType",codes.ckb_boost_campaign_type_code_hash],["ckboostUserType",codes.ckb_boost_user_type_code_hash],["ckboostPointsUdt",codes.ckb_boost_points_udt_type_code_hash]]as const)check(r.current.testnet[name]?.typeHash===ccc.hexFrom(hash),"The current QA executable identities changed.");
  check(asset==="points"||asset==="qaudt"||asset==="ckb","Choose Points, tCKB or the exact QAUDT asset.");
  const type=asset==="points"?ccc.Script.from({codeHash:codes.ckb_boost_points_udt_type_code_hash,hashType:"type",args:REWARD_QA_PROTOCOL}):asset==="qaudt"?ccc.Script.from(QA_UDT_TYPE_SCRIPT):undefined;
- const pool=r.claimablePool,code=asset==="points"?r.current.testnet.ckboostPointsUdt!:null;
+ const configured=poolCodesFor(r);
+ const pool=lockCode ? configured.find(pin=>pin.typeHash===lockCode) : configured[0];
+ check(pool,"Unrecognized reward pool lock for this QA deployment.");
+ const code=asset==="points"?r.current.testnet.ckboostPointsUdt!:null;
  const assetPin=code?{outPoint:{txHash:code.transactionHash as ccc.Hex,index:code.index},typeHash:code.typeHash,dataHash:code.dataHash,byteLength:code.contractSize}:asset==="qaudt"?QA_UDT_CODE_PIN:null;
  const poolPin={outPoint:{txHash:pool.transactionHash as ccc.Hex,index:pool.index},typeHash:pool.typeHash,dataHash:pool.dataHash,byteLength:pool.contractSize};
  return{r,data,type,poolPin,assetPin,pins:assetPin?[poolPin,assetPin]:[poolPin]};
@@ -76,7 +80,7 @@ function recipient(actor:ccc.Script,type:ccc.Script|undefined,wallet:ccc.Cell|nu
 }
 function expected(value:Review){
  check(value.profileHash===REWARD_QA_PROFILE&&value.campaignTypeId===REWARD_QA_PROTOCOL&&Array.isArray(value.pools)&&value.pools.length>0&&value.pools.length<=MAX_POOLS&&JSON.stringify(value).length<380_000,"Invalid original reward-claim scope or size.");
- const protocol=ccc.Cell.from(value.protocol),actor=workflowRewardActor(value.actorLock),pools=value.pools.map(c=>ccc.Cell.from(c)),wallet=value.wallet?ccc.Cell.from(value.wallet):null,funds=ccc.Cell.from(value.funds),facts=context(protocol,value.asset);
+ const protocol=ccc.Cell.from(value.protocol),actor=workflowRewardActor(value.actorLock),pools=value.pools.map(c=>ccc.Cell.from(c)),wallet=value.wallet?ccc.Cell.from(value.wallet):null,funds=ccc.Cell.from(value.funds),facts=context(protocol,value.asset,pools[0].cellOutput.lock.codeHash);
  check(actor.hash()===value.actorLockHash,"The reviewed claimant changed.");
  // Each pool lock group independently checks the exact recipient token delta.
  if(facts.type)check(pools.every(pool=>pool.cellOutput.lock.eq(pools[0].cellOutput.lock)),"Claim token pools from different approvers separately.");
@@ -153,7 +157,9 @@ export async function readCompletionClaims(signer:ccc.Signer,guard:Guard=()=>tru
     const key=point(cell);
     check(!seen.has(key)&&sameWorkflowCell(live[i],cell),"The original reward index is stale. Refresh before claiming.");
     seen.add(key);
-    check(claimPool(cell,actor.hash(),facts).claimedAmount===amount,"The indexed reward amount changed.");
+    const verified=cell.cellOutput.lock.codeHash===facts.poolPin.typeHash ? facts :
+      context(snapshot.protocolCell,group===p?"points":group===q?"qaudt":"ckb",cell.cellOutput.lock.codeHash);
+    check(claimPool(cell,actor.hash(),verified).claimedAmount===amount,"The indexed reward amount changed.");
    });
   }
  }
@@ -175,7 +181,7 @@ async function fresh(signer:ccc.Signer,value:Review,guard:Guard){
  const v=validateCompletionClaim(value),snapshot=await readCreationAuthorization(signer,undefined,guard);
  assertRewardQaScope(snapshot);current(guard);
  check(snapshot.signer===signer&&snapshot.client===signer.client&&snapshot.lockHash===value.actorLockHash&&sameWorkflowCell(snapshot.protocolCell,v.protocol),"Claimant, QA scope or current Protocol changed. Review again.");
- const cells=[v.protocol,...v.inputs], [lives,known]=await Promise.all([Promise.all(cells.map(c=>snapshot.client.getCellLiveNoCache(c.outPoint,true,true))),snapshot.client.getTransactionNoCache(value.transactionHash),verifyCompletionClaimCodes(snapshot.client,v.protocol,value.asset,guard)]);
+ const cells=[v.protocol,...v.inputs], [lives,known]=await Promise.all([Promise.all(cells.map(c=>snapshot.client.getCellLiveNoCache(c.outPoint,true,true))),snapshot.client.getTransactionNoCache(value.transactionHash),verifyOriginalClaimPins(snapshot.client,v.pins,guard)]);
  current(guard);check(!known,"This original claim transaction is already known. Check its saved receipt.");
  cells.forEach((c,i)=>check(sameWorkflowCell(lives[i],c),"A reviewed original reward, recipient input or Protocol changed or was spent."));
  check((await signer.getRecommendedAddressObj()).script.eq(v.actor)&&snapshot.client===signer.client,"The original reward claimant changed.");

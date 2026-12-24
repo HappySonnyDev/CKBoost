@@ -66,6 +66,18 @@ describe("testnet code deployment boundaries", () => {
     expect(getTestnetCodeCapacity(361256, userCodeOwner)).toBe(ccc.fixedPointFrom(361384));
   });
 
+  it("pins the original pool executable and only accepts a fresh deployment by the QA code owner", async () => {
+    const { bytes, signer } = setup();
+    const pin = TESTNET_CODE_RELEASES["claimable-pool-lock"] as { byteLength: number; dataHash: string };
+    expect(pin).toMatchObject({byteLength:56600, dataHash:"0x07aace477ec2a6a11c108037be54bb3ecc2cd003b5db6a5e1a4adf3a5c403fb1"});
+    expect(getTestnetCodeCapacity(pin.byteLength, userCodeOwner)).toBe(ccc.fixedPointFrom(56728));
+    await expect(prepareTestnetCodeDeployment(signer,"claimable-pool-lock",bytes)).rejects.toThrow("size mismatch");
+    jest.replaceProperty(pin,"byteLength",bytes.length);
+    jest.replaceProperty(pin,"dataHash",ccc.hashCkb(bytes));
+    await expect(prepareTestnetCodeDeployment(signer,"claimable-pool-lock",bytes)).rejects.toThrow("deployment Admin wallet");
+    expect(signer.signTransaction).not.toHaveBeenCalled();
+  });
+
   it("requires the specified deployment wallet for a new independent UserType before collecting inputs", async () => {
     const { bytes, signer } = setup();
     const release = TESTNET_CODE_RELEASES["user-type"] as { byteLength: number; dataHash: string };
@@ -75,20 +87,20 @@ describe("testnet code deployment boundaries", () => {
     expect(signer.signTransaction).not.toHaveBeenCalled();
   });
 
-  it("exports a new UserType manifest only with the actual matching TypeID creation input", () => {
-    const bytes = fixtureBytes(), release = TESTNET_CODE_RELEASES["user-type"] as { byteLength: number; dataHash: string };
+  it.each(["user-type", "claimable-pool-lock"] as const)("exports a new %s manifest only with the actual matching TypeID creation input", (id) => {
+    const bytes = fixtureBytes(), release = TESTNET_CODE_RELEASES[id] as { byteLength: number; dataHash: string };
     jest.replaceProperty(release, "byteLength", bytes.length); jest.replaceProperty(release, "dataHash", ccc.hashCkb(bytes));
     const input = ccc.CellInput.from({ previousOutput: { txHash: hash("e"), index: 0 } });
     const type = ccc.Script.from({ codeHash: TYPE_ID_CODE_HASH, hashType: "type", args: ccc.hashTypeId(input, 0) });
     const capacity = getTestnetCodeCapacity(bytes.length, userCodeOwner);
     const tx = ccc.Transaction.from({ inputs: [input], outputs: [{ capacity, lock: userCodeOwner, type }], outputsData: [ccc.hexFrom(bytes)] });
-    const prepared = { id: "user-type" as const, tx, bodyHash: tx.hash(), dataHash: ccc.hashCkb(bytes), typeScript: type, typeHash: type.hash(), capacity, fee: 1000n, walletLock: userCodeOwner, walletAddress: new ccc.Address(userCodeOwner, "ckt").toString(), byteLength: bytes.length };
+    const prepared = { id, tx, bodyHash: tx.hash(), dataHash: ccc.hashCkb(bytes), typeScript: type, typeHash: type.hash(), capacity, fee: 1000n, walletLock: userCodeOwner, walletAddress: new ccc.Address(userCodeOwner, "ckt").toString(), byteLength: bytes.length };
     const receipt = makePendingCodeDeployment(prepared, tx.hash());
     const cell = ccc.Cell.from({ outPoint: { txHash: tx.hash(), index: 0 }, cellOutput: tx.outputs[0], outputData: tx.outputsData[0] });
     expect(() => makeConfirmedCodeManifest(receipt, 123n, cell)).toThrow("creation input");
     const other = ccc.CellInput.from({ previousOutput: { txHash: hash("f"), index: 0 } });
     expect(() => makeConfirmedCodeManifest(receipt, 123n, cell, other)).toThrow("creation input");
-    expect(makeConfirmedCodeManifest(receipt, 123n, cell, input)).toMatchObject({ contract: "user-type", creationEvidence: { transactionHash: tx.hash(), blockNumber: "0x7b", outputIndex: 0, firstInput: ccc.hexFrom(input.toBytes()), typeIdArgs: type.args } });
+    expect(makeConfirmedCodeManifest(receipt, 123n, cell, input)).toMatchObject({ contract: id, creationEvidence: { transactionHash: tx.hash(), blockNumber: "0x7b", outputIndex: 0, firstInput: ccc.hexFrom(input.toBytes()), typeIdArgs: type.args } });
   });
 
   it("keeps the server route off by default and rejects mainnet/custom-network clients", () => {

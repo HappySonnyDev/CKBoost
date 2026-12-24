@@ -10,6 +10,7 @@ export type RewardPool = {
   amount: bigint;
   outPoint: ccc.OutPoint;
   recycler: ccc.Hex;
+  poolCode?: ccc.Hex;
 };
 export type TaskReward = {
   hash: ccc.Hex;
@@ -69,7 +70,7 @@ export function claimSteps(rows: Pick<TaskReward, "pools">[]): ClaimStep[] {
     const id = outPoint.txHash + ":" + outPoint.index;
     if (seen.has(id) || amount <= 0n) throw Error("The available rewards changed. Refresh your rewards.");
     seen.add(id);
-    const key = asset + ":" + recycler;
+    const key = asset + ":" + recycler + ":" + (pool.poolCode ?? "");
     let step = groups.get(key);
     if (!step || step.pools.length === 16) {
       step = {asset, amount: 0n, pools: []};
@@ -105,7 +106,7 @@ export async function readTaskRewards(signer: ccc.Signer, scope: ProfileReadScop
       for (const {cell, amount} of group.cells) {
         const {txHash: hash} = cell.outPoint;
         const row = rows.get(hash) ?? {hash, title: "Reward pool", subtitle: hash.slice(0, 10) + "…" + hash.slice(-8), pools: [] as RewardPool[]};
-        row.pools.push({asset, amount, outPoint: cell.outPoint, recycler: cell.cellOutput.lock.args});
+        row.pools.push({asset, amount, outPoint: cell.outPoint, recycler: cell.cellOutput.lock.args, poolCode: cell.cellOutput.lock.codeHash});
         rows.set(hash, row);
       }
     }

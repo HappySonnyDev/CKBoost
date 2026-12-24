@@ -3,6 +3,7 @@ import pin from "@/config/reward-workflow-reviewer-test.json";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useContributorCampaign } from "@/lib/revamp/contributor-hooks";
 import { ContributorCampaignPage } from "../contributor-page";
+import { RewardPoolManagement } from "../reward-pool-management";
 import { formatCampaignDeadline, formatCampaignSchedule } from "@/lib/revamp/campaign-discovery";
 import { useCampaignResults } from "@/lib/revamp/use-campaign-results";
 import { REWARD_QA_PROTOCOL } from "@/lib/revamp/reward-qa-scope";
@@ -24,6 +25,9 @@ jest.mock("next/navigation", () => ({
 jest.mock("@/lib/revamp/contributor-hooks", () => ({useContributorCampaign: jest.fn(), useContributorSubmit: jest.fn()}));
 jest.mock("@/lib/revamp/reviewer-access-code", () => ({reviewerPermissionsEnabled: jest.fn(() => false)}));
 jest.mock("../unused-quest-funding", () => ({UnusedQuestFunding: () => <section aria-label="Unused quest funding"/>}));
+jest.mock("../reward-pool-management", () => ({
+  RewardPoolManagement: jest.fn(({children}: {children?: React.ReactNode}) => <>{children}</>),
+}));
 jest.mock("@/lib/revamp/campaign-rewards", () => ({buildCampaignRewards: () => []}));
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {hexFrom: (value: string) => value, numFrom: (value: number) => BigInt(value)}}));
 jest.mock("ssri-ckboost/types", () => ({}));
@@ -74,6 +78,7 @@ function snapshot(phase: Phase, submitted: number[], accepted: number[] = [], ov
 beforeEach(() => {
   mockSearch = new URLSearchParams("source=home");
   mockPush.mockClear();
+  jest.mocked(RewardPoolManagement).mockClear();
 });
 
 const page = <ContributorCampaignPage campaignTypeId={campaignId}/>;
@@ -284,6 +289,13 @@ it.each([
     });
     render(page);
     expect(screen.queryAllByRole("region", {name:"Unused quest funding"})).toHaveLength(visible ? 1 : 0);
+    if (qa === "1" && tab !== "quests") {
+      // Even a non-owner can be the recorded recycler of a particular pool.
+      expect(jest.mocked(RewardPoolManagement).mock.calls.at(-1)?.[0]).toMatchObject({
+        actor: "0x" + "a".repeat(64), campaignId, protocolHash: REWARD_QA_PROTOCOL,
+        standalone: tab === "results" && !visible,
+      });
+    } else if (tab === "quests") expect(RewardPoolManagement).not.toHaveBeenCalled();
     const workspace=screen.getByRole("navigation", {name:"Campaign sections"}).closest("[data-funding]");
     if (tab==="results") {
       expect(workspace).toHaveAttribute("data-funding", String(visible));

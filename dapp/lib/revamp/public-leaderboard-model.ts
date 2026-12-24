@@ -1,5 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData, ConnectedTypeID, UserData} from "ssri-ckboost/types";
+import {poolCodesFor} from "./reward-pool-deployment";
 import {decodeClaimablePoolData, encodeClaimablePoolData} from "ckb-claimable-pool-lock";
 import {getLeaderboardClaimPin,leaderboardClaimRecipient,verifyLeaderboardClaimCode} from "./leaderboard-claims";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
@@ -79,9 +80,9 @@ export async function readPublicContributors(scope:ProfileReadScope,signal?:Abor
 export async function readLeaderboardEvidence(scope:ProfileReadScope,signal?:AbortSignal):Promise<LeaderboardEvidence>{
   const client=scope.client,points=ccc.Script.from({codeHash:hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash),hashType:"type",args:scope.protocolHash});
   const tip=await client.getTipHeader(),anchor=tip.number,at=Number(tip.timestamp),runtime=getIsolatedRuntime();
-  const pin=runtime?.network===scope.network&&runtime.protocol.typeHash===scope.protocolHash?runtime.claimablePool:null;
-  const poolCode=pin?.typeHash,claimPin=getLeaderboardClaimPin(scope);if(claimPin)await verifyLeaderboardClaimCode(scope,claimPin,signal);
-  if(pin){const code=await client.getCellLiveNoCache({txHash:pin.transactionHash,index:pin.index},true,true);if(!code||code.cellOutput.type?.hash()!==pin.typeHash||ccc.hashCkb(code.outputData)!==pin.dataHash||ccc.bytesFrom(code.outputData).length!==pin.contractSize)throw new Error("The configured Points claim pool executable cannot be verified.");}
+  const pins=runtime?.claimablePool&&runtime.network===scope.network&&runtime.protocol.typeHash===scope.protocolHash?poolCodesFor(runtime):[];
+  const claimPin=getLeaderboardClaimPin(scope);if(claimPin)await verifyLeaderboardClaimCode(scope,claimPin,signal);
+  for(const pin of pins){const code=await client.getCellLiveNoCache({txHash:pin.transactionHash,index:pin.index},true,true);if(!code||code.cellOutput.type?.hash()!==pin.typeHash||ccc.hashCkb(code.outputData)!==pin.dataHash||ccc.bytesFrom(code.outputData).length!==pin.contractSize)throw new Error("The configured Points claim pool executable cannot be verified.");}
   const txs=new Map<ccc.Hex,bigint>();let cursor:string|undefined,complete=false;
   for(let page=0;page<100;page++){
     if(signal?.aborted)throw new DOMException("Read cancelled","AbortError");
@@ -132,7 +133,7 @@ export async function readLeaderboardEvidence(scope:ProfileReadScope,signal?:Abo
     const add=(key:ccc.Hex,amount:bigint,lock:ccc.Script|null)=>{const old=recipients.get(key);recipients.set(key,{lock:old?.lock??lock,amount:(old?.amount??0n)+amount});};
     const value=(output:ccc.CellOutput,data:ccc.Hex,outputSide:boolean)=>{
       if(!output.type?.eq(points))return 0n;
-      if(poolCode&&output.lock.codeHash===poolCode){
+      if(pins.some(pin=>output.lock.codeHash===pin.typeHash)){
         if(output.lock.hashType!=="type"||ccc.bytesFrom(output.lock.args).length!==32)throw new Error("Malformed Points claim pool.");
         const payload=decodeClaimablePoolData(data),sum=payload.entries.reduce((n,e)=>n+ccc.numFrom(e.amount),0n);
         if(ccc.hexFrom(encodeClaimablePoolData(payload))!==data||sum!==ccc.numFrom(payload.remainingAmount))throw new Error("Claim pool rights differ from its Points balance.");

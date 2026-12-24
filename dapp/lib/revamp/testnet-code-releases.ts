@@ -2,6 +2,10 @@ import { ccc } from "@ckb-ccc/core";
 
 /** Shared public release pins; no React or wallet connector is initialized. */
 export const TESTNET_CODE_RELEASES = {
+  "claimable-pool-lock": {
+    name: "Independent reward pool lock", fileName: "claimable-pool-lock", byteLength: 56600,
+    dataHash: "0x07aace477ec2a6a11c108037be54bb3ecc2cd003b5db6a5e1a4adf3a5c403fb1",
+  },
   "protocol-lock": {
     name: "Protocol lock", fileName: "ckboost-protocol-lock", byteLength: 183336,
     dataHash: "0xc05104a58335932de04ddc8aaaf95f252394b1012580f3a118527400ced856c7",

@@ -18,7 +18,7 @@ import styles from "./testnet-setup-workspace.module.css";
 
 const RECEIPTS_KEY = "ckboost-testnet-code-receipts-v1";
 const DIAGNOSTICS_KEY = "ckboost-testnet-code-signed-diagnostics-v1";
-const IDS: TestnetCodeId[] = ["protocol-lock", "campaign-type", "user-type"];
+const IDS: TestnetCodeId[] = ["protocol-lock", "campaign-type", "user-type", "claimable-pool-lock"];
 const amount = (value: bigint) => `${ccc.fixedPointToString(value)} tCKB`;
 const message = (error: unknown) => error instanceof Error ? error.message : "The operation failed. No automatic retry will be performed.";
 type Upload = { bytes?: Uint8Array; fileName?: string; error?: string; reading?: boolean; source?: "manual" | "local-service" };
@@ -45,7 +45,7 @@ export function TestnetSetupWorkspace() {
   const checkingRef = useRef(false);
   const confirmationOperation = useRef(0);
   const operation = useRef(0);
-  const fileOperations = useRef({ "protocol-lock": 0, "campaign-type": 0, "user-type": 0 });
+  const fileOperations = useRef({ "protocol-lock": 0, "campaign-type": 0, "user-type": 0, "claimable-pool-lock": 0 });
   const fileDownloads = useRef<Partial<Record<TestnetCodeId, AbortController>>>({});
   const busy = useRef(false);
   const mounted = useRef(true);
@@ -65,6 +65,7 @@ export function TestnetSetupWorkspace() {
     if (!signer) reasons.push("Connect a Testnet wallet using Connect wallet above.");
     else if (walletError) reasons.push(`The connected wallet could not be verified: ${walletError} Use Retry wallet check in Step 1.`);
     else if (!wallet) reasons.push("Checking the connected Testnet wallet. Preparation becomes available when this read finishes.");
+    if (id === "claimable-pool-lock" && wallet && wallet.address !== TESTNET_FUNDING_RECIPIENT_ADDRESS) reasons.push("Select the specified QA deployment Admin wallet. Only plain Testnet capacity may fund a new reward pool lock.");
     if (id === "user-type" && wallet && wallet.address !== TESTNET_FUNDING_RECIPIENT_ADDRESS) reasons.push("The independent UserType must be owned by your specified deployment Admin wallet. Select that wallet above.");
     if (unsupportedDeployment(id)) reasons.push(`This connected JoyID lock cannot deploy this ${release.byteLength.toLocaleString("en-US")}-byte binary: it exceeds the verified 128 KiB raw-transaction limit. Choose a compatible deployment wallet using Open connected wallet above.`);
     if (upload?.reading) reasons.push("Validating the selected local release file. Wait for Verified release before preparing.");
@@ -310,7 +311,7 @@ export function TestnetSetupWorkspace() {
       <div className={styles.grid}>{IDS.map(id => {
         const release = TESTNET_CODE_RELEASES[id], upload = uploads[id], reasons = preparationBlockers(id);
         const reasonsId = `prepare-${id}-reasons`;
-        return <article key={id} className={`${styles.panel} ${prepared?.id === id ? styles.ready : ""}`}>
+        return <article id={id} key={id} className={`${styles.panel} ${prepared?.id === id ? styles.ready : ""}`}>
           <h3>{release.name}</h3><p className={styles.code}>{release.fileName}</p>
           <dl className={styles.facts}><dt>Reviewed size</dt><dd>{release.byteLength.toLocaleString("en-US")} bytes</dd><dt>CKB data hash</dt><dd className={styles.code}>{release.dataHash}</dd><dt>New cell capacity</dt><dd>{wallet ? <strong>{amount(getTestnetCodeCapacity(release.byteLength, wallet.lock))}</strong> : "Connect wallet to calculate"}</dd></dl>
           <RevampButton variant="secondary" disabled={disabled} aria-label={`Load reviewed release · ${release.name}`} onClick={() => void loadReviewedRelease(id)}>加载已审核合约 / Load reviewed release</RevampButton>

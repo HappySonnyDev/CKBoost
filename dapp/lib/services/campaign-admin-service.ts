@@ -977,6 +977,10 @@ export class CampaignAdminService {
           "Claimable Pool Lock contract not found in claimable-pool-lock/deployments.json"
         );
       }
+      if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1") {
+        const {verifyPoolForApproval} = await import("../revamp/reward-pool-deployment");
+        await verifyPoolForApproval(this.signer.client, this.protocolCell, claimablePoolLockCodeHash);
+      }
       const claimantLockHashes =
         await this.resolveClaimantLockHashes(userTypeIds);
       const { res: tx } = await this.campaign.approveCompletion(

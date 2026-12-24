@@ -198,7 +198,7 @@
 .editorLayout .main { display:contents; }
 .editorLayout .main > * { min-width:0; }
 .resultsLayout { row-gap:16px; column-gap:24px; padding-bottom:40px; }
-.resultsLayout[data-funding="false"] { --ckb-results-gap:24px; grid-template-columns:minmax(0,1fr); row-gap:var(--ckb-results-gap); }
+.resultsLayout[data-funding="false"]:not(:has(> .summaryColumn)) { --ckb-results-gap:24px; grid-template-columns:minmax(0,1fr); row-gap:var(--ckb-results-gap); }
 .bannerCustom strong { color:var(--ckb-text-primary); }
 .resultsNotice,.resultMetrics { grid-column:1/-1; }
 .resultsNotice button { color:var(--ckb-brand-text); }

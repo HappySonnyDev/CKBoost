@@ -10,6 +10,9 @@ export const TESTNET_JOYID_CODE_HASH = "0xd23761b364210735c19c60561d213fb3beae2f
 export const TESTNET_JOYID_RAW_LIMIT = 128 * 1024;
 const INDEPENDENT_USER_CODE_OWNER = "0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192";
 function assertCodeOwner(id: TestnetCodeId, lock: ccc.Script): void {
+  if (id === "claimable-pool-lock" && lock.hash() !== INDEPENDENT_USER_CODE_OWNER) {
+    throw new Error("Connect the specified QA deployment Admin wallet to create the independent reward pool lock.");
+  }
   if (id === "user-type" && lock.hash() !== INDEPENDENT_USER_CODE_OWNER) {
     throw new Error("Connect the specified deployment Admin wallet to create the independent UserType code cell.");
   }
@@ -252,6 +255,14 @@ export async function signAndBroadcastTestnetCode(
   options: CodeDeploymentSigningOptions = {},
 ): Promise<ccc.Hex> {
   assertCodeOwner(prepared.id, prepared.walletLock);
+  if (prepared.id === "claimable-pool-lock") {
+    const release = validateTestnetRelease(prepared.id, ccc.bytesFrom(prepared.tx.outputsData[0]));
+    if (release.dataHash !== prepared.dataHash || prepared.capacity !== getTestnetCodeCapacity(release.byteLength, prepared.walletLock) ||
+        prepared.typeScript.codeHash !== TYPE_ID_CODE_HASH || prepared.typeScript.hashType !== "type" ||
+        prepared.fee <= 0n || prepared.fee > 100000000n || await prepared.tx.getFee(signer.client) !== prepared.fee) {
+      throw new Error("Invalid Testnet pool deployment or fee. Prepare the deployment again.");
+    }
+  }
   await assertWallet(signer, prepared.walletLock, isCurrent);
   if (prepared.tx.hash() !== prepared.bodyHash) throw new Error("The prepared transaction changed. Prepare it again.");
   // Also reject an oversized proposal prepared before this compatibility guard was installed.
@@ -347,8 +358,8 @@ export function makeConfirmedCodeManifest(receipt: PendingCodeDeployment, blockN
     capacity: BigInt(receipt.capacity), fee: BigInt(receipt.fee), ...TESTNET_CODE_RELEASES[receipt.id],
   };
   const { txHash } = receipt;
-  if (prepared.id === "user-type" && (!creationInput || ccc.hashTypeId(creationInput, 0) !== prepared.typeScript.args)) {
-    throw new Error("The independent UserType manifest requires its verified fresh Type ID creation input.");
+  if ((prepared.id === "user-type" || prepared.id === "claimable-pool-lock") && (!creationInput || ccc.hashTypeId(creationInput, 0) !== prepared.typeScript.args)) {
+    throw new Error("The independent code manifest requires its verified fresh Type ID creation input.");
   }
   if (!/^0x[0-9a-fA-F]{64}$/.test(txHash) || blockNumber < 0n ||
     confirmedCell.outPoint.txHash.toLowerCase() !== txHash.toLowerCase() || confirmedCell.outPoint.index !== 0n ||
@@ -366,7 +377,7 @@ export function makeConfirmedCodeManifest(receipt: PendingCodeDeployment, blockN
     feeEvidence: "Fee estimated by transaction preparation; not independently reconstructed from confirmed inputs when restoring this receipt.",
     deployerAddress: new ccc.Address(prepared.walletLock, "ckt").toString(),
     lockScript: { codeHash: prepared.walletLock.codeHash, hashType: prepared.walletLock.hashType, args: prepared.walletLock.args },
-    ...(prepared.id === "user-type" && creationInput ? { creationEvidence: {
+    ...((prepared.id === "user-type" || prepared.id === "claimable-pool-lock") && creationInput ? { creationEvidence: {
       transactionHash: txHash, blockNumber: `0x${blockNumber.toString(16)}`, outputIndex: 0,
       firstInput: ccc.hexFrom(creationInput.toBytes()), typeIdArgs: prepared.typeScript.args,
     } } : {}),

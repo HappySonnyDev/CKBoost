@@ -4,6 +4,7 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {useProtocol} from "@/lib/providers/protocol-provider";
 import {currentDeployment} from "@/lib/ckb/current-deployment";
+import {poolCodesFor} from "./reward-pool-deployment";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import {getDiscoveryReadClient} from "./discovery-read-client";
 import {readDiscoveryProtocol} from "./discovery-cells";
@@ -47,11 +48,13 @@ function empty(key:string):State{return{key,phase:"idle",error:null,transactionH
 
 /** Reviewed dependency metadata is only a pin. The history reader independently
  * proves its complete live code Cell and canonical parent before pool parsing. */
-function claimablePool(scope:ProfileReadScope):RewardSettlementClaimablePoolIdentity|undefined {
+function claimablePool(scope:ProfileReadScope) {
   const runtime=getIsolatedRuntime();
   if(!runtime||runtime.network!==scope.network||runtime.protocol.typeHash!==scope.protocolHash)return undefined;
-  const pin=runtime.claimablePool;
-  return {codeHash:pin.typeHash as ccc.Hex,codeOutPoint:{txHash:pin.transactionHash,index:pin.index},codeDataHash:pin.dataHash as ccc.Hex,codeBytes:pin.contractSize};
+  const pins=poolCodesFor(runtime).map((pin):RewardSettlementClaimablePoolIdentity=>({
+    codeHash:pin.typeHash,codeOutPoint:{txHash:pin.transactionHash,index:pin.index},codeDataHash:pin.dataHash,codeBytes:pin.contractSize,
+  }));
+  return pins.length===1 ? pins[0] : pins;
 }
 function qaWriteReason(scope:ProfileReadScope):string|null {
   const runtime=getIsolatedRuntime();

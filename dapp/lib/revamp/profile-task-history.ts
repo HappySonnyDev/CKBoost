@@ -1,5 +1,5 @@
 import {ccc} from "@ckb-ccc/connector-react";
-import {decodeClaimablePoolData} from "ckb-claimable-pool-lock";
+import {decodeClaimablePoolData, encodeClaimablePoolData} from "ckb-claimable-pool-lock";
 import {CampaignData, ProtocolData, TransactionRecipe} from "ssri-ckboost/types";
 import {verifyCampaignOwnership} from "./campaign-permissions";
 import {validateCompletionClaim, type CompletionClaimAsset} from "./completion-claims";
@@ -8,6 +8,7 @@ import {coalesceDiscoveryRead, discoveryAbortError, runDiscoveryRequest} from ".
 import {profilePointsType, type ProfileReadScope, type ProfileRewardRow} from "./profile-model";
 import {QA_UDT_TYPE_SCRIPT} from "./qa-udt-setup";
 import {assertRewardQaRuntime, REWARD_QA_PROTOCOL} from "./reward-qa-scope";
+import {recoveryPoolCodes} from "./reward-pool-deployment";
 import {workflowCellJson} from "./reward-workflow-code";
 
 const RECENT = 20;
@@ -59,11 +60,14 @@ function campaignSource(scope: ProfileReadScope, parent: ccc.Transaction, asset:
         recipe.arguments.length !== 3 || ref.arg_type !== 2 ||
         ccc.hexFrom(ref.data) !== ccc.hexFrom(ccc.numLeToBytes(index,4)) ||
         quest.arg_type !== 0 || ccc.bytesFrom(quest.data).length !== 4 || users.arg_type !== 0) return;
-    const task = data.quests.find(q => Number(q.quest_id) === Number(ccc.numLeFromBytes(quest.data)));
+    const questId = Number(ccc.numLeFromBytes(quest.data));
+    const tasks = data.quests.filter(q => Number(q.quest_id) === questId);
+    if (tasks.length !== 1) return;
+    const [task] = tasks;
     const ids = ccc.mol.Byte32Vec.decode(users.data).map(v => ccc.hexFrom(v));
     if (!ids.length || !task || new Set(ids).size !== ids.length || (user && !ids.includes(user))) return;
     const accepted = new Set(task.accepted_submission_user_type_ids.map(v => ccc.hexFrom(v)));
-    if (!ids.every(id => accepted.has(id))) return;
+    if (accepted.size !== task.accepted_submission_user_type_ids.length || !ids.every(id => accepted.has(id))) return;
     const perUser = asset === "points" ? BigInt(task.points) : task.rewards_on_completion.reduce((sum,reward) => {
       if (asset === "ckb") return sum + BigInt(reward.ckb_amount);
       return sum + reward.udt_assets.filter(a => a.udt_script.eq(QA_UDT_TYPE_SCRIPT))
@@ -73,14 +77,23 @@ function campaignSource(scope: ProfileReadScope, parent: ccc.Transaction, asset:
     // Match the entire set of newly created pools of this asset, not a
     // similarly named campaign or a coincidental wallet amount.
     let total = 0n;
+    const claimants = new Set<string>();
     for (const [i,o] of parent.outputs.entries()) {
       if (!o.lock.eq(pool.cellOutput.lock) || o.type?.hash() !== pool.cellOutput.type?.hash()) continue;
       const {entries,remainingAmount} = decodeClaimablePoolData(parent.outputsData[i]);
-      if (entries.some(e => ccc.numFrom(e.amount) % perUser !== 0n)) return;
+      if (!entries.length || entries.length > 100 || encodeClaimablePoolData(entries) !== parent.outputsData[i] ||
+          o.capacity < ccc.CellOutput.from({lock:o.lock,type:o.type},parent.outputsData[i]).capacity +
+            (o.type ? 0n : remainingAmount)) return;
+      for (const entry of entries) {
+        const key = ccc.hexFrom(entry.claimantLockHash);
+        if (claimants.has(key) || ccc.numFrom(entry.amount) % perUser !== 0n) return;
+        claimants.add(key);
+      }
       total += remainingAmount;
     }
     if (total !== perUser * BigInt(ids.length)) return;
-    return {campaignId, campaignTitle:data.metadata.title, questTitle:task.metadata.title || "Quest reward"};
+    return {campaignId, campaignTitle:data.metadata.title, questTitle:task.metadata.title || "Quest reward",
+      questId, users:ids, campaign:cell, origin:pool};
   } catch { return; }
 }
 
@@ -112,21 +125,31 @@ function verifiedAmount(protocolHash: string, actor: ccc.Script, tx: ccc.Transac
   } catch { return null; }
 }
 
-type Lookup = (hash: ccc.Hex) => Promise<ccc.ClientTransactionResponse | undefined>;
+export type TaskPoolLookup = (hash: ccc.Hex) => Promise<ccc.ClientTransactionResponse | undefined>;
+export type TaskPoolSource = NonNullable<ReturnType<typeof campaignSource>> & {
+  approval: ccc.Hex; latest: ccc.Cell;
+};
 type PoolRef = {outPoint: ccc.OutPoint; asset: CompletionClaimAsset};
 
 // Each verified claim recreates its pools in input order. Follow only the
 // matching index, never the first campaign found among unrelated inputs.
 // Optional provenance has its own read budget and cannot change the payment.
-export function taskPoolSources(scope: ProfileReadScope, lookup: Lookup, active: () => boolean) {
-  const cache = new Map<ccc.Hex, ReturnType<Lookup>>();
+export function taskPoolSources(scope: ProfileReadScope, lookup: TaskPoolLookup, active: () => boolean, management = false) {
+  // The approval builder chunks pools at 100 distinct claimants. The last
+  // claimant can leave an empty, still recoverable pool 100 spends later.
+  const maxDepth = management ? 100 : 4;
+  const cache = new Map<ccc.Hex, ReturnType<TaskPoolLookup>>();
   function get(hash: ccc.Hex) {
     if (!active()) return;
+    // The management reader shares a bounded transaction cache with its
+    // additional approval checks. Optional history labels get a smaller cap.
+    if (management) return lookup(hash);
     if (!cache.has(hash) && cache.size < MAX_PARENTS) cache.set(hash,lookup(hash));
     return cache.get(hash);
   }
-  async function trace({outPoint,asset}: PoolRef, user?: ccc.Hex, ceiling?: bigint) {
-    for (let depth = 0; depth <= 4 && active(); depth++) {
+  async function trace({outPoint,asset}: PoolRef, user?: ccc.Hex, ceiling?: bigint): Promise<TaskPoolSource | undefined> {
+    let latest: ccc.Cell | undefined;
+    for (let depth = 0; depth <= maxDepth && active(); depth++) {
       const {txHash,index} = outPoint;
       const record = await get(txHash);
       if (!record || record.status !== "committed" || record.blockNumber == null ||
@@ -134,10 +157,11 @@ export function taskPoolSources(scope: ProfileReadScope, lookup: Lookup, active:
       const tx = record.transaction;
       if (index >= BigInt(tx.outputs.length)) return;
       const pool = output(tx,Number(index));
+      latest ??= pool;
       const source = campaignSource(scope,tx,asset,pool,user);
-      if (source) return {...source,approval:txHash};
+      if (source) return {...source,approval:txHash,latest};
       const count = tx.outputs.length - 2;
-      if (depth === 4 || count < 1 || count > 16 || index >= BigInt(count) ||
+      if (depth === maxDepth || count < 1 || count > 16 || index >= BigInt(count) ||
           tx.inputs.length < count + 1 || tx.inputs.length > count + 2 ||
           tx.cellDeps.length !== (asset === "ckb" ? 4 : 5)) return;
       const dep = tx.cellDeps[tx.cellDeps.length-3].outPoint;
@@ -161,7 +185,10 @@ export function taskPoolSources(scope: ProfileReadScope, lookup: Lookup, active:
       const sources = await Promise.all(pools.map(p => trace(p,user,ceiling)));
       const first = sources[0];
       if (first && active() && sources.every(s => s?.approval === first.approval)) return first;
-    } catch { /* Missing historical data leaves the verified amount intact. */ }
+    } catch (error) {
+      // Optional history labels may degrade. A recovery preview may not.
+      if (management) throw error;
+    }
   };
 }
 
@@ -196,6 +223,7 @@ export async function readTaskClaimHistory(scope: ProfileReadScope, signal?: Abo
     seen.add(row.txHash);
     return true;
   });
+  const poolCodes = recoveryPoolCodes();
   const results = await Promise.all(candidates.map(async row => {
     const result = await lookup(row.txHash);
     if (!result || result.status !== "committed" || result.blockNumber !== row.blockNumber ||
@@ -203,7 +231,7 @@ export async function readTaskClaimHistory(scope: ProfileReadScope, signal?: Abo
     const tx = result.transaction, count = tx.outputs.length - 2;
     if (count < 1 || count > 16 || tx.inputs.length < count+1 || tx.inputs.length > count+2 ||
         !tx.outputs.slice(count).every(o => o.lock.eq(walletLock)) ||
-        !tx.outputs.slice(0,count).every(o => o.lock.codeHash === runtime.claimablePool.typeHash && o.lock.hashType === "type")) return null;
+        !tx.outputs.slice(0,count).every(o => poolCodes.some(code => o.lock.codeHash === code.typeHash) && o.lock.hashType === "type")) return null;
     const type = tx.outputs[0].type;
     const asset = !type ? "ckb" : type.eq(profilePointsType(scope)) ? "points" : type.eq(QA_UDT_TYPE_SCRIPT) ? "qaudt" : null;
     if (!asset || tx.cellDeps.length !== (type ? 5 : 4)) return null;

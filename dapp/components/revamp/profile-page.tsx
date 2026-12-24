@@ -16,6 +16,7 @@ import { ProfileWorkspace, profileClaimedBadges } from "./profile-workspace";
 import { RevampSiteShell } from "./site-shell";
 import { RevampButton } from "./ui";
 import {SigningProgress} from "./signing-progress";
+import {RewardPoolManagement} from "./reward-pool-management";
 import { useProfileTipGrants } from "@/lib/revamp/use-profile-tip-grants";
 import { ProfileActivity } from "./profile-activity";
 import claimStyles from "./profile-task-claims.module.css";
@@ -31,6 +32,7 @@ const TaskClaims = dynamic(() => import("./profile-task-claims").then(m => m.Pro
 
 export function ProfilePage() {
   const workspace = useProfileWorkspace();
+  const signer = ccc.useSigner();
   const {scope} = workspace;
   const qaClaims = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && scope?.network === "testnet";
   const participated = workspace.campaigns.data?.participated;
@@ -94,6 +96,9 @@ export function ProfilePage() {
       ? () => setEditing({actor,avatarOnly:true}) : undefined}
     nameSaveUnavailable={missingQaVerifier && !onboarding}
     rewardsDescription={workspace.rewardsLabel}
+    rewardViews={qaClaims && signer && scope && scope.lockHash === workspace.identity?.lockHash
+      ? children => <RewardPoolManagement key={scope.lockHash} signer={signer} actor={scope.lockHash}
+          protocolHash={scope.protocolHash}>{children}</RewardPoolManagement> : undefined}
     claimsPanel={qaClaims && scope && <TaskClaims key={scope.lockHash} scope={scope}
       userId={workspace.identity?.lockHash === scope.lockHash ? workspace.identity.userTypeId : null}
       campaignIds={campaignIds} loadingCampaigns={!participated && workspace.campaigns.loading}

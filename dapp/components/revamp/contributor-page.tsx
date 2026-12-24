@@ -3,6 +3,7 @@ import { ThemeIcon } from "./theme-icon";
 import { hasFixedCampaignSettings, isMixedCloseCase } from "@/lib/revamp/campaign-mutation";
 import { CampaignPointsSummary } from "./campaign-points-summary";
 import { UnusedQuestFunding } from "./unused-quest-funding";
+import { RewardPoolManagement } from "./reward-pool-management";
 import { CampaignResultsPanel } from "./campaign-results";
 import { useCampaignResults } from "@/lib/revamp/use-campaign-results";
 import { useCampaignReview } from "@/lib/revamp/use-campaign-review";
@@ -183,7 +184,16 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
       }}/>
   </Suspense>;
   const collapseInfo=mobile && tab!=="results" && !results && !(expired && checking);
-  const summary=(tab!=="results" || showFunding) && <aside className={styles.summaryColumn} aria-label="Campaign details">{tab!=="results" && <div className={styles.sidebar}>
+  const funding=showFunding && data.signer && identity && <UnusedQuestFunding
+    original={assets.length>0} id={campaignTypeId} signer={data.signer} actor={identity.lockHash} cell={campaign.cell}/>;
+  // The recycler is recorded per pool. Never grant the owner's funding controls
+  // to a reviewer who funded an award, or hide that reviewer's own pools.
+  const management=accountReady && capabilities.isApproved && identity && data.signer &&
+    ((tab==="overview" && (capabilities.status==="completed" || results)) || (tab==="results" && results))
+    ? <RewardPoolManagement key={scope} signer={data.signer} actor={identity.lockHash}
+        protocolHash={data.protocolCell?.cellOutput.type?.hash()} campaignId={campaignTypeId}
+        standalone={tab==="results" && !showFunding}>{funding}</RewardPoolManagement> : funding;
+  const summary=tab==="results" && !showFunding ? management : <aside className={styles.summaryColumn} aria-label="Campaign details">{tab!=="results" && <div className={styles.sidebar}>
         <CampaignPointsSummary amount={points?.amount} assets={assets}
           pool={campaign.metadata?.total_rewards} display={data.rewardDisplay}/>
         <div className={styles.stats}><div><strong>{campaign.quests.length}</strong><span className={styles.label}>Total Quests</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.submissions : "—"}</strong><span className={styles.label}>Submissions</span></div><div><strong>{data.stats && !data.stats.error ? data.stats.participants : "—"}</strong><span className={styles.label}>Participants</span></div></div>
@@ -192,8 +202,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         <div className={styles.campaignMetadata}><div className={styles.dates}><div><span className={styles.label}>Start time</span><strong>{schedule(campaign.startDate)}</strong></div><div><span className={styles.label}>{results && progress < 100 ? "Scheduled end" : "End time"}</span><strong>{schedule(campaign.endDate)}</strong></div></div>
         <CampaignCreator name={campaignOrganizerName(data.protocol,capabilities.ownerLockHash)} lockHash={capabilities.ownerLockHash ?? null} transactionHash={campaign.cell?.outPoint?.txHash} client={data.client} protocolCell={data.protocolCell}/>
         </div></div>}
-        {showFunding && data.signer && identity && <UnusedQuestFunding
-          original={assets.length>0} id={campaignTypeId} signer={data.signer} actor={identity.lockHash} cell={campaign.cell}/>}
+        {management}
         {tab==="overview" && <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>}
       </aside>;
   return <RevampSiteShell><main id="revamp-main">
