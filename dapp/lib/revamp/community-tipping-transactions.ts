@@ -88,6 +88,19 @@ export async function prepareCommunityTipAction(scope:ProfileReadScope,signer:cc
  let captured:ccc.Transaction|null=null;
  const capture=new Proxy(signer,{get(target,key){
   if(["sendTransaction","signTransaction","signOnlyTransaction","signMessage"].includes(String(key)))return()=>{throw new Error("Read-only proposal preparation cannot sign or send transactions.");};
+  // CCC's default signer collector may also spend from related Omni/PW locks.
+  // Proposal creation and fee completion must both use the reviewed address.
+  if(key==="findCells")return async function*(){
+   const cells=target.client.findCells({
+    script:fresh.walletLock,scriptType:"lock",scriptSearchMode:"exact",withData:true,
+    filter:{scriptLenRange:[0,1],outputDataLenRange:[0,1]},
+   });
+   for await(const cell of cells){
+    if(cell.cellOutput.lock.eq(fresh.walletLock)&&!cell.cellOutput.type&&cell.outputData==="0x")yield cell;
+   }
+   // Both CCC collectors stop early once funded. Exhaustion means a shortfall.
+   throw new Error("Not enough spendable tCKB. Add plain tCKB to the current wallet address to cover proposal storage and fees.");
+  };
   // With no new storage, the first wallet input arrives inside the SDK's
   // fee loop. Its older CCC expects in-place preparation, but a connector
   // from a separate CCC instance returns a copy with the lock dep and witness.

@@ -404,6 +404,42 @@ describe("community proposals on the isolated v6 release",()=>{
   await expect(prepareCommunityTipAction(scope,signer,"create",{draft,expectedActor:h("5")})).rejects.toThrow(/wallet changed/);
   expect(readProtocolAdminRegistry).not.toHaveBeenCalled();
  });
+ function mockFundingCandidates(signer:ccc.Signer,lock:ccc.Script,...eligible:ccc.Cell[]){
+  const other=ccc.Script.from({...lock,args:h("2")});
+  const candidate=(index:number,owner:ccc.Script,type?:ccc.Script,outputData:ccc.Hex="0x")=>ccc.Cell.from({
+   outPoint:{txHash:h("3"),index},cellOutput:{lock:owner,type,capacity:10_000n*100_000_000n},outputData,
+  });
+  signer.findCells=jest.fn(()=>{throw new Error("Do not collect from all wallet addresses");});
+  signer.client.findCells=jest.fn(async function*(){
+   yield candidate(0,other);
+   yield candidate(1,lock,other);
+   yield candidate(2,lock,undefined,"0x01");
+   yield* eligible;
+  });
+ }
+ test.each(["empty","too small","network failure"])("stops unsigned proposal funding with the correct error (%s)",async mode=>{
+  const {scope,signer,client,draft,codeCells}=qa();
+  const small=ccc.Cell.from({outPoint:{txHash:h("4"),index:0},cellOutput:{lock:scope.walletLock,capacity:100n*100_000_000n},outputData:"0x"});
+  mockFundingCandidates(signer,scope.walletLock,...(mode==="too small"?[small]:[]));
+  if(mode==="network failure")client.findCells=jest.fn(()=>{throw new Error("Indexer unavailable");});
+  client.getKnownScript=jest.fn().mockResolvedValue({codeHash:h("9"),hashType:"type",cellDeps:[]});
+  client.sendTransaction=jest.fn();
+  jest.spyOn(deploymentManager,"getContractOutPoint").mockReturnValue(codeCells[1].outPoint);
+  jest.spyOn(Tipping.prototype,"updateTipping").mockImplementation(async(funder,_next,raw)=>{
+   const tx=ccc.Transaction.fromBytes(raw!.toBytes());
+   await tx.completeInputsAtLeastOne(funder);
+   tx.addOutput({lock:scope.walletLock,capacity:500n*100_000_000n},"0x");
+   await tx.completeInputsByCapacity(funder);
+   throw new Error("Unexpected funding success");
+  });
+  await expect(prepareCommunityTipAction(scope,signer,"create",{draft})).rejects.toThrow(
+   mode==="network failure"?/Indexer unavailable/:/Add plain tCKB to the current wallet address/);
+  expect(signer.findCells).not.toHaveBeenCalled();
+  expect(signer.signTransaction).not.toHaveBeenCalled();
+  expect(signer.sendTransaction).not.toHaveBeenCalled();
+  expect(client.sendTransaction).not.toHaveBeenCalled();
+  expect(registerPendingTransaction).not.toHaveBeenCalled();
+ });
  test("zero-storage resubmission includes the fee input's wallet dependency and witness before review",async()=>{
   const {scope,client,signer,codeCells,draft,snapshot,user}=qa();
   const {tx,value}=fixture(),data=TippingData.decode(value.dataHex);
@@ -424,7 +460,7 @@ describe("community proposals on the isolated v6 release",()=>{
   client.getFeeRate=jest.fn().mockResolvedValue(20000n);
   client.getKnownScript=jest.fn().mockResolvedValue({codeHash:h("9"),hashType:"type",cellDeps:[]});
   const walletDep={outPoint:ccc.OutPoint.from({txHash:h("8"),index:0}),depType:"code" as const};
-  Object.assign(signer,{findCells:async function*(){yield fund;}});
+  mockFundingCandidates(signer,scope.walletLock,fund);
   jest.mocked(signer.prepareTransaction).mockImplementation(async raw=>{
    // The connector returns its own instance, never mutating the SDK transaction.
    const prepared=ccc.Transaction.from(raw).clone();
@@ -450,6 +486,7 @@ describe("community proposals on the isolated v6 release",()=>{
   const reviewed=validateCommunityTipAction(preview).tx;
   expect(preview.expiresAt).toBe(Number(TippingData.decode(preview.dataHex).metadata.creation_timestamp)+Number(draft.expirationSeconds)*1000);
   expect(preview.storageShannons).toBe("0");
+  expect(signer.findCells).not.toHaveBeenCalled();
   expect(reviewed.inputs.map(i=>i.previousOutput)).toEqual([previous.outPoint,fund.outPoint]);
   expect(reviewed.cellDeps.some(d=>d.outPoint.eq(walletDep.outPoint))).toBe(true);
   expect(ccc.bytesFrom(ccc.WitnessArgs.fromBytes(reviewed.witnesses[1]).lock!)).toHaveLength(85);
@@ -465,15 +502,15 @@ describe("community proposals on the isolated v6 release",()=>{
   const parent=ccc.Transaction.from({outputs:[fund.cellOutput],outputsData:["0x"]});
   client.getTransaction=jest.fn().mockResolvedValue({status:"committed",transaction:parent});
   client.getFeeRate=jest.fn().mockResolvedValue(1000n);
-  client.findCells=jest.fn().mockReturnValue([]);
+  mockFundingCandidates(signer,scope.walletLock,ccc.Cell.from({outPoint:{txHash:parent.hash(),index:0},cellOutput:fund.cellOutput,outputData:"0x"}));
   jest.spyOn(deploymentManager,"getContractOutPoint").mockImplementation((_,name)=>codeCells[name==="ckboostTippingType"?1:0].outPoint);
   jest.spyOn(deploymentManager,"getContractCodeHash").mockImplementation((_,name)=>codeCells[name==="ckboostTippingType"?1:0].cellOutput.type!.hash());
   jest.spyOn(ccc.Transaction.prototype,"addCellDepsOfKnownScripts").mockResolvedValue(undefined);
   jest.spyOn(ccc.Transaction.prototype,"completeInputsByCapacity").mockResolvedValue(0);
   jest.spyOn(ccc.Transaction.prototype,"completeFeeBy").mockResolvedValue([0,true]);
-  jest.spyOn(Tipping.prototype,"updateTipping").mockImplementation(async(_signer,data,raw)=>{
+  jest.spyOn(Tipping.prototype,"updateTipping").mockImplementation(async(funder,data,raw)=>{
    const tx=ccc.Transaction.fromBytes(raw!.toBytes()),encoded=ccc.hexFrom(TippingData.encode(data));
-   tx.addInput({previousOutput:{txHash:parent.hash(),index:0}});
+   await tx.completeInputsAtLeastOne(funder);
    tx.addCellDeps({outPoint:codeCells[1].outPoint,depType:"code"},{outPoint:scope.protocolCell.outPoint,depType:"code"});
    const type=ccc.Script.from({codeHash:codeCells[1].cellOutput.type!.hash(),hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:ccc.hashTypeId(tx.inputs[0],0),connected_key:scope.protocolHash}))});
    const lock=ccc.Script.from({codeHash:codeCells[0].cellOutput.type!.hash(),hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:scope.lockHash,connected_key:scope.protocolHash}))});
@@ -497,6 +534,13 @@ describe("community proposals on the isolated v6 release",()=>{
    return;
   }
   const result=await prepareCommunityTipAction(publicScope,signer,"create",{draft,expectedActor:scope.lockHash});
+  expect(client.findCells).toHaveBeenCalledWith({
+   script:scope.walletLock,scriptType:"lock",scriptSearchMode:"exact",withData:true,
+   filter:{scriptLenRange:[0,1],outputDataLenRange:[0,1]},
+  });
+  expect(signer.findCells).not.toHaveBeenCalled();
+  expect(validateCommunityTipAction(result).tx.inputs[0].previousOutput.txHash).toBe(parent.hash());
+  expect(()=>validateCommunityTipAction({...result,inputs:[{...result.inputs[0],outputData:"0x01"}]})).toThrow(/plain capacity/);
   expect(result.expiresAt).toBe(Number(TippingData.decode(result.dataHex).metadata.creation_timestamp)+Number(draft.expirationSeconds)*1000);
   expect(result.feeShannons).toBe("1000");
   expect(result.user).toEqual(workflowCellJson(user));
