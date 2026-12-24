@@ -776,7 +776,7 @@ test("expiry during wallet approval saves the receipt but never sends it", async
   } finally { clock.mockRestore(); }
 });
 
-test("recovered signatures are never automatically sent, and attempted sends stay check-only after a timeout", async () => {
+test.each([new Error("timeout"), Object.assign(new Error("Submission status unknown"), {code: 4001})])("attempted sends stay check-only after %s", async failure => {
   localStorage.setItem(lastKey, id);
   transport.read.mockReturnValue(signed);
   mount();
@@ -784,9 +784,11 @@ test("recovered signatures are never automatically sent, and attempted sends sta
   await waitFor(() => expect(button).toBeEnabled());
   expect(transport.broadcast).not.toHaveBeenCalled();
   transport.read.mockReturnValue(attempted);
-  transport.broadcast.mockRejectedValue(new Error("timeout"));
+  transport.broadcast.mockRejectedValue(failure);
   fireEvent.click(button);
-  expect(await screen.findByRole("alert")).toHaveTextContent("timeout");
+  expect(await screen.findByRole("alert")).toHaveTextContent(failure.message);
+  expect(screen.queryByText(/You canceled the transaction/)).toBeNull();
+  expect(localStorage.getItem(lastKey)).toBe(id);
   expect(screen.queryByRole("button", {name: "Submit saved signature"})).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "Close"}));
@@ -1483,12 +1485,24 @@ describe("isolated proposal comments", () => {
     expect(transport.broadcast).not.toHaveBeenCalled();
   });
 
-  test("rejecting the CKB signature preserves the signed description without broadcasting, recording history or replaying", async () => {
+  test("declining the first message leaves the draft unpublished", async () => {
+    local.authorizeProposalComments.mockRejectedValueOnce({code: 4001});
+    const {sign} = await localReview();
+    fireEvent.click(sign);
+    expect(await screen.findByText(/You canceled the message in your wallet/)).toHaveTextContent("No new description was published.");
+    expect(local.storeProposalDescription).not.toHaveBeenCalled();
+    expect(transport.sign).not.toHaveBeenCalled();
+    expect(transport.broadcast).not.toHaveBeenCalled();
+    expect(localStorage.getItem(lastKey)).toBeNull();
+    expect(sessionStorage.getItem(sessionKey)).toContain(description.text);
+  });
+
+  test.each([{code: 4001}, {code: "4001"}, new Error("User rejected the request.")])("declined CKB signature %p preserves the description without sending or replaying", async reason => {
     const register = jest.fn();
     jest.mocked(usePendingTransactions).mockReturnValue({
       scopeKey: `testnet:${scope.protocolHash}:${actor}`, pendingTransactions: [], register,
     } as unknown as ReturnType<typeof usePendingTransactions>);
-    let reject!: (error: Error) => void;
+    let reject!: (error: unknown) => void;
     transport.sign.mockImplementationOnce((_signer, _prepared, _guard, _storage, onRequest) =>
       new Promise((_resolve, fail) => { reject = fail; onRequest!(); }));
     const {changeAccount, sign} = await localReview("Sign comments request", true);
@@ -1497,17 +1511,20 @@ describe("isolated proposal comments", () => {
     expect(local.storeProposalDescription).toHaveBeenCalledWith(authorization, expect.any(Function));
     fireEvent.click(wallet);
     expect(await screen.findByRole("dialog", {name: "Transactions"})).toHaveTextContent("Confirm the transaction in your wallet");
-    await act(async () => reject(Object.assign(new Error("User rejected the request."), {code: 4001})));
-    expect(await screen.findByRole("alert")).toHaveTextContent("User rejected the request.");
+    await act(async () => reject(reason));
+    expect(await screen.findByText(/You canceled the transaction in your wallet/)).toHaveTextContent("No transaction was sent. Your signed description is still available.");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(localStorage.getItem(lastKey)).toBeNull();
     expect(screen.getByRole("button", {name: "Continue to wallet"})).toBeEnabled();
     expect(transport.read).toHaveBeenCalledWith(id, actor);
     expect(screen.queryByRole("button", {name: "Check confirmation"})).toBeNull();
 
-    // The reserved proposal ID is not a receipt. Reconnect and verify the saved content explicitly.
+    // Reconnect and verify the saved content explicitly without a stale pending warning.
     changeAccount({account: {lockHash: null, isConnected: false}});
     local.findSavedProposalDescription.mockReturnValue(description.reference);
     changeAccount({rows: []});
     expect(await screen.findByText(/Restored this tab/)).toBeVisible();
+    expect(screen.queryByText(/No receipt was saved/)).toBeNull();
     expect(screen.getByLabelText("Full description")).toHaveValue(description.text);
     expect(screen.getByLabelText("Reward 1 amount")).toHaveValue("100");
     expect(screen.queryByText("Review saved transaction")).toBeNull();
@@ -1525,6 +1542,30 @@ describe("isolated proposal comments", () => {
     expect(transport.sign).toHaveBeenCalledTimes(1);
     expect(transport.broadcast).not.toHaveBeenCalled();
     expect(register).not.toHaveBeenCalled();
+  });
+
+  test("a wallet code during preflight is not a refusal", async () => {
+    transport.sign.mockRejectedValueOnce(Object.assign(new Error("Preflight failed"), {code: 4001}));
+    const {sign} = await localReview();
+    fireEvent.click(sign);
+    fireEvent.click(await screen.findByRole("button", {name: "Continue to wallet"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Preflight failed");
+    expect(localStorage.getItem(lastKey)).toBe(id);
+    expect(transport.broadcast).not.toHaveBeenCalled();
+  });
+
+  test("a refusal cannot remove another tab's reservation", async () => {
+    transport.sign.mockImplementationOnce(async (_signer, _prepared, _guard, _storage, onRequest) => {
+      onRequest!();
+      localStorage.setItem(lastKey, other);
+      throw Object.assign(new Error("User rejected the request."), {code: 4001});
+    });
+    const {sign} = await localReview();
+    fireEvent.click(sign);
+    fireEvent.click(await screen.findByRole("button", {name: "Continue to wallet"}));
+    await screen.findByText(/You canceled the transaction/);
+    expect(localStorage.getItem(lastKey)).toBe(other);
+    expect(transport.broadcast).not.toHaveBeenCalled();
   });
 
   test("the wallet step starts only once the checked transaction reaches the signer", async () => {

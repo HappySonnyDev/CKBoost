@@ -9,6 +9,7 @@ import {useRouter} from "next/navigation";
 import {useQuery, useQueryClient} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import {usePublicTipping} from "@/lib/revamp/use-public-tipping";
+import {walletRequestCanceled} from "@/lib/revamp/submission-review-feedback";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import release from "@/config/community-tipping-release.json";
 import {formatRewardAmount, parseRewardAmount} from "@/lib/revamp/admin-rewards-model";
@@ -442,6 +443,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
     setVerified(null);
     setPrepared(null);
     setError(null);
+    setNotice(null);
   }
 
   function initializeComments() {
@@ -451,10 +453,15 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
       storeSessionDraft(draftKey, draft);
       hasSnapshot.current = true;
       setProgress(0);
-      const authorization = draft.recipientMode === "lockHash"
-        ? await authorizeProposalComments(signer, actor, draft, guard, scope)
-        : await authorizeProposalComments(signer, actor, draft, guard);
-      if (!guard()) return;
+      const request = draft.recipientMode === "lockHash"
+        ? authorizeProposalComments(signer, actor, draft, guard, scope)
+        : authorizeProposalComments(signer, actor, draft, guard);
+      const authorization = await request.catch(reason => {
+        if (!walletRequestCanceled(reason)) throw reason;
+        if (guard()) setNotice("You canceled the message in your wallet. No new description was published.");
+        return null;
+      });
+      if (!guard() || !authorization) return;
       setProgress(1);
       const result = await storeProposalDescription(authorization, guard);
       if (!guard()) return;
@@ -601,11 +608,32 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
         if (!tipId) localStorage.setItem(lastKey, prepared.campaignTypeId);
         setProgress("preparing");
         setNotice("Checking the transaction before requesting a signature…");
-        saved = await communityTipTransport.sign(signer, prepared, guard, undefined, () => {
-          if (!guard()) return;
-          setProgress(2);
-          setNotice("Waiting for your wallet. Keep this tab open. If no window appears, open your wallet extension to check for a signature request.");
-        });
+        let requested = false;
+        try {
+          saved = await communityTipTransport.sign(signer, prepared, guard, undefined, () => {
+            if (!guard()) return;
+            requested = true;
+            setProgress(2);
+            setNotice("Waiting for your wallet. Keep this tab open. If no window appears, open your wallet extension to check for a signature request.");
+          });
+        } catch (reason) {
+          // MetaMask can reject with a plain provider object. Never interpret a
+          // preflight failure, an existing receipt or a send error as a refusal.
+          if (!guard() || !requested) throw reason;
+          if (!walletRequestCanceled(reason)) {
+            if (reason instanceof Error) throw reason;
+            throw new Error("The wallet request did not complete. Check your wallet before trying again.");
+          }
+          if (communityTipTransport.read(prepared.campaignTypeId, actor)) throw reason;
+          if (!tipId && localStorage.getItem(lastKey) === prepared.campaignTypeId) {
+            localStorage.removeItem(lastKey);
+            setUnresolvedId(null);
+          }
+          setNotice(verified
+            ? "You canceled the transaction in your wallet. No transaction was sent. Your signed description is still available."
+            : "You canceled the transaction in your wallet. No transaction was sent.");
+          return;
+        }
         if (!guard()) return;
         setNotice(null);
         setReceipt(saved);
@@ -1038,6 +1066,7 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
               <p>Comments and the signed description stay in this browser. Submitting the proposal later makes the summary and event ID public on CKB Testnet.</p>
             </div>
             {error && <p role="alert" className={common.error}>{error}</p>}
+            {notice && <p role="status" className={common.note}>{notice}</p>}
             {verification}{availability}
             <div className={common.modalActions}>
               <RevampButton variant="secondary" onClick={closeReview}>Cancel</RevampButton>
