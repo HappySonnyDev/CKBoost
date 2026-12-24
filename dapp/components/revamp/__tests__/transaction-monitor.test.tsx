@@ -4,6 +4,9 @@ import {usePendingTransactions, type PendingTransactionRecord} from "@/lib/provi
 import {SigningTray} from "../signing-tray";
 import {ProgressDock, SigningProgress, type SigningStage} from "../signing-progress";
 import {TransactionMonitor} from "../transaction-monitor";
+import {CommunityModal} from "../community-shared";
+import {ProposalProgress} from "../proposal-progress";
+import {RevampThemeProvider} from "../theme";
 
 jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:jest.fn()}));
 const actor="0x"+"a".repeat(64);
@@ -103,6 +106,49 @@ it("keeps a recovered authorization actionable, with one panel across distinct s
   expect(screen.getByText("Review saved signature")).toBeVisible();
   expect(register).not.toHaveBeenCalled();
 });
+
+it.each(["open", "trigger", "escape", "outside", "collapse"] as const)(
+  "restores proposal progress after transaction review only if left expanded (%s)", dismissal => {
+    const flowId="edit-1", title="Resubmit proposal";
+    const wrap=(child:React.ReactNode)=>(
+      <RevampThemeProvider>
+        <TransactionMonitor lockHash={actor}/>
+        <main>{child}</main>
+      </RevampThemeProvider>
+    );
+    const proposal=(step:0|1|"preparing"|2|3)=>wrap(
+      <ProposalProgress title={title} flowId={flowId} step={step} onCancel={()=>{}} txHash={step===3?hash:undefined}/>
+    );
+    const r=render(proposal(0));
+    r.rerender(proposal(1));
+    expect(dialog()).toHaveTextContent("Storing and checking the description");
+    if (dismissal==="trigger") fireEvent.click(trigger());
+    if (dismissal==="escape") fireEvent.keyDown(document,{key:"Escape"});
+    if (dismissal==="outside") fireEvent.pointerDown(screen.getByRole("main"));
+    if (dismissal==="collapse") fireEvent.click(screen.getByRole("button",{name:"Collapse details"}));
+    r.rerender(wrap(<CommunityModal title="Review proposal transaction" onClose={()=>{}}>
+      <button>Continue to wallet</button>
+    </CommunityModal>));
+    const proceed=screen.getByRole("button",{name:"Continue to wallet"});
+    fireEvent.focusIn(proceed);
+    fireEvent.pointerDown(proceed);
+    fireEvent.click(proceed);
+    r.rerender(proposal("preparing"));
+    r.rerender(proposal(2));
+    if (dismissal==="open") {
+      expect(dialog()).toHaveTextContent("Confirm the transaction in your wallet");
+      expect(within(dialog()).getAllByRole("region")).toHaveLength(1);
+      expect(screen.getByRole("button",{name:"Collapse details"})).toBeVisible();
+    } else {
+      expect(trigger()).toHaveAttribute("aria-expanded","false");
+    }
+    r.rerender(proposal(3));
+    expect(register).not.toHaveBeenCalled();
+    r.rerender(wrap(<SigningProgress title={title} stage="confirming" flowId={flowId} txHash={hash}/>));
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(trigger()).toHaveAttribute("aria-expanded",String(dismissal==="open"));
+  }
+);
 
 it("keeps the eleventh receipt in the ledger only, without retrying rejected transactions",()=>{
   const records=[...Array.from({length:10},(_,i)=>record(i+1,i===0?"rejected":"finalized")),record(11,"rpc_seen")];

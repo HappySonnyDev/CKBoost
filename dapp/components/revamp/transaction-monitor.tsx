@@ -224,8 +224,16 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
       setOpen(true);
       if (list.current) list.current.scrollTop=0;
     }
+    // Review temporarily unmounts progress and moves focus outside the panel.
+    // Only resume a flow that the user left open and expanded before review.
+    if (open && expanded && openedFlow.current===expanded && !current.has(expanded)) {
+      const prior=previous.current.get(expanded);
+      if (prior?.flowId && !prior.txHash && !submitted(prior) && !prior.error) {
+        openedFlow.current=undefined;
+      }
+    }
     previous.current=current;
-  },[live,scope,ledger.register,ledger.pendingTransactions,rows]);
+  },[live,scope,ledger.register,ledger.pendingTransactions,rows,open,expanded]);
   useEffect(()=>{
     if (!open) return;
     setNow(Date.now());
