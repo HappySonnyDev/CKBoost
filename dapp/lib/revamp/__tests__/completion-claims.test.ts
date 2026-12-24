@@ -8,7 +8,7 @@ import {verifyOriginalClaimPins} from "../completion-claim-code";
 import {qaCompletionTokenDependency} from "../qa-completion-token";
 import {QA_UDT_CODE_PIN,QA_UDT_TYPE_SCRIPT} from "../qa-udt-setup";
 import release from "@/config/qa/reward-pool-code.json";
-import type {PoolCode} from "../reward-pool-deployment";
+import {poolCodesFor,type PoolCode} from "../reward-pool-deployment";
 import {getClaimablePoolLockCodeHash} from "@/lib/ckb/claimable-pool";
 import {claimSteps} from "../profile-task-rewards";
 import {UserService} from "@/lib/services/user-service";
@@ -124,6 +124,7 @@ test("native pool index query excludes unrelated token pools before the 128-cell
  f.client.findCells=async function*(query){
   if(query.scriptSearchMode==="prefix"&&!query.filter?.script){
    nativeQueries.push(query);
+   if(ccc.Script.from(query.script).codeHash!==pool.cellOutput.lock.codeHash)return;
    if(!query.filter?.scriptLenRange)for(let n=0;n<173;n++)yield f.pools[0];
    yield pool;
    return;
@@ -131,7 +132,8 @@ test("native pool index query excludes unrelated token pools before the 128-cell
   yield* find(query);
  };
  const loaded=await readCompletionClaims(f.signer);
- expect(nativeQueries).toMatchObject([{filter:{scriptLenRange:[0,1],outputDataLenRange:[68,0xffffffff]}}]);
+ expect(nativeQueries.map(q=>ccc.Script.from(q.script).codeHash)).toEqual(poolCodesFor(f.runtime).map(p=>p.typeHash));
+ for(const query of nativeQueries)expect(query.filter).toMatchObject({scriptLenRange:[0,1],outputDataLenRange:[68,0xffffffff]});
  expect(loaded.ckb.totalAmount).toBe(100n*CKB);
  expect(loaded.points.totalAmount).toBe(1n);
  expect(loaded.qaudt.totalAmount).toBe(100n);
@@ -141,6 +143,7 @@ test("an over-budget search reports an error instead of returning a partial bala
  const f=fixture(),pool=addNative(f),find=f.client.findCells;
  f.client.findCells=async function*(query){
   if(query.scriptSearchMode==="prefix"&&!query.filter?.script){
+   if(ccc.Script.from(query.script).codeHash!==pool.cellOutput.lock.codeHash)return;
    for(let n=0;n<129;n++)yield pool;
    return;
   }
