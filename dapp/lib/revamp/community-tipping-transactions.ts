@@ -189,5 +189,16 @@ async function freshAction(signer:ccc.Signer,value:CommunityTipPrepared|Communit
  checkDeadline();
  return tx;
 }
-export const communityTipTransport=createWorkflowSignedAction<CommunityTipPrepared,CommunityTipReceipt>({receiptSchema:"ckboost-community-tip-receipt/v1",key:(id,actor)=>`ckboost:community-tip:${release.profileHash}:${id}:${actor}`,label:"Community tip proposal",validate:validateCommunityTipAction,fresh:freshAction,receipt:(value,signedHex)=>({...value,schema:"ckboost-community-tip-receipt/v1",phase:"signed",transactionHex:signedHex})});
+const proposalLabels: Record<CommunityTipAction, string> = {
+  create: "Create proposal",
+  resubmit: "Resubmit proposal",
+  reject: "Reject proposal",
+};
+export const communityTipTransport=createWorkflowSignedAction<CommunityTipPrepared,CommunityTipReceipt>({
+  receiptSchema:"ckboost-community-tip-receipt/v1",
+  key:(id,actor)=>`ckboost:community-tip:${release.profileHash}:${id}:${actor}`,
+  label:receipt=>proposalLabels[receipt.action],
+  validate:validateCommunityTipAction,fresh:freshAction,
+  receipt:(value,signedHex)=>({...value,schema:"ckboost-community-tip-receipt/v1",phase:"signed",transactionHex:signedHex}),
+});
 export async function confirmCommunityTipAction(scope:ProfileReadScope,receipt:CommunityTipReceipt){const {tx}=validateCommunityTipAction(receipt),parent=await scope.client.getTransactionNoCache(receipt.transactionHash);if(parent?.status!=="committed"||parent.blockNumber==null)return false;check(parent.transaction.hash()===tx.hash()&&ccc.hexFrom(parent.transaction.toBytes())===receipt.transactionHex,"The confirmed proposal differs from the saved public receipt.");const [header,tip]=await Promise.all([scope.client.getHeaderByNumberNoCache(parent.blockNumber),scope.client.getTipHeader()]);check(header?.hash===parent.blockHash,"The proposal transaction is not canonical.");return tip.number-parent.blockNumber+1n>=6n;}

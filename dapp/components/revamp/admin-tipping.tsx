@@ -11,6 +11,7 @@ import Link from "next/link";
 import {useRouter,useSearchParams} from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import {useTippingDescription} from "@/lib/revamp/use-tipping-description";
+import {communityContributionTypes} from "@/lib/revamp/community-tip-fields";
 import {ProposalText} from "./proposal-text";
 import {ContributorRichText} from "./contributor-rich-text";
 import {CheckSavedRejection, TipRejectionModal} from "./tip-rejection";
@@ -464,6 +465,11 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
   const [dialog,setDialog]=useState<{action:"approve"|"reject"|"receipt";version:string}|null>(null);
   const shortages=row&&state.pool?tipShortfalls(row,state.pool):null,already=Boolean(row?.supporters.includes(state.viewerLockHash as `0x${string}`));
   const description=useTippingDescription(row?.data.metadata.long_description);
+  // Match public detail. Older QA descriptions have no contribution type and stay plain text.
+  const typeTag = row?.data.metadata.contribution_type_tags?.find(tag => !tag.toLowerCase().startsWith("ckboost:"));
+  const formatted = description.local && !description.isPending && !description.error &&
+    communityContributionTypes.some(type => type === typeTag) ? description.data : null;
+  const sameText = description.data?.trim() === row?.summary.trim();
   // A proposal keeps its ID across votes and resubmissions. A focus refresh
   // must never turn an open first-vote review into a final payout review.
   const proposal = row?.cell.outPoint, protocol = state.scope?.protocolCell.outPoint;
@@ -510,7 +516,27 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
     setError(null);
     void state.approve(row).then(()=>setDialog(null),error=>setError(errorText(error))).finally(()=>{approving.current=false;setBusy(false);});
   }
-  return <Access state={state}>{state.recordsLoading&&<p><LoadingSkeleton label="Loading proposal…" lines={3}/></p>}{state.recordsError&&<Alert onRetry={state.onRefresh}>{state.recordsError}</Alert>}{!row&&!state.recordsLoading&&!state.recordsError&&<p className={styles.empty}>This proposal is unavailable in the current protocol.</p>}{row&&<div className={styles.columns}><article className={styles.detailCard}><TipProgress row={row}/><div className={styles.detailBody}>{row.rejectionReason&&<div className={styles.alert} role="status"><strong>Reason for rejection</strong><p>{row.rejectionReason}</p></div>}<p className={styles.typeId}>Proposal type ID: <span title={row.id}>{row.id.slice(0,6)}…{row.id.slice(-4)}</span><Copy value={row.id} label="Proposal type ID"/></p><div className={styles.people}><div><p>Proposer</p><span><Person person={row.proposer}/><Copy value={row.proposer.address??row.proposer.lockHash} label="Proposer identity"/></span></div><div><p>Recipient</p><span><Person person={row.recipient}/><Copy value={row.recipient.address??row.recipient.lockHash} label="Recipient identity"/></span></div></div><section className={styles.contribution}><h2>Contribution</h2><ProposalText text={row.summary}/>{description.isPending?<p><LoadingSkeleton label="Loading full contribution…" lines={3}/></p>:description.error?<p role="alert">The full contribution is unavailable. <button type="button" className={styles.textLink} onClick={()=>void description.refetch()}>Retry</button></p>:description.data&&description.data.trim()!==row.summary.trim()?description.local?<ProposalText text={description.data}/>:<ContributorRichText content={description.data}/>:null}</section><section className={styles.rewardSummary}><div className={styles.rewardTiles}>{row.rewards.map((reward,index)=><div key={`${reward.asset.id}:${index}`} data-points={reward.asset.kind==="points"}><span>{reward.asset.symbol}</span><strong>{reward.asset.kind==="points"&&<FigmaIcon name="trophy" size={24}/>} {displayAmount(reward.amount,reward.asset.decimals)}{!reward.precisionKnown&&<small>base units</small>}</strong></div>)}</div><div className={styles.rewardFooter}>
+  return <Access state={state}>{state.recordsLoading&&<p><LoadingSkeleton label="Loading proposal…" lines={3}/></p>}{state.recordsError&&<Alert onRetry={state.onRefresh}>{state.recordsError}</Alert>}{!row&&!state.recordsLoading&&!state.recordsError&&<p className={styles.empty}>This proposal is unavailable in the current protocol.</p>}{row&&<div className={styles.columns}><article className={styles.detailCard}><TipProgress row={row}/><div className={styles.detailBody}>{row.rejectionReason&&<div className={styles.alert} role="status"><strong>Reason for rejection</strong><p>{row.rejectionReason}</p></div>}<p className={styles.typeId}>Proposal type ID: <span title={row.id}>{row.id.slice(0,6)}…{row.id.slice(-4)}</span><Copy value={row.id} label="Proposal type ID"/></p><div className={styles.people}><div><p>Proposer</p><span><Person person={row.proposer}/><Copy value={row.proposer.address??row.proposer.lockHash} label="Proposer identity"/></span></div><div><p>Recipient</p><span><Person person={row.recipient}/><Copy value={row.recipient.address??row.recipient.lockHash} label="Recipient identity"/></span></div></div>
+    <section className={styles.contribution}>
+      <h2>Contribution</h2>
+      {(!formatted || !sameText) && <ProposalText text={row.summary}/>}
+      {description.isPending ? (
+        <p><LoadingSkeleton label="Loading full contribution…" lines={3}/></p>
+      ) : description.error ? (
+        <p role="alert">The full contribution is unavailable. <button type="button" className={styles.textLink} onClick={()=>void description.refetch()}>Retry</button></p>
+      ) : formatted ? (
+        <>
+          <ContributorRichText content={formatted} imagesAsLinks />
+          <details>
+            <summary style={{cursor: "pointer", color: "var(--ckb-text-link)"}}>Original text</summary>
+            <p>{formatted}</p>
+          </details>
+        </>
+      ) : description.data && !sameText ? (
+        description.local ? <ProposalText text={description.data}/> : <ContributorRichText content={description.data}/>
+      ) : null}
+    </section>
+    <section className={styles.rewardSummary}><div className={styles.rewardTiles}>{row.rewards.map((reward,index)=><div key={`${reward.asset.id}:${index}`} data-points={reward.asset.kind==="points"}><span>{reward.asset.symbol}</span><strong>{reward.asset.kind==="points"&&<FigmaIcon name="trophy" size={24}/>} {displayAmount(reward.amount,reward.asset.decimals)}{!reward.precisionKnown&&<small>base units</small>}</strong></div>)}</div><div className={styles.rewardFooter}>
     {row.status==="granted" || (already && (row.status==="endorsing" || row.status==="expired")) ? <>
       <ProposalReceipt state={state} payout={row.status==="granted"} mounted={mounted}/>
       {row.status==="endorsing" && shortages && shortages.length>0 && <p className={styles.shortfall}>Shortfall: {shortages.map(tipRewardLabel).join(" | ")}</p>}

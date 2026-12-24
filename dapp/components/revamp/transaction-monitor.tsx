@@ -32,7 +32,11 @@ export function monitorRows(history: PendingTransactionRecord[], active: LivePro
   for (const tx of history) {
     const hash = hashOf(tx.txHash);
     if (!hash) continue;
-    rows.set(hash, {key:hash, tx, createdAt:tx.createdAt, title:tx.metadata?.label || "CKB transaction"});
+    // A resumed creation can be registered by the live flow first. Older
+    // "Community tip proposal" records have no action, so keep those as-is.
+    const label = tx.metadata?.label;
+    const title = label === "Submit tip proposal" ? "Create proposal" : label || "CKB transaction";
+    rows.set(hash, {key:hash, tx, createdAt:tx.createdAt, title});
   }
   for (const live of [...active].reverse()) {
     if (live.scope !== scope) continue;
@@ -48,8 +52,11 @@ function relativeTime(timestamp: number, now: number) {
   const mins = Math.floor((now - timestamp) / 60000);
   if (mins < 1) return "Just now";
   if (mins < 60) return mins + "m ago";
-  if (mins < 1440) return Math.floor(mins / 60) + "h ago";
-  return new Date(timestamp).toLocaleDateString("en-US", {month:"short",day:"numeric"});
+  // Use the same calendar as the expanded UTC receipt.
+  const days = Math.floor(now / 86_400_000) - Math.floor(timestamp / 86_400_000);
+  if (days === 0) return Math.floor(mins / 60) + "h ago";
+  if (days === 1) return "Yesterday";
+  return new Date(timestamp).toLocaleDateString("en-US", {month:"short",day:"numeric",timeZone:"UTC"});
 }
 
 function Receipt({hash, time, base, network}: {hash:string; time?:number; base:string; network:string}) {
@@ -69,11 +76,11 @@ function Receipt({hash, time, base, network}: {hash:string; time?:number; base:s
         <button type="button" className={styles.copy} aria-label="Copy transaction hash" title={hash} onClick={async()=>{
           try {await navigator.clipboard.writeText(hash);setNotice("Copied");}
           catch {setNotice(hash);}
-        }}>{hash.slice(0,10)}…{hash.slice(-6)} <ThemeIcon name="icon-copy" size={14}/></button>
+        }}>{hash.slice(0,8)}…{hash.slice(-6)} <ThemeIcon name="icon-copy" size={14}/></button>
       </dd></div>
     </dl>
     {notice && <span role="status">{notice}</span>}
-    {time != null && <a href={base+hash} target="_blank" rel="noopener noreferrer">View on Explorer <ThemeIcon name="tip-receipt-external" size={14}/></a>}
+    {time != null && <a href={base+hash} target="_blank" rel="noopener noreferrer">View in Explorer <ThemeIcon name="transaction-explorer" size={14}/></a>}
   </div>;
 }
 
@@ -90,7 +97,9 @@ function Stages({row}: {row:Row}) {
     </div>
     <ol className={styles.steps}>{steps.map((s,i)=>
       <li key={s} data-step={state(i)} aria-current={i===count?"step":undefined}>
-        <span aria-hidden="true">{i<count?"✓":i===count&&failed(row)?"!":""}</span>{s}<small>{state(i)}</small>
+        <span aria-hidden="true">{i<count ? <ThemeIcon name="transaction-step-done" size={14}/> :
+          state(i)==="In progress" ? <ThemeIcon name="transaction-step-spinner" size={14}/> :
+          state(i)==="Failed" ? "!" : null}</span>{s}<small>{state(i)}</small>
       </li>
     )}</ol>
   </>;
@@ -118,8 +127,8 @@ function Activity({row, expanded, toggle, ledger, now}: {
     aria-label={row.title+" progress"} ref={live?.panelRef} tabIndex={-1}>
     <div className={styles.summary}>
       <button className={styles.toggle} type="button" onClick={toggle} aria-expanded={expanded} aria-controls={contentId}>
-        <span className={styles.icon} aria-hidden="true">{error?"!":done?"✓":
-          <ThemeIcon name={live?"creation-spinner":"transaction-history"} size={16}/>}</span>
+        <span className={styles.icon} aria-hidden="true">{error?"!":
+          <ThemeIcon name={done?"transaction-confirmed":live?"transaction-spinner":"transaction-submitted"} size={16}/>}</span>
         <span className={styles.info}><span>{row.title}</span><small role={live?"status":undefined}>{summary}</small></span>
         {!live && <span className={styles.badge}>{state}</span>}
       </button>
@@ -128,7 +137,7 @@ function Activity({row, expanded, toggle, ledger, now}: {
       {live?.onClose && <button type="button" ref={live.closeRef} className={styles.link} onClick={live.onClose}
         aria-label={"Close "+live.controlsLabel+" progress"}>Close</button>}
       <button type="button" tabIndex={-1} aria-label={expanded?"Collapse details":"Expand details"} className={styles.arrow} onClick={toggle} data-expanded={expanded}>
-        <ThemeIcon name="caret-down" size={14}/>
+        <ThemeIcon name={expanded?"transaction-collapse":"transaction-expand"} size={16}/>
       </button>
     </div>
     <div id={contentId} className={styles.details} hidden={!expanded}>

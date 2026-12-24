@@ -44,6 +44,7 @@
 .row:last-child { border-bottom: none; }
 .summary { display: flex; gap: 8px; align-items: center; }
 .anchor .toggle { flex: 1; text-align: left; min-width: 0; gap: 8px; }
+.info > span { font-weight: 500; }
 .icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; }
 .info { display: grid; flex: 1; min-width: 0; gap: 4px; }
 .info small, .steps small, .footer, .anchor .link { font-size: 12px; line-height: 16px; }
@@ -55,14 +56,14 @@
 [data-state="Failed"] > .summary :is(.icon,.badge) { color: var(--ckb-status-error-text); background: var(--ckb-status-error-surface); }
 [data-state="Failed"] > .summary small, .details [role=alert] { color: var(--ckb-status-error-text); }
 [data-state="Confirmed"][data-signing-progress] > .summary small { color: var(--ckb-status-success-text); }
-.anchor .arrow { flex: none; width: 16px; color: var(--ckb-text-muted); transform: rotate(-90deg); }
-.anchor .arrow[data-expanded=true] { transform: none; }
+.anchor .arrow { flex: none; width: 16px; color: var(--ckb-text-muted); }
 .anchor .link,.receipt a { color: var(--ckb-text-link); }
 .anchor :is(.link,.copy,.receipt a):hover { text-decoration: underline; }
 .details:not([hidden]) {
   display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 16px;
   background: var(--ckb-background-surface); border-radius: 8px; font-size: 14px; line-height: 20px;
 }
+.row[data-state="Confirmed"] .details:not([hidden]) { margin-top: 16px; }
 .details *, .details button { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .details :is(p,ol,dl,dd) { margin: 0; }
 .details button { cursor: pointer; }
@@ -73,21 +74,25 @@
 .bar span[data-step=Failed] { background: var(--ckb-status-error-text); }
 .steps { list-style: none; padding: 0; display: grid; gap: 4px; }
 .steps li { display: grid; gap: 8px; grid-template-columns: 16px minmax(0,1fr) auto; align-items: center; padding-block: 4px; }
-.steps li>span { display: grid; place-items: center; font-size: 12px; line-height: 14px; width: 16px; height: 16px; border-radius: 50%; border: 1px solid currentColor; }
+.steps li>span { display: grid; place-items: center; font-size: 12px; line-height: 14px; width: 14px; height: 14px; border-radius: 50%; }
+.steps :is([data-step=Failed],[data-step=Waiting],[data-step=Unverified]) > span { border: 1px solid currentColor; }
 .steps [data-step=Done] :is(span,small) { color: var(--ckb-status-success-text); }
 .steps [data-step=Failed] :is(span,small) { color: var(--ckb-status-error-text); }
 .steps [data-step=Queued] { color: var(--ckb-text-muted); }
 .steps [data-step=Queued] > span { border: 0; background: var(--ckb-background-raised); }
 .steps [aria-current] small { color: var(--ckb-status-warning-text); }
-.steps [data-step="In progress"] span { border-color: var(--ckb-brand-text) var(--ckb-brand-text) var(--ckb-border-subtle) var(--ckb-border-subtle); }
+.steps [data-step="In progress"] > span { color: var(--ckb-brand-text); }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion:no-preference) {
-  .steps [data-step="In progress"] span, .icon [data-asset="creation-spinner"] { animation: spin 1s linear infinite; }
+  .steps [data-asset="transaction-step-spinner"], .icon [data-asset="transaction-spinner"] { animation: spin 1s linear infinite; }
 }
-.receipt, .receipt dl { display: grid; gap: 8px; font-size: 12px; line-height: 16px; }
-.receipt dl div { display: flex; flex-wrap: wrap; gap: 4px; justify-content: space-between; }
-.receipt dt { color: var(--ckb-text-muted); }
-.receipt a, .anchor .copy { display: inline-flex; gap: 4px; align-items: center; }
+.receipt, .receipt dl { display: grid; gap: 16px; margin: 0; font-size: 12px; line-height: 16px; }
+.receipt dl div { display: flex; flex-wrap: wrap; gap: 4px; justify-content: space-between; align-items: center; }
+.receipt dt { color: var(--ckb-text-secondary); }
+.receipt dd { margin: 0; }
+.receipt a, .anchor .copy { display: inline-flex; gap: 4px; align-items: center; font-size: 14px; line-height: 20px; }
+.receipt a { justify-self: start; gap: 8px; font-weight: 500; }
+.anchor .copy { font-family: var(--font-mono,'JetBrains Mono',monospace); color: var(--ckb-text-secondary); }
 .footer { padding: 8px 0 16px; border-top: 1px solid var(--ckb-border-subtle); }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--ckb-status-error-surface); color: var(--ckb-status-error-text); border: 1px solid currentColor; border-radius: 8px; padding: 12px; cursor: pointer; width: max-content; max-width: calc(100vw - 32px); }
 @media(max-width:899px) { .panel { right: -56px; } }

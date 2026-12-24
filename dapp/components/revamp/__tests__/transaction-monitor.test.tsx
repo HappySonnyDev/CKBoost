@@ -61,9 +61,31 @@ it("opens once before upload and never registers an unbroadcast signed receipt",
   expect(dialog()).toHaveTextContent("Transaction confirmed.");
   r.rerender(view());
   click("Transaction 1");
-  expect(screen.getByRole("link",{name:/View on Explorer/})).toHaveAttribute("href",expect.stringContaining(hash));
+  expect(screen.getByRole("link",{name:/View in Explorer/})).toHaveAttribute("href",expect.stringContaining(hash));
   click("Check confirmation");
   expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the submitted proposal distinct from older and revised entries and links the full hash",()=>{
+  const now=Date.UTC(2026,11,24,3,51);
+  const clock=jest.spyOn(Date,"now").mockReturnValue(now);
+  try {
+    setLedger(["Submit tip proposal","Resubmit proposal","Reject proposal","Community tip proposal"].map((label,i)=>({
+      ...record(i+1),createdAt:now-(i+1)*86_400_000,metadata:{label},
+    })));
+    render(view());
+    fireEvent.click(trigger());
+    const creation=screen.getByRole("button",{name:"Create proposal Yesterday Confirmed"});
+    fireEvent.click(creation);
+    expect(screen.getByRole("button",{name:"Copy transaction hash"})).toHaveTextContent("0xbbbbbb…bbbbbb");
+    expect(screen.getByRole("button",{name:"Copy transaction hash"})).toHaveAttribute("title",hash);
+    expect(screen.getByRole("link",{name:"View in Explorer"})).toHaveAttribute("href","https://pudge.explorer.nervos.org/transaction/"+hash);
+    expect(dialog()).toHaveTextContent("Dec 23, 03:51 UTC");
+    for (const title of ["Resubmit proposal","Reject proposal","Community tip proposal"]) expect(screen.getByText(title)).toBeVisible();
+    fireEvent.click(creation);
+    expect(screen.queryByRole("link",{name:"View in Explorer"})).toBeNull();
+    expect(register).not.toHaveBeenCalled();
+  } finally {clock.mockRestore();}
 });
 
 it("keeps a recovered authorization actionable, with one panel across distinct signature steps",()=>{

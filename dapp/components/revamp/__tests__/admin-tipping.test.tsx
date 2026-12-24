@@ -3,7 +3,8 @@ jest.mock("@/lib/revamp/community-tipping-transactions",()=>({
   communityTipTransport:{read:jest.fn(),sign:jest.fn(),broadcast:jest.fn()},
   readCommunityTipCapability:jest.fn(),prepareCommunityTipAction:jest.fn(),confirmCommunityTipAction:jest.fn(),
 }));
-jest.mock("@/lib/revamp/use-tipping-description",()=>({useTippingDescription:()=>({data:null,isPending:false,error:null,refetch:jest.fn()})}));
+let mockDescription: string | null = null;
+jest.mock("@/lib/revamp/use-tipping-description",()=>({useTippingDescription:()=>({data:mockDescription,local:true,isPending:false,error:null,refetch:jest.fn()})}));
 import React from "react";
 import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
 import {communityTipTransport,confirmCommunityTipAction,readCommunityTipCapability,type CommunityTipReceipt} from "@/lib/revamp/community-tipping-transactions";
@@ -31,7 +32,7 @@ function state(overrides:Partial<AdminTippingState>={}):AdminTippingState {
     onConnect:jest.fn(),onRetry:jest.fn(),onRefresh:jest.fn(),onRefreshHistory:jest.fn(),...overrides} as unknown as AdminTippingState;
 }
 function mount(children:React.ReactNode){return render(<RevampThemeProvider>{children}</RevampThemeProvider>);}
-beforeEach(()=>{push.mockClear();localStorage.clear();});
+beforeEach(()=>{push.mockClear();localStorage.clear();mockDescription=null;});
 test("opening a disconnected workspace never starts admin actions or shows pool data",()=>{
   const model=state({access:"disconnected"});mount(<AdminTippingWorkspace state={model}/>);
   expect(screen.getByRole("heading",{name:"Connect your administrator wallet"})).toBeInTheDocument();
@@ -317,6 +318,36 @@ test("an unreadable settings receipt blocks a replacement and offers a read-only
   expect(model.saveSettings).not.toHaveBeenCalled();
 });
 
+test.each([true, false])("QA review formats typed proposals with a readable source and preserves legacy text (typed=%s)", typed => {
+  const selected = detailRow();
+  selected.data.metadata.contribution_type_tags = ["ckboost:expiration-seconds:259200", ...(typed ? ["Tutorial"] : [])];
+  mockDescription = "**Independent Testnet QA**\n\n![Evidence](https://example.test/qa.png)";
+  const model = state({detailMode:true, selected});
+  mount(<TipProposalDetail state={model}/>);
+  expect(screen.getByText(selected.summary)).toBeVisible();
+  expect(screen.queryByRole("img", {name: "Evidence"})).toBeNull();
+  if (typed) {
+    expect(screen.getByText("Independent Testnet QA", {selector:"strong"})).toBeVisible();
+    expect(screen.getByRole("link", {name:"Evidence"})).toHaveAttribute("href", "https://example.test/qa.png");
+    const summary = screen.getByText("Original text", {selector:"summary"});
+    expect(summary.parentElement).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    expect(summary.nextElementSibling?.textContent).toBe(mockDescription);
+  } else {
+    expect(screen.getByText(/\*\*Independent Testnet QA\*\*/)).toBeVisible();
+    expect(screen.queryByRole("link", {name:"Evidence"})).toBeNull();
+    expect(screen.queryByText("Original text")).toBeNull();
+  }
+  expect(model.approve).not.toHaveBeenCalled();
+});
+test("a typed QA proposal with matching summary and body shows one formatted copy", () => {
+  const selected = detailRow();
+  selected.data.metadata.contribution_type_tags = ["Analysis"];
+  selected.summary = mockDescription = "**Identical**";
+  mount(<TipProposalDetail state={state({detailMode:true, selected})}/>);
+  expect(screen.getByText("Identical", {selector:"strong"})).toBeVisible();
+  expect(screen.getByText("**Identical**")).not.toBeVisible();
+});
 test("completed proposals show recorded votes without implying a historical threshold",()=>{
   mount(<TipProposalDetail state={state({detailMode:true,selected:{...detailRow(),status:"granted",requiredApprovals:1}})}/>);
   expect(screen.getByText("1 approval recorded")).toBeInTheDocument();

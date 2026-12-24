@@ -218,10 +218,29 @@ describe("community proposals on the isolated v6 release",()=>{
   tx.cellDeps=tx.cellDeps.slice(0,3);
   tx.addCellDeps(...codeCells.slice(0,2).map(c=>({outPoint:c.outPoint,depType:"code" as const})));
   const cells=[...codeCells,...value.inputs.map(c=>ccc.Cell.from(c)),ccc.Cell.from(value.protocol),
-   ccc.Cell.from(value.registry),ccc.Cell.from(value.user!)];
+   ccc.Cell.from(value.registry),...(value.user?[ccc.Cell.from(value.user)]:[])];
   live.mockImplementation(async point=>cells.find(c=>c.outPoint.eq(point)));
   return {client,signer,tx,value:{...value,transactionHex:ccc.hexFrom(tx.toBytes()),transactionHash:tx.hash()}};
  }
+ test.each([
+  ["create","Create proposal"], ["resubmit","Resubmit proposal"], ["reject","Reject proposal"],
+ ] as const)("records the verified %s action in history exactly once",async (action,label)=>{
+  jest.spyOn(Date,"now").mockReturnValue(1_800_000_000_001);
+  const prepared=action==="create"?fixture().value:action==="resubmit"?revision().resubmission:rejection();
+  const {client,signer,tx,value}=withLiveInputs(prepared);
+  let saved=JSON.stringify({...value,schema:"ckboost-community-tip-receipt/v1",phase:"signed"});
+  const storage={getItem:()=>saved,setItem:(_key:string,raw:string)=>{saved=raw;},removeItem:jest.fn()};
+  client.estimateCycles=jest.fn().mockResolvedValue(1n);
+  client.sendTransactionNoCache=jest.fn().mockResolvedValue(value.transactionHash);
+  client.sendTransaction=jest.fn(async function (this:ccc.Client){return this.sendTransactionNoCache(tx);});
+  const send=()=>communityTipTransport.broadcast(signer,value.campaignTypeId,value.actorLockHash,()=>true,storage);
+  await expect(send()).resolves.toMatchObject({phase:"broadcast-attempted"});
+  await expect(send()).rejects.toThrow(/Check confirmation/);
+  expect(registerPendingTransaction).toHaveBeenCalledTimes(1);
+  expect(registerPendingTransaction).toHaveBeenCalledWith(value.transactionHash,expect.objectContaining({label,actorLockHash:value.actorLockHash}));
+  expect(client.sendTransactionNoCache).toHaveBeenCalledTimes(1);
+  expect(signer.signTransaction).not.toHaveBeenCalled();
+ });
  test.each(["ready","invalid preparation","expired","expired during preparation","stale guard"])(
   "announces a new proposal wallet request exactly at the signing handoff (%s)", async mode=>{
    const {signer,value}=withLiveInputs(fixture().value);

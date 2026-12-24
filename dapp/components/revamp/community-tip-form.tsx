@@ -25,6 +25,7 @@ import {
 } from "@/lib/revamp/community-tipping-transactions";
 import {RevampSiteShell} from "./site-shell";
 import {CommunityModal} from "./community-shared";
+import {ContributorRichText} from "./contributor-rich-text";
 import {TippingVerification} from "./tipping-verification";
 import {ProposalContributionFields} from "./proposal-contribution-fields";
 import {readSessionDraft, storeSessionDraft} from "./proposal-session-draft";
@@ -655,7 +656,16 @@ function ProposalForm({state, tipId}: {state: PublicTipping; tipId?: string}) {
       {!!draft.additionalTags?.length && <p>Additional tags · {draft.additionalTags.join(", ")}</p>}
       <p>{draft.recipientMode === "lockHash" ? "Recipient lock hash" : "Recipient"} {draft.recipient}</p>
       <p style={{whiteSpace: "pre-wrap"}}>{draft.summary}</p>
-      {detailed && <div><strong>Full description</strong><p style={{whiteSpace: "pre-wrap"}}>{draft.fullDescription}</p></div>}
+      {detailed && draft.fullDescription && (
+        <div>
+          <strong>Full description</strong>
+          <ContributorRichText content={draft.fullDescription} imagesAsLinks />
+          <details className={common.claimDetails}>
+            <summary>Original text</summary>
+            <p style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{draft.fullDescription}</p>
+          </details>
+        </div>
+      )}
     </>
   );
   const proposalTerms = review && !receipt && (

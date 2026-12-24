@@ -24,7 +24,7 @@ function commitStorage(storage:WorkflowSignedStorage,changes:readonly StorageCha
 /** Shared transport for guarded QA actions. Each action supplies a closed body
  * validator and fresh chain checks; this layer never chooses state changes. */
 export function createWorkflowSignedAction<P extends WorkflowActionIdentity,R extends WorkflowActionIdentity&{schema:string;phase:WorkflowActionPhase}>(definition:{
-  receiptSchema:R["schema"];key:(id:string,actor:ccc.Hex)=>string;label:string;
+  receiptSchema:R["schema"];key:(id:string,actor:ccc.Hex)=>string;label:string | ((receipt:R)=>string);
   maxReceiptChars?:number;storageProbeChars?:number;
   validate:(value:P|R)=>{tx:ccc.Transaction};
   fresh:(signer:ccc.Signer,value:P|R,guard:Guard)=>Promise<ccc.Transaction>;
@@ -65,6 +65,7 @@ export function createWorkflowSignedAction<P extends WorkflowActionIdentity,R ex
   });}
   async function broadcast(signer:ccc.Signer,id:string,actor:ccc.Hex,guard:Guard=()=>true,storage:WorkflowSignedStorage=localStorage){return exclusive(signer,async()=>{
     const receipt=read(id,actor,storage);check(receipt?.phase==="signed","There is no unsubmitted signature. Check confirmation instead.");
+    const label=typeof definition.label==="function"?definition.label(receipt):definition.label;
     const tx=await definition.fresh(signer,receipt,guard);await signer.client.estimateCycles(tx);current(guard);await definition.fresh(signer,receipt,guard);
     let attempted:R|undefined;const client=signer.client;
     const proxy=new Proxy(client,{get(target,key,receiver){const fn=Reflect.get(target,key,target);
@@ -76,7 +77,7 @@ export function createWorkflowSignedAction<P extends WorkflowActionIdentity,R ex
       return typeof fn==="function"?fn.bind(key==="sendTransaction"?receiver:target):fn;
     }});
     const result=await proxy.sendTransaction(tx);check(attempted&&result===receipt.transactionHash,"The node returned a different hash or bypassed the final submission check. Keep the receipt.");
-    registerPendingTransaction(result,{actorLockHash:receipt.actorLockHash,label:definition.label,context:"revamp-reward-workflow"});return attempted;
+    registerPendingTransaction(result,{actorLockHash:receipt.actorLockHash,label,context:"revamp-reward-workflow"});return attempted;
   });}
   async function confirmation(client:ccc.Client,receipt:R,guard:Guard=()=>true){
     const {tx}=definition.validate(receipt);current(guard);check(client.addressPrefix==="ckt","Use the independent QA Testnet client.");

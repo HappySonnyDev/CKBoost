@@ -1170,6 +1170,20 @@ describe("isolated proposal comments", () => {
 
   test("the regular QA route binds the selected type, tags, lock hash and both descriptions to the same draft", async () => {
     window.history.replaceState(null, "", "/revamp/tipping/new");
+    const fullDescription = "**Independent Testnet QA**\n\n![Evidence](https://example.test/qa.png)\n\n<script>hidden()</script>";
+    local.storeProposalDescription.mockResolvedValue({...description, text: fullDescription});
+    local.readProposalDescription.mockReturnValue(fullDescription);
+    function checkReview() {
+      const dialog = screen.getByRole("dialog");
+      expect(screen.getByText("Independent Testnet QA", {selector: "strong"})).toBeVisible();
+      expect(screen.getByRole("link", {name: "Evidence"})).toHaveAttribute("href", "https://example.test/qa.png");
+      expect(dialog.querySelector("img,script")).toBeNull();
+      const summary = screen.getByText("Original text", {selector: "summary"});
+      expect(summary.parentElement).not.toHaveAttribute("open");
+      fireEvent.click(summary);
+      expect(summary.nextElementSibling?.textContent).toBe(fullDescription);
+      expect(transport.sign).not.toHaveBeenCalled();
+    }
     mount();
     fill("Proposal title", "QA local");
     fireEvent.click(screen.getByRole("combobox", {name: "Additional tags"}));
@@ -1181,7 +1195,7 @@ describe("isolated proposal comments", () => {
     expect(screen.getByLabelText("Recipient lock hash")).toHaveValue("");
     fill("Recipient lock hash", "0x1234");
     fill("Short description", "Short text");
-    fill("Full description", description.text);
+    fill("Full description", fullDescription);
     fill("Reward 1 amount", "100");
     const start = screen.getByRole("button", {name: "Submit for review"});
     await waitFor(() => expect(start).toBeEnabled());
@@ -1192,11 +1206,13 @@ describe("isolated proposal comments", () => {
     fireEvent.click(start);
     const sign = await screen.findByRole("button", {name:"Sign comments request"});
     expect(screen.getByText("Additional tags · Fiber")).toBeVisible();
+    checkReview();
     expect(local.authorizeProposalComments).not.toHaveBeenCalled();
     fireEvent.click(sign);
     await screen.findByRole("button", {name:"Continue to wallet"});
+    checkReview();
     const draft = {title: "QA local", contributionType: "Tutorial", additionalTags: ["Fiber"],
-      recipientMode: "lockHash", recipient: other, summary: "Short text", fullDescription: description.text};
+      recipientMode: "lockHash", recipient: other, summary: "Short text", fullDescription};
     expect(local.authorizeProposalComments).toHaveBeenCalledWith(mockSigner, actor,
       expect.objectContaining(draft), expect.any(Function), scope);
     expect(prepareCommunityTipAction).toHaveBeenCalledWith(scope, mockSigner, "create", expect.objectContaining({
