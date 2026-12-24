@@ -36,7 +36,15 @@
 .members .source { flex: 1 1 110px; }
 .footer { font-size: 14px; color: var(--ckb-text-secondary); }
 .source { display: flex; flex-direction: column; min-width: 0; gap: 4px; }
-.source a { color: var(--ckb-text-link); text-decoration: underline; text-underline-offset: 3px; }
+.source a {
+  /* Keep the gap between wrapped title lines inside the link. */
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--ckb-text-link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .source code { color: var(--ckb-text-muted); font: 12px/16px 'CKBoost Mono', monospace; }
 .asset { display: inline-flex; gap: 4px; align-items: center; color: var(--ckb-text-primary); }
 .asset [data-glyph="trophy"] { color: var(--ckb-status-warning-text); }

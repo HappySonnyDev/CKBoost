@@ -7,7 +7,7 @@ import { readCreationAuthorization } from "../creation-authorization";
 import { verifyOriginalClaimPins } from "../completion-claim-code";
 import { verifyQaAchievementClaimSignature } from "../qa-achievements-claim-transactions";
 import { QA_UDT_TYPE_SCRIPT } from "../qa-udt-setup";
-import { readManagedCampaign, readManagedPools } from "../reward-pool-reader";
+import { readManagedCampaign, readManagedPools, readPoolSelection } from "../reward-pool-reader";
 import type { ManagedPool, PoolAsset } from "../reward-pool-model";
 import { matchRecoveryBody, recoveryBody } from "../reward-pool-tx";
 import { prepareRecovery, submitRecovery, checkRecovery, listRecoveries, resumeRecovery } from "../reward-pool-action";
@@ -20,7 +20,7 @@ jest.mock("@/lib/ckb/protocol-cells", () => ({ fetchProtocolCell: jest.fn() }));
 jest.mock("@/lib/ckb/campaign-cells", () => ({ fetchCampaignByTypeId: jest.fn() }));
 jest.mock("@/lib/pending-transactions", () => ({ registerPendingTransaction: jest.fn() }));
 jest.mock("../creation-authorization", () => ({ ...jest.requireActual("../creation-authorization"), readCreationAuthorization: jest.fn() }));
-jest.mock("../reward-pool-reader", () => ({ readManagedCampaign: jest.fn(), readManagedPools: jest.fn() }));
+jest.mock("../reward-pool-reader", () => ({ readManagedCampaign: jest.fn(), readManagedPools: jest.fn(), readPoolSelection: jest.fn() }));
 jest.mock("../completion-claim-code", () => ({ verifyOriginalClaimPins: jest.fn() }));
 jest.mock("../qa-achievements-claim-transactions", () => ({ verifyQaAchievementClaimSignature: jest.fn() }));
 jest.mock("../qa-udt-setup", () => ({
@@ -58,6 +58,7 @@ function fixture() {
   }
   jest.mocked(readCreationAuthorization).mockResolvedValue(f.snapshot);
   jest.mocked(readManagedPools).mockResolvedValue(rows);
+  jest.mocked(readPoolSelection).mockResolvedValue({snapshot: f.snapshot, pools: rows});
   jest.mocked(readManagedCampaign).mockResolvedValue({ campaign: f.campaignCell, concluded: true });
   const estimate = jest.fn(async () => 1_000_000n);
   const known = jest.fn<Promise<Partial<ccc.ClientTransactionResponse> | undefined>, [ccc.Hex]>(async () => undefined);
@@ -140,6 +141,29 @@ test("only the exact recorded recycler can spend, regardless of roles, with a ma
   const p = f.add();
   p.cell.cellOutput.lock.args = h(5);
   await expect(f.start()).rejects.toThrow(/recorded/);
+  expect(f.signOnly).not.toHaveBeenCalled();
+  expect(f.rawSend).not.toHaveBeenCalled();
+});
+
+test("the largest review bounds concurrent reads and repeats campaign checks on signing", async () => {
+  const f = fixture();
+  for (let i = 0; i < 16; i++) f.add(i % 2 ? "points" : "ckb", 0n, h(500 + i));
+  let live = 0, peak = 0;
+  jest.mocked(f.client.getCellLiveNoCache).mockImplementation(async p => {
+    peak = Math.max(peak, ++live);
+    await Promise.resolve();
+    live--;
+    return f.lives.get(f.point(p));
+  });
+  const preview = await prepareRecovery(f.scope, f.rows, "all", current);
+  expect(readPoolSelection).toHaveBeenCalledWith(f.scope, current, new Set(f.rows.map(row => row.id)));
+  expect(readManagedCampaign).not.toHaveBeenCalled();
+  expect(peak).toBe(2);
+  expect(f.client.getCellLiveNoCache).toHaveBeenCalledTimes(18);
+  expect(verifyOriginalClaimPins).toHaveBeenCalledTimes(2);
+  jest.mocked(readManagedCampaign).mockResolvedValueOnce({campaign: f.campaignCell, concluded: false});
+  await expect(submitRecovery(f.scope, preview, current, onStage)).rejects.toThrow(/conclude/);
+  expect(readManagedCampaign).toHaveBeenCalledTimes(2);
   expect(f.signOnly).not.toHaveBeenCalled();
   expect(f.rawSend).not.toHaveBeenCalled();
 });

@@ -10,7 +10,7 @@ import { ENDPOINT, KIND, SITE, MAX_BYTES, tagsFor, validEvent } from "./event.mj
 export const DEFAULT_NOSTR_RELAYS = Object.freeze(["wss://qa-content.invalid"]);
 export const NostrProvider = ({children}) => children;
 
-async function request(id, body, signal) {
+async function request(id, body, signal, legacyDescription = false) {
   if (globalThis.location?.origin !== SITE || !/^[0-9a-f]{64}$/.test(id)) {
     throw Error("Content storage is only available on the independent QA site.");
   }
@@ -21,7 +21,12 @@ async function request(id, body, signal) {
     body, cache: "no-store", credentials: "same-origin", redirect: "error", mode: "same-origin",
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   });
-  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) {
+  const json = response.headers.get("content-type")?.startsWith("application/json");
+  if (!response.ok || !json) {
+    if (legacyDescription && response.status === 404 && json &&
+        (await response.json())?.error === "QA content unavailable.") {
+      throw Object.assign(Error("Full description unavailable on this QA site."), {code: "QA_LEGACY_DESCRIPTION_MISSING"});
+    }
     throw Error(response.status === 404 ? "This content is not available on the QA site." :
       "The QA content service could not verify this request. Please retry.");
   }
@@ -40,15 +45,25 @@ const pool = Object.freeze({nostr: Object.freeze({
 })});
 export const useNostr = () => pool;
 
-export async function fetchNeventWithCache({neventId, kind = KIND, signal}) {
-  if (kind !== KIND || typeof neventId !== "string" || !/^nevent1[a-z0-9]{1,128}$/.test(neventId)) {
+export async function fetchNeventWithCache({neventId, kind = KIND, signal, campaignDescription = false}) {
+  const format = campaignDescription ? /^nevent1[a-z0-9]{1,1024}$/ : /^nevent1[a-z0-9]{1,128}$/;
+  if (kind !== KIND || typeof neventId !== "string" || !format.test(neventId)) {
     throw Error("Unsupported QA content reference.");
   }
   const pointer = decode(neventId);
-  if (pointer.type !== "nevent" || neventEncode({id: pointer.data.id}) !== neventId) {
+  // Early Testnet descriptions included relay hints. Use only the exact event
+  // ID in this site's immutable store. Never dial, return or publish the hints.
+  const legacyDescription = campaignDescription && pointer.type === "nevent" &&
+    !!pointer.data.relays?.length && (pointer.data.kind === undefined || pointer.data.kind === KIND) &&
+    neventEncode(pointer.data) === neventId;
+  if (pointer.type !== "nevent" || (!legacyDescription && neventEncode({id: pointer.data.id}) !== neventId)) {
     throw Error("Only QA references without relay hints can be read here.");
   }
-  const event = await request(pointer.data.id, undefined, signal);
+  const event = await request(pointer.data.id, undefined, signal, legacyDescription);
+  if (campaignDescription && (event.tags[2][1] !== "long_description" ||
+      (pointer.data.author !== undefined && event.pubkey !== pointer.data.author))) {
+    throw Error("The QA event does not match this campaign description.");
+  }
   return {event, source: "qa", advertisedRelays: [], relayAttempts: []};
 }
 

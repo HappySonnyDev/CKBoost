@@ -486,3 +486,17 @@ it("shows only the neutral action during a wallet switch or account read failure
   rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
   expect(action()).toHaveAccessibleName("Start quest");
 });
+
+it("shows the chain summary without a retry for missing legacy QA content, but retries transient errors", () => {
+  const state = snapshot("active", [], [], {descriptionError:{missingQaDescription:true}, reload:jest.fn()});
+  state.campaign!.shortDescription = "<b>Testnet summary</b>";
+  const {rerender} = render(page);
+  const overview = within(screen.getByRole("region", {name:"Campaign overview"}));
+  expect(overview.getByText("<b>Testnet summary</b>")).toBeVisible();
+  expect(overview.getByText(/The full description is unavailable/)).toBeVisible();
+  expect(overview.queryByRole("button", {name:"Retry content"})).toBeNull();
+  jest.mocked(useContributorCampaign).mockReturnValue({...state,descriptionError:"Request timed out."});
+  rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+  fireEvent.click(overview.getByRole("button", {name:"Retry content"}));
+  expect(state.reload).toHaveBeenCalledTimes(1);
+});

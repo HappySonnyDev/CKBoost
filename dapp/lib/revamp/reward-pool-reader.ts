@@ -164,7 +164,10 @@ export async function openPoolReader(request: PoolScope, current: PoolGuard) {
     active(current);
     if (!records.has(hash)) {
       check(records.size < 1024,"The reward history exceeds the QA verification limit.");
-      records.set(hash,runDiscoveryRequest(client,() => client.getTransactionNoCache(hash)));
+      records.set(hash,runDiscoveryRequest(client,() => {
+        active(current);
+        return client.getTransactionNoCache(hash);
+      }));
     }
     return records.get(hash)!;
   };
@@ -179,13 +182,19 @@ export async function openPoolReader(request: PoolScope, current: PoolGuard) {
       "The connected recycler changed. Refresh reward pools.");
     active(current);
   }
-  return {scope,points,lookup,sourceFor,finish};
+  return {scope,points,lookup,sourceFor,finish,snapshot};
 }
 
 /** Only live completion rewards for the connected recycler. No winner funds,
  * other QA namespaces, or unverified standalone cells enter this result. */
 export async function readManagedPools(request: PoolScope, current: PoolGuard, resolveNames = true): Promise<ManagedPool[]> {
-  const {scope,points,sourceFor,finish} = await openPoolReader(request,current);
+  return (await readPoolSelection(request, current, undefined, resolveNames)).pools;
+}
+
+/** Rebuild the selected rows from the wallet index, never from the displayed
+ * cells. Keep both deployment scans and all proofs for each selected pool. */
+export async function readPoolSelection(request: PoolScope, current: PoolGuard, selected?: ReadonlySet<string>, resolveNames = false) {
+  const {scope,points,sourceFor,finish,snapshot} = await openPoolReader(request,current);
   const {client} = scope, {campaignId} = request;
   const candidates = new Map<string,{cell:ccc.Cell;asset:PoolAsset}>();
   for (const pin of recoveryPoolCodes()) {
@@ -208,7 +217,7 @@ export async function readManagedPools(request: PoolScope, current: PoolGuard, r
   const campaigns = new Map<string,ReturnType<typeof readManagedCampaign>>();
   const rows: PoolRow[] = [];
   const checked = new Set<string>();
-  const entries = [...candidates.values()];
+  const entries = [...candidates.values()].filter(({cell}) => !selected || selected.has(key(cell)));
   for (let i=0; i<entries.length; i+=4) {
     active(current);
     const batch = await Promise.all(entries.slice(i,i+4).map(async ({cell,asset}) => {
@@ -230,5 +239,5 @@ export async function readManagedPools(request: PoolScope, current: PoolGuard, r
   }
   if (resolveNames && rows.length) await addNames(scope,rows,current);
   await finish();
-  return rows.map(({pool}) => pool);
+  return {snapshot, pools:rows.map(({pool}) => pool)};
 }

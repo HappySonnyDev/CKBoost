@@ -3,6 +3,7 @@
 import {useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode} from "react";
 import {REWARD_QA_PROTOCOL} from "@/lib/revamp/reward-qa-scope";
 import {withReviewDeadline} from "@/lib/revamp/review-request";
+import {poolReadInterrupted, withPoolRead} from "@/lib/revamp/reward-pool-read-request";
 import type {
   ManagedPool, PoolReceipt, PoolScope, PoolStage, RecoveryMode, RecoveryPreview,
 } from "@/lib/revamp/reward-pool-model";
@@ -30,7 +31,9 @@ type View = {
 
 const title = {all: "Recover all CKB", recover: "Recover CKB", force: "Force recycle"};
 const isActive = (row: PoolReceipt) => row.status === "pending" || row.status === "signed";
-const explain = (e: unknown) => e instanceof Error ? e.message : "Couldn’t verify these reward pools.";
+const explain = (e: unknown) => poolReadInterrupted(e)
+  ? "The Testnet connection was interrupted. Check the recovery status before trying again."
+  : e instanceof Error ? e.message : "Couldn’t verify these reward pools.";
 const initial = (scope: PoolScope): View => ({scope, pools: [], receipts: [], loading: true});
 
 export function RewardPoolManagement(props: Props) {
@@ -70,9 +73,7 @@ function ScopedPools({actor, signer, campaignId, children, standalone}: Props) {
         (!scope.campaignId || row.pools.some(p => p.campaignId === scope.campaignId)));
       setSnapshot(old => old.scope === scope ? {...old, receipts} : old);
       const {readManagedPools} = await import("@/lib/revamp/reward-pool-reader");
-      const pools = await withReviewDeadline(
-        guard => readManagedPools(scope, guard), 60_000, "The reward pool check timed out.", valid
-      );
+      const pools = await withPoolRead(scope, valid, guard => readManagedPools(scope, guard));
       if (!valid()) return;
       const scoped = pools.filter(pool => !scope.campaignId || scope.campaignId === pool.campaignId);
       setSnapshot(old => old.scope === scope ? {...old, pools: scoped, loading: false} : old);
@@ -125,9 +126,7 @@ function ScopedPools({actor, signer, campaignId, children, standalone}: Props) {
     try {
       const {prepareRecovery} = await import("@/lib/revamp/reward-pool-action");
       if (!current()) return;
-      const quote = await withReviewDeadline(
-        guard => prepareRecovery(scope, selected, mode, guard), 60_000, "The recovery review timed out.", current
-      );
+      const quote = await withPoolRead(scope, current, guard => prepareRecovery(scope, selected, mode, guard));
       if (quote.mode !== mode || !selected.length || quote.pools.length !== selected.length ||
           selected.some((item, index) => !item.concluded || item.id !== quote.pools[index]?.id)) {
         throw Error("The selected pools changed. Refresh them and review again.");

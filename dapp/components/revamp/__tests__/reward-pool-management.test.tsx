@@ -184,6 +184,33 @@ it("requires a refresh after a stale preview and never requests a signature", as
   read.mockResolvedValue([other]);
   fireEvent.click(screen.getByRole("button", {name: "Refresh reward pools"}));
   expect(await screen.findByText("Second event")).toBeVisible();
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("retries a transport timeout once before review, never a submission", async () => {
+  const interrupted = new DOMException("signal is aborted without reason", "AbortError");
+  prepare.mockRejectedValueOnce(interrupted);
+  await openProfile();
+  fireEvent.click(screen.getByRole("button", {name: "Recover all CKB"}));
+  const next = await screen.findByRole("button", {name: "Continue in wallet"});
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(prepare.mock.calls[0][3]()).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+  submit.mockRejectedValueOnce(interrupted);
+  fireEvent.click(next);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Check the recovery status");
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(resumeRecovery).not.toHaveBeenCalled();
+});
+
+it("stops a failed preview after two reads with a useful message and no wallet request", async () => {
+  prepare.mockRejectedValue(new TypeError("Failed to fetch"));
+  await openProfile();
+  fireEvent.click(screen.getByRole("button", {name: "Recover all CKB"}));
+  expect(await screen.findByRole("alert")).toHaveTextContent("No signature was requested");
+  expect(screen.getByRole("button", {name: "Refresh reward pools"})).toBeEnabled();
+  expect(prepare).toHaveBeenCalledTimes(2);
   expect(submit).not.toHaveBeenCalled();
 });
 

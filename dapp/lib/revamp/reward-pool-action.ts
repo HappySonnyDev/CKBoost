@@ -3,7 +3,7 @@ import { verifyOriginalClaimPins } from "./completion-claim-code";
 import { readCreationAuthorization } from "./creation-authorization";
 import { assertJoyIdOwner, isJoyId } from "./qa-joyid";
 import type { ManagedPool, PoolGuard, PoolReceipt, PoolScope, PoolStage, RecoveryMode, RecoveryPreview } from "./reward-pool-model";
-import { readManagedCampaign, readManagedPools } from "./reward-pool-reader";
+import { readManagedCampaign, readManagedPools, readPoolSelection } from "./reward-pool-reader";
 import { matchRecoveryBody, recoveryBody } from "./reward-pool-tx";
 import { assertRewardQaRuntime, assertRewardQaScope, REWARD_QA_PROFILE, REWARD_QA_PROTOCOL } from "./reward-qa-scope";
 import { sameWorkflowCell, workflowCellJson, workflowCheck as check, workflowCurrent as current } from "./reward-workflow-code";
@@ -101,30 +101,51 @@ function matchPreview(value: Draft, preview: RecoveryPreview) {
   });
 }
 
-/** The expensive origin walk is done on preview and again when resuming an
- * existing signature. An unchanged live outpoint commits to the same parent
- * transaction. Re-check the mutable chain state on every transport guard. */
-async function fresh(signer: ccc.Signer, value: Draft | Signed, guard: PoolGuard) {
+async function checkBatches<T>(items: readonly T[], size: number, guard: PoolGuard, verify: (item: T) => Promise<void>) {
+  for (let i = 0; i < items.length; i += size) {
+    current(guard);
+    await Promise.all(items.slice(i, i + size).map(verify));
+  }
+}
+
+/** Only the initial preview has just read and verified each published result
+ * in readPoolSelection. No lookup is shared with any signing or send guard. */
+async function fresh(signer: ccc.Signer, value: Draft | Signed, guard: PoolGuard, reviewed?: ManagedPool[]) {
   current(guard);
   const client = signer.client;
   assertClient(client);
   const { tx, actor, inputs, pins, protocol, wallet, walletIndex } = validate(value);
   if ("phase" in value) await wallet.verify(tx, inputs, actor, walletIndex);
   if (isJoyId(actor)) await assertJoyIdOwner(signer);
+  current(guard);
+  if (reviewed) {
+    reviewRows(value.items, reviewed, value.mode);
+  } else {
+    const ids = [...new Set(value.items.map(i => i.campaignId))];
+    await checkBatches(ids, 2, guard, async id => {
+      const state = await readManagedCampaign(client, protocol, id, guard);
+      check(state.concluded, "Wait for the campaign to conclude before recovery.");
+    });
+  }
+  // Each code proof already starts three RPCs. Run one proof alongside at
+  // most two live inputs, including for large mixed-asset batches.
   const cells = [protocol, ...inputs];
-  const campaigns = [...new Set(value.items.map(i => i.campaignId))];
-  const [snapshot, live, known, states] = await Promise.all([
+  await Promise.all([
+    checkBatches(pins, 1, guard, pin => verifyOriginalClaimPins(client, [pin], guard)),
+    checkBatches(cells, 2, guard, async cell => {
+      const live = await client.getCellLiveNoCache(cell.outPoint, true, true);
+      check(sameWorkflowCell(live, cell), "The protocol, pool or wallet input changed or was spent. Refresh before recovery.");
+    }),
+  ]);
+  current(guard);
+  const [snapshot, known] = await Promise.all([
     readCreationAuthorization(signer, undefined, guard),
-    Promise.all(cells.map(cell => client.getCellLiveNoCache(cell.outPoint, true, true))),
     client.getTransactionNoCache(value.transactionHash),
-    Promise.all(campaigns.map(id => readManagedCampaign(client, protocol, id, guard))),
-    verifyOriginalClaimPins(client, pins, guard),
   ]);
   current(guard);
   assertRewardQaScope(snapshot);
   check(!known, "This recovery is already known to the node. Check status instead.");
-  check(states.every(state => state.concluded), "Wait for the campaign to conclude before recovery.");
-  check(sameWorkflowCell(snapshot.protocolCell, protocol) && cells.every((cell, i) => sameWorkflowCell(live[i], cell)),
+  check(sameWorkflowCell(snapshot.protocolCell, protocol),
     "The protocol, pool or wallet input changed or was spent. Refresh before recovery.");
   check(snapshot.signer === signer && snapshot.client === client && snapshot.lockHash === value.actorLockHash &&
     (await signer.getRecommendedAddressObj()).script.eq(actor) && signer.client === client,
@@ -230,9 +251,8 @@ export async function prepareRecovery(scope: PoolScope, selected: ManagedPool[],
   const actor = (await signer.getRecommendedAddressObj()).script;
   check(actor.hash() === actorLockHash, "Reconnect the wallet recorded in this reward pool.");
   current(guard);
-  const [snapshot, rows, wallet] = await Promise.all([
-    readCreationAuthorization(signer, undefined, guard),
-    readManagedPools(scope, guard, false),
+  const [{snapshot, pools: rows}, wallet] = await Promise.all([
+    readPoolSelection(scope, guard, new Set(items.map(i => i.id))),
     client.findCellsPaged({ script: actor, scriptType: "lock", scriptSearchMode: "exact", withData: true,
       filter: { scriptLenRange: [0, 1], outputDataLenRange: [0, 1] } }, "desc", 32),
   ]);
@@ -251,7 +271,7 @@ export async function prepareRecovery(scope: PoolScope, selected: ManagedPool[],
   const preview = { mode, pools, address: address(actor), fee: body.fee, tokenStorage: body.tokenStorage,
     returnedCkb: body.released - body.tokenStorage - body.fee };
   matchPreview(draft, preview);
-  await fresh(signer, draft, guard);
+  await fresh(signer, draft, guard, pools);
   reviews.set(preview, draft);
   return preview;
 }

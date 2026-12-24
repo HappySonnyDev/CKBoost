@@ -20,6 +20,7 @@ import { contributorRewardDisplay } from "./contributor-rewards";
 import type { CampaignRewardDisplay } from "./campaign-rewards";
 import { readContributorApprovalTimes } from "./contributor-approval-time";
 import { contributorCapabilities, contributorQuestState, decodeContributorCampaign, loadContributorEligibility, loadContributorIdentity, refreshContributorFacts, type ContributorIdentity } from "./contributor-data";
+import { descriptionReadError, type DescriptionReadError } from "./campaign-description-error";
 import { decodeCreationDescription } from "./creation-content";
 import { buildContributorSubmission, contributorTasks, validateContributorResponses, type ContributorResponses } from "./contributor-model";
 
@@ -51,7 +52,7 @@ export function useContributorCampaign(campaignId: string) {
   const [loaded,setLoaded] = useState<{request:typeof request;campaign:CampaignDisplay;rewardDisplay?:CampaignRewardDisplay}|null>(null);
   const [error,setError] = useState<string|null>(null);
   const [loading,setLoading] = useState(false);
-  const [content,setContent] = useState<{campaign:CampaignDisplay;description:string;timeZone?:string;quests:QuestDataLike[];errors:Record<number,string>;error:string|null;loading:boolean}|null>(null);
+  const [content,setContent] = useState<{campaign:CampaignDisplay;description:string;timeZone?:string;quests:QuestDataLike[];errors:Record<number,string>;error:DescriptionReadError|null;loading:boolean}|null>(null);
   const [evidence,setEvidence] = useState<{identity:ContributorIdentity;values:Record<number,string>;errors:Record<number,string>}|null>(null);
   const [stats,setStats]=useState<{campaign:CampaignDisplay;participants:number;submissions:number;error:boolean}|null>(null);
   useEffect(() => {
@@ -75,7 +76,7 @@ export function useContributorCampaign(campaignId: string) {
     if (!campaign) return;
     let cancelled = false;
     setContent({campaign,description:"",quests:[],errors:{},error:null,loading:true});
-    const fetchText = async (reference:string) => eventContent((await fetchNeventWithCache({nostr,neventId:reference,configuredRelays:DEFAULT_NOSTR_RELAYS})).event.content);
+    const fetchText = async (reference:string,campaignDescription=false) => eventContent((await fetchNeventWithCache({nostr,neventId:reference,configuredRelays:DEFAULT_NOSTR_RELAYS,campaignDescription})).event.content);
     const errors:Record<number,string> = {};
     const quests = Promise.all(campaign.quests.map(async quest => {
       const reference = getQuestContentNeventId(quest);
@@ -93,13 +94,13 @@ export function useContributorCampaign(campaignId: string) {
       for (let depth=0;depth<3;depth++) {
         value = unwrapStorageReference(value);
         if (!value.startsWith("nevent1")) return decodeCreationDescription(eventContent(value));
-        value = await fetchText(value);
+        value = await fetchText(value,true);
       }
       throw new Error("The campaign description could not be resolved.");
     })();
     Promise.allSettled([description,quests]).then(([descriptionResult,questResult]) => {
       if (cancelled) return;
-      setContent({campaign,...(descriptionResult.status === "fulfilled" ? descriptionResult.value : {description:""}),quests:questResult.status === "fulfilled" ? questResult.value : campaign.quests,errors,error:descriptionResult.status === "rejected" ? "Campaign description is unavailable. Retry to load it." : null,loading:false});
+      setContent({campaign,...(descriptionResult.status === "fulfilled" ? descriptionResult.value : {description:""}),quests:questResult.status === "fulfilled" ? questResult.value : campaign.quests,errors,error:descriptionResult.status === "rejected" ? descriptionReadError(descriptionResult.reason,"Campaign description is unavailable. Retry to load it.") : null,loading:false});
     });
     return () => {cancelled=true;};
   },[campaign,nostr,revision]);

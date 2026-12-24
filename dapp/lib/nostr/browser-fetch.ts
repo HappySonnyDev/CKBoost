@@ -67,6 +67,8 @@ export const fetchNeventWithCache = async ({
   neventId: string;
   configuredRelays: string[];
   kind?: number;
+  /** Opts into read-only legacy description lookup in the hosted QA adapter only. */
+  campaignDescription?: boolean;
 }): Promise<BrowserNostrFetchResult> => {
   const parsed = decodeNevent(neventId);
   if (!parsed) {

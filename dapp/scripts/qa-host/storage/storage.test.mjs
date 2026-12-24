@@ -102,3 +102,40 @@ test("browser and function round-trip without a wallet, remote relay or private 
   }
   assert.equal(mock.mock.callCount(),16);
 });
+
+test("only legacy campaign descriptions can ignore relay hints, using a verified same-site GET", async t => {
+  const event = make(), store = localStore();
+  const relays = Array.from({length: 4}, (_, i) => "wss://untrusted-" + i + ".invalid");
+  const neventId = neventEncode({id:event.id, relays});
+  const read = (ref = neventId) => fetchNeventWithCache({neventId: ref, campaignDescription:true});
+  globalThis.location = {origin:SITE};
+  t.after(() => { delete globalThis.location; });
+  let response;
+  const mock = t.mock.method(globalThis, "fetch", async (path, init) => {
+    assert.equal(path, ENDPOINT + "?id=" + event.id);
+    assert.equal(init.method, "GET");
+    assert.equal(init.mode, "same-origin");
+    assert.equal(init.redirect, "error");
+    return response ?? serve(new Request(SITE + path, init), context, () => store);
+  });
+  await assert.rejects(fetchNeventWithCache({neventId}), /Unsupported/);
+  await assert.rejects(read(neventEncode({id:event.id, relays, kind:1})), /relay hints/);
+  assert.equal(mock.mock.callCount(), 0);
+  await assert.rejects(read(), {code:"QA_LEGACY_DESCRIPTION_MISSING"});
+  const retryable = err => err.code !== "QA_LEGACY_DESCRIPTION_MISSING";
+  await assert.rejects(read(neventEncode({id:event.id})), retryable);
+  response = new Response("Not found", {status:404});
+  await assert.rejects(read(), retryable);
+  response = Response.json({error:"QA content unavailable."}, {status:503});
+  await assert.rejects(read(), retryable);
+  response = Response.json({...event,content:"tampered"});
+  await assert.rejects(read(), /signature or ID/);
+  response = undefined;
+  store.entries.set("events/" + event.id, event);
+  await assert.rejects(read(neventEncode({id:event.id, relays, author:"0".repeat(64)})), /does not match/);
+  const loaded = await read();
+  assert.equal(loaded.event.content, event.content);
+  assert.deepEqual(loaded.advertisedRelays, []);
+  assert.deepEqual(loaded.relayAttempts, []);
+  assert.equal(mock.mock.callCount(), 7);
+});

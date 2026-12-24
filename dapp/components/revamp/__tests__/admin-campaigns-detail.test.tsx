@@ -108,3 +108,21 @@ it("keeps decided states separate and never offers another review", () => {
   expect(screen.queryByRole("link", { name: "View public campaign" })).not.toBeInTheDocument();
   expect(screen.queryByRole("group", { name: "Review actions" })).not.toBeInTheDocument();
 });
+
+it("shows a read-only summary for missing historical QA content and preserves approval restrictions", () => {
+  const props = fixture();
+  props.writeUnavailableReason = "Approval unavailable for this wallet.";
+  props.row.record.data.metadata.short_description = "Testnet summary";
+  props.content.data = {description:"", descriptionError:{missingQaDescription:true}, quests:[], questErrors:{}};
+  const {rerender} = render(<AdminCampaignDetail {...props}/>);
+  const body = screen.getByText("Description").closest("details")!;
+  expect(body).toHaveTextContent("Testnet summary");
+  expect(body).toHaveTextContent("The full description is unavailable");
+  expect(screen.queryByRole("button", {name:"Retry description"})).toBeNull();
+  expect(screen.getByRole("button", {name:"Approve campaign"})).toBeDisabled();
+  expect(screen.getByText("Approval unavailable for this wallet.")).toBeVisible();
+  props.content.data.descriptionError = "Read timed out.";
+  rerender(<AdminCampaignDetail {...props}/>);
+  fireEvent.click(screen.getByRole("button", {name:"Retry description"}));
+  expect(props.onRetryContent).toHaveBeenCalledTimes(1);
+});

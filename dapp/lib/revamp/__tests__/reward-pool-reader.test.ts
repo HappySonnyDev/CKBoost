@@ -3,7 +3,7 @@ import {encodeClaimablePoolData} from "ckb-claimable-pool-lock";
 import {CampaignData,ProtocolData,TransactionRecipe} from "ssri-ckboost/types";
 import {fetchProtocolCell} from "@/lib/ckb/protocol-cells";
 import {readPublishedPool} from "../campaign-results";
-import {readManagedPools} from "../reward-pool-reader";
+import {readManagedPools, readPoolSelection} from "../reward-pool-reader";
 import {readRecoveryHistory} from "../reward-pool-history";
 import {recoveryBody} from "../reward-pool-tx";
 import {verifyQaAchievementClaimSignature} from "../qa-achievements-claim-transactions";
@@ -137,6 +137,22 @@ test("traces more than four linked claims through to a fully empty, recoverable 
   const f=setup({count:6,claims:6});
   expect(await f.read()).toMatchObject([{claimed:6,total:6,remaining:0n,storage:f.storage,concluded:true}]);
   expect(new Set(f.get.mock.calls.map(([hash])=>hash)).size).toBe(f.get.mock.calls.length);
+});
+
+test("review verifies only the selected indexed outpoints and still requires the live approval proof", async () => {
+  const f = setup({claims: 2});
+  const other = f.live.clone();
+  other.outPoint.txHash = h(830);
+  f.feed.push(other);
+  const selected = new Set([f.point(f.live.outPoint)]);
+  const result = await readPoolSelection(f.request, () => true, selected);
+  expect(result.pools).toMatchObject([{id: f.point(f.live.outPoint), concluded: true}]);
+  expect(f.get).not.toHaveBeenCalledWith(other.outPoint.txHash);
+  expect(f.pages.mock.calls.slice(0, 2).map(([q]) => q.script.codeHash)).toEqual([
+    mockRuntime.claimablePool.typeHash, "0x" + "da".repeat(32),
+  ]);
+  f.lives.delete(f.point(f.live.outPoint));
+  await expect(readPoolSelection(f.request, () => true, selected)).rejects.toThrow(/changed/);
 });
 
 test("an approval without published results remains locked even after all claims",async()=>{

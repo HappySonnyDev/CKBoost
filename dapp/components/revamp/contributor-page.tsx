@@ -23,6 +23,7 @@ import { RevampSiteShell } from "./site-shell";
 import { RevampButton, RevampSkeleton } from "./ui";
 import { CampaignHero } from "./contributor-header";
 import { ContributorQuest } from "./contributor-quest";
+import { CampaignDescriptionError } from "./campaign-description-error";
 import { ContributorRichText } from "./contributor-rich-text";
 import { ContributorTransactionDock } from "./contributor-transaction";
 import styles from "./contributor.module.css";
@@ -244,7 +245,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
             reviewPath={capabilities.canViewSubmissions ? `/revamp/campaign/${campaignTypeId}/review` : undefined}/>
         </> : tab==="overview" ? <section className={styles.overview} aria-label="Campaign overview">
           <details className={styles.overviewSection} open><summary><ThemeIcon name="contributor-overview-caret" size={24}/>Description</summary><div className={styles.overviewBody}>
-            {data.contentLoading?<RevampSkeleton label="Loading campaign details…" lines={4}/>:data.descriptionError?<><p role="alert">{data.descriptionError}</p><RevampButton variant="secondary" size="small" onClick={data.reload}>Retry content</RevampButton></>:<ContributorRichText content={data.description || campaign.shortDescription}/>}
+            {data.contentLoading?<RevampSkeleton label="Loading campaign details…" lines={4}/>:data.descriptionError?<CampaignDescriptionError error={data.descriptionError} summary={campaign.shortDescription} onRetry={data.reload} retryLabel="Retry content"/>:<ContributorRichText content={data.description || campaign.shortDescription}/>}
           </div></details>
           <details className={styles.overviewSection} open><summary><ThemeIcon name="contributor-overview-caret" size={24}/>Rules</summary><div className={styles.overviewBody}>
             {campaign.rules.length ? <ul className={styles.rules}>{campaign.rules.map((rule,index)=><li key={index}><CheckCircle size={24} aria-hidden="true"/><ContributorRichText content={rule}/></li>)}</ul> : <p className={styles.muted}>No additional rules.</p>}
