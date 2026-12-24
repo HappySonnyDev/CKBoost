@@ -1,7 +1,7 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import audit from "@/config/qa-original-funding-audit.json";
 import { QA_FUNDING_RELEASE as release } from "@/lib/ckb/qa-funding-release-pins.mjs";
-import { auditPoint, auditedFundingInputs, matchOriginalRefund, originalFundingAudit, originalRefundBody, ORIGINAL_REFUND_FEE } from "./original-funding-refund";
+import { auditPoint, auditedFundingInputs, findOriginalRefund, matchOriginalRefund, originalFundingAudit, originalRefundBody, ORIGINAL_REFUND_FEE } from "./original-funding-refund";
 import { createWorkflowSignedAction } from "./reward-workflow-signed-action";
 import { assertRewardQaRuntime, assertRewardQaScope, REWARD_QA_PROFILE } from "./reward-qa-scope";
 import { sameWorkflowCell, workflowOperatorLock, workflowCheck as check, workflowCurrent as current, workflowCellJson } from "./reward-workflow-code";
@@ -152,7 +152,23 @@ export async function checkOriginalRefund(request:RefundRequest,receipt:Original
   return result;
 }
 export async function readOriginalRefund(request:RefundRequest,guard:Guard):Promise<OriginalInfo> {
-  const receipt=saved(request);
+  let receipt=saved(request);
+  if (!receipt) {
+    const {id, actor, signer} = request;
+    const {point, r} = deployment(id, actor);
+    current(guard);
+    check(signer.client.addressPrefix === "ckt" && signer.client.url.replace(/\/$/,"") === r.rpcUrl.replace(/\/$/,""),
+      "Use the independent QA Testnet client.");
+    const found = await findOriginalRefund(signer.client, id, point, guard);
+    current(guard);
+    if (found) {
+      // Read only. Do not write, resume or rebroadcast a historical signature.
+      receipt = {schema:"ckboost-original-refund-receipt/v1",phase:"broadcast-attempted",
+        profileHash:REWARD_QA_PROFILE,campaignTypeId:id,actorLockHash:workflowOperatorLock().hash(),
+        transactionHash:found.transactionHash,transactionHex:found.transactionHex,funds:workflowCellJson(found.funds),
+        units:String(found.units),capacity:String(found.capacity),address:address(),feeShannons:String(ORIGINAL_REFUND_FEE)};
+    }
+  }
   if(receipt){
     const status=await checkOriginalRefund(request,receipt,guard);
     return {receipt,units:BigInt(receipt.units),capacity:BigInt(receipt.capacity),address:receipt.address,confirmed:status.status==="confirmed"};

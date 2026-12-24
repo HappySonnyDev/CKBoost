@@ -70,3 +70,34 @@ export function matchOriginalRefund(expected: ccc.Transaction, raw: ccc.Hex, sig
     (tx.witnesses[index] !== expected.witnesses[index]) === signed, "Unexpected funding-wallet witness.");
   return tx;
 }
+
+// A browser may have no receipt even after the original funder reclaimed
+// the deposit. A spent input alone says nothing about who received it.
+// Rebuild the exact signed transaction before the normal confirmation check.
+export async function findOriginalRefund(client: ccc.Client, id: string, code: ccc.OutPoint,
+  current: () => boolean) {
+  const {inputs, lock, units, capacity} = auditedFundingInputs(id);
+  const page = await client.findTransactionsPaged({
+    script: lock, scriptType: "lock", scriptSearchMode: "exact", groupByTransaction: true,
+  }, "desc", 32);
+  for (const row of page.transactions) {
+    if (!row.cells.some(cell => cell.isInput && cell.cellIndex === 0n)) continue;
+    check(current(), "The funding view changed.");
+    const record = await client.getTransactionNoCache(row.txHash);
+    if (record?.status !== "committed") continue;
+    const tx = record.transaction;
+    if (!tx.inputs[0]?.previousOutput.eq(inputs[0].outPoint)) continue;
+    check(current() && tx.hash() === row.txHash && tx.inputs.length === inputs.length + 1,
+      "The original funding was spent in a different transaction.");
+    const outPoint = tx.inputs[inputs.length].previousOutput;
+    const parent = await client.getTransactionNoCache(outPoint.txHash);
+    check(current() && parent?.status === "committed" && parent.transaction.hash() === outPoint.txHash &&
+      outPoint.index < BigInt(parent.transaction.outputs.length), "The refund fee input could not be verified.");
+    const funds = ccc.Cell.from({outPoint, cellOutput:parent.transaction.outputs[Number(outPoint.index)],
+      outputData:parent.transaction.outputsData[Number(outPoint.index)]});
+    const expected = originalRefundBody(id, code, funds);
+    const transactionHex = ccc.hexFrom(tx.toBytes());
+    matchOriginalRefund(expected.tx, transactionHex, true);
+    return {funds, transactionHex, transactionHash:row.txHash, units, capacity};
+  }
+}

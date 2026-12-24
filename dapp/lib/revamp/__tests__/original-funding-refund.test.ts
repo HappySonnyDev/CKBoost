@@ -1,6 +1,6 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import audit from "@/config/qa-original-funding-audit.json";
-import { auditPoint, auditedFundingInputs, originalRefundBody, matchOriginalRefund, ORIGINAL_REFUND_TAG } from "../original-funding-refund";
+import { auditPoint, auditedFundingInputs, findOriginalRefund, originalRefundBody, matchOriginalRefund, ORIGINAL_REFUND_TAG } from "../original-funding-refund";
 import { workflowOperatorLock } from "../reward-workflow-code";
 import { QA_UDT_TYPE_SCRIPT } from "../qa-udt-setup";
 jest.mock("@ckb-ccc/connector-react", () => ({ ccc: jest.requireActual("@ckb-ccc/core") }));
@@ -12,6 +12,25 @@ const fee = () => ccc.Cell.from({
 });
 const hex = (tx:ccc.Transaction) => ccc.hexFrom(tx.toBytes());
 describe.each(audit.records)("Legacy QA refund · $id",row=>{
+  it("recovers the exact refund for a browser without a receipt and rejects another spend",async()=>{
+    const funds=fee(), point=ccc.OutPoint.from(code);
+    const parent=ccc.Transaction.from({outputs:[funds.cellOutput],outputsData:["0x"]});
+    funds.outPoint=ccc.OutPoint.from({txHash:parent.hash(),index:0});
+    const {tx,walletIndex}=originalRefundBody(row.id,point,funds);
+    tx.witnesses[walletIndex]=ccc.hexFrom(ccc.WitnessArgs.from({lock:ccc.hexFrom(new Uint8Array(85).fill(1))}).toBytes());
+    const client={
+      findTransactionsPaged:async()=>({transactions:[{txHash:tx.hash(),cells:[{cellIndex:0n,isInput:true}]}]}),
+      getTransactionNoCache:async(hash:string)=>({status:"committed",transaction:hash===tx.hash()?tx:parent}),
+    } as unknown as ccc.Client;
+    await expect(findOriginalRefund(client,row.id,point,()=>true)).resolves.toMatchObject({
+      transactionHex:hex(tx),transactionHash:tx.hash(),capacity:auditedFundingInputs(row.id).capacity,
+    });
+    await expect(findOriginalRefund(client,row.id,point,()=>false)).rejects.toThrow();
+    tx.outputs[0].capacity--;
+    await expect(findOriginalRefund(client,row.id,point,()=>true)).rejects.toThrow();
+    tx.inputs[0].previousOutput=funds.outPoint;
+    await expect(findOriginalRefund(client,row.id,point,()=>true)).resolves.toBeUndefined();
+  });
   it("uses only the exact funding inputs, preserves storage and returns everything to the original funder",()=>{
     const {tx,walletIndex,inputs,units,capacity}=originalRefundBody(row.id,code,fee());
     expect(walletIndex).toBe(row.funding.length);
