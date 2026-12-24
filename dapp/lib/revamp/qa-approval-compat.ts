@@ -1,6 +1,7 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ProtocolData} from "ssri-ckboost/types";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
+import recovery from "@/config/reward-workflow-recovery-test.json";
 import {REWARD_QA_PROFILE, REWARD_QA_PROTOCOL} from "./reward-qa-scope";
 import {withProfileDeadline, type ProfileReadScope} from "./profile-model";
 import type {AdminCampaignApprovalPlan, PendingAdminCampaignApproval} from "./admin-campaigns-approval";
@@ -18,7 +19,20 @@ const r172 = "0xb33a8d2a4c6fe74777b50c11ff41c949b02084464d54129308f6a983758d50c7
 // R142 advanced the protocol. R172 separately produced the registry and
 // the sole plain Admin input shared by both decisions on the D08 campaign.
 const reviewedRegistry = {txHash:r172,index:0} as const;
+// The recovery campaign and settlement seed were created together. Bind both
+// decisions to the same live Admin change, independently of other campaigns.
+const recoveryId = recovery.campaignTypeId;
+const recoveryTarget = {
+  point:{txHash:recovery.initializationSeed.txHash as ccc.Hex,index:0},
+  dataHash:"0x538a99b4bd3bb2082fdf96275024e5d3471f4a53176fe421c683624f0783b0fa",
+} as const;
+const recoveryHead = {
+  point:{txHash:"0x35a3cd7d593cf8a10ad6fbd49f90b7b07be4603d3b095cf2b2607917381af5c3",index:0},
+  capacity:157200000000n,
+  dataHash:"0x4eab2f605fee28060ba5cf8743d74cdb27b97c82bcd46ec9dd7954d6bebb7acd",
+} as const;
 function reviewedCampaign(id: string) {
+  if (id === recoveryId) return recoveryTarget;
   if (id === claimsCampaign) return {
     point:{txHash:"0xf80dabe69585dd5859d816e5e4104926837e46910ccbaa39bc19d3cda890e1cc",index:0},
     dataHash:"0x3779816e734e5b499b1e5040df641aa2c4ce07820b65b4e330ae86e6df8dc664",
@@ -29,6 +43,7 @@ function reviewedCampaign(id: string) {
   } as const;
 }
 function reviewedHead(id: string) {
+  if (id === recoveryId) return recoveryHead;
   if (id === secondCampaign) return {
     point:{txHash:r138,index:0}, capacity:141200000000n,
     dataHash:"0xde693283c38a3f3831d4651a51bd00ea89d2c67065b6858dc1540b7dbbaa86ef",
@@ -48,6 +63,10 @@ function reviewedHead(id: string) {
 }
 const storage = 3200000000n, maxFee = 1000000n;
 function fundingFor(id: string) {
+  if (id === recoveryId) return {
+    point:{txHash:"0xb0f3947f9b121c69b7e99e5ee5715924b4610b6597c16680ca56f6463f70c495",index:1},
+    capacity:9945540818n,
+  } as const;
   if (id === campaignId) return {point:{txHash:"0x553e10524e7044caaa394880a236eab67da6dda9e67d409fde2e10301dbc7b8b",index:1},capacity:18799998496n} as const;
   if (id === secondCampaign) return {point:{txHash:r138,index:1},capacity:15599955276n} as const;
   if (id === claimsCampaign) return {point:{txHash:r172,index:1},capacity:12399731096n} as const;
@@ -58,6 +77,7 @@ function fundingFor(id: string) {
   throw Error("No dedicated QA decision input is configured for this campaign.");
 }
 const failed = "0x1f8482381e67a455e3047b8affc618af14d4db607c0c2f4f0ffd8e3fd2d575d2";
+const failedRecovery = "0x94f863434dd5d05bef675c574d3c947e6b9368716568433a7f75970d17e86a1a";
 
 export function qaDecision(scope: ProfileReadScope, id: string) {
   const head = reviewedHead(id);
@@ -70,7 +90,8 @@ export function qaDecision(scope: ProfileReadScope, id: string) {
       runtime.current.testnet.ckboostProtocolLock?.dataHash !== "0x5e5df69eec8e7874d049ee64816bd8ffb859d3cfcd46e06bf52448216c89bb5e" ||
       runtime.current.testnet.ckboostProtocolType?.dataHash !== "0x898cf68d889645a7aae925623273a2490e1506dd1fa37a62732f07270fdb4bfc" ||
       scope.client.addressPrefix !== "ckt" || scope.client.url?.replace(/\/$/,"") !== runtime.rpcUrl.replace(/\/$/,"") ||
-      scope.lockHash !== actor || admins.length !== (id === reopenCampaign ? 3 : 1) || ccc.hexFrom(admins[0]) !== actor) {
+      scope.lockHash !== actor || admins.length !== (id === recoveryId ? 4 : id === reopenCampaign ? 3 : 1) ||
+      ccc.hexFrom(admins[0]) !== actor) {
     throw Error("The independent QA campaign decision binding changed. Reload before reviewing.");
   }
   // This is a pre-write check only. After approval, both of these outputs
@@ -202,29 +223,37 @@ export function assertRecordedQaApproval(tx: ccc.Transaction, receipt: PendingAd
     throw Error("The recorded QA approval has different inputs, Admin change or fees. Keep the receipt.");
 }
 
-// Only this specific node-rejected attempt was diagnosed by replaying the
-// deployed scripts. Missing/unknown status alone never releases a receipt.
+// Only known node rejections may be archived, on their original sites.
+// Missing/unknown status alone never releases a receipt.
 export function isFailedQaAttempt(receipt: PendingAdminCampaignApproval) {
-  return process.env.NODE_ENV === "development" && typeof window !== "undefined" &&
-    window.location.origin === "http://localhost:9014" && receipt.network === "testnet" &&
-    receipt.protocolHash === REWARD_QA_PROTOCOL && receipt.campaignId === campaignId &&
-    receipt.actorLockHash === actor && receipt.transactionHash === failed;
+  if (typeof window === "undefined" || receipt.network !== "testnet" ||
+      receipt.protocolHash !== REWARD_QA_PROTOCOL || receipt.actorLockHash !== actor) return false;
+  if (receipt.campaignId === recoveryId)
+    return window.location.origin === "https://ckboost-revamp-qa.netlify.app" && receipt.transactionHash === failedRecovery;
+  return process.env.NODE_ENV === "development" && window.location.origin === "http://localhost:9014" &&
+    receipt.campaignId === campaignId && receipt.transactionHash === failed;
 }
 
 export async function verifyFailedAttempt(scope: ProfileReadScope, plan: AdminCampaignApprovalPlan,
     receipt: PendingAdminCampaignApproval, registry: ccc.OutPoint | undefined) {
-  if (!isFailedQaAttempt(receipt) || plan.campaignId !== campaignId || !qaDecision(scope, plan.campaignId) || !registry ||
-      plan.protocolOutPoint !== "0x5b0cb77c856420c24ba84070b9b0baeed5d63a23148c0dc0652e09155de03c88:0" ||
-      plan.protocolDataHash !== "0x4bf1ef71a81c3f27d4cb7c590b3ee327678574cc5426b5b1235347ba7309358e" ||
-      plan.campaignOutPoint !== "0x5de6b0a6e3b551e875093b9eab81a0ba49370bcca706623b2e33a96a72fa7eba:0" ||
-      plan.campaignDataHash !== "0x616e4c80c208984f34806c937f9687b560313ad3da5680d5ee63c7125045d038") {
+  if (!isFailedQaAttempt(receipt) || plan.campaignId !== receipt.campaignId || !qaDecision(scope, plan.campaignId) || !registry)
+    throw Error("The previous QA approval cannot be archived in this state.");
+  const matches = plan.campaignId === recoveryId
+    ? plan.protocolOutPoint === recoveryHead.point.txHash + ":0" && plan.protocolDataHash === recoveryHead.dataHash &&
+      plan.campaignOutPoint === recoveryTarget.point.txHash + ":0" && plan.campaignDataHash === recoveryTarget.dataHash &&
+      plan.actorLockHash === actor && plan.protocolHash === REWARD_QA_PROTOCOL
+    : plan.protocolOutPoint === "0x5b0cb77c856420c24ba84070b9b0baeed5d63a23148c0dc0652e09155de03c88:0" &&
+      plan.protocolDataHash === "0x4bf1ef71a81c3f27d4cb7c590b3ee327678574cc5426b5b1235347ba7309358e" &&
+      plan.campaignOutPoint === "0x5de6b0a6e3b551e875093b9eab81a0ba49370bcca706623b2e33a96a72fa7eba:0" &&
+      plan.campaignDataHash === "0x616e4c80c208984f34806c937f9687b560313ad3da5680d5ee63c7125045d038";
+  if (!matches) {
     throw Error("The previous QA approval cannot be archived in this state.");
   }
-  await readDecisionCells(scope, registry);
+  await readDecisionCells(scope, registry, plan.campaignId);
   const [protocol, campaign, status] = await withProfileDeadline(() => Promise.all([
     scope.client.getCellLiveNoCache(scope.protocolCell.outPoint, true, true),
     scope.client.getCellLiveNoCache({txHash:plan.campaignOutPoint.split(":")[0] as ccc.Hex,index:0}, true, true),
-    scope.client.getTransactionNoCache(failed),
+    scope.client.getTransactionNoCache(receipt.transactionHash),
   ]));
   if (!protocol?.outPoint.eq(scope.protocolCell.outPoint) || ccc.hashCkb(protocol.outputData) !== plan.protocolDataHash ||
       !campaign || campaign.outPoint.txHash + ":" + campaign.outPoint.index !== plan.campaignOutPoint ||
