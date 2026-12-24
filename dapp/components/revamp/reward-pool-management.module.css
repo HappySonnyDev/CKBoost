@@ -43,7 +43,6 @@
 .pools { width: 100%; border-collapse: collapse; text-align: left; }
 .pools :is(th, td) { padding: 12px 8px 12px 0; vertical-align: middle; }
 .pools :is(th, td):last-child { padding-right: 0; }
-.pools[data-compact="false"] :is(th, td):first-child { width: 26%; }
 .pools[data-compact] :is(th, td):last-child { text-align: right; }
 .pools th { color: var(--ckb-text-muted); font-weight: 400; padding-block: 8px; }
 .pools td { border-top: 1px solid var(--ckb-border-subtle); }
@@ -59,7 +58,10 @@
 .funding:empty { display: none; }
 .personal:not([hidden]), .contents { display: contents; }
 
-@container rewardPools (max-width: 740px) {
+@container rewardPools (width >= 660px) {
+  .pools[data-compact="false"] :is(th, td):first-child { width: 26%; }
+}
+@container rewardPools (width < 660px) {
   .pools:not([data-compact="true"]) thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .pools:not([data-compact="true"]), .pools:not([data-compact="true"]) tbody { display: block; }
   .pools:not([data-compact="true"]) tr {
