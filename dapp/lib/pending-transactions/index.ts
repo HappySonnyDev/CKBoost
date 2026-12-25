@@ -1,4 +1,4 @@
-import { createScopedLogger } from "ssri-ckboost";
+import { createScopedLogger } from "ssri-ckboost/logging";
 
 export type PendingTransactionMetadata = {
   /**
@@ -13,6 +13,8 @@ export type PendingTransactionMetadata = {
    * Location or module that initiated the transaction
    */
   context?: string;
+  /** Verified actor at the start of a revamp operation, retained across wallet changes. */
+  actorLockHash?: string;
 };
 
 type Registrar = (

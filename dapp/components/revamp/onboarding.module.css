@@ -1,0 +1,114 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgb(0 0 0 / 60%);
+}
+/* The JoyID SDK mounts its popup retry prompt on body, outside Radix's
+   modal. Keep its controls clickable during the profile request. */
+body:has(.modal[aria-busy="true"]) :global(.joyid-block-dialog),
+body:has(.modal[aria-busy="true"]) :global(.joyid-block-dialog-bg) {
+  pointer-events: auto;
+}
+.modal, .form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ckb-space-24);
+  min-width: 0;
+}
+.modal {
+  position: fixed;
+  z-index: 91;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(640px, 100% - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--ckb-space-24);
+  border-radius: var(--ckb-radius-8);
+  border: 1px solid var(--ckb-border-strong);
+  background: var(--ckb-background-raised);
+  color: var(--ckb-text-primary);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.modal > * { flex: none; min-width: 0; }
+.modal [role="alert"] { color: var(--ckb-status-error-text); }
+.heading, .label { display: grid; gap: 8px; }
+.heading h2 { font-size: 18px; font-weight: 700; line-height: 24px; outline: none; }
+.heading p, .footer span { color: var(--ckb-text-secondary); }
+.row, .actions, .footer, .choices { display: flex; align-items: center; justify-content: space-between; }
+.row { gap: 8px; min-height: 24px; }
+.modal :is(.close, .upload, .choice, .change) {
+  display: grid;
+  place-items: center;
+  position: relative;
+  color: inherit;
+  font: inherit;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.modal .close { width: 24px; height: 24px; flex: none; }
+.close::after { content: ""; width: 24px; height: 24px; background: currentColor; mask: url("/assets/revamp/onboarding/close-modal.svg") center/contain; }
+.picker, .label, .footer { font-size: 12px; line-height: 16px; }
+.picker, .label { font-weight: 500; }
+.picker { display: grid; gap: 4px; min-width: 0; padding: 0; margin: 0; border: 0; }
+.modal .change { color: var(--ckb-text-link); }
+.change:hover { text-decoration: underline; }
+.choices { min-height: 72px; }
+.modal :is(.upload, .choice) { width: 70px; height: 70px; border-radius: 50%; }
+.picture { width: 64px; height: 64px; }
+.choice[aria-pressed=true] { border: 2px solid #80deca; }
+.tick {
+  position: absolute;
+  left: 46px;
+  top: 46px;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--ckb-background-raised);
+  border-radius: 50%;
+  background: #80deca url("/assets/revamp/onboarding/check.svg") center/12px no-repeat;
+}
+.upload::after {
+  content: "";
+  width: 64px;
+  height: 64px;
+  background: var(--ckb-background-subtle) url("/assets/revamp/onboarding/icon-plus.svg") center/24px no-repeat;
+  border: 2px dashed var(--ckb-border-strong);
+  border-radius: 50%;
+}
+.upload:hover, .choice[aria-pressed=false]:hover { background-color: var(--ckb-background-hover); }
+.actions { gap: 12px; flex-wrap: wrap; }
+.actions > :first-child:not(:only-child) { margin-right: auto; }
+.actions > :only-child { margin-left: auto; }
+.footer { gap: 16px; }
+.review { display: grid; gap: 8px; min-width: 0; }
+.review .row { flex-wrap: wrap; justify-content: flex-start; }
+.review .picture { flex: none; width: 40px; height: 40px; }
+.review summary { cursor: pointer; color: var(--ckb-text-link); font-size: 12px; }
+.review strong { min-width: 0; }
+.review p { color: var(--ckb-text-secondary); }
+.review code {
+  font-size: 12px;
+  letter-spacing: -0.01em;
+  white-space: normal;
+  word-break: break-all;
+  text-wrap: balance;
+}
+@media (max-width: 519px) {
+  .modal { padding: 16px; }
+  .choices { display: grid; grid-template-columns: repeat(3, 70px); gap: 8px; justify-content: space-around; }
+  .actions { justify-content: flex-end; gap: 8px; }
+  .footer { flex-direction: column; align-items: stretch; gap: 12px; }
+}
+@media (max-width: 415px) {
+  .modal .actions > :first-child { flex-basis: 100%; }
+}
+@media (max-width: 300px) {
+  .choices { grid-template-columns: repeat(2, 70px); }
+}

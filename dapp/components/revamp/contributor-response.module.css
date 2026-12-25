@@ -1,0 +1,64 @@
+.response > textarea {
+  display: block;
+}
+
+.response > textarea[aria-invalid="true"] {
+  min-height: 60px;
+}
+
+.response > [role="alert"] {
+  margin-top: 0;
+}
+
+[data-sending="true"] .response > :is(input, textarea):disabled {
+  color: var(--ckb-text-primary);
+  background: var(--ckb-background-surface);
+}
+
+form .evidence {
+  margin-top: 0;
+}
+
+.evidence > div:first-child {
+  justify-content: flex-start;
+  gap: 16px;
+}
+
+.footer[data-submitted="true"] p {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.footer[data-submitted="true"] > p {
+  color: var(--ckb-text-secondary);
+}
+
+.footer:has(.editButton) {
+  container-type: inline-size;
+}
+
+.footer .editButton {
+  min-width: 130px;
+}
+
+.editIcon {
+  display: none;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  mask: url("/assets/revamp/admin-tip-edit.svg") center / contain no-repeat;
+}
+
+/* The confirmation icon must not force another action row on narrow cards. */
+@container (min-width: 680px) {
+  .editButton:has(.editIcon) { min-width: 154px; }
+  .editIcon { display: block; }
+}
+
+.reference {
+  border-radius: 8px;
+}
+
+.reference a:not(:hover, :focus-visible) {
+  text-decoration: none;
+}

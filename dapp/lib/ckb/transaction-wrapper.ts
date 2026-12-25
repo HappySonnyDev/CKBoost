@@ -193,6 +193,12 @@ async function calculateFeeRate(
 export type SendTransactionOptions = {
   pendingMetadata?: PendingTransactionMetadata;
   preserveOutputCapacityIndices?: ReadonlySet<number>;
+  /** Stop after wallet preparation and final capacity checks. The returned
+   * hash identifies an unsigned preview and must never enter the tracker. */
+  captureUnsigned?: (tx: ccc.Transaction) => void;
+  /** Admin review flows retain ambiguous attempts and require an explicit
+   * next action; they must not open a second wallet prompt automatically. */
+  allowFeeRetry?: boolean;
 };
 
 export async function sendTransactionWithFeeRetry(
@@ -201,7 +207,7 @@ export async function sendTransactionWithFeeRetry(
   options?: SendTransactionOptions
 ): Promise<ccc.Hex> {
   let attempts = 0;
-  const maxAttempts = 3;
+  const maxAttempts = options?.captureUnsigned || options?.allowFeeRetry === false ? 1 : 3;
   let feeRate = await calculateFeeRate(signer);
 
   while (attempts < maxAttempts) {
@@ -234,12 +240,28 @@ export async function sendTransactionWithFeeRetry(
         options?.preserveOutputCapacityIndices
       );
 
-      log.info(`Transaction send attempt ${attempts}/${maxAttempts}`);
-
       // Try to send the transaction. Normalize a clone so fee-retry can keep
       // rebuilding from the same transaction object if RPC submission fails.
       const txForWallet = tx.clone();
       normalizeTransactionForWallet(txForWallet);
+      // Validate the final scripts and data before opening a wallet prompt.
+      // Reconstruct without a supplied capacity: older CCC versions preserve
+      // an explicit, insufficient amount even after a script has changed.
+      for (let index = 0; index < txForWallet.outputs.length; index++) {
+        const output = txForWallet.outputs[index];
+        const required = ccc.CellOutput.from(
+          { lock: output.lock, type: output.type },
+          txForWallet.outputsData[index]
+        ).capacity;
+        if (output.capacity < required) {
+          throw new Error(`Output ${index} has insufficient storage capacity: ${output.capacity} shannons provided, ${required} required. Rebuild the transaction before signing.`);
+        }
+      }
+      if (options?.captureUnsigned) {
+        options.captureUnsigned(txForWallet);
+        return txForWallet.hash();
+      }
+      log.info(`Transaction send attempt ${attempts}/${maxAttempts}`);
       log.log("JSON.stringify(tx)", ccc.stringify(txForWallet));
       const txHash = await signer.sendTransaction(txForWallet);
       log.info("Transaction sent successfully! TxHash:", txHash);

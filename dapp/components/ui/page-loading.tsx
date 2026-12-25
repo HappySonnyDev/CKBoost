@@ -1,6 +1,7 @@
 "use client";
-import { Loader2 } from "lucide-react";
 
+
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 const placeholderCards = new Array(3).fill(null);
 const placeholderRows = new Array(4).fill(null);
 
@@ -12,30 +13,12 @@ interface PageLoadingProps {
 
 export function PageLoading({
   title = "Loading CKBoost",
-  description = "Fetching the latest protocol, campaign, and tipping data.",
   statusLabel = "Content is loading",
 }: PageLoadingProps) {
   return (
     <div className="min-h-screen bg-gradient-to-b from-background via-muted/40 to-background">
       <main className="mx-auto flex max-w-6xl flex-col gap-8 px-6 py-12">
-        <section
-          className="rounded-3xl border border-border/50 bg-background/80 p-10 text-center shadow-xl backdrop-blur"
-          role="status"
-          aria-live="polite"
-          aria-busy="true"
-        >
-          <div className="mx-auto flex max-w-md flex-col items-center gap-4">
-            <Loader2
-              className="h-10 w-10 animate-spin text-primary"
-              aria-hidden="true"
-            />
-            <div>
-              <p className="text-lg font-semibold tracking-tight">{title}</p>
-              <p className="text-sm text-muted-foreground">{description}</p>
-            </div>
-          </div>
-          <span className="sr-only">{statusLabel}</span>
-        </section>
+        <LoadingSkeleton label={title || statusLabel} lines={2} />
 
         <section className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {placeholderCards.map((_, index) => (

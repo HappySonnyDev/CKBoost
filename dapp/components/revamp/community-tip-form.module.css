@@ -1,0 +1,167 @@
+.page {
+  width: 100%;
+  padding-bottom: 32px;
+  overflow-wrap: anywhere;
+}
+.page > header, .page > nav { max-width: 848px; }
+.page > header { padding-top: 4px; }
+.page .proposal {
+  min-width: 0;
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--ckb-border-subtle);
+}
+.reason {
+  background: var(--ckb-status-error-surface);
+  color: var(--ckb-text-secondary);
+  padding: 16px 24px;
+  font-size: 14px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reason strong {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--ckb-status-error-text);
+  font-size: 16px;
+  line-height: 24px;
+}
+.proposal > label > span {
+  display: flex;
+  gap: 4px;
+  align-items: baseline;
+}
+.proposal > label b { font-weight: 400; }
+.proposal textarea.recipient {
+  field-sizing: content;
+  min-height: 40px;
+  line-height: 20px;
+  padding-block: 9px;
+  resize: none;
+  overflow-wrap: anywhere;
+}
+.proposal textarea.summary {
+  min-height: 78px;
+  field-sizing: content;
+  overflow-wrap: anywhere;
+}
+.proposal button.select {
+  min-height: 40px;
+  height: auto;
+  padding: 7px 8px 7px 16px;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+.select > span:first-child {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.assetOptions {
+  max-width: min(360px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+}
+.proposal :is(small, p)[role=alert] {
+  color: var(--ckb-status-error-text);
+  font-size: 12px;
+  line-height: 16px;
+}
+.rewards {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.rewards h2 { margin: 0 0 4px; }
+.rewardGrid {
+  display: grid;
+  width: 100%;
+  grid-template-columns: min(240px, 40%) minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: 8px;
+  color: var(--ckb-text-primary);
+  font-size: 14px;
+  line-height: 20px;
+}
+.rewardGrid > small { grid-column: 1 / -1; }
+.add, .trash {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.add {
+  gap: 4px;
+  color: var(--ckb-text-link);
+  font-size: 14px;
+  line-height: 20px;
+}
+.trash {
+  width: 32px;
+  height: 40px;
+  color: var(--ckb-status-error-text);
+}
+.add::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: url("/assets/revamp/admin-tip-plus.svg") center / contain no-repeat;
+}
+.add:hover:enabled { text-decoration: underline; }
+.trash:hover:enabled { border-radius: 6px; background: var(--ckb-status-error-surface); }
+.add:disabled, .trash:disabled {
+  color: var(--ckb-action-on-disabled);
+  cursor: not-allowed;
+}
+.actions { flex-wrap: wrap; }
+.actions a { min-width: 77px; }
+.actions button { min-width: 142px; }
+.resume {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+}
+.resume textarea { overflow-wrap: anywhere; }
+/* The progress overlay already dims the page. Keep the underlying draft legible. */
+.proposal[inert] :is(input, textarea, .select):disabled {
+  color: var(--ckb-text-primary);
+  background: var(--ckb-background-surface);
+  opacity: 1;
+}
+.proposal[inert] :is(input, textarea):disabled::placeholder { color: var(--ckb-text-secondary); }
+.proposal[inert] .trash:disabled { color: var(--ckb-status-error-text); }
+.proposal[inert] .add:disabled:not([data-exhausted]) { color: var(--ckb-text-link); }
+.proposal[inert] .actions button:disabled {
+  color: var(--ckb-action-on-primary);
+  background: var(--ckb-action-primary);
+}
+/* Leave the small dock icons in place while making Cancel and Minimize easier to tap. */
+@media (pointer: coarse), (max-width: 559px) {
+  .progressHeader > button {
+    min-height: 40px;
+    min-width: 40px;
+  }
+  .progressHeader > button:last-child {
+    min-width: 32px;
+    margin-inline: -6px -8px;
+  }
+  .progressHeader > button:last-child::before { content: none; }
+  .proposal .add { min-height: 36px; }
+}
+@media (max-width: 420px) {
+  .resume textarea { min-height: 100px; }
+  .proposal { padding: 16px; }
+  .proposal .rewardGrid button.select { padding-inline: 8px 4px; gap: 2px; }
+  .rewardGrid input { padding-inline: 8px; }
+  .actions { justify-content: stretch; }
+  .actions > :is(a, button) { flex: 1 0 auto; }
+}

@@ -13,6 +13,7 @@ import {
 } from "@/lib/ckb/user-cells";
 import { fetchCampaignByTypeId as fetchCampaignCell } from "@/lib/ckb/campaign-cells";
 import { Campaign } from "ssri-ckboost";
+import {assertActorNetCapacitySpend,guardPrivilegedActorSigner,retainOutputCapacityFloor} from "ssri-ckboost";
 import { deploymentManager } from "../ckb/deployment-manager";
 import { udtRegistry } from "@/lib/services/udt-registry";
 import { sendTransactionWithFeeRetry } from "../ckb/transaction-wrapper";
@@ -26,6 +27,13 @@ import {
 } from "../ckb/claimable-pool";
 
 const log = createScopedLogger("CampaignAdminService");
+
+/** Optional isolated callers may append reviewed funding while retaining the
+ * existing campaign construction. Ordinary callers retain their original path. */
+export interface CampaignCreationFunding {
+  addToTransaction(tx:ccc.Transaction):Promise<number[]>;
+  guardSigner(signer:ccc.Signer):ccc.Signer;
+}
 
 /**
  * Comprehensive service for campaign admin operations
@@ -203,7 +211,8 @@ export class CampaignAdminService {
       const cell = await this.signer.client.getCell(input.previousOutput);
       if (
         !cell?.cellOutput.type &&
-        cell?.cellOutput.lock.hash() === signerLockHash
+        cell?.cellOutput.lock.hash() === signerLockHash &&
+        ccc.hexFrom(cell.outputData) === "0x"
       ) {
         log.info("Campaign update already has signer plain CKB input", {
           outPoint: input.previousOutput,
@@ -248,7 +257,7 @@ export class CampaignAdminService {
     }
 
     throw new Error(
-      "No plain CKB cell found for the current signer. Campaign updates require one simple CKB input for admin authorization."
+      "No plain CKB cell found for the current signer. A plain CKB input is required to authorize campaign settings or submission review."
     );
   }
 
@@ -330,7 +339,8 @@ export class CampaignAdminService {
     campaignTypeId?: ccc.Hex,
     _tx?: ccc.Transaction, // Kept for backward compatibility but not used
     udtFunding?: Array<{ scriptHash: string; amount: bigint }>,
-    ckbFunding?: bigint
+    ckbFunding?: bigint,
+    reviewedFunding?: CampaignCreationFunding
   ): Promise<ccc.Hex> {
     if (!this.signer) {
       throw new Error(
@@ -630,9 +640,11 @@ export class CampaignAdminService {
             endorser_lock_hash: inputCampaignData.endorser_lock_hash,
           })
         );
+        retainOutputCapacityFloor(updateTx,campaignCellOutputIndex,inputCampaignCell.cellOutput.capacity);
       }
 
       await this.ensureSignerPlainCkbInput(updateTx, currentUserLock);
+      const fundingOutputs=reviewedFunding?await reviewedFunding.addToTransaction(updateTx):[];
 
       // Log the finalized transaction shape before fee completion and signing.
       const txBytes = updateTx.toBytes();
@@ -680,7 +692,8 @@ export class CampaignAdminService {
       log.info("Transaction Size:", txBytes.length, "bytes");
       log.info("=== END TRANSACTION BYTES ===");
 
-      const txHash = await sendTransactionWithFeeRetry(this.signer, updateTx);
+      const fundingSigner=reviewedFunding?reviewedFunding.guardSigner(this.signer):this.signer;
+      const txHash = await sendTransactionWithFeeRetry(guardPrivilegedActorSigner(fundingSigner,currentUserLock.hash()), updateTx,{preserveOutputCapacityIndices:new Set([campaignCellOutputIndex,...fundingOutputs]),...(reviewedFunding?{allowFeeRetry:false}:{})});
 
       log.info("Campaign updated:", { campaignTypeId, txHash });
       return txHash;
@@ -696,10 +709,10 @@ export class CampaignAdminService {
    * Fetch all submissions for a campaign
    * Returns submissions grouped by quest ID and user details
    */
-  async fetchCampaignSubmissions(campaignTypeId: ccc.Hex): Promise<{
+  async fetchCampaignSubmissions(campaignTypeId: ccc.Hex, includeWalletAddresses = false, strict = false): Promise<{
     submissions: Map<
       number,
-      Array<UserSubmissionRecordLike & { userTypeId: string }>
+      Array<UserSubmissionRecordLike & { userTypeId: string; walletAddress?: string }>
     >;
     userDetails: Map<string, UserDataLike>;
     campaignData: CampaignDataLike;
@@ -742,20 +755,31 @@ export class CampaignAdminService {
     // Process submissions
     const submissions = new Map<
       number,
-      Array<UserSubmissionRecordLike & { userTypeId: string }>
+      Array<UserSubmissionRecordLike & { userTypeId: string; walletAddress?: string }>
     >();
     const userDetails = new Map<string, UserDataLike>();
     let totalSubmissions = 0;
     let pendingReview = 0;
+    // Publishing results requires a complete queue for this protocol. Ordinary
+    // browsing can still render the readable rows when a profile is unavailable.
+    const protocol = strict ? this.protocolCell?.cellOutput.type?.hash() : undefined;
+    if (strict && !protocol) throw Error("The campaign protocol cannot be verified.");
 
     for (const userCell of userCells) {
       try {
         // Extract user type ID
         const userTypeId = extractTypeIdFromUserCell(userCell);
+        if (strict) {
+          if (!userTypeId || !userCell.cellOutput.type) throw Error("Missing user identity.");
+          const args = ConnectedTypeID.decode(userCell.cellOutput.type.args);
+          if (ccc.hexFrom(args.connected_key) !== protocol) continue;
+          if (userDetails.has(userTypeId)) throw Error("Duplicate user identity.");
+        }
         if (!userTypeId) continue;
 
         // Parse user data
         const userData = parseUserData(userCell);
+        if (strict && !userData) throw Error("Unreadable user profile.");
         if (!userData) continue;
 
         // Store user details
@@ -776,9 +800,20 @@ export class CampaignAdminService {
             recordCampaignId = "0x";
           }
 
-          return recordCampaignId === campaignTypeId;
+          if (strict && !/^0x[0-9a-f]{64}$/i.test(recordCampaignId)) throw Error("Invalid submission identity.");
+          return strict ? recordCampaignId.toLowerCase() === campaignTypeId.toLowerCase() : recordCampaignId === campaignTypeId;
         });
 
+        // Derive the display address from the same live cell as the submission.
+        // A missing label must never remove a participant from the queue.
+        let walletAddress: string | undefined;
+        if (includeWalletAddresses && userSubmissions.length) {
+          try {
+            walletAddress = ccc.Address.fromScript(userCell.cellOutput.lock, this.signer.client).toString();
+          } catch {
+            walletAddress = undefined;
+          }
+        }
         // Group submissions by quest ID
         for (const submission of userSubmissions) {
           const questId = Number(submission.quest_id);
@@ -790,6 +825,7 @@ export class CampaignAdminService {
           submissions.get(questId)!.push({
             ...submission,
             userTypeId,
+            ...(walletAddress && { walletAddress }),
           });
 
           totalSubmissions++;
@@ -806,6 +842,7 @@ export class CampaignAdminService {
           }
         }
       } catch (err) {
+        if (strict) throw Error("A contributor record could not be verified. Refresh submissions before concluding.");
         log.error("Failed to process user cell", err);
         continue;
       }
@@ -869,7 +906,7 @@ export class CampaignAdminService {
       const campaignData = CampaignData.decode(campaignCell.outputData);
 
       // Find the quest
-      const quest = campaignData.quests.find((q) => q.quest_id === questId);
+      const quest = campaignData.quests.find((q) => Number(q.quest_id) === questId);
       if (!quest) {
         throw new Error(
           `Quest with ID ${questId} not found in campaign ${campaignTypeId}. ` +
@@ -940,6 +977,10 @@ export class CampaignAdminService {
           "Claimable Pool Lock contract not found in claimable-pool-lock/deployments.json"
         );
       }
+      if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1") {
+        const {verifyPoolForApproval} = await import("../revamp/reward-pool-deployment");
+        await verifyPoolForApproval(this.signer.client, this.protocolCell, claimablePoolLockCodeHash);
+      }
       const claimantLockHashes =
         await this.resolveClaimantLockHashes(userTypeIds);
       const { res: tx } = await this.campaign.approveCompletion(
@@ -997,6 +1038,12 @@ export class CampaignAdminService {
             ccc.hexFrom(udtAssetScript.hash())
           );
           if (!udtToken) {
+            // QAUDT belongs only to the isolated QA Protocol. Resolve its
+            // exact accepted script and pinned code without changing the
+            // shared registry or the ordinary token approval path.
+            const {qaCompletionTokenDependency}=await import("@/lib/revamp/qa-completion-token");
+            const qaDependency=await qaCompletionTokenDependency(this.signer.client,this.protocolCell,udtAssetScript);
+            if(qaDependency){tx.addCellDeps(qaDependency);continue;}
             throw new Error(
               `UDT token not found for script hash: ${udtAsset.udt_script.codeHash}`
             );
@@ -1017,6 +1064,9 @@ export class CampaignAdminService {
         }
       }
 
+      const campaignOutputIndex=tx.outputs.findIndex(output=>output.type?.hash()===campaignCell.cellOutput.type?.hash());
+      if(campaignOutputIndex<0)throw new Error("Campaign output missing from approval transaction.");
+      retainOutputCapacityFloor(tx,campaignOutputIndex,campaignCell.cellOutput.capacity);
       return tx;
     } catch (error) {
       log.error("Failed to approve quest completions:", error);
@@ -1035,15 +1085,22 @@ export class CampaignAdminService {
   async approveCompletion(
     campaignTypeId: ccc.Hex,
     questId: number,
-    userTypeIds: ccc.Hex[]
+    userTypeIds: ccc.Hex[],
+    options?: {allowFeeRetry: false}
   ): Promise<string> {
+    const actorLock=(await this.signer.getRecommendedAddressObj()).script;
     const tx = await this.buildApproveCompletionTransaction(
       campaignTypeId,
       questId,
       userTypeIds
     );
 
-    const txHash = await sendTransactionWithFeeRetry(this.signer, tx);
+    await this.ensureSignerPlainCkbInput(tx,actorLock);
+    const preserved=new Set(tx.outputs.flatMap((output,index)=>output.type?.codeHash===this.campaignTypeCodeHash?[index]:[]));
+    const txHash = await sendTransactionWithFeeRetry(guardPrivilegedActorSigner(this.signer,actorLock.hash()), tx,{
+      preserveOutputCapacityIndices: preserved,
+      ...(options?.allowFeeRetry === false ? {allowFeeRetry: false} : {}),
+    });
 
     log.info("Quest completions approved with Points minting:", {
       campaignTypeId,
@@ -1065,10 +1122,19 @@ export class CampaignAdminService {
       throw new Error("Signer is required to approve quest completions");
     }
 
+    const actorLock=(await this.signer.getRecommendedAddressObj()).script;
     const tx = await this.buildApproveCompletionTransaction(
       campaignTypeId,
       questId,
       userTypeIds
+    );
+
+    // The proxy administrator is a co-signer, not proof of the requester's
+    // assignment. Keep a real staff wallet input bound into the signed tx even
+    // when no extra capacity would otherwise be collected.
+    await this.ensureSignerPlainCkbInput(
+      tx,
+      actorLock
     );
 
     await injectProxyAuthenticationCell(this.signer, tx);
@@ -1099,7 +1165,12 @@ export class CampaignAdminService {
       }
     }
 
+    const inputCampaignCell=await this.findInputCampaignCell(tx);
+    if(!inputCampaignCell)throw new Error("Campaign input missing before staff approval.");
+    const outputCampaignIndex=tx.outputs.findIndex(output=>output.type?.hash()===inputCampaignCell.cellOutput.type?.hash());
+    retainOutputCapacityFloor(tx,outputCampaignIndex,inputCampaignCell.cellOutput.capacity);
     await tx.completeFeeBy(this.signer);
+    await assertActorNetCapacitySpend(this.signer,tx,actorLock.hash());
 
     const response = await fetch("/api/staff-approve-submissions", {
       method: "POST",
@@ -1128,6 +1199,7 @@ export class CampaignAdminService {
     }
 
     const validatedTx = ccc.Transaction.fromBytes(payload.txHex as ccc.Hex);
+    const signedRawHash=validatedTx.hash();
 
     for (let i = 0; i < validatedTx.inputs.length; i += 1) {
       const inputCell = await this.signer.client.getCell(
@@ -1144,17 +1216,10 @@ export class CampaignAdminService {
       });
     }
 
-    for (let i = 0; i < validatedTx.outputs.length; i += 1) {
-      const out = validatedTx.outputs[i];
-      if (out.type) {
-        validatedTx.outputs[i] = this.rebuildApprovalTypedOutput(
-          out,
-          validatedTx.outputsData[i] as ccc.HexLike
-        );
-      }
-    }
-
-    const txHash = await this.signer.sendTransaction(validatedTx);
+    // Only the local input cache may be hydrated after proxy signing. Raw
+    // fields (especially typed-output capacities) must remain byte-identical.
+    if(validatedTx.hash()!==signedRawHash)throw new Error("Proxy-signed transaction changed during input hydration.");
+    const txHash = await guardPrivilegedActorSigner(this.signer,actorLock.hash(),signedRawHash).sendTransaction(validatedTx);
     log.info("Quest completions approved via proxy:", {
       campaignTypeId,
       questId,

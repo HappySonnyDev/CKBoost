@@ -1,0 +1,15 @@
+import {fireEvent,render,screen}from'@testing-library/react';
+import {ReviewerAccessUpgradePage}from'../reviewer-access-upgrade-page';
+import {prepareReviewerUpgrade,reviewerUpgradeAction}from'@/lib/revamp/reviewer-access-upgrade';
+let mockReceipt:unknown,mockActivated=false;const mockSigner={},mockOwner={hash:()=>`0x${'aa'.repeat(32)}`};
+jest.mock('@ckb-ccc/connector-react',()=>({ccc:{...jest.requireActual('@ckb-ccc/core'),useSigner:()=>mockSigner,useCcc:()=>({open:jest.fn()})}}));
+jest.mock('@/lib/revamp/reviewer-access-code',()=>({reviewerPermissionsEnabled:()=>mockActivated}));
+jest.mock('@/config/reviewer-access-release.json',()=>({...jest.requireActual('@/config/reviewer-access-release.json'),verified:true}));
+jest.mock('@/lib/revamp/reward-workflow-code',()=>({workflowOperatorLock:()=>mockOwner}));
+jest.mock('@/lib/revamp/reward-qa-scope',()=>({REWARD_QA_PROTOCOL:'qa-protocol'}));
+jest.mock('@/lib/revamp/reviewer-access-upgrade',()=>({prepareReviewerUpgrade:jest.fn(),reviewerUpgradeAction:{read:()=>mockReceipt,sign:jest.fn(),broadcast:jest.fn(),confirmation:jest.fn()}}));
+beforeEach(()=>{jest.clearAllMocks();mockReceipt=null;mockActivated=false;global.fetch=jest.fn(async()=>({ok:true,arrayBuffer:async()=>new ArrayBuffer(1)}))as never;});
+test('initial load does not call wallet, prepare or send; a review shows exact storage and fee',async()=>{jest.mocked(prepareReviewerUpgrade).mockResolvedValue({growthShannons:'963200000000',feeShannons:'1000000'}as never);render(<ReviewerAccessUpgradePage/>);expect(prepareReviewerUpgrade).not.toHaveBeenCalled();fireEvent.click(screen.getByRole('button',{name:'Review QA authorization update'}));await screen.findByRole('button',{name:'Confirm & sign QA upgrade'});expect(screen.getByText('9632 tCKB')).toBeInTheDocument();expect(screen.getByText('0.01 tCKB')).toBeInTheDocument();expect(reviewerUpgradeAction.sign).not.toHaveBeenCalled();expect(reviewerUpgradeAction.broadcast).not.toHaveBeenCalled();});
+test('uncertain saved broadcasts restore confirmation only',async()=>{mockReceipt={transactionHash:'0x-public-upgrade',phase:'broadcast-attempted'};render(<ReviewerAccessUpgradePage/>);await screen.findByRole('button',{name:'Check confirmation'});expect(screen.queryByRole('button',{name:'Confirm & sign QA upgrade'})).not.toBeInTheDocument();expect(prepareReviewerUpgrade).not.toHaveBeenCalled();expect(reviewerUpgradeAction.sign).not.toHaveBeenCalled();});
+
+test("an activated QA upgrade offers no repeat review, signature or broadcast",()=>{mockActivated=true;mockReceipt={phase:"broadcast-attempted"};render(<ReviewerAccessUpgradePage/>);expect(screen.getByRole("heading",{name:"QA reviewer permissions are enabled"})).toBeInTheDocument();expect(screen.queryByRole("button",{name:"Review QA authorization update"})).not.toBeInTheDocument();expect(screen.queryByRole("button",{name:"Submit saved signature"})).not.toBeInTheDocument();expect(reviewerUpgradeAction.sign).not.toHaveBeenCalled();expect(reviewerUpgradeAction.broadcast).not.toHaveBeenCalled();});

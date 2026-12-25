@@ -1,0 +1,85 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--ckb-background-surface);
+  box-shadow: inset 0 0 0 1px var(--ckb-border-subtle);
+  color: var(--ckb-text-primary);
+}
+
+.panel h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 700;
+}
+
+.stickyActions {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.stickyActions tr > :is(th, td):last-child {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  padding-left: 12px;
+  background: var(--ckb-background-surface);
+  container-type: scroll-state;
+}
+
+.stickyActions tr > :is(th, td):last-child::before {
+  content: "";
+  position: absolute;
+  inset: -1px 100% 0 auto;
+  width: 10px;
+  background: linear-gradient(to left, rgb(0 0 0 / 12%), transparent);
+  pointer-events: none;
+}
+
+@supports (container-type: scroll-state) {
+  @container not scroll-state(stuck: right) {
+    .stickyActions tr > :is(th, td):last-child::before { display: none; }
+  }
+}
+
+/* Keep the table headers and sort controls while stacking records on phones. */
+@media (max-width: 767px) {
+  table.mobileCards, .mobileCards thead { display: block; min-width: 0; }
+  .mobileCards colgroup { display: none; }
+  .mobileCards thead tr { display: flex; gap: 16px; }
+  .mobileCards thead tr th { width: auto; padding: 0; }
+  .mobileCards thead th button { min-height: 40px; }
+  .mobileCards thead th:nth-child(n+3) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .mobileCards tbody { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  .mobileCards tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px 16px;
+    align-items: center;
+    padding: 16px;
+    border: 1px solid var(--ckb-border-subtle);
+    border-radius: 8px;
+    background: var(--ckb-background-raised);
+  }
+  .mobileCards tbody td {
+    display: block;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: 0;
+    border: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .stickyActions th button { min-height: 40px; }
+}

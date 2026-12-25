@@ -1,0 +1,283 @@
+{
+  "schema": "ckboost-isolated-testnet-runtime/v6",
+  "network": "testnet",
+  "rpcUrl": "https://testnet.ckbapp.dev/",
+  "executorUrl": "/api/qa/ssri",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "revisionHash": "0x84c87f15bb874c15a8f0596823ad835238cbd861b746da2b9b0fbf0b5c6b3b44",
+  "protocol": {
+    "typeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+    "typeScript": {
+      "codeHash": "0x53769be2ed1d09a9da7c1d71488347449bb76f1212068f7e366939d0d5fd59fa",
+      "hashType": "type",
+      "args": "0x53a5053bed009ff6bcfe2762b5c186fdbbffa215cde85868c7becb501f0ef462"
+    }
+  },
+  "current": {
+    "testnet": {
+      "ckboostProtocolType": {
+        "transactionHash": "0x131dd30a2a21722c39229421668bebc661b65bffccded3c8de95f66a633aae83",
+        "index": "0x0",
+        "typeHash": "0x53769be2ed1d09a9da7c1d71488347449bb76f1212068f7e366939d0d5fd59fa",
+        "dataHash": "0x898cf68d889645a7aae925623273a2490e1506dd1fa37a62732f07270fdb4bfc",
+        "contractName": "ckboostProtocolType",
+        "contractSize": 301816,
+        "isTypeId": true
+      },
+      "ckboostUserType": {
+        "transactionHash": "0x0e0a6d62210a17234b47d94c07a1596aa2f3d23c93922ab3a1209708f4c3e422",
+        "index": "0x0",
+        "typeHash": "0xecc4b989dc3bfc2f80e22226d14b4b04257e8f4bf3d8298f80619b798e12cb2c",
+        "dataHash": "0x76dbd826aa15708eee36d857fde53b92eb7904bfd0e6fe0ccf6d16c263bc4382",
+        "contractName": "ckboostUserType",
+        "contractSize": 361256,
+        "isTypeId": true,
+        "typeScript": {
+          "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+          "hashType": "type",
+          "args": "0x2dbad8612bdb3e511913ec90914005d597543cef69033064f80a03740a1546a7"
+        }
+      },
+      "ckboostPointsUdt": {
+        "transactionHash": "0xd006b31cfd6a5360f607ac067590a88b10847ecea84ccde11788493b7eeb3e3f",
+        "index": "0x0",
+        "typeHash": "0xfcb4b762e3222b603771811b8abe6b054a480a0f5d8011fd9fff266d72189a5e",
+        "dataHash": "0xb61c56ff5d0b9d036f0db63d67ec9cf9d8cb62a20d9de1830659b92261bb150b",
+        "contractName": "ckboostPointsUdt",
+        "contractSize": 138784,
+        "isTypeId": true
+      },
+      "ckboostFundingLock": {
+        "transactionHash": "0xac10efadd9ddcc24e556de98641b835f3f647e5eb7ed27dc0ed235db78d9a645",
+        "index": "0x0",
+        "typeHash": "0x02d6e4938526bcdc5a692f2f2f8a79373beb76b7e7b7588b34a3861fe0219707",
+        "dataHash": "0xa9f77bfb13a10d831c9f8be43395f4b90c0803ae95eef71cae6ff5b89eca3e76",
+        "contractName": "ckboostFundingLock",
+        "contractSize": 129632,
+        "isTypeId": true,
+        "typeScript": {
+          "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+          "hashType": "type",
+          "args": "0x95530e16d6732d66dfd4f7ef069f6dc5960c2ece77148ca369c86ffbb0436ce7"
+        }
+      },
+      "ckboostTippingType": {
+        "transactionHash": "0x4f2a52c1a83b956c8bfa04b5216fb2b70831547f68ad6f9e3d929c8d36e380cd",
+        "index": "0x1",
+        "typeHash": "0xbd7ab8605983bf0e85ad027649cede7033891a64dda60edc56e7548797094237",
+        "dataHash": "0x96befee8e44fa17bbdf33ab69be47e5071ce6bab89c67b237666d0146ed7cd25",
+        "contractName": "ckboostTippingType",
+        "contractSize": 160616,
+        "isTypeId": true,
+        "typeScript": {
+          "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+          "hashType": "type",
+          "args": "0xa536d278dc2441993c682fb5b2df94e17fee6e5e1b0094ed160802bc3b1b63ea"
+        }
+      },
+      "ckboostAchievementType": {
+        "transactionHash": "0x0991236377af51673670f90acc65de6ba82d1bc98ca7c755f498e34bfabfac7e",
+        "index": "0x0",
+        "typeHash": "0x7130876c4a85364fc964fd5677632b6c174d10bcd3bc9ab8323d66f709c99f98",
+        "dataHash": "0xf50e78e33b54910a69a637464d9ffdb8d759d614d47fbde1f67776b7906507e9",
+        "contractName": "ckboostAchievementType",
+        "contractSize": 315872,
+        "isTypeId": true
+      },
+      "ckboostProtocolLock": {
+        "transactionHash": "0x4f2a52c1a83b956c8bfa04b5216fb2b70831547f68ad6f9e3d929c8d36e380cd",
+        "index": "0x0",
+        "typeHash": "0xe91b5a78463c293318331c21d372e031eb9ffad87b379fbe0563222fcdd28815",
+        "dataHash": "0x5e5df69eec8e7874d049ee64816bd8ffb859d3cfcd46e06bf52448216c89bb5e",
+        "contractName": "ckboostProtocolLock",
+        "contractSize": 211712,
+        "isTypeId": true,
+        "typeScript": {
+          "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+          "hashType": "type",
+          "args": "0x06661a546d171ae6f280f3f1363070c7d1e7ad7dc1032d566c7b16f804d57ab4"
+        }
+      },
+      "ckboostCampaignType": {
+        "transactionHash": "0x55d9616be2b38a4b120a3463cd0c7e312279a0daa58a1d457548f899cd24741c",
+        "index": "0x1",
+        "typeHash": "0x9004d12f500e558df19c14e08907e014dbfc50ae249500bb5c389f883a1487d2",
+        "dataHash": "0xa78cadf39de92a75ae34be118d9dcd270539b7e05a74bf3cbb4c658567346cfb",
+        "contractName": "ckboostCampaignType",
+        "contractSize": 261424,
+        "isTypeId": true,
+        "typeScript": {
+          "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+          "hashType": "type",
+          "args": "0xfe4dcdc1378be473b33321f30db589d220a2947a0156aa41e809af6f1cae5027"
+        }
+      },
+      "ckboostUserLock": null
+    }
+  },
+  "claimablePool": {
+    "transactionHash": "0x96194f05b7c341fbe0d865129f8f3a2f50c62981afd9fac698d58237d710d6c0",
+    "index": "0x0",
+    "typeHash": "0x458cacb13a3c40e6d046468e7fe3f5c2c93f0581062e269dc9ffec4858346cb6",
+    "dataHash": "0x07aace477ec2a6a11c108037be54bb3ecc2cd003b5db6a5e1a4adf3a5c403fb1",
+    "contractName": "claimablePoolLock",
+    "contractSize": 56600,
+    "isTypeId": true
+  },
+  "adminRegistry": {
+    "schema": "ckboost-admin-registry-deployment/v1",
+    "network": "testnet",
+    "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+    "typeScript": {
+      "codeHash": "0x12a5aa7950a17c8b11d28fdffad7c7cdf699811291437ad87826b422392e39d5",
+      "hashType": "type",
+      "args": "0x980c906dab1f1198e9cb615ac321cb69ac703945c5983de9e4b4c40139ea778c4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034"
+    },
+    "codeTypeScript": {
+      "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+      "hashType": "type",
+      "args": "0x1bb84afb19df55b005fb583be080d712c56382710c984eb62c30da630306c7bc"
+    },
+    "codeDataHash": "0x19e35c5c748321bf99de22275e173cefd81278cd33b76d5be1a84136cf638cc7"
+  },
+  "adminTipping": {
+    "schema": "ckboost-admin-tipping-deployment/v1",
+    "network": "testnet",
+    "releaseId": "ckboost-admin-tipping-v1-registry-97e23b14",
+    "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+    "registryTypeHash": "0x97e23b14d33e0445c1eac09f1948e2c3652547bfbb7fb7db56978f48baff9690",
+    "scripts": {
+      "protocolLock": {
+        "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+        "hashType": "type",
+        "args": "0x06661a546d171ae6f280f3f1363070c7d1e7ad7dc1032d566c7b16f804d57ab4"
+      },
+      "tippingType": {
+        "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+        "hashType": "type",
+        "args": "0xa536d278dc2441993c682fb5b2df94e17fee6e5e1b0094ed160802bc3b1b63ea"
+      },
+      "fundingLock": {
+        "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+        "hashType": "type",
+        "args": "0x95530e16d6732d66dfd4f7ef069f6dc5960c2ece77148ca369c86ffbb0436ce7"
+      }
+    }
+  },
+  "reviewerAuthorization": {
+    "schema": "ckboost-reviewer-authorization/v2",
+    "releaseId": "ckboost-campaign-reviewer-release/v2",
+    "transactionHash": "0x55d9616be2b38a4b120a3463cd0c7e312279a0daa58a1d457548f899cd24741c",
+    "blockNumber": "0x163c840",
+    "revisionHash": "0x5291941ea93d4c006e6586d9f81bca2791995ce14cbe09809d8f75754bf01a83",
+    "codes": [
+      {
+        "name": "ckboostProtocolLock",
+        "transactionHash": "0x55d9616be2b38a4b120a3463cd0c7e312279a0daa58a1d457548f899cd24741c",
+        "index": "0x0",
+        "typeHash": "0xe91b5a78463c293318331c21d372e031eb9ffad87b379fbe0563222fcdd28815",
+        "dataHash": "0x968d212637d45cd7fbbc4247b4f2df3e58e95d1f0cfd2f33b117a2d4f2ab29e0",
+        "byteLength": 218304
+      },
+      {
+        "name": "ckboostCampaignType",
+        "transactionHash": "0x55d9616be2b38a4b120a3463cd0c7e312279a0daa58a1d457548f899cd24741c",
+        "index": "0x1",
+        "typeHash": "0x9004d12f500e558df19c14e08907e014dbfc50ae249500bb5c389f883a1487d2",
+        "dataHash": "0xa78cadf39de92a75ae34be118d9dcd270539b7e05a74bf3cbb4c658567346cfb",
+        "byteLength": 261424
+      }
+    ]
+  },
+  "communityAuthorization": {
+    "releaseId": "ckboost-community-tipping-v2-registry-97e23b14-compact",
+    "transactionHash": "0x4f2a52c1a83b956c8bfa04b5216fb2b70831547f68ad6f9e3d929c8d36e380cd",
+    "blockNumber": "0x164c820",
+    "revisionHash": "0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7",
+    "codes": [
+      {
+        "name": "ckboostProtocolLock",
+        "transactionHash": "0x4f2a52c1a83b956c8bfa04b5216fb2b70831547f68ad6f9e3d929c8d36e380cd",
+        "index": "0x0",
+        "typeHash": "0xe91b5a78463c293318331c21d372e031eb9ffad87b379fbe0563222fcdd28815",
+        "dataHash": "0x5e5df69eec8e7874d049ee64816bd8ffb859d3cfcd46e06bf52448216c89bb5e",
+        "byteLength": 211712
+      },
+      {
+        "name": "ckboostTippingType",
+        "transactionHash": "0x4f2a52c1a83b956c8bfa04b5216fb2b70831547f68ad6f9e3d929c8d36e380cd",
+        "index": "0x1",
+        "typeHash": "0xbd7ab8605983bf0e85ad027649cede7033891a64dda60edc56e7548797094237",
+        "dataHash": "0x96befee8e44fa17bbdf33ab69be47e5071ce6bab89c67b237666d0146ed7cd25",
+        "byteLength": 160616
+      },
+      {
+        "name": "ckboostFundingLock",
+        "transactionHash": "0x4f2a52c1a83b956c8bfa04b5216fb2b70831547f68ad6f9e3d929c8d36e380cd",
+        "index": "0x2",
+        "typeHash": "0x02d6e4938526bcdc5a692f2f2f8a79373beb76b7e7b7588b34a3861fe0219707",
+        "dataHash": "0x2f1d854b8d38789d97c111e11278f7956ed57dc8a6fd5ddb7bebd7d1ec4d161c",
+        "byteLength": 110312
+      }
+    ]
+  },
+  "leaderboardClaim": {
+    "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+    "protocolHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+    "typeScript": {
+      "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+      "hashType": "type",
+      "args": "0x5fd97339a6b7b253ac90057c6cd15032ba1e8d093d3d6df512e547a936fcff70"
+    },
+    "outPoint": {
+      "txHash": "0x4f2a52c1a83b956c8bfa04b5216fb2b70831547f68ad6f9e3d929c8d36e380cd",
+      "index": "0x3"
+    },
+    "dataHash": "0x3b1d4ec66f6fcf30ec871f19014c94091f420d1031e93f13976a44451a960a83",
+    "byteLength": 27008
+  },
+  "fundingReclaim": {
+    "transactionHash": "0xac10efadd9ddcc24e556de98641b835f3f647e5eb7ed27dc0ed235db78d9a645",
+    "index": "0x0",
+    "typeHash": "0x02d6e4938526bcdc5a692f2f2f8a79373beb76b7e7b7588b34a3861fe0219707",
+    "dataHash": "0xa9f77bfb13a10d831c9f8be43395f4b90c0803ae95eef71cae6ff5b89eca3e76",
+    "parentRevisionHash": "0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7",
+    "revisionHash": "0x84c87f15bb874c15a8f0596823ad835238cbd861b746da2b9b0fbf0b5c6b3b44",
+    "blockNumber": "23439031",
+    "byteLength": 129632
+  },
+  "sources": {
+    "protocolManifest": {
+      "protocolLockScript": {
+        "codeHash": "0xe91b5a78463c293318331c21d372e031eb9ffad87b379fbe0563222fcdd28815",
+        "hashType": "type",
+        "args": "0x4c0000000c0000002c000000f3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b2451924eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034"
+      }
+    },
+    "adminUpgradeBundle": {
+      "financial": {
+        "protocolLock": {
+          "transactionHash": "0xc6acb017d2d77dd7e40e92eceaecd4b3e56320b90b403db543fa66e3509fb35a",
+          "index": "0x0",
+          "typeHash": "0xe91b5a78463c293318331c21d372e031eb9ffad87b379fbe0563222fcdd28815",
+          "dataHash": "0xab9aef1ecc866c6d2cca7957b95930fdc4ec11212279796f49517d65db13b649"
+        },
+        "tippingType": {
+          "transactionHash": "0xc6acb017d2d77dd7e40e92eceaecd4b3e56320b90b403db543fa66e3509fb35a",
+          "index": "0x1",
+          "typeHash": "0xbd7ab8605983bf0e85ad027649cede7033891a64dda60edc56e7548797094237",
+          "dataHash": "0x82dfcecb9d7e2ed2c0407a92fbdb0fc793875b747b05510711a9f4d5ef4f7049"
+        },
+        "fundingLock": {
+          "transactionHash": "0xc6acb017d2d77dd7e40e92eceaecd4b3e56320b90b403db543fa66e3509fb35a",
+          "index": "0x2",
+          "typeHash": "0x02d6e4938526bcdc5a692f2f2f8a79373beb76b7e7b7588b34a3861fe0219707",
+          "dataHash": "0x62a328ce7a7d0ff273d7696c4bdc43254dd1cb611fdf94fbc2ec3c71f16cc389"
+        }
+      }
+    },
+    "fundingUpgradeBundle": {
+      "parentRevisionHash": "0x0673ed0f54bb51f7f2a0d711e30206707d2d657eabb549d23618972fa00963f7"
+    }
+  }
+}

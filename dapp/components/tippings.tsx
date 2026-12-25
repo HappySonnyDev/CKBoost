@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,14 +34,27 @@ const parseBigInt = (value: ccc.NumLike | undefined | null): bigint => {
 };
 
 export function Tippings() {
-  const { tippings: contextTippings, isLoading, error } = useTippingsData();
+  const { tippings: contextTippings, isLoading, error, readScope } = useTippingsData();
   const { updateTipping } = useTippingContext();
   const { isAdmin, isEndorser, protocolData, endorserResolver } = useProtocol();
   const signer = ccc.useSigner();
   const { toast } = useToast();
   const searchParams = useSearchParams();
 
-  const [tippings, setTippings] = useState<TippingInfo[]>(contextTippings);
+  const [localTippings, setLocalTippings] = useState<{scope: object | null; source: TippingInfo[]; rows: TippingInfo[]} | null>(null);
+  const currentRead = useRef({scope: readScope, source: contextTippings});
+  currentRead.current = {scope: readScope, source: contextTippings};
+  // The authoritative context is always the base. Local interaction patches
+  // apply only to that exact read, never a previous wallet/protocol's same ID.
+  const tippings = localTippings?.scope === readScope && localTippings.source === contextTippings ? localTippings.rows : contextTippings;
+  const setTippings = (update: React.SetStateAction<TippingInfo[]>) => {
+    if (currentRead.current.scope !== readScope || currentRead.current.source !== contextTippings) return;
+    setLocalTippings(previous => {
+      if (currentRead.current.scope !== readScope || currentRead.current.source !== contextTippings) return previous;
+      const rows = previous?.scope === readScope && previous.source === contextTippings ? previous.rows : contextTippings;
+      return {scope: readScope, source: contextTippings, rows: typeof update === "function" ? update(rows) : update};
+    });
+  };
   const [searchTerm, setSearchTerm] = useState("");
   const [viewerLockHash, setViewerLockHash] = useState<string | null>(null);
   const tippingRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -72,14 +86,10 @@ export function Tippings() {
         if (!id || !targetEventId) return null;
         return { id, targetEventId };
       })
-      .filter((x): x is { id: string; targetEventId: string } => !!x);
+      .filter((x): x is { id: ccc.Hex; targetEventId: string } => !!x);
   }, [tippings]);
 
   const { stats: socialStats } = useSocialInteractions(tippingSocialInputs);
-
-  useEffect(() => {
-    setTippings(contextTippings);
-  }, [contextTippings]);
 
   useEffect(() => {
     let cancelled = false;
@@ -415,12 +425,12 @@ export function Tippings() {
       {/* Header Actions */}
       <div className="flex items-center justify-between">
         <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-500 dark:text-gray-400 w-4 h-4" />
+          <Search className="pointer-events-none absolute z-10 left-3 top-1/2 transform -translate-y-1/2 text-gray-500 dark:text-gray-400 w-4 h-4" />
           <Input
             placeholder="Search proposals..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10 bg-white dark:bg-[#1b1b1b] border-gray-300 dark:border-[#535353] text-gray-900 dark:text-white placeholder:text-gray-500 dark:placeholder:text-gray-400"
+            className="pl-10 text-sm bg-white dark:bg-[#1b1b1b] border-gray-300 dark:border-[#535353] text-gray-900 dark:text-white placeholder:text-gray-500 dark:placeholder:text-gray-400"
           />
         </div>
         <Link href="/tipping/propose-tipping">
@@ -435,7 +445,7 @@ export function Tippings() {
 
       {isLoading && (
         <div className="text-center text-gray-600 dark:text-gray-400 py-6">
-          Loading proposals…
+          <LoadingSkeleton label="Loading proposals…" lines={3} />
         </div>
       )}
 

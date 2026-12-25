@@ -1,0 +1,100 @@
+.crop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ckb-space-16);
+  width: 100%;
+  min-width: 0;
+}
+.stage {
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  padding: 24px min(24px, 5%);
+  background: var(--ckb-background-raised);
+  border-radius: var(--ckb-radius-8);
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.stage:active { cursor: grabbing; }
+.stage:focus-visible, .zoom input:focus-visible {
+  outline: 2px solid var(--ckb-focus-ring);
+  outline-offset: 2px;
+}
+.circle {
+  width: min(272px, 100%);
+  aspect-ratio: 1;
+  position: relative;
+  pointer-events: none;
+}
+.circle canvas {
+  position: absolute;
+  width: 200%;
+  height: 150%;
+  max-width: none;
+  top: -25%;
+  left: -50%;
+}
+.circle::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid white;
+  box-shadow: 0 0 0 600px color-mix(in srgb, var(--ckb-background-raised) 36%, transparent);
+}
+.zoom {
+  display: grid;
+  grid-template-columns: max(36px, 14%) minmax(0, 1fr) max(36px, calc(14% - 3.5px));
+  align-items: center;
+  color: var(--ckb-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.zoom span { text-align: right; }
+.range {
+  --thumb: 16px;
+  position: relative;
+  display: grid;
+}
+.range::before {
+  content: "";
+  position: absolute;
+  inset-inline: calc(var(--thumb) / 2);
+  top: calc(50% - 2px);
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--ckb-focus-ring) var(--progress), var(--ckb-border-strong) var(--progress));
+}
+.zoom input {
+  position: relative;
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  width: 100%;
+  height: 28px;
+  min-width: 0;
+  cursor: pointer;
+  background: transparent;
+}
+.zoom input::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--thumb);
+  height: var(--thumb);
+  background: var(--ckb-text-primary);
+  border-radius: 50%;
+}
+.zoom input::-moz-range-thumb {
+  width: var(--thumb);
+  height: var(--thumb);
+  border: none;
+  background: var(--ckb-text-primary);
+  border-radius: 50%;
+}
+@media (pointer: coarse) {
+  .zoom input { height: 44px; }
+  .range { --thumb: 20px; }
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Card,
@@ -336,11 +337,8 @@ export function SubmissionsTab({
     return (
       <div className="flex items-center justify-center py-12">
         <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4" />
           <p className="text-muted-foreground">
-            {isServiceLoading
-              ? "Loading campaign..."
-              : "Loading submissions..."}
+            <LoadingSkeleton label="Loading submissions" lines={4} />
           </p>
         </div>
       </div>

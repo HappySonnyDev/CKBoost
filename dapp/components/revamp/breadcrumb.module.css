@@ -1,0 +1,29 @@
+.trail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 24px;
+  margin-bottom: 24px;
+  color: var(--ckb-text-secondary);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.trail > a, .trail > button {
+  color: var(--ckb-text-link);
+  text-decoration: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.trail > :is(a,button):hover { text-decoration: underline; }
+.chevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: var(--ckb-text-muted);
+  mask: url('/assets/revamp/profile-breadcrumb.svg') center / contain no-repeat;
+}

@@ -1,0 +1,7 @@
+@import "tailwindcss/preflight.css";
+body {background:#10101c; color:#f6f5ff; font-family:"Cabinet Grotesk",sans-serif}
+button:not(:disabled){cursor:pointer}
+.qa-missing {padding:48px; text-align:center}
+.qa-missing h1 {font-size:24px;margin-bottom:16px}
+#qa-notice {display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px 12px;text-align:center;padding:6px 12px;background:#282352;color:#ece9ff;font:13px/1.5 system-ui,sans-serif}
+#qa-notice strong {color:#b6fcdf}

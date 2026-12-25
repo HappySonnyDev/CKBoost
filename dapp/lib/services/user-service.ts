@@ -31,6 +31,8 @@ import {
 
 const log = createScopedLogger("UserService");
 
+type VerificationProgress = (phase: "verifying" | "signing") => void;
+
 export type ClaimPointsOptions = {
   pointsInputCell?: ccc.Cell;
 };
@@ -146,7 +148,8 @@ export class UserService {
    */
   private async sendTransactionWithSignatureForProxyAuthentication(
     signer: ccc.Signer,
-    baseDraftTx: ccc.Transaction
+    baseDraftTx: ccc.Transaction,
+    progress?: VerificationProgress
   ): Promise<ccc.Hex> {
     await injectProxyAuthenticationCell(signer, baseDraftTx);
     await baseDraftTx.completeInputsByCapacity(signer);
@@ -186,6 +189,7 @@ export class UserService {
     await baseDraftTx.completeFeeBy(signer);
     log.log("baseDraftTx after completeFeeBy", ccc.stringify(baseDraftTx));
 
+    progress?.("verifying");
     const resp = await fetch("/api/telegram-authenticate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -227,6 +231,7 @@ export class UserService {
       ccc.stringify(authenticatedTx)
     );
     log.log("authenticatedTx after signing", ccc.stringify(authenticatedTx));
+    progress?.("signing");
     const txHash = await signer.sendTransaction(authenticatedTx);
     registerPendingTransaction(txHash, {
       label: "Proxy authenticated update",
@@ -1059,7 +1064,7 @@ export class UserService {
    */
   private async createUserWithVerification(
     userVerificationData: ckboost.types.UserVerificationDataLike,
-    options?: { profileEntries?: ccc.BytesLike[] }
+    options?: { profileEntries?: ccc.BytesLike[]; progress?: VerificationProgress }
   ): Promise<ccc.Hex> {
     await this.ensureDeploymentInfo();
 
@@ -1150,7 +1155,8 @@ export class UserService {
     const txHash =
       await this.sendTransactionWithSignatureForProxyAuthentication(
         this.signer,
-        createTx
+        createTx,
+        options?.progress
       );
 
     return txHash;
@@ -1185,7 +1191,7 @@ export class UserService {
     };
   }
 
-  async createUserProfile(displayName: string): Promise<ccc.Hex> {
+  async createUserProfile(displayName: string, progress?: VerificationProgress): Promise<ccc.Hex> {
     const trimmed = displayName.trim();
     if (!trimmed) {
       throw new Error("Display name is required");
@@ -1210,10 +1216,11 @@ export class UserService {
 
     return this.createUserWithVerification(verificationData, {
       profileEntries,
+      progress,
     });
   }
 
-  async updateProfileDisplayName(displayName: string): Promise<ccc.Hex> {
+  async updateProfileDisplayName(displayName: string, progress?: VerificationProgress): Promise<ccc.Hex> {
     const trimmed = displayName.trim();
     if (!trimmed) {
       throw new Error("Display name is required");
@@ -1229,7 +1236,7 @@ export class UserService {
       log.log(
         "No existing user found while updating display name, creating profile first"
       );
-      return this.createUserProfile(trimmed);
+      return this.createUserProfile(trimmed, progress);
     }
 
     const userCell = await fetchUserByTypeId(
@@ -1296,7 +1303,8 @@ export class UserService {
     const txHash =
       await this.sendTransactionWithSignatureForProxyAuthentication(
         this.signer,
-        updateTx
+        updateTx,
+        progress
       );
 
     log.log("User display name updated", {
@@ -1373,7 +1381,7 @@ export class UserService {
     }
 
     this.addPointsUdtCellDep(tx);
-    addClaimablePoolLockCellDep(tx);
+    addClaimablePoolLockCellDep(tx, poolCells);
 
     const claimedAmountHex = ccc.numToBytes(claimedAmount, 16);
     const existingPointsCell =
@@ -1466,7 +1474,7 @@ export class UserService {
       throw new Error("No claimable entries found for the current signer");
     }
 
-    addClaimablePoolLockCellDep(tx);
+    addClaimablePoolLockCellDep(tx, poolCells);
 
     if (poolType) {
       await options.addUdtCellDeps?.(tx, poolType);
@@ -1599,7 +1607,8 @@ export class UserService {
   // This function should act as a router
   async updateVerificationData(
     userVerificationData: ckboost.types.UserVerificationDataLike,
-    tx?: ccc.Transaction
+    tx?: ccc.Transaction,
+    progress?: VerificationProgress
   ): Promise<ccc.Hex> {
     // Ensure deployment info is loaded
     await this.ensureDeploymentInfo();
@@ -1617,7 +1626,7 @@ export class UserService {
 
     if (!existingUser || !existingUser.typeId) {
       log.log("No user found, creating before verification update");
-      return this.createUserWithVerification(userVerificationData);
+      return this.createUserWithVerification(userVerificationData, {progress});
     }
 
     // Fetch the live user cell for script args
@@ -1675,7 +1684,8 @@ export class UserService {
     const txHash =
       await this.sendTransactionWithSignatureForProxyAuthentication(
         this.signer,
-        updateTx
+        updateTx,
+        progress
       );
 
     log.log("User verification data updated", {
@@ -1690,7 +1700,8 @@ export class UserService {
    * Update user verification data (Telegram)
    */
   async updateTelegramVerification(
-    telegramVerificationData: TelegramVerificationData
+    telegramVerificationData: TelegramVerificationData,
+    progress?: VerificationProgress
   ): Promise<ccc.Hex> {
     // Ensure deployment info is loaded
     await this.ensureDeploymentInfo();
@@ -1714,7 +1725,7 @@ export class UserService {
           JSON.stringify(identity_verification_data),
           "utf8"
         ),
-      });
+      }, {progress});
     }
 
     // Fetch current user cell
@@ -1809,7 +1820,7 @@ export class UserService {
       this.userInstance = userInstanceWithScript;
     }
     const txHash = await this.updateVerificationData(
-      updatedIdentityVerificationDataLike
+      updatedIdentityVerificationDataLike, undefined, progress
     );
 
     return txHash;

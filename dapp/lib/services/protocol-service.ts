@@ -4,10 +4,7 @@
 import { ccc, ssri } from "@ckb-ccc/connector-react";
 import {
   type ProtocolDataLike,
-  CampaignDataLike,
-  ConnectedTypeID,
   ProtocolData,
-  TippingDataLike,
 } from "ssri-ckboost/types";
 import { ProtocolMetrics, ProtocolTransaction } from "../types/protocol";
 import {
@@ -15,6 +12,7 @@ import {
   fetchProtocolCellByOutPoint,
 } from "../ckb/protocol-cells";
 import { Protocol } from "ssri-ckboost";
+import {guardPrivilegedActorSigner,retainOutputCapacityFloor} from "ssri-ckboost";
 import { deploymentManager } from "../ckb/deployment-manager";
 import { sendTransactionWithFeeRetry } from "../ckb/transaction-wrapper";
 import { createScopedLogger } from "ssri-ckboost";
@@ -28,8 +26,10 @@ export class ProtocolService {
   private client: ccc.Client;
   private signer?: ccc.Signer;
   private protocol?: Protocol;
+  private transactionOptions: {allowFeeRetry?:boolean};
 
-  constructor(clientOrSigner: ccc.Client | ccc.Signer) {
+  constructor(clientOrSigner: ccc.Client | ccc.Signer,transactionOptions:{allowFeeRetry?:boolean}={}) {
+    this.transactionOptions=transactionOptions;
     // Check if it's a signer (has getRecommendedAddress method)
     if ("getRecommendedAddress" in clientOrSigner) {
       this.signer = clientOrSigner as ccc.Signer;
@@ -74,7 +74,7 @@ export class ProtocolService {
     }
   }
 
-  async updateProtocol(updatedData: ProtocolDataLike): Promise<ccc.Hex> {
+  async updateProtocol(updatedData: ProtocolDataLike, reviewDependencies: readonly ccc.OutPoint[] = [], decisionInput?: ccc.Cell): Promise<ccc.Hex> {
     if (!this.signer) {
       throw new Error("Signer is required to update protocol");
     }
@@ -85,11 +85,22 @@ export class ProtocolService {
       );
     }
 
+    const actorLock=(await this.signer.getRecommendedAddressObj()).script;
+    const previous=await fetchProtocolCell(this.client);
+    const preserved=new Set<number>();
     // Create the transaction using the SDK
     const { res: tx } = await this.protocol.updateProtocol(
       this.signer,
       updatedData
     );
+    // A review can depend on live records that this update must not consume.
+    for (const outPoint of reviewDependencies) tx.addCellDeps({outPoint, depType:"code"});
+    if (decisionInput) {
+      if (decisionInput.cellOutput.type || decisionInput.outputData !== "0x" || !decisionInput.cellOutput.lock.eq(actorLock)) {
+        throw Error("The campaign decision input must be plain Admin capacity.");
+      }
+      if (!tx.inputs.some(i => i.previousOutput.eq(decisionInput.outPoint))) tx.addInput(decisionInput);
+    }
 
     // Ensure protocol output capacity matches updated data using CCC factory
     try {
@@ -109,6 +120,8 @@ export class ProtocolService {
               { lock: out.lock, type: out.type },
               tx.outputsData[i] as ccc.HexLike
             );
+            retainOutputCapacityFloor(tx,i,previous?.cellOutput.capacity??0);
+            preserved.add(i);
           }
         }
       }
@@ -138,7 +151,7 @@ export class ProtocolService {
     }
 
     // Complete fees and send transaction with automatic retry
-    const txHash = await sendTransactionWithFeeRetry(this.signer, tx);
+    const txHash = await sendTransactionWithFeeRetry(guardPrivilegedActorSigner(this.signer,actorLock.hash()), tx,{...this.transactionOptions,preserveOutputCapacityIndices:preserved});
 
     log.info("Protocol updated, tx:", txHash);
     return txHash;

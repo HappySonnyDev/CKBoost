@@ -1,0 +1,28 @@
+{
+  "schema": "ckboost-qa-reviewer-access-deployment/v2",
+  "network": "testnet",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "revisionHash": "0x5291941ea93d4c006e6586d9f81bca2791995ce14cbe09809d8f75754bf01a83",
+  "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "transactionHash": "0x55d9616be2b38a4b120a3463cd0c7e312279a0daa58a1d457548f899cd24741c",
+  "blockNumber": "0x163c840",
+  "confirmedAtLeast": 13,
+  "codes": [
+    {
+      "name": "ckboostProtocolLock",
+      "typeHash": "0xe91b5a78463c293318331c21d372e031eb9ffad87b379fbe0563222fcdd28815",
+      "index": "0x0",
+      "dataHash": "0x968d212637d45cd7fbbc4247b4f2df3e58e95d1f0cfd2f33b117a2d4f2ab29e0",
+      "byteLength": 218304,
+      "capacityShannons": "21843200000000"
+    },
+    {
+      "name": "ckboostCampaignType",
+      "typeHash": "0x9004d12f500e558df19c14e08907e014dbfc50ae249500bb5c389f883a1487d2",
+      "index": "0x1",
+      "dataHash": "0xa78cadf39de92a75ae34be118d9dcd270539b7e05a74bf3cbb4c658567346cfb",
+      "byteLength": 261424,
+      "capacityShannons": "26155200000000"
+    }
+  ]
+}

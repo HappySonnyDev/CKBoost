@@ -181,13 +181,18 @@ export const handler: Handler = async (event, context) => {
     limit,
   });
 
+  // These optional runtime extensions are absent from the base Lambda context.
+  const runtime = context as typeof context & {
+    caches?: {default?: unknown};
+    waitUntil?: (task: Promise<unknown>) => void;
+  };
   const cacheBinding =
-    (context?.caches as { default?: unknown } | undefined)?.default ??
-    context?.caches ??
+    runtime?.caches?.default ??
+    runtime?.caches ??
     null;
   const waitUntil =
-    typeof context?.waitUntil === "function"
-      ? context.waitUntil.bind(context)
+    typeof runtime?.waitUntil === "function"
+      ? runtime.waitUntil.bind(runtime)
       : null;
 
   if (action === "invalidate") {

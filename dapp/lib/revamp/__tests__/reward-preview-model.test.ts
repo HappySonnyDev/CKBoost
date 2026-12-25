@@ -1,0 +1,8 @@
+import {initialPreviewAwards,previewAwardsTotal,previewAwardText,previewCsv} from "../reward-preview-model";
+describe("Offline Reward UI calculations",()=>{
+ it("keeps same-award totals exact and separates Mainnet from Testnet",()=>{const quests=initialPreviewAwards();quests[0].same.points="400";quests[0].same.amount="0.00000001";quests[0].same.extra=[{asset:"ckb-mainnet",amount:"150"}];const total=previewAwardsTotal(quests);expect(total.valid).toBe(true);expect(total.points).toBe(800n);expect([...total.assets]).toEqual([["ckb-testnet",2n],["ckb-mainnet",30000000000n]]);});
+ it("counts ranked awards once per selected winner and allows Points-only",()=>{const quests=initialPreviewAwards();quests[0].ranked=true;Object.values(quests[0].placements).forEach(award=>award.token=false);const total=previewAwardsTotal(quests);expect(total.points).toBe(800n);expect(total.assets.size).toBe(0);expect(total.valid).toBe(true);});
+ it("blocks malformed and overflowing draft bonuses",()=>{const quests=initialPreviewAwards();quests[0].same.amount="1e3";expect(previewAwardsTotal(quests).valid).toBe(false);quests[0].same.amount="184467440737.09551615";expect(previewAwardsTotal(quests).valid).toBe(false);quests[0].same.points="-1";expect(previewAwardsTotal(quests).valid).toBe(false);});
+ it("preserves explicit organizer-paid Mainnet labels",()=>{const text=previewAwardText({points:"100",asset:"ckb-mainnet",amount:"200",token:true});expect(text).toBe("100 Points + 200 CKB (Mainnet)");});
+ it("exports sample CSV with escaped quotes and formula prefixes",()=>{expect(previewCsv([["=SUM(1,2)",'A "quoted" name']])).toBe('"\'=SUM(1,2)","A ""quoted"" name"');});
+});

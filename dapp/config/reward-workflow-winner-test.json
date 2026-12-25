@@ -1,0 +1,23 @@
+{
+  "schema": "ckboost-reward-workflow-winner-acceptance/v1",
+  "purpose": "qaudt-winners-2026-12-10",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "codeDataHash": "0x517a53ef3394b0b4c68374040c5993ea4891c83771960cd9d06394a6991b5359",
+  "campaignTypeId": "0xff295d5a660349f418520e155912226932d7d7da7e7b8950e49815557e2c4dd4",
+  "campaignTypeHash": "0x9ef463938a99175f2ac483d23ec6e2f9674b575fd8d7d9070a573061a5f882f4",
+  "campaignType": "0x810000001000000030000000310000009004d12f500e558df19c14e08907e014dbfc50ae249500bb5c389f883a1487d2014c0000004c0000000c0000002c000000ff295d5a660349f418520e155912226932d7d7da7e7b8950e49815557e2c4dd44eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "ownerLockHash": "0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192",
+  "initializationSeed": {
+    "txHash": "0xe6fd0e455f5e821075cc2b6677d3bbe1d26dd4faa69972d093cea9cc42e246d5",
+    "index": "3"
+  },
+  "plannedDepositUnits": "10",
+  "plannedWinner": {
+    "quest": 1,
+    "user": "0x2b4edda2ea0ee0e5e2219e8573ad681ae4ee128d33cc2b0d1f9ead5720101c18",
+    "rank": 1,
+    "amountUnits": "5",
+    "mainnetCkbShannons": "0"
+  }
+}

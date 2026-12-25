@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 moleculec = "0.9.0"
 
 [dependencies]
+ckboost-reviewer-access = { path = "../../reviewer-access" }
 ckb-std = { version = "0.16.4", default-features = false, features = ["allocator", "ckb-types", "dummy-atomic"] }
 molecule = { version = "0.8.0", default-features = false, features = ["bytes_vec"] }
 ckb-ssri-std = { version = "0.0.1" }

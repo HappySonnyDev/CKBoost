@@ -1,0 +1,14 @@
+{
+  "campaignTypeId": "0x0c96d00224d5a9a0c46ae923707544a3fc6dd42a0eb37b705f45ed0a59b79ac1",
+  "campaignTypeHash": "0x31295da7b34427a95f3afe3607e8cbc47584daa7e81ac70749e707bfee1fc5b1",
+  "ownerLockHash": "0xfe1b4fb7a8166ec88a374f8ce32ee841251d993e294c1769b8742f2916292335",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "codeDataHash": "0x517a53ef3394b0b4c68374040c5993ea4891c83771960cd9d06394a6991b5359",
+  "initializationSeed": {
+    "txHash": "0xd334a8fbbfc33c98b83516c8408a0b0478c393c63aaa1e26188116e8bf6638d5",
+    "index": 1
+  },
+  "seedCapacityShannons": "403099288750",
+  "stateTypeHash": "0xf2b478d292b1bb310545fd6a5c1368c1c65c986025ef4e6bf62110c2295adef8"
+}

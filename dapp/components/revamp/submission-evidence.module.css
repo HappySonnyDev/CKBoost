@@ -1,0 +1,40 @@
+.card { display: flex; flex-direction: column; gap: 16px; width: 100%; min-width: 0; padding: 16px; border: 1px solid var(--ckb-border-subtle); border-radius: 8px; background: var(--ckb-background-canvas); color: var(--ckb-text-primary); }
+.card h3 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 700; }
+.responses { background: var(--ckb-background-surface); overflow-wrap: anywhere; }
+.responses h3:not(:first-child) { border-top: 1px solid var(--ckb-border-subtle); padding-top: 16px; }
+.field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fieldHeader { display: flex; align-items: center; gap: 16px; }
+.number { display: grid; place-items: center; flex: 0 0 32px; height: 32px; border-radius: 4px; background: var(--ckb-background-subtle); color: var(--ckb-text-secondary); font: 500 12px/16px 'CKBoost Pixelify', monospace; }
+.prompt { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 4px; }
+.fieldTitle { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.field h4 { margin: 0; min-width: 0; font-size: 16px; line-height: 24px; font-weight: 700; }
+.field .kind { background: var(--ckb-background-subtle); color: var(--ckb-text-secondary); border: 0; }
+.prompt p { margin: 0; font-size: 14px; line-height: 20px; color: var(--ckb-text-secondary); white-space: pre-wrap; }
+.response { min-width: 0; padding-left: 48px; }
+.response .answer { background: var(--ckb-background-surface); color: var(--ckb-text-primary); }
+.response[data-kind="text"] .answer { min-height: 112px; }
+.response .answer a { color: inherit; text-decoration: none; }
+.response .answer a:hover, .response .answer a:focus-visible { color: var(--ckb-text-link); text-decoration: underline; }
+.answer { display: block; min-height: 40px; padding: 8px 16px; border: 1px solid var(--ckb-border-subtle); border-radius: 8px; background: var(--ckb-background-subtle); color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.longAnswer { min-height: 60px; }
+.answer a, .event a { color: var(--ckb-text-link); text-decoration: underline; }
+.image { display: block; max-width: 100%; max-height: 320px; object-fit: contain; margin-top: 12px; }
+.row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.muted { color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; margin: 0; }
+.event { display: flex; flex-direction: column; gap: 8px; font-size: 12px; line-height: 16px; }
+.event .muted { color: var(--ckb-text-secondary); }
+.event code { font-family: 'CKBoost Mono', monospace; overflow-wrap: anywhere; color: var(--ckb-text-secondary); }
+.eventControls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.eventControls .reference { flex: 1 1 160px; min-width: 0; min-height: 40px; padding: 9px 16px; border: 1px solid var(--ckb-border-subtle); border-radius: 8px; background: var(--ckb-background-subtle); color: var(--ckb-action-on-disabled); font: inherit; font-size: 14px; line-height: 20px; white-space: normal; user-select: all; }
+.eventControls a { text-decoration: none; color: inherit; }
+.eventControls .eventAction { width: 40px; height: 40px; flex: 0 0 40px; padding: 0; }
+.copyIcon, .externalIcon { display: block; width: 14px; height: 14px; background: currentColor; mask: url('/assets/revamp/creation-copy.svg') center / contain no-repeat; }
+.externalIcon { mask-image: url('/assets/revamp/admin-rewards-external.svg'); }
+.error { margin: 0; color: var(--ckb-status-error-text); font-size: 14px; line-height: 20px; }
+@media (max-width: 479px) {
+  .eventControls .reference { flex-basis: 100%; }
+  .fieldHeader { gap: 8px; align-items: flex-start; }
+  .fieldTitle { flex-wrap: wrap; }
+  .response { padding-left: 0; }
+}
+.copyIcon { display: block; width: 14px; height: 14px; background: currentColor; mask: url('/assets/revamp/creation-copy.svg') center / 16px 16px no-repeat; }

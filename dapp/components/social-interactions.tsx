@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -517,7 +518,7 @@ export function SocialInteractions({
                 }
                 onClick={handleNextPage}
               >
-                {isLoadingMore ? "Loading..." : "Next"}
+                {isLoadingMore ? <LoadingSkeleton label="Loading..." /> : "Next"}
               </Button>
             </div>
           )}

@@ -67,12 +67,20 @@ export const fetchNeventWithCache = async ({
   neventId: string;
   configuredRelays: string[];
   kind?: number;
+  /** Opts into read-only legacy description lookup in the hosted QA adapter only. */
+  campaignDescription?: boolean;
 }): Promise<BrowserNostrFetchResult> => {
   const parsed = decodeNevent(neventId);
   if (!parsed) {
     throw new NostrEventFetchError("invalid_event", "Invalid nevent ID format");
   }
 
+  if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" &&
+      typeof window !== "undefined" && kind === CKBOOST_EVENT_KIND && !parsed.relays.length) {
+    const { readQaCampaignEvent } = await import("@/lib/revamp/qa-creation-content");
+    const local = readQaCampaignEvent(neventId);
+    if (local) return { event: local, source: "local", advertisedRelays: [], relayAttempts: [] };
+  }
   const cached = getCachedNostrEvent(parsed.id, kind);
   if (cached) {
     return {
