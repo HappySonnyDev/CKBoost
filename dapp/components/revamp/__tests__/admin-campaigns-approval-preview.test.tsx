@@ -322,6 +322,24 @@ it("keeps the public link for an approved campaign when a different campaign is 
   expect(mockWallet).not.toHaveBeenCalled();
 });
 
+it("restores a previous approval without showing its success on another campaign under review", async () => {
+  const tx = listedCampaignWithSavedApproval();
+  const id = "0x" + "7".repeat(64) as ccc.Hex;
+  const row = mockRows[0];
+  mockRows.push({...row, id, record:{...row.record, id}, status:"under-review"});
+  mockFixture.client.getTransaction = jest.fn(async hash =>
+    mockFixture.parents.get(ccc.hexFrom(hash)) ??
+      ({status:"committed",transaction:tx,blockNumber:10n} as ccc.ClientTransactionResponse));
+  mockFixture.client.getTipHeader = jest.fn().mockResolvedValue({number:15n});
+  render(detail(id));
+  await waitFor(()=>expect(mockReload).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("button",{name:"Approve campaign"})).toBeEnabled();
+  expect(screen.queryByText("Campaign approval confirmed")).toBeNull();
+  expect(screen.queryByText("Approval receipt")).toBeNull();
+  expect(screen.queryByRole("link",{name:tx.hash()})).toBeNull();
+  expect(mockWallet).not.toHaveBeenCalled();
+});
+
 it("keeps the verified transaction alongside the approved detail after a query refresh", async () => {
   const tx = listedCampaignWithSavedApproval();
   mockFixture.client.getTransaction = jest.fn(async hash =>

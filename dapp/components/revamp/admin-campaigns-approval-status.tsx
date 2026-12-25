@@ -12,8 +12,12 @@ export function approvalTriggerId(campaignId: string) {
   return `approve-campaign-${campaignId}`;
 }
 
-export function AdminCampaignApprovalStatus({approval, network, approvedCampaignId}: {approval: Approval; network?: "mainnet" | "testnet"; approvedCampaignId?: string}) {
-  const {plan, operation: op, pending, busy} = approval;
+export function AdminCampaignApprovalStatus({approval, network, detailCampaignId}: {approval: Approval; network?: "mainnet" | "testnet"; detailCampaignId?: string}) {
+  const {plan, operation, pending, busy} = approval;
+  // A saved approval can finish in the background on any campaign page.
+  // Pending receipts still block the whole protocol and must remain actionable.
+  const op = operation?.phase === "confirmed" && detailCampaignId && operation.campaignId !== detailCampaignId
+    ? null : operation;
   const endpoint = network === "mainnet" ? "https://explorer.nervos.org" : "https://pudge.explorer.nervos.org";
   const current = pending.find(receipt => receipt.transactionHash === op?.transactionHash);
   const remaining = pending.filter(receipt => receipt.transactionHash !== current?.transactionHash);
@@ -45,7 +49,7 @@ export function AdminCampaignApprovalStatus({approval, network, approvedCampaign
     {op && (op.phase === "error" || op.phase === "confirmed" ?
       <section role={op.phase === "error" ? "alert" : "status"} className={op.phase === "error" ? styles.error : styles.transaction}>
         <strong>{op.phase === "error" ? "Campaign approval needs attention" :
-          approvedCampaignId === op.campaignId ? "Approval receipt" : "Campaign approval confirmed"}</strong>
+          detailCampaignId === op.campaignId ? "Approval receipt" : "Campaign approval confirmed"}</strong>
         {op.detail && <p>{op.detail}</p>}
         {op.error && <p>{op.error}</p>}
         {current ? pendingRow(current) : op.transactionHash &&
