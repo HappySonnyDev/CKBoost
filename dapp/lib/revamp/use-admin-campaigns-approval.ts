@@ -4,11 +4,12 @@ import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData} from "ssri-ckboost/types";
 import {usePendingTransactions} from "@/lib/providers/pending-transaction-provider";
 import {readDiscoveryProtocol,readDiscoveryCampaignExact} from "./discovery-cells";
-import {makeProfileReadScope,withProfileDeadline} from "./profile-model";
+import {makeProfileReadScope,withProfileDeadline,type ProfileReadScope} from "./profile-model";
 import {isOverviewAdmin,type AdminCampaignRecord} from "./admin-overview-model";
 import {readCampaignReviewRegistry} from "./admin-campaigns-model";
 import {campaignRejectionFor,pendingRejectionFor} from "./admin-registry-model";
-import {approvalDependencies, assertQaApprovalBody, assertRecordedQaApproval, isFailedQaAttempt, qaDecision, readDecisionCells, verifyFailedAttempt} from "./qa-approval-compat";
+import {assertQaApprovalTransaction, isQaCampaignDecision, readQaDecisionCell} from "./qa-campaign-decision";
+import {assertRecordedQaApproval, isFailedQaAttempt, verifyFailedAttempt} from "./qa-approval-compat";
 import {makeAdminCampaignApprovalPlan,assertAdminCampaignApprovalPlan,assertAdminQaScope,adminCampaignPoint,parseAdminCampaignApprovals,readAdminCampaignApprovalEvidence,type AdminCampaignApprovalPlan,type PendingAdminCampaignApproval} from "./admin-campaigns-approval";
 import type {useAdminCampaigns} from "./use-admin-campaigns";
 const STORAGE="ckboost-revamp:admin-campaign-approvals:v1";
@@ -44,7 +45,7 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
  const [confirmed, setConfirmed] = useState<{receipt:PendingAdminCampaignApproval; viewer:ccc.Hex} | null>(null);
  // Keep one live preview. Even an old event handler cannot confirm a
  // cancelled, superseded or previously consumed review.
- const reviewed = useRef<{plan: AdminCampaignApprovalPlan; session: string; registry?: ccc.OutPoint} | null>(null);
+ const reviewed = useRef<{plan: AdminCampaignApprovalPlan; session: string; registry?: ccc.OutPoint; decision?: ccc.Cell} | null>(null);
  function clearReview() {
   reviewed.current = null;
   setPlan(null);
@@ -110,16 +111,17 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
     throw Error("This campaign changed. Reload its latest details before approving.");
    }
    const registry = await reviewRegistry(latest);
-   if (qaDecision(latest.scope, record.id)) {
+   let decision: ccc.Cell | undefined;
+   if (isQaCampaignDecision(latest.scope)) {
     if (!registry) throw Error("The QA decision registry is unavailable.");
-    await readDecisionCells(latest.scope, registry, record.id);
+    decision = await readQaDecisionCell(latest.scope,registry);
    }
    const next = makeAdminCampaignApprovalPlan(latest.scope, latest.campaign);
    await guard(captured);
    if (current.current.session !== captured.session || !matchesCurrentReview(current.current, next)) {
     throw Error("The campaign or administrator changed. Reload before reviewing.");
    }
-   reviewed.current = {plan:next, session:captured.session, registry};
+   reviewed.current = {plan:next, session:captured.session, registry, decision};
    setPlan(next);
    setOperation(null);
    return next;
@@ -209,7 +211,7 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
  async function approve(selected?:AdminCampaignApprovalPlan){
  const chosen=selected??plan, captured=current.current;
  if (busy.current || !chosen || reviewed.current?.plan !== chosen || reviewed.current.session !== captured.session || !captured.isCurrent()) return;
- const reviewedRegistry=reviewed.current.registry;
+ const {registry:reviewedRegistry,decision}=reviewed.current;
  setBusy(true);
  clearReview();
  setOperation({phase:"checking",campaignId:chosen.campaignId});
@@ -219,15 +221,28 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
  if(saved().some(r=>r.protocolHash===chosen.protocolHash&&r.network===captured.scope?.network))throw Error("A saved approval still needs confirmation. Check it before sending another.");const latest=await fresh(chosen.campaignId,captured);assertAdminCampaignApprovalPlan(chosen,latest.scope,latest.campaign);
  const registry = await reviewRegistry(latest);
  if (registry ? !reviewedRegistry?.eq(registry) : reviewedRegistry) throw Error("Campaign decisions changed. Reload before approving.");
- const qa=qaDecision(latest.scope,chosen.campaignId);
- const dependencies=approvalDependencies(qa,registry,latest.campaign.cell.outPoint);
- const decisionInput=qa ? await readDecisionCells(latest.scope,registry!,chosen.campaignId) : undefined;
+ if (isQaCampaignDecision(latest.scope) !== !!decision || (decision && !registry))
+  throw Error("The QA review scope changed. Reload before approving.");
+ const target=latest.campaign.cell.outPoint;
+ const dependencies=decision ? [decision.outPoint,target] : registry ? [registry,target] : [];
+ const checkDecision=async(scope:ProfileReadScope)=>{
+  if (decision && !(await readQaDecisionCell(scope,registry!)).outPoint.eq(decision.outPoint))
+   throw Error("Another campaign decision was made. Reload before approving.");
+ };
+ let reviewedHash: ccc.Hex | undefined;
+ const checkBody=async(tx:ccc.Transaction)=>{
+  if (!decision) return;
+  const hash=tx.hash();
+  if (reviewedHash && hash!==reviewedHash) throw Error("The approval changed after wallet preparation. Nothing was sent.");
+  await assertQaApprovalTransaction(tx,latest.scope,registry!,decision,target,chosen);
+  if (tx.hash()!==hash) throw Error("The approval changed during validation. Nothing was sent.");
+  reviewedHash=hash;
+ };
  const check=async()=>{
   const facts=await fresh(chosen.campaignId,captured);
   assertAdminCampaignApprovalPlan(chosen,facts.scope,facts.campaign);
-  if (qa) {
-   if (!qaDecision(facts.scope,chosen.campaignId)) throw Error("The QA review scope changed.");
-   await readDecisionCells(facts.scope,registry!,chosen.campaignId);
+  if (decision) {
+   await checkDecision(facts.scope);
   } else if (registry && !(await withProfileDeadline(() => facts.scope.client.getCellLive(registry),undefined,20_000,"Checking the review registry timed out."))) throw Error("Campaign decisions changed. Reload before approving.");
   if (registry) {
    const {readPendingCampaignRejection}=await import("./admin-registry-service");
@@ -257,11 +272,11 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
    if(ccc.hexFrom(actual.toBytes())!==signedBytes)throw Error("The signed approval body changed before broadcast. Nothing was sent.");
    await check();const{assertActorNetCapacitySpend}=await import("ssri-ckboost");
    await assertActorNetCapacitySpend(original,actual,chosen.actorLockHash);
-   if (qa) {
-    assertQaApprovalBody(actual,latest.scope,registry!,latest.campaign.cell.outPoint,chosen);
+   if (decision) {
+    await checkBody(actual);
     const cycles=await withProfileDeadline(()=>walletClient.estimateCycles(actual.clone()),undefined,20_000,"Checking the signed approval timed out. Nothing was broadcast.");
     if (!(cycles>0n)) throw Error("The signed QA approval did not pass validation. Nothing was broadcast.");
-    await readDecisionCells(latest.scope,registry!,chosen.campaignId);
+    await checkDecision(latest.scope);
    }
    await guard(captured);assertSession();
    if(ccc.hexFrom(ccc.Transaction.from(args[0]).toBytes())!==signedBytes||ccc.hexFrom(actual.toBytes())!==signedBytes)throw Error("The signed approval body changed during broadcast verification. Nothing was sent.");
@@ -283,7 +298,8 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   if(key==="signOnlyTransaction")return async(...args:Parameters<ccc.Signer["signOnlyTransaction"]>)=>{
    await guard(captured);
    assertSession();
-   if(qa)assertQaApprovalBody(ccc.Transaction.from(args[0]),latest.scope,registry!,latest.campaign.cell.outPoint,chosen);
+   await checkBody(ccc.Transaction.from(args[0]));
+   assertSession();
    setOperation({phase:"signing",campaignId:chosen.campaignId});
    const signed=await target.signOnlyTransaction(...args);
    assertSession();
@@ -292,7 +308,8 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   };
   if(key==="sendTransaction")return async(...args:Parameters<ccc.Signer["sendTransaction"]>)=>{
    await check();
-   if(qa)assertQaApprovalBody(ccc.Transaction.from(args[0]),latest.scope,registry!,latest.campaign.cell.outPoint,chosen);
+   await checkBody(ccc.Transaction.from(args[0]));
+   assertSession();
    return target.sendTransaction.apply(receiver,args);
   };
   return typeof value==="function"?value.bind(target):value;
@@ -300,8 +317,7 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
  const{ProtocolService}=await import("@/lib/services/protocol-service");await check();const service=new ProtocolService(scopedSigner,{allowFeeRetry:false});const serviceCell=await service.getProtocolCell();if(!serviceCell.cellOutput.type?.eq(latest.scope.protocolCell.cellOutput.type!)||adminCampaignPoint(serviceCell)!==chosen.protocolOutPoint||ccc.hashCkb(serviceCell.outputData)!==chosen.protocolDataHash)throw Error("The write service resolved a different protocol. Reload before signing.");
  assertSession();
  setOperation({phase:"preparing",campaignId:chosen.campaignId});
- const txHash=decisionInput ? await service.updateProtocol(chosen.updated,dependencies,decisionInput) :
-  dependencies.length ? await service.updateProtocol(chosen.updated, dependencies) : await service.updateProtocol(chosen.updated);
+ const txHash=dependencies.length ? await service.updateProtocol(chosen.updated, dependencies) : await service.updateProtocol(chosen.updated);
  if(!known||known.transactionHash!==txHash)throw Error("The node acknowledgement has no matching saved approval body. Inspect the existing receipt before another wallet action.");
  // The updated cell can reach the query before the original RPC acknowledges.
  if(!sameSession(captured))return;

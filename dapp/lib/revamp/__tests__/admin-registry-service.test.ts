@@ -1,4 +1,7 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import {ConnectedTypeID, ProtocolData} from "ssri-ckboost/types";
+import publicRuntime from "../../../scripts/qa-host/public-runtime.json";
+import {QA_DECISION_TYPE} from "../qa-campaign-decision";
 import {adminUsersRegistryAdapter, readAdminRegistry, readProtocolAdminRegistry, saveAdminTipSettings,saveAdminRewardPeriod,AdminRegistryPreviousUpdateConfirmedError} from "../admin-registry-service";
 import {decodeAdminRegistry, encodeAdminRegistry, registryCanonical, rejectionTarget, type AdminRegistryData} from "../admin-registry-model";
 import {adminUserFromCell, makeAdminVerificationPayload, readAdminUser} from "../admin-users-model";
@@ -18,8 +21,10 @@ jest.mock("../admin-users-model", () => ({...jest.requireActual("../admin-users-
 jest.mock("@/lib/ckb/transaction-wrapper", () => ({sendTransactionWithFeeRetry: (...args: unknown[]) => mockSend(...args)}));
 function fixture(qa?: ReturnType<typeof qaApprovalFixture>) {
   const users = adminUsersFixture(), f = qa ?? users, uuid = `0x${(++count).toString(16).padStart(64, "0")}` as ccc.Hex;
-  const codeType = ccc.Script.from({codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944", hashType: "type", args: h("e")});
-  const script = ccc.Script.from({codeHash: codeType.hash(), hashType: "type", args: ccc.hexFrom(ccc.bytesConcat(uuid, f.scope.protocolHash))});
+  const codeType = qa ? ccc.Script.from(publicRuntime.adminRegistry.codeTypeScript as ccc.ScriptLike) :
+    ccc.Script.from({codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944", hashType: "type", args: h("e")});
+  const script = qa ? ccc.Script.from(publicRuntime.adminRegistry.typeScript as ccc.ScriptLike) :
+    ccc.Script.from({codeHash: codeType.hash(), hashType: "type", args: ccc.hexFrom(ccc.bytesConcat(uuid, f.scope.protocolHash))});
   const data: AdminRegistryData = {schema: "ckboost-admin-registry/v1", protocolTypeHash: f.scope.protocolHash, revision: "0", tipping: {expirationSeconds: "86400", thresholdsShannons: ["100"], approverLockHashes: []}, attestations: [], periods: []};
   const code = ccc.Cell.from({outPoint: {txHash: h("e"), index: 0}, cellOutput: {capacity: 100000000000n, lock: f.lock, type: codeType}, outputData: "0x010203"});
   let current = ccc.Cell.from({outPoint: {txHash: h("d"), index: 0}, cellOutput: {capacity: 100000000000n, lock: script, type: script}, outputData: encodeAdminRegistry(data)});
@@ -27,7 +32,7 @@ function fixture(qa?: ReturnType<typeof qaApprovalFixture>) {
   let captured: ccc.Transaction | null = null;
   const row = adminUserFromCell(users.scope, users.userCell()), payload = makeAdminVerificationPayload(users.scope, row);
   process.env.NEXT_PUBLIC_CKBOOST_ADMIN_REGISTRY = JSON.stringify({schema: "ckboost-admin-registry-deployment/v1", network: "testnet", protocolTypeHash: f.scope.protocolHash, typeScript: script, codeTypeScript: codeType, codeDataHash: ccc.hashCkb(code.outputData)});
-  mockRuntime = {protocol: {typeHash: f.scope.protocolHash}}; mockBeforeSend = null;
+  mockRuntime = qa ? publicRuntime : {protocol: {typeHash: f.scope.protocolHash}}; mockBeforeSend = null;
   f.client.findCellsPaged = jest.fn(async search => ({cells: ccc.Script.from(search.script).eq(script) ? [current] : ccc.Script.from(search.script).eq(codeType) ? [code] : [], lastCursor: "done"}));
   f.client.getCellLive = jest.fn(async outPoint => ccc.OutPoint.from(outPoint).eq(code.outPoint) ? code : current);
   f.client.getCell = jest.fn(async outPoint => ccc.OutPoint.from(outPoint).eq(actorCapacity.outPoint) ? actorCapacity : initial);
@@ -46,39 +51,76 @@ function fixture(qa?: ReturnType<typeof qaApprovalFixture>) {
 beforeEach(() => {jest.clearAllMocks(); localStorage.clear();});
 afterEach(() => {jest.restoreAllMocks(); delete process.env.NEXT_PUBLIC_CKBOOST_ADMIN_REGISTRY;});
 describe("isolated campaign decisions", () => {
-  it.each(["normal","fee changed","spent","wallet changed"])("R142 rejection shares approval funding and checks both wallet boundaries (%s)", async mode=>{
-    const qa=qaApprovalFixture(), f=fixture(qa), {actorCell,protocolCell,campaign}=qa;
+  it.each(["R142","new campaign","fee changed","decision spent","decision altered","wallet changed","invalid cycles","approval won","restore"])(
+    "QA rejection rotates the decision cell for any current Admin (%s)", async mode=>{
+    const qa=qaApprovalFixture(), {actorCell,protocolCell,campaign,scope,client}=qa;
+    if (mode!=="R142") {
+      // The signing wallet is deliberately not the first listed administrator.
+      scope.protocol.protocol_config.admin_lock_hash_vec.unshift(qa.targetLock.hash());
+      protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(scope.protocol));
+      campaign.id=h("6");
+      campaign.cell.cellOutput.type!.args=ccc.hexFrom(ConnectedTypeID.encode({type_id:campaign.id,connected_key:scope.protocolHash}));
+    }
     campaign.cell.outPoint=ccc.OutPoint.from({txHash:h("8"),index:0});
-    const initial=f.current();
-    mockRuntime={...qa.runtime,adminRegistry:{typeScript:f.script}} as typeof qa.runtime;
+    const f=fixture(qa), initial=f.current();
+    const decision=ccc.Cell.from({outPoint:{txHash:h("7"),index:1},cellOutput:{
+      capacity:17000000000n,lock:f.script,type:QA_DECISION_TYPE,
+    },outputData:"0x"});
     jest.mocked(readDiscoveryCampaignExact).mockResolvedValue(campaign.cell);
-    const indexed=[initial,actorCell,protocolCell], live=indexed.slice();
+    const indexed=[initial,actorCell,protocolCell,campaign.cell,decision,f.code], live=indexed.slice();
     qa.live.mockImplementation(async point=>live.find(c=>c.outPoint.eq(point)));
-    f.client.getCell=jest.fn(async point=>indexed.find(c=>c.outPoint.eq(point)));
-    mockSend.mockImplementationOnce(async (guarded:ccc.Signer,tx:ccc.Transaction)=>{
-      expect(tx.inputs[1].previousOutput.eq(actorCell.outPoint)).toBe(true);
-      if(mode==="spent") live.splice(1,1);
+    client.getCell=jest.fn(async point=>indexed.find(c=>c.outPoint.eq(point)));
+    client.findCellsPagedNoCache=jest.fn(async search=>({
+      cells:ccc.Script.from(search.script).eq(QA_DECISION_TYPE)?[decision]:[],lastCursor:"done",
+    }));
+    mockSend.mockImplementationOnce(async (guarded:ccc.Signer,tx:ccc.Transaction,options)=>{
+      expect(options).toEqual({allowFeeRetry:false,preserveOutputCapacityIndices:new Set([0,1])});
+      expect(tx.inputs.map(i=>i.previousOutput)).toEqual([initial.outPoint,decision.outPoint]);
+      expect(tx.outputs[1].eq(decision.cellOutput)).toBe(true);
+      expect(tx.outputsData[1]).toBe("0x");
+      if(mode==="decision spent") live.splice(live.indexOf(decision),1);
+      // CCC normalizes amounts below occupied capacity. Raise it to exercise the exact-value guard.
+      if(mode==="decision altered") tx.outputs[1].capacity++;
+      tx.addInput(actorCell);
       const fee=mode==="fee changed"?1000001n:100000n;
       const capacity=initial.cellOutput.capacity+actorCell.cellOutput.capacity-tx.outputs[0].capacity-fee;
       tx.addOutput({lock:qa.lock,capacity},"0x");
       return guarded.sendTransaction(tx);
     });
-    if(mode==="wallet changed") jest.mocked(f.signer.sendTransaction).mockImplementationOnce(async function(this:ccc.Signer,body){
-      const signed=ccc.Transaction.from(body); signed.outputs[1].capacity--;
+    jest.mocked(f.signer.sendTransaction).mockImplementationOnce(async function(this:ccc.Signer,body){
+      const signed=ccc.Transaction.from(body);
+      if (mode==="wallet changed") signed.outputs[1].capacity++;
+      signed.witnesses=["0x","0x","0x1234"];
       return this.client.sendTransaction(signed);
     });
-    const result=saveAdminCampaignRejection(f.scope,f.signer,campaign,"QA test",async()=>{});
-    if(mode==="normal"){
-      await expect(result).resolves.toHaveProperty("transactionHash");
+    client.estimateCycles=jest.fn(async tx=>{
+      expect(ccc.Transaction.from(tx).witnesses[2]).toBe("0x1234");
+      if (mode==="approval won") live.splice(live.indexOf(protocolCell),1);
+      return mode==="invalid cycles" ? 0n : 1234n;
+    });
+    if(mode==="restore") jest.mocked(client.waitTransaction).mockRejectedValueOnce(Error("offline"));
+    const result=saveAdminCampaignRejection(scope,f.signer,campaign,"QA test",async()=>{});
+    if(mode==="R142" || mode==="new campaign" || mode==="restore"){
+      if (mode==="restore") {
+        await expect(result).rejects.toThrow(/offline/);
+        const hash=f.captured()!.hash();
+        live.length=0; // Recovery must not require either spent input to be live.
+        await expect(saveAdminCampaignRejection(scope,f.signer,campaign,"",async()=>{},{confirmOnly:hash})).resolves.toEqual({transactionHash:hash});
+      } else {
+        await expect(result).resolves.toHaveProperty("transactionHash");
+      }
       const tx=f.captured()!;
-      expect(tx.inputs[1].previousOutput.eq(actorCell.outPoint)).toBe(true);
-      expect(tx.cellDeps.some(d=>d.outPoint.eq(protocolCell.outPoint))).toBe(true);
+      expect(tx.inputs.map(i=>i.previousOutput)).toEqual([initial.outPoint,decision.outPoint,actorCell.outPoint]);
+      for (const cell of [protocolCell,campaign.cell]) expect(tx.cellDeps.some(d=>d.outPoint.eq(cell.outPoint))).toBe(true);
+      expect(client.estimateCycles).toHaveBeenCalledTimes(1);
+      expect(client.sendTransaction).toHaveBeenCalledTimes(1);
       expect(f.signer.sendTransaction).toHaveBeenCalledTimes(1);
     }else{
-      await expect(result).rejects.toThrow(/changed|fee/);
-      expect(f.client.sendTransaction).not.toHaveBeenCalled();
-      expect(f.signer.sendTransaction).toHaveBeenCalledTimes(mode==="wallet changed"?1:0);
+      await expect(result).rejects.toThrow(/changed|fee|decision|validation|protocol/i);
+      expect(client.sendTransaction).not.toHaveBeenCalled();
+      expect(f.signer.sendTransaction).toHaveBeenCalledTimes(["wallet changed","invalid cycles","approval won"].includes(mode)?1:0);
     }
+    expect(localStorage.getItem(f.receiptKey)).toBeNull();
   });
   function review() {
     const f = fixture(), {campaign} = adminCampaignsFixture();

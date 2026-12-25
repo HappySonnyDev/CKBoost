@@ -1,13 +1,15 @@
 import {act,renderHook,waitFor} from "@testing-library/react";
 import {createRequire} from "node:module";
 import {ccc} from "@ckb-ccc/connector-react";
-import {ProtocolData} from "ssri-ckboost/types";
+import {ConnectedTypeID,ProtocolData} from "ssri-ckboost/types";
 import {useAdminCampaignsApproval} from "../use-admin-campaigns-approval";
 import type {useAdminCampaigns} from "../use-admin-campaigns";
 import {readDiscoveryProtocol,readDiscoveryCampaignExact} from "../discovery-cells";
 import {adminCampaignRows,readCampaignReviewRegistry} from "../admin-campaigns-model";
 import {rejectionDecision,rejectionTarget} from "../admin-registry-model";
 import {adminCampaignApprovalFixture} from "./admin-campaigns-fixtures";
+import qaRuntime from "../../../scripts/qa-host/public-runtime.json";
+import {QA_DECISION_TYPE} from "../qa-campaign-decision";
 import {qaApprovalFixture} from "./qa-approval-fixtures";
 import type {AdminCampaignApprovalPlan} from "../admin-campaigns-approval";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
@@ -15,10 +17,17 @@ jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransac
 jest.mock("../discovery-cells",()=>({readDiscoveryProtocol:jest.fn(),readDiscoveryCampaignExact:jest.fn()}));
 jest.mock("../admin-campaigns-model",()=>({...jest.requireActual("../admin-campaigns-model"),readCampaignReviewRegistry:jest.fn().mockResolvedValue(null)}));
 let mockConfirmationTarget=1;
+let mockDeps: readonly ccc.OutPoint[]|undefined;
 let mockFixture:ReturnType<typeof adminCampaignApprovalFixture>,mockWritten:ReturnType<typeof ProtocolData.decode>|undefined,mockRuntime:unknown;
 const mockHash=(v:string)=>`0x${v.repeat(64)}` as ccc.Hex;
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime}));
-jest.mock("@/lib/services/protocol-service",()=>({ProtocolService:class{signer:ccc.Signer;constructor(signer:ccc.Signer){this.signer=signer;}async getProtocolCell(){return mockFixture.protocolCell;}async updateProtocol(data:ReturnType<typeof ProtocolData.decode>){mockWritten=data;return this.signer.sendTransaction(mockTransaction());}}}));
+jest.mock("@/lib/services/protocol-service",()=>({ProtocolService:class{signer:ccc.Signer;constructor(signer:ccc.Signer){this.signer=signer;}async getProtocolCell(){return mockFixture.protocolCell;}async updateProtocol(data:ReturnType<typeof ProtocolData.decode>,deps?:ccc.OutPoint[]){
+ mockWritten=data;
+ mockDeps=deps;
+ const tx=mockTransaction();
+ if(deps)tx.cellDeps=deps.map(outPoint=>ccc.CellDep.from({outPoint,depType:"code"}));
+ return this.signer.sendTransaction(tx);
+}}}));
 function mockTransaction(){return mockFixture.transaction(mockWritten??mockFixture.approved);}
 function setup(){const f=mockFixture;let current=true,committed=false;const tx=mockTransaction();const client=f.client;
  const noCache=jest.fn(async(value:ccc.TransactionLike)=>{committed=true;return ccc.Transaction.from(value).hash();});client.sendTransactionNoCache=noCache;
@@ -32,7 +41,7 @@ function setup(){const f=mockFixture;let current=true,committed=false;const tx=m
  const reload=jest.fn(),data={scope:f.scope,signer,session:"test-session",isCurrent:()=>current,reload,access:"allowed",campaigns:{data:adminCampaignRows(f.scope,[f.campaign],f.now),loading:false,error:null}}as unknown as ReturnType<typeof useAdminCampaigns>;
  const hook=renderHook(({value})=>useAdminCampaignsApproval(value),{initialProps:{value:data}});return{...hook,data,address,send,noCache,client,tx,reload,replaceData:(value:ReturnType<typeof useAdminCampaigns>)=>hook.rerender({value}),setCurrent:(value:boolean)=>{current=value;}};
 }
-beforeEach(()=>{mockConfirmationTarget=1;localStorage.clear();jest.clearAllMocks();mockFixture=adminCampaignApprovalFixture();jest.spyOn(Date,"now").mockReturnValue(mockFixture.now);mockRuntime={network:"testnet",protocol:{typeHash:mockFixture.scope.protocolHash}};mockWritten=undefined;});
+beforeEach(()=>{mockDeps=undefined;mockConfirmationTarget=1;localStorage.clear();jest.clearAllMocks();mockFixture=adminCampaignApprovalFixture();jest.spyOn(Date,"now").mockReturnValue(mockFixture.now);mockRuntime={network:"testnet",protocol:{typeHash:mockFixture.scope.protocolHash}};mockWritten=undefined;});
 it("waits for CCC preparation before prompting and stops prompting during signed transaction checks",async()=>{
  const h=setup();
  let finishPrepare!:()=>void, finishSigning!:()=>void, finishCheck!:()=>void;
@@ -69,16 +78,43 @@ it("waits for CCC preparation before prompting and stops prompting during signed
  expect(h.noCache).toHaveBeenCalledTimes(1);
  expect(h.result.current.operation?.phase).toBe("confirmed");
 });
-describe("isolated R142 approval",()=>{
- function campaign(){
+describe("isolated deployment decisions",()=>{
+ function campaign(newId?:ccc.Hex){
   const f=qaApprovalFixture();
-  mockRuntime=f.runtime;
-  mockFixture=f;
+  if (newId) {
+   f.campaign.id=newId;
+   f.campaignCell.cellOutput.type!.args=ccc.hexFrom(ConnectedTypeID.encode({type_id:newId,connected_key:f.scope.protocolHash}));
+   f.scope.protocol.protocol_config.admin_lock_hash_vec.unshift(f.targetLock.hash());
+   f.protocolCell.cellOutput.capacity+=3200000000n;
+   f.protocolCell.outputData=ccc.hexFrom(ProtocolData.encode(f.scope.protocol));
+   const parent=ccc.Transaction.from({
+    inputs:[{previousOutput:{txHash:mockHash("f"),index:0}}],
+    outputs:[f.protocolCell.cellOutput,f.actorCell.cellOutput],outputsData:[f.protocolCell.outputData,"0x"],
+   });
+   f.parents.set(parent.hash(),{status:"committed",transaction:parent} as ccc.ClientTransactionResponse);
+   f.protocolCell.outPoint.txHash=f.actorCell.outPoint.txHash=parent.hash();
+  }
+  mockRuntime=qaRuntime;
+  const lock=ccc.Script.from(qaRuntime.adminRegistry.typeScript as ccc.ScriptLike);
+  f.registry.cellOutput.lock=lock;
+  f.registry.cellOutput.type=lock;
+  const decision=ccc.Cell.from({outPoint:{txHash:mockHash("6"),index:0},
+    cellOutput:{lock,type:QA_DECISION_TYPE,capacity:17000000000n},outputData:"0x"});
+  f.live.mockImplementation(async point=>[f.registry,f.actorCell,f.protocolCell,f.campaignCell,decision].find(c=>c.outPoint.eq(point)));
+  f.client.findCellsPagedNoCache=jest.fn().mockResolvedValue({cells:[decision]});
+  const old=f.transaction;
+  const transaction=(data=f.approved)=>{
+   const tx=old(data);
+   tx.outputs[0].capacity=f.protocolCell.cellOutput.capacity+3200000000n;
+   tx.cellDeps.unshift(ccc.CellDep.from({depType:"code",outPoint:decision.outPoint}));
+   return tx;
+  };
+  mockFixture={...f,transaction};
   jest.mocked(readCampaignReviewRegistry).mockResolvedValue({outPoint:f.registry.outPoint,rejections:[]});
-  return f;
+  return {...f,transaction,decision};
  }
  afterEach(()=>{jest.mocked(readCampaignReviewRegistry).mockResolvedValue(null);});
- it("reviews and submits the protocol and its own shared change, never the older R134 input",async()=>{
+ it("uses the common Type ID even for a historical campaign",async()=>{
   const f=campaign(),h=setup();
   await act(async()=>{await h.result.current.preview(f.campaign);});
   expect(h.result.current.plan?.campaignId).toBe(f.campaignId);
@@ -86,9 +122,37 @@ describe("isolated R142 approval",()=>{
   await act(async()=>{await h.result.current.approve();});
   expect(h.result.current.operation?.phase).toBe("confirmed");
   expect(h.noCache).toHaveBeenCalledTimes(1);
-  expect(f.live).toHaveBeenCalledWith({txHash:f.protocolCell.outPoint.txHash,index:1},true,true);
+  expect(f.live).toHaveBeenCalledWith(f.decision.outPoint,true,true);
   expect(f.client.estimateCycles).toHaveBeenCalledTimes(1);
  });
+ it.each(["1","2"])("approves an unseen campaign %s as the second Admin without any campaign pins",async key=>{
+  const f=campaign(mockHash(key)),h=setup();
+  await act(async()=>{await h.result.current.preview(f.campaign);});
+  expect(h.result.current.plan?.campaignId).toBe(f.campaign.id);
+  await act(async()=>{await h.result.current.approve();});
+  expect(mockDeps).toEqual([f.decision.outPoint,f.campaignCell.outPoint]);
+  expect(h.result.current.operation?.error).toBeUndefined();
+  expect(h.result.current.operation?.phase).toBe("confirmed");
+  expect(h.noCache).toHaveBeenCalledTimes(1);
+ });
+ it.each(["missing","duplicate","unexpected lock","capacity","bad type","data","bad registry","rejection","simulation"])(
+  "blocks an invalid decision before recording a receipt (%s)",async mode=>{
+   const f=campaign(mockHash("4")),h=setup();
+   if(mode==="missing"||mode==="duplicate")f.client.findCellsPagedNoCache=jest.fn().mockResolvedValue({cells:mode==="missing"?[]:[f.decision,f.decision]});
+   if(mode==="unexpected lock")f.decision.cellOutput.lock=f.lock;
+   if(mode==="capacity")f.decision.cellOutput.capacity--;
+   if(mode==="bad type")f.decision.cellOutput.type=undefined;
+   if(mode==="data")f.decision.outputData="0x12";
+   if(mode==="bad registry")f.registry.cellOutput.lock=f.lock;
+   if(mode==="simulation")f.client.estimateCycles=jest.fn().mockRejectedValue(Error("validation 66"));
+   await act(async()=>{await h.result.current.preview(f.campaign);});
+   if(mode==="rejection")f.client.findCellsPagedNoCache=jest.fn().mockResolvedValue({cells:[]});
+   await act(async()=>{await h.result.current.approve();});
+   expect(h.result.current.operation?.phase).toBe("error");
+   if(mode==="simulation")expect(h.result.current.operation?.error).toMatch(/validation 66/);
+   expect(h.noCache).not.toHaveBeenCalled();
+   expect(h.result.current.pending).toHaveLength(0);
+  });
  it("stops if an opposing decision spends the shared input while the wallet is open",async()=>{
   const f=campaign(),h=setup();
   await act(async()=>{await h.result.current.preview(f.campaign);});
@@ -97,7 +161,7 @@ describe("isolated R142 approval",()=>{
    return 1000n;
   });
   await act(async()=>{await h.result.current.approve();});
-  expect(h.result.current.operation?.error).toMatch(/funding input changed/);
+  expect(h.result.current.operation?.error).toMatch(/decision input changed/);
   expect(h.noCache).not.toHaveBeenCalled();
   expect(h.result.current.pending).toHaveLength(0);
  });

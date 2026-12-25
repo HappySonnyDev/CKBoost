@@ -6,9 +6,9 @@ import {REWARD_QA_PROFILE, REWARD_QA_PROTOCOL} from "./reward-qa-scope";
 import {withProfileDeadline, type ProfileReadScope} from "./profile-model";
 import type {AdminCampaignApprovalPlan, PendingAdminCampaignApproval} from "./admin-campaigns-approval";
 
-// The v6 QA protocol scripts reject the custom registry dep (UnidentifiedCells,
-// 66). Only explicitly pinned QA campaigns use the compatibility path. Approval
-// and rejection of each campaign spend the same Admin cell and cannot coexist.
+// Historical receipts ONLY. These pins describe pre-TYPE_ID transactions and
+// the two previously diagnosed node rejections. Never use them for a new
+// approval or rejection. Live writes use qa-campaign-decision.ts.
 const campaignId = "0x8206ed74ae944757b9cef7e30929614defaebe3994bb7ba34f09413326b23970";
 const secondCampaign = "0xa299308e0c40311723fd5dfa797f36a66e955f8a8cd49b20fddb2a14c35ed7cb";
 const actor = "0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192";

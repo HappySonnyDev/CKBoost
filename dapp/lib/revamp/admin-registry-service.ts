@@ -6,7 +6,7 @@ import {readProfilePages, withProfileDeadline, type ProfileReadScope} from "./pr
 import {isOverviewAdmin, type AdminCampaignRecord} from "./admin-overview-model";
 import {createContributorSigner} from "./contributor-transaction";
 import {observeAdminTransactionAttempt} from "./admin-pending-transaction";
-import {assertDecisionInput, qaDecision, qaRejectionCheck, readDecisionCells} from "./qa-approval-compat";
+import {assertQaRejectionBody, isQaCampaignDecision, readQaDecisionCell} from "./qa-campaign-decision";
 import {campaignRejectionFor, decodeAdminRegistry, encodeAdminRegistry, registryCanonical, registryHash, rejectionDecision, rejectionTarget, type AdminCampaignRejection, type AdminRegistryData, type AdminTipSettings, type PendingCampaignRejection} from "./admin-registry-model";
 import type {AdminUsersRegistryAdapter, AdminUserVerificationPayload} from "./admin-users-model";
 import type {AdminRewardPeriod} from "./admin-rewards-model";
@@ -286,8 +286,8 @@ export async function checkAdminTipSettings(scope:ProfileReadScope,signer:ccc.Si
   } finally {busy.delete(key);}
 }
 
-/** Existing protocol/user/campaign cells are dependencies, never funding
- * inputs. Only this registry is replaced and ordinary signer capacity added. */
+/** Protocol/user/campaign cells are dependencies, never funding inputs.
+ * A QA rejection also rolls the shared decision cell forward unchanged. */
 async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action: RegistryAction, update: (data: AdminRegistryData, fresh: ProfileReadScope) => Promise<void> | void, isCurrent: () => Promise<void>, verifiesAction: (data: AdminRegistryData) => boolean, validateTarget?: (fresh: ProfileReadScope) => Promise<void>, options?: PeriodWriteOptions): Promise<{transactionHash:string}> {
   const {pin,script,key,checkCurrent}=registryScope(scope,signer,isCurrent);
   if (busy.has(key)) throw new Error("An Admin registry update is already in progress."); busy.add(key);
@@ -331,23 +331,33 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
       const codeCells = (await readProfilePages(fresh,{script:codeType,scriptType:"type",scriptSearchMode:"exact",withData:true},`admin-registry-code:${codeType.hash()}`)).filter(cell => cell.cellOutput.type?.eq(codeType));
       if (codeCells.length !== 1 || ccc.hashCkb(codeCells[0].outputData) !== pin.codeDataHash) throw new Error("The registry executable does not match its reviewed deployment manifest.");
       const output = ccc.CellOutput.from({lock:script,type:script},encoded); if (output.capacity < previous.cell.cellOutput.capacity) output.capacity = previous.cell.cellOutput.capacity;
-      const tx = ccc.Transaction.from({inputs:[{previousOutput:previous.cell.outPoint}],outputs:[output],outputsData:[encoded],cellDeps:[{outPoint:codeCells[0].outPoint,depType:"code"},{outPoint:fresh.protocolCell.outPoint,depType:"code"}]});
-      const target = "kind" in action && action.kind === "campaign-rejection" ? action.decision.outPoint : null;
-      if (target) tx.cellDeps.push(ccc.CellDep.from({outPoint:target, depType:"code"}));
-      const sharedDecision = "kind" in action && action.kind === "campaign-rejection" &&
-        qaDecision(fresh, action.decision.campaignId) ? action.decision.campaignId : undefined;
-      if (sharedDecision) tx.addInput(await readDecisionCells(fresh, previous.cell.outPoint, sharedDecision));
-      const validateRejection = sharedDecision && target
-        ? qaRejectionCheck(fresh,sharedDecision,previous.cell,output,encoded,ccc.OutPoint.from(target)) : undefined;
-      const initialPoint = point(previous.cell), initialData = ccc.hashCkb(previous.cell.outputData);
+      const registry = previous.cell;
+      const tx = ccc.Transaction.from({inputs:[{previousOutput:registry.outPoint}],outputs:[output],outputsData:[encoded],cellDeps:[{outPoint:codeCells[0].outPoint,depType:"code"},{outPoint:fresh.protocolCell.outPoint,depType:"code"}]});
+      const target = "kind" in action && action.kind === "campaign-rejection" ? ccc.OutPoint.from(action.decision.outPoint) : null;
+      if (target) tx.addCellDeps({outPoint:target, depType:"code"});
+      // Approval references this same outpoint. Replacing it invalidates a
+      // concurrent approval even when the two administrators use different wallets.
+      const decision = target && isQaCampaignDecision(fresh) ? await readQaDecisionCell(fresh, registry.outPoint) : undefined;
+      if (decision) {
+        tx.addInput(decision);
+        tx.addOutput(decision.cellOutput, decision.outputData);
+      }
+      const validateRejection = decision && target
+        ? (body:ccc.Transaction) => assertQaRejectionBody(body, fresh, registry, decision, output, encoded, target) : undefined;
+      const initialPoint = point(registry), initialData = ccc.hashCkb(registry.outputData);
+      const protectReceipt = tipSettings || Boolean(decision);
       const check = async () => {
         const current = await freshAdmin(scope,signer,checkCurrent);
-        const live = await scope.client.getCellLive(previous.cell!.outPoint);
-        if (!live || point(live) !== initialPoint || ccc.hashCkb(live.outputData) !== initialData || !live.cellOutput.type?.eq(script)) throw new Error("The registry changed during preview. Reload before signing.");
         if (point(current.protocolCell) !== point(fresh.protocolCell) || ccc.hashCkb(current.protocolCell.outputData) !== ccc.hashCkb(fresh.protocolCell.outputData)) throw new Error("Protocol permissions changed while preparing this update.");
-        await validateTarget?.(current);
-        if (sharedDecision) await readDecisionCells(current, previous.cell!.outPoint, sharedDecision);
-        if (tipSettings && !saved && readPending(key,false)) throw new Error("A registry receipt appeared. Reload it before signing.");
+        const [live, currentDecision] = await Promise.all([
+          scope.client.getCellLive(registry.outPoint),
+          decision && readQaDecisionCell(current, registry.outPoint),
+          validateTarget?.(current),
+        ]);
+        if (!live || point(live) !== initialPoint || ccc.hashCkb(live.outputData) !== initialData || !live.cellOutput.type?.eq(script)) throw new Error("The registry changed during preview. Reload before signing.");
+        if (decision && (!currentDecision?.outPoint.eq(decision.outPoint) || !currentDecision.cellOutput.eq(decision.cellOutput) || currentDecision.outputData !== decision.outputData))
+          throw new Error("The QA campaign decision changed. Reload before rejecting.");
+        if (protectReceipt && !saved && readPending(key,false)) throw new Error("A registry receipt appeared. Reload it before signing.");
       };
       const {guardPrivilegedActorSigner,assertActorNetCapacitySpend} = await import("ssri-ckboost");
       const {sendTransactionWithFeeRetry} = await import("@/lib/ckb/transaction-wrapper");
@@ -356,8 +366,8 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
         if (saved && saved.transactionHash !== transactionHash) throw new Error(`A registry transaction was already submitted or attempted: ${saved.transactionHash}. Confirm it before signing another body.`);
         // Do not overwrite another tab's receipt between the last check,
         // submission and a delayed acknowledgement of the same transaction.
-        if (tipSettings && saved) return saved;
-        if (tipSettings && readPending(key,false)) throw new Error("A registry receipt appeared. Reload it before submitting a new change.");
+        if (protectReceipt && saved) return saved;
+        if (protectReceipt && readPending(key,false)) throw new Error("A registry receipt appeared. Reload it before submitting a new change.");
         const firstAttempt = !saved;
         saved = {schema:"ckboost-admin-registry-pending/v1",transactionHash,resultHash:expectedResultHash,actionHash};
         if ("kind" in action && action.kind==="campaign-rejection") saved.rejectionTarget=rejectionTarget(action.decision);
@@ -373,10 +383,13 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
       const observed = observeAdminTransactionAttempt(signer,async actual => {
         options?.onStage?.("submitting");
         await check(); await assertActorNetCapacitySpend(signer,actual,scope.lockHash);
-        if (sharedDecision) assertDecisionInput(actual,sharedDecision);
         if (validateRejection) {
           if (actual.hash() !== reviewedBody) throw Error("The QA rejection changed after wallet review.");
           await validateRejection(actual);
+          const cycles = await withProfileDeadline(() => signer.client.estimateCycles(actual.clone()), undefined, 20_000,
+            "Checking the signed QA rejection timed out. Nothing was broadcast.");
+          if (!(cycles > 0n)) throw new Error("The signed QA rejection failed validation. Nothing was broadcast.");
+          await check();
         }
         if (target && (![target, fresh.protocolCell.outPoint].every(point => actual.cellDeps.some(dep => dep.depType === "code" && dep.outPoint.eq(point))) ||
             actual.inputs.some(input => input.previousOutput.eq(target) || input.previousOutput.eq(fresh.protocolCell.outPoint)))) {
@@ -400,7 +413,10 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
         const value = Reflect.get(wallet,key,wallet);
         return typeof value === "function" ? value.bind(wallet) : value;
       }}) : guarded;
-      const transactionHash = await sendTransactionWithFeeRetry(checked,tx,{preserveOutputCapacityIndices:new Set([0]),allowFeeRetry:false});
+      // Do not share the reviewed registry/decision objects with wallet preparation.
+      const transactionHash = await sendTransactionWithFeeRetry(checked,decision ? tx.clone() : tx,{
+        preserveOutputCapacityIndices:new Set(decision ? [0,1] : [0]), allowFeeRetry:false,
+      });
       saved = remember(transactionHash);
     }
     if (!saved) throw new Error("The registry transaction receipt is unavailable. Inspect the attempted update before signing again.");
@@ -414,9 +430,8 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
     throw error;
   } finally {busy.delete(key);}
 }
-/** Only the isolated registry is replaced. Both the unapproved protocol and
- * the exact reviewed campaign are read-only deps so a concurrent approval or
- * campaign edit invalidates the signed rejection. */
+/** The unapproved protocol and exact campaign version are read-only deps.
+ * A concurrent approval or campaign edit invalidates the signed rejection. */
 export async function saveAdminCampaignRejection(
   scope: ProfileReadScope, signer: ccc.Signer, record: AdminCampaignRecord, reason: string,
   isCurrent: () => Promise<void>, options?: PeriodWriteOptions,

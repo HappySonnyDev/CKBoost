@@ -68,3 +68,30 @@ routing without publishing content. For manual QA, verify a like, its
 removal and a comment after reloading the same public proposal. Verify
 that a non-admin cannot remove the comment, then test moderation with
 a dedicated QA administrator.
+
+## Campaign decisions on the independent Testnet
+
+The v6 Protocol lock and type both reject the custom Admin Registry as an
+unclassified cell dependency (exit 66). Keep reading the exact Registry for
+rejections, but use the native TYPE_ID in `lib/revamp/qa-campaign-decision.ts`
+as the shared dependency. Its initial output is
+`0x0edb8089aef4c74e713b924b6daebedf3af7fc0b9978901fe76a2be61615bc68:0`
+at Testnet block 23498735. Its 170 tCKB of storage was funded once by the
+QA Operator. The full Registry script locks it. Data must be empty.
+
+| Action | Consumes | Reads as live dependencies | Recreates |
+| --- | --- | --- | --- |
+| Approve | Protocol, Admin capacity | Campaign, decision Cell | Protocol with one approval, change |
+| Reject | Registry, decision Cell, Admin capacity | Campaign, Protocol | Updated Registry, identical decision Cell, change |
+
+Both transactions require a current Admin. Whichever confirms first spends a
+dependency of the opposing transaction, even if they used different wallets.
+An unrelated approval or rejection may also invalidate a preview. Refresh and
+review again. Resolve the current output by exact TYPE_ID and check liveness.
+Never pin its outpoint to a campaign or substitute a wallet input.
+
+This coordination applies to transactions constructed by these clients. The
+deployed scripts do not require every third-party Registry writer to follow
+it. Reload older clients before testing. The historical pins in
+`qa-approval-compat.ts` are only for verifying previous receipts and the two
+known rejected attempts. Keep unknown or pending receipts for confirmation.
