@@ -4,7 +4,7 @@ import type { Network } from "@/lib/ckb/deployment-manager";
 
 declare global {
   interface Window {
-    ckboostLeaderboardRead?: (payload: cccA.JsonRpcPayload) => Promise<unknown>;
+    ckboostPublicRead?: (payload: cccA.JsonRpcPayload) => Promise<unknown>;
   }
 }
 
@@ -25,16 +25,16 @@ export function getDiscoveryReadClient(network: Network): ccc.Client {
   if (cached) return cached;
   const [url, ...fallbacks] = DISCOVERY_RPC_URLS[network];
   const config = {url, fallbacks, timeout: DISCOVERY_TRANSPORT_TIMEOUT_MS};
-  // Only the standalone QA leaderboard starts its public reads before the
+  // Only standalone QA public pages start their reads before the
   // bundle loads. Keep the SDK's normal HTTPS fallback for misses and retries.
-  const preload = network === "testnet" && typeof window !== "undefined" && window.ckboostLeaderboardRead;
+  const preload = network === "testnet" && typeof window !== "undefined" && window.ckboostPublicRead;
   let transport: cccA.Transport | undefined;
   if (preload) {
     const fallback = new cccA.TransportFallback([url, ...fallbacks].map(endpoint =>
       new cccA.TransportHttp(endpoint, config.timeout)));
     transport = {
       async request(payload) {
-        return await window.ckboostLeaderboardRead?.(payload) ?? fallback.request(payload);
+        return await window.ckboostPublicRead?.(payload) ?? fallback.request(payload);
       },
     };
   }

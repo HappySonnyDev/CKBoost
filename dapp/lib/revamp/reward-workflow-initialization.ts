@@ -130,7 +130,8 @@ async function authority(signer:ccc.Signer,id:string,guard:Guard,mode:Mode){
   return snapshot as CreationAuthorizationSnapshot&{campaignCell:ccc.Cell};
 }
 
-export async function readWorkflowPool(client:ccc.Client,campaign:ccc.Cell,guard:Guard=()=>true){
+export async function readWorkflowPool(client:ccc.Client,campaign:ccc.Cell,guard:Guard=()=>true,
+  listIndex?:(codeHash:ccc.Hex)=>Promise<ccc.Cell[]|null>){
   assertWorkflowBinding();check(client.addressPrefix==="ckt"&&campaign.cellOutput.type,"A QA campaign and Testnet client are required.");
   if(isReviewerV2Campaign(campaign.cellOutput.type))return readReviewerV2Pool(client,campaign,guard);
   if(isMixedV2Campaign(campaign.cellOutput.type))return readMixedV2Pool(client,campaign,guard);
@@ -139,8 +140,12 @@ export async function readWorkflowPool(client:ccc.Client,campaign:ccc.Cell,guard
   // alone cannot detect another seed already used for this acceptance case.
   const verifySeed=[unrankedTest,pointsTest,recoveryTest].some(config=>campaign.cellOutput.type!.hash()===config.campaignTypeHash);
   const query=verifySeed?{codeHash:script.codeHash,hashType:script.hashType,args:"0x"}:script;
+  // Only public list reads share the complete code prefix. The special v2
+  // readers above and wallet operations keep their independent live scans.
+  const rows=listIndex ? await listIndex(script.codeHash) : null;
+  const matches=rows && !verifySeed ? rows.filter(row=>row.cellOutput.type?.eq(script)) : rows;
   let scanned=0;
-  for await(const found of client.findCells({script:query,scriptType:"type",scriptSearchMode:verifySeed?"prefix":"exact",withData:true})){
+  for await(const found of matches ?? client.findCells({script:query,scriptType:"type",scriptSearchMode:verifySeed?"prefix":"exact",withData:true})){
     current(guard);
     if(verifySeed){
       check(++scanned<=128,"The QA workflow scan exceeded its limit. Check the campaign manually.");

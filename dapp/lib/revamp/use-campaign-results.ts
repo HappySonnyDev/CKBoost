@@ -17,7 +17,7 @@ export function readListPublication(cache:QueryClient, client:ccc.Client, protoc
     staleTime:30_000,retry:false,
     queryFn:()=>withProfileDeadline(async signal => {
       const {readPublishedPool} = await import("./campaign-results");
-      return Boolean(await readPublishedPool(client,protocol,cell,id,()=>!signal.aborted));
+      return Boolean(await readPublishedPool(client,protocol,cell,id,()=>!signal.aborted,cache));
     }),
   });
 }

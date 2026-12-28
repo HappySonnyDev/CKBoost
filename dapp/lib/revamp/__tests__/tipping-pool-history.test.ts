@@ -1,7 +1,8 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ProtocolData} from "ssri-ckboost/types";
 import {tipPoolLock} from "../admin-tipping-model";
-import {readTipPoolHistory} from "../tipping-pool-history";
+import {createTipPoolCheckpoint,readTipPoolHistory} from "../tipping-pool-history";
+import {REWARD_QA_PROTOCOL} from "../reward-qa-scope";
 import {adminUsersFixture, userHash as hash} from "./admin-users-fixtures";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
@@ -17,8 +18,12 @@ const ckb = 180n * 100_000_000n;
 const amount = 2n ** 84n + 3n;
 const encodeAmount = (value: bigint) => ccc.hexFrom(ccc.numLeToBytes(value, 16));
 
-function fixture() {
+function fixture(qa=false) {
   const {client, scope, lock: wallet} = adminUsersFixture();
+  if(qa){
+    scope.protocolHash=REWARD_QA_PROTOCOL;
+    jest.spyOn(scope.protocolCell.cellOutput.type!,"hash").mockReturnValue(REWARD_QA_PROTOCOL);
+  }
   const lock = tipPoolLock(scope);
   const token = ccc.Script.from({codeHash: hash("7"), hashType: "type", args: hash("6")});
   scope.protocol.protocol_config.script_code_hashes.accepted_udt_type_scripts.push(token);
@@ -56,6 +61,25 @@ function fixture() {
 }
 
 describe("public tip pool history", () => {
+  it("reuses confirmed changes, checks live funds, and falls back on a reorg or amended index", async () => {
+    const {scope,rpc,page,token,cells}=fixture(true);
+    const record=rpc.getTransactionNoCache;
+    const checkpoint=await createTipPoolCheckpoint(scope);
+    expect(checkpoint.series).toEqual([{at:Number(deposit.timestamp),balances:{ckb:String(ckb),[token.hash()]:String(amount)}}]);
+    record.mockClear();
+    const chart=await readTipPoolHistory(scope,undefined,checkpoint);
+    expect(chart).toHaveLength(2);
+    expect(chart[1].balances[token.hash()]).toBe(amount);
+    expect(record).not.toHaveBeenCalled();
+    await readTipPoolHistory(scope,undefined,{...checkpoint,block:hash("f")});
+    expect(record).toHaveBeenCalledTimes(1);
+    page.transactions[0].txIndex=2n;
+    await readTipPoolHistory(scope,undefined,checkpoint);
+    expect(record).toHaveBeenCalledTimes(2);
+    page.transactions[0].txIndex=1n;
+    cells[0].cellOutput.capacity++;
+    await expect(readTipPoolHistory(scope,undefined,checkpoint)).rejects.toThrow(/balances differ/i);
+  });
   it("uses the same six-confirmation header before and after the read despite a transient tip disagreement", async () => {
     const {scope, rpc, lock, token} = fixture();
     const balances = {ckb, [token.hash()]: amount};

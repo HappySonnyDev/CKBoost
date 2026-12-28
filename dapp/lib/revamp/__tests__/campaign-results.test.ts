@@ -1,11 +1,12 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import {QueryClient} from "@tanstack/react-query";
 import {ConnectedTypeID, ProtocolData, UserData} from "ssri-ckboost/types";
 import type {CampaignDisplay} from "@/lib/utils/campaign-utils";
-import {readCampaignResults} from "../campaign-results";
+import {readCampaignResults,readPublishedPool} from "../campaign-results";
 import {readCreationAuthorization} from "../creation-authorization";
 import {makeProfileReadScope} from "../profile-model";
 import {readProfileWinnerBonuses} from "../profile-winner-bonuses";
-import {rewardWorkflowPoolScript, workflowOperatorLock} from "../reward-workflow-code";
+import {readConfirmedRewardWorkflowCode,rewardWorkflowPoolScript, workflowOperatorLock} from "../reward-workflow-code";
 import {encodeRewardWorkflow, type WorkflowState} from "../reward-workflow-codec";
 import {QA_UDT_TYPE_SCRIPT} from "../qa-udt-setup";
 import {CKB, h, rewardQaFixture} from "./reward-qa.fixture";
@@ -91,11 +92,38 @@ function fixture(issue="",asset:"points"|"native"|"qaudt"="points") {
   const address=ccc.Address.fromScript(actor,client);
   f.signer.getRecommendedAddressObj=async()=>address;
   jest.mocked(readCreationAuthorization).mockResolvedValue(f.snapshot);
+  jest.mocked(readConfirmedRewardWorkflowCode).mockResolvedValue({cell:f.plain,confirmations:6});
   const scope=makeProfileReadScope({addressPrefix:"ckt"} as ccc.Client,protocolCell,address,"testnet");
-  return {campaignId,user,lockHash:f.actorHash,read:()=>readCampaignResults(client,protocolCell,campaign,()=>true),
+  return {client,protocolCell,campaignCell,pool,campaignId,user,lockHash:f.actorHash,read:()=>readCampaignResults(client,protocolCell,campaign,()=>true),
     readBonuses:()=>readProfileWinnerBonuses(f.signer,scope,user,[campaignId,campaignId],()=>true),
     sign:f.signOnly,send:f.rawSend};
 }
+
+it("shares the list index and code proof but still checks each pool against the live chain",async()=>{
+  const {client,protocolCell,campaignCell,campaignId,pool}=fixture();
+  const cache=new QueryClient({defaultOptions:{queries:{gcTime:Infinity}}});
+  const scan=jest.fn().mockResolvedValue({cells:[pool]});
+  client.findCellsPagedNoCache=scan;
+  const proof=jest.mocked(readConfirmedRewardWorkflowCode);
+  proof.mockClear();
+  const read=()=>readPublishedPool(client,protocolCell,campaignCell,campaignId,()=>true,cache);
+  await expect(Promise.all([read(),read()])).resolves.toHaveLength(2);
+  expect(scan).toHaveBeenCalledTimes(1);
+  expect(proof).toHaveBeenCalledTimes(1);
+  client.getCellLiveNoCache=async()=>undefined;
+  await expect(read()).rejects.toThrow(/stale/);
+  cache.clear();
+});
+
+it("falls back to the exact campaign reader when the shared index may be incomplete",async()=>{
+  const {client,protocolCell,campaignCell,campaignId,pool}=fixture();
+  const cache=new QueryClient({defaultOptions:{queries:{gcTime:Infinity}}});
+  client.findCellsPagedNoCache=jest.fn().mockResolvedValue({cells:Array(128).fill(pool)});
+  const exact=jest.spyOn(client,"findCells");
+  await expect(readPublishedPool(client,protocolCell,campaignCell,campaignId,()=>true,cache)).resolves.toMatchObject({pool});
+  expect(exact).toHaveBeenCalledTimes(1);
+  cache.clear();
+});
 
 describe("profile winner routes",()=>{
   it.each(["native","points","qaudt"] as const)("shows the mainnet declaration separately from the verified %s claim",async asset=>{

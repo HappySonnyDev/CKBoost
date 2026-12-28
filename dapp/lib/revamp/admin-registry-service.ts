@@ -38,9 +38,15 @@ export async function readProtocolAdminRegistry(scope: ProfileReadScope, signal?
   if (scope.protocolCell.cellOutput.type?.hash() !== scope.protocolHash || ccc.hexFrom(ProtocolData.encode(scope.protocol)) !== scope.protocolCell.outputData) throw new Error("The protocol registry read scope does not match its canonical current cell.");
   const pin = pinFor(scope); if (!pin) return {available:false,unavailableReason:MISSING,cell:null,data:null,transactionHash:null};
   const script = ccc.Script.from(pin.typeScript), codeType = ccc.Script.from(pin.codeTypeScript);
-  const codeCells = (await readProfilePages(scope,{script:codeType,scriptType:"type",scriptSearchMode:"exact",withData:true},`admin-registry-code:${codeType.hash()}`,signal)).filter(cell => cell.cellOutput.type?.eq(codeType));
+  // Both identities are fixed by the same reviewed manifest. Check the code
+  // and registry together before accepting either as current policy.
+  const [codeRows,registryRows] = await Promise.all([
+    readProfilePages(scope,{script:codeType,scriptType:"type",scriptSearchMode:"exact",withData:true},`admin-registry-code:${codeType.hash()}`,signal),
+    readProfilePages(scope,{script,scriptType:"type",scriptSearchMode:"exact",withData:true},`admin-registry:${scope.protocolHash}:${script.hash()}`,signal),
+  ]);
+  const codeCells = codeRows.filter(cell => cell.cellOutput.type?.eq(codeType));
   if (codeCells.length !== 1 || ccc.hashCkb(codeCells[0].outputData) !== pin.codeDataHash) throw new Error("The registry executable does not match its reviewed deployment manifest.");
-  const cells = (await readProfilePages(scope,{script,scriptType:"type",scriptSearchMode:"exact",withData:true},`admin-registry:${scope.protocolHash}:${script.hash()}`,signal)).filter(cell => cell.cellOutput.type?.eq(script));
+  const cells = registryRows.filter(cell => cell.cellOutput.type?.eq(script));
   if (cells.length !== 1) throw new Error(cells.length ? "The Admin registry is ambiguous." : "The pinned Admin registry is unavailable. No shared registry fallback is allowed.");
   const cell = cells[0];
   if (!cell.cellOutput.lock.eq(script)) throw new Error("The Admin registry has an unexpected authorization lock.");

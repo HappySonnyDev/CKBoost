@@ -1,4 +1,5 @@
 import { ccc } from "@ckb-ccc/connector-react";
+import type { QueryClient } from "@tanstack/react-query";
 import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
 import type { WorkflowState } from "./reward-workflow-codec";
 import { formatRewardAmount } from "./admin-rewards-model";
@@ -62,16 +63,37 @@ export function buildCampaignResults(
 
 // Reviewers need the same publication signal as contributors, without fetching
 // every participant's profile or checking individual claim balances.
-export async function readPublishedPool(client:ccc.Client,protocol:ccc.Cell,cell:ccc.Cell,id:string,current:()=>boolean) {
+export async function readPublishedPool(client:ccc.Client,protocol:ccc.Cell,cell:ccc.Cell,id:string,current:()=>boolean,listCache?:QueryClient) {
   if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA!=="1" || client.addressPrefix!=="ckt" || !id || !cell.cellOutput.type) return null;
   const {REWARD_QA_PROTOCOL}=await import("./reward-qa-scope");
   if (protocol.cellOutput.type?.hash()!==REWARD_QA_PROTOCOL || !current()) return null;
   const {readWorkflowPool}=await import("./reward-workflow-initialization");
-  const pool=await readWorkflowPool(client,cell,current);
+  const scope = listCache && [client.url,REWARD_QA_PROTOCOL,protocol.outPoint.txHash,protocol.outPoint.index.toString()];
+  const listIndex = listCache && ((codeHash:ccc.Hex) => listCache.fetchQuery({
+    queryKey:["revamp-list-pools",scope,codeHash],staleTime:30_000,retry:false,
+    queryFn:async () => {
+      const {cells} = await client.findCellsPagedNoCache({
+        script:{codeHash,hashType:"data2",args:"0x"},scriptType:"type",scriptSearchMode:"prefix",withData:true,
+      },"asc",128);
+      // Fall back to the original per-campaign reader for incomplete pages.
+      if (cells.length>=128 || cells.some(row=>row.cellOutput.type?.codeHash!==codeHash ||
+          row.cellOutput.type.hashType!=="data2")) return null;
+      return cells;
+    },
+  }).catch(()=>null));
+  const pool=await readWorkflowPool(client,cell,current,listIndex);
   if (!pool || !current()) return null;
-  const {readConfirmedRewardWorkflowCode}=await import("./reward-workflow-code");
+  const {readConfirmedRewardWorkflowCode,workflowCodeOutPoint}=await import("./reward-workflow-code");
   const {confirmedWorkflowState}=await import("./reward-workflow-reviewers");
-  await readConfirmedRewardWorkflowCode(client,current,cell.cellOutput.type);
+  const type=cell.cellOutput.type;
+  if(listCache){
+    const point=workflowCodeOutPoint(type);
+    await listCache.fetchQuery({
+      queryKey:["revamp-list-pool-code",scope,point.txHash,point.index.toString()],staleTime:30_000,retry:false,
+      queryFn:()=>readConfirmedRewardWorkflowCode(client,()=>true,type),
+    });
+  }else await readConfirmedRewardWorkflowCode(client,current,type);
+  if(!current())return null;
   const state=await confirmedWorkflowState(client,protocol,cell,id,pool,current);
   return state.concluded && current() ? {pool,state} : null;
 }
