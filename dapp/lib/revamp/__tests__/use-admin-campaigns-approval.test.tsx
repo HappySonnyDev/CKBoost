@@ -13,10 +13,12 @@ import {QA_DECISION_TYPE} from "../qa-campaign-decision";
 import {qaApprovalFixture} from "./qa-approval-fixtures";
 import type {AdminCampaignApprovalPlan} from "../admin-campaigns-approval";
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
-jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:()=>({confirmationTarget:mockConfirmationTarget})}));
+jest.mock("@/lib/providers/pending-transaction-provider",()=>({usePendingTransactions:()=>({confirmationTarget:mockConfirmationTarget,...mockLedger})}));
 jest.mock("../discovery-cells",()=>({readDiscoveryProtocol:jest.fn(),readDiscoveryCampaignExact:jest.fn()}));
 jest.mock("../admin-campaigns-model",()=>({...jest.requireActual("../admin-campaigns-model"),readCampaignReviewRegistry:jest.fn().mockResolvedValue(null)}));
 let mockConfirmationTarget=1;
+let mockLedger:{scopeKey:string;pendingTransactions:{txHash:string;status:string;confirmations:number}[]}|undefined;
+beforeEach(()=>{mockLedger=undefined;});
 let mockDeps: readonly ccc.OutPoint[]|undefined;
 let mockFixture:ReturnType<typeof adminCampaignApprovalFixture>,mockWritten:ReturnType<typeof ProtocolData.decode>|undefined,mockRuntime:unknown;
 const mockHash=(v:string)=>`0x${v.repeat(64)}` as ccc.Hex;
@@ -319,6 +321,64 @@ it.each(["acknowledgement","confirmation"])("reconciles once when the protocol c
  expect(h.reload).toHaveBeenCalledTimes(1);
  expect(h.result.current.pending).toEqual([]);
  expect(localStorage.getItem(receiptKey)).toBe("[]");
+});
+
+function finalizedLedger(txHash:string) {
+ const scope = mockFixture.scope;
+ return {scopeKey:[scope.network,scope.protocolHash,scope.lockHash].join(":"),
+  pendingTransactions:[{txHash,status:"finalized",confirmations:6}]};
+}
+
+it("rechecks the original receipt when the ledger reaches six blocks after the page wait expires",async()=>{
+ mockConfirmationTarget=6;
+ const h=setup();
+ h.client.waitTransaction=jest.fn().mockRejectedValue(Error("timed out"));
+ h.client.getTipHeader=jest.fn().mockResolvedValueOnce({number:14n}).mockResolvedValue({number:15n});
+ await act(async()=>{const plan=await h.result.current.preview(mockFixture.campaign);await h.result.current.approve(plan);});
+ const [receipt]=h.result.current.pending;
+ expect(h.client.waitTransaction).toHaveBeenCalledWith(receipt.transactionHash,5,60_000,2_000);
+ expect(h.result.current.operation).toMatchObject({phase:"waiting",detail:"5 of 6 confirmations."});
+ mockLedger=finalizedLedger(receipt.transactionHash);
+ h.replaceData(h.data);
+ await waitFor(()=>expect(h.result.current.operation?.phase).toBe("confirmed"));
+ expect(h.reload).toHaveBeenCalledTimes(1);
+ expect(h.result.current.pending).toEqual([]);
+ expect(h.send).toHaveBeenCalledTimes(1);
+ expect(h.noCache).toHaveBeenCalledTimes(1);
+});
+
+it("rechecks once after an early restore and keeps the receipt when the live protocol does not prove approval",async()=>{
+ mockConfirmationTarget=6;
+ const receipt=seedApproval(), h=setup();
+ mockCommittedApproval(h);
+ h.client.getTipHeader=jest.fn().mockResolvedValueOnce({number:14n}).mockResolvedValue({number:15n});
+ h.replaceData(approvedData(h));
+ await waitFor(()=>expect(h.result.current.operation?.phase).toBe("waiting"));
+ jest.mocked(readDiscoveryProtocol).mockResolvedValue(mockFixture.protocolCell);
+ mockLedger=finalizedLedger(receipt.transactionHash);
+ h.replaceData(approvedData(h));
+ await waitFor(()=>expect(h.result.current.operation?.phase).toBe("error"));
+ h.replaceData(approvedData(h));
+ expect(jest.mocked(h.client.getTransaction).mock.calls.filter(([hash])=>hash===receipt.transactionHash)).toHaveLength(2);
+ expect(h.result.current.pending).toEqual([receipt]);
+ expect(h.reload).not.toHaveBeenCalled();
+ expect(h.send).not.toHaveBeenCalled();
+});
+
+it.each(["other scope","other hash","other actor","too early","not finalized"])("ignores an unrelated ledger update for an unlisted campaign: %s",async reason=>{
+ mockConfirmationTarget=6;
+ const receipt=seedApproval(reason==="other actor"?mockFixture.targetLock.hash():mockFixture.scope.lockHash);
+ mockLedger=finalizedLedger(receipt.transactionHash);
+ const [entry]=mockLedger.pendingTransactions;
+ if(reason==="other scope")mockLedger.scopeKey="mainnet:"+mockLedger.scopeKey;
+ if(reason==="other hash")entry.txHash=mockHash("f");
+ if(reason==="too early")entry.confirmations=5;
+ if(reason==="not finalized")entry.status="confirming";
+ const h=setup();
+ await act(async()=>{});
+ expect(h.client.getTransaction).not.toHaveBeenCalled();
+ expect(h.send).not.toHaveBeenCalled();
+ expect(h.result.current.pending).toEqual([receipt]);
 });
 
 it("waits for all six confirmations on restore and leaves an early receipt manually checkable",async()=>{

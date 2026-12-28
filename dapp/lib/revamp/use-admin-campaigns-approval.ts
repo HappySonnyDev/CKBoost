@@ -31,11 +31,14 @@ function matchesCurrentReview(data: CampaignSource, plan: AdminCampaignApprovalP
  }
 }
 export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaigns>){
- const[plan,setPlan]=useState<AdminCampaignApprovalPlan|null>(null),[active,setOperation]=useState<AdminCampaignApprovalOperation|null>(null),[receipts,setReceipts]=useState<PendingAdminCampaignApproval[]>(saved);const{confirmationTarget}=usePendingTransactions();const busy=useRef(false),current=useRef(data);current.current=data;
+ const[plan,setPlan]=useState<AdminCampaignApprovalPlan|null>(null),[active,setOperation]=useState<AdminCampaignApprovalOperation|null>(null),[receipts,setReceipts]=useState<PendingAdminCampaignApproval[]>(saved);
+ const {confirmationTarget, scopeKey, pendingTransactions} = usePendingTransactions();
+ const busy=useRef(false),current=useRef(data);current.current=data;
  // The ref excludes concurrent clicks immediately. The state also wakes the
  // new protocol session when the previous session finishes an in-flight read.
  const [requestBusy, setRequestBusy] = useState(false);
  const restoredHash = useRef<ccc.Hex|null>(null);
+ const checkedFinality = useRef<ccc.Hex|null>(null);
  function setBusy(value:boolean) {
   busy.current = value;
   setRequestBusy(value);
@@ -323,7 +326,8 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
  if(!sameSession(captured))return;
  setPlan(null);
  setOperation({phase:"confirming",campaignId:chosen.campaignId,transactionHash:txHash});
- try{await withProfileDeadline(()=>original.client.waitTransaction(txHash,confirmationTarget,60_000,2_000),undefined,65_000);}catch{/* A read timeout never implies failure or permits an automatic resend. */}
+ // CCC counts blocks after inclusion. Both the ledger and confirmReceipt count the inclusion block.
+ try{await withProfileDeadline(()=>original.client.waitTransaction(txHash,Math.max(0,confirmationTarget-1),60_000,2_000),undefined,65_000);}catch{/* A read timeout never implies failure or permits an automatic resend. */}
  await confirmReceipt(known,captured);
  }catch(e){if(captured.isCurrent()&&current.current.session===captured.session)setOperation({phase:"error",campaignId:chosen.campaignId,transactionHash:known?.transactionHash,error:e instanceof Error?e.message:"Campaign approval failed."});}finally{setBusy(false);}}
  async function check(receipt:PendingAdminCampaignApproval, restoring=false) {
@@ -338,14 +342,22 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
    setBusy(false);
   }
  }
- // A new protocol cell can invalidate the original wait before the receipt
- // is verified. Membership only triggers one read, never a new wallet action.
+ // The ledger can reach finality after the page's bounded wait, even if the
+ // protocol query is stale. Use it only to wake a read, never as proof.
  useEffect(()=>{
-  if(pending.length!==1 || plan || active || busy.current || !scope || !data.signer ||
+  if(pending.length!==1 || plan || busy.current || !scope || !data.signer ||
      !sameSession(data) || writeUnavailableReason || !isOverviewAdmin(scope)) return;
   const [receipt]=pending;
-  if(receipt.actorLockHash!==scope.lockHash || restoredHash.current===receipt.transactionHash ||
-     !scope.protocol.campaigns_approved.some(id=>ccc.hexFrom(id).toLowerCase()===receipt.campaignId)) return;
+  if(receipt.actorLockHash!==scope.lockHash ||
+     (active && (active.phase!=="waiting" || active.transactionHash!==receipt.transactionHash))) return;
+  const finalized = scopeKey === [scope.network,scope.protocolHash,scope.lockHash].join(":") &&
+   pendingTransactions.some(tx => tx.txHash===receipt.transactionHash &&
+    tx.status==="finalized" && tx.confirmations>=confirmationTarget);
+  if (finalized) {
+   if (checkedFinality.current===receipt.transactionHash) return;
+   checkedFinality.current=receipt.transactionHash;
+  } else if (active || restoredHash.current===receipt.transactionHash ||
+    !scope.protocol.campaigns_approved.some(id=>ccc.hexFrom(id).toLowerCase()===receipt.campaignId)) return;
   restoredHash.current=receipt.transactionHash;
   void check(receipt,true);
  });
