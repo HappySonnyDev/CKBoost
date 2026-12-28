@@ -1,6 +1,6 @@
 "use client";
 
-import { createElement, useEffect, useState, type ReactNode } from "react";
+import { createElement, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { descriptionHtml, safeImageData } from "@/lib/revamp/rich-html";
 import { safeEvidenceUrl } from "@/lib/revamp/evidence-url";
 import styles from "./contributor.module.css";
@@ -9,13 +9,14 @@ const tags=new Set(["p","div","span","br","strong","b","em","i","u","s","strike"
 const forbidden=new Set(["script","style","iframe","object","embed","form","input","button","svg","math","template"]);
 /** Reconstruct a small HTML vocabulary as React nodes. Untrusted attributes,
  * scripts and arbitrary styles never enter the rendered document. */
-export function ContributorRichText({content,imagesAsLinks=false}:{content:string;imagesAsLinks?:boolean}) {
-  const [parsed,setParsed]=useState<{source:string;imagesAsLinks:boolean;nodes:ReactNode}|null>(null);
+export function ContributorRichText({content,imagesAsLinks=false,htmlOnly=false}:{content:string;imagesAsLinks?:boolean;htmlOnly?:boolean}) {
+  const [parsed,setParsed]=useState<{source:string;imagesAsLinks:boolean;htmlOnly:boolean;nodes:ReactNode}|null>(null);
   useEffect(()=>{
     // Markdown produces HTML, then the same allowlist rebuilds safe React
     // nodes. Raw legacy HTML stays compatible and never bypasses sanitation.
     const template = document.createElement("template");
-    template.innerHTML = descriptionHtml(content.slice(0,2_000_000));
+    const source = content.slice(0,2_000_000);
+    template.innerHTML = htmlOnly ? source : descriptionHtml(source);
     let budget=10_000;
     function walk(node:Node,key:string,depth=0):ReactNode {
       if (depth>100 || --budget<0) return null;
@@ -25,10 +26,19 @@ export function ContributorRichText({content,imagesAsLinks=false}:{content:strin
       if (forbidden.has(tag) || element.hidden || element.namespaceURI !== "http://www.w3.org/1999/xhtml") return null;
       const children=Array.from(node.childNodes).map((child,index)=>walk(child,`${key}:${index}`,depth+1));
       if (!tags.has(tag)) return children;
-      if(tag==="p"){
-        const align=element.getAttribute("align") || element.style.textAlign;
+      const style: CSSProperties = {};
+      if (/^(p|div|h[1-6]|blockquote|pre|li|td|th)$/.test(tag)) {
+        const align=(tag==="p" && element.getAttribute("align")) || element.style.textAlign;
         if(align==="left"||align==="center"||align==="right"||align==="justify")
-          return <p key={key} style={{textAlign:align}}>{children}</p>;
+          style.textAlign=align;
+        const indent = element.style.paddingLeft;
+        if (/^\d{1,3}px$/.test(indent)) style.paddingLeft = indent;
+      }
+      // A pasted URL may be saved before the editor sees a trailing space.
+      if (tag==="p" && children.length===1 && typeof children[0]==="string") {
+        const label=children[0].trim();
+        const href=/^https?:\/\/\S+$/i.test(label) && safeEvidenceUrl(label);
+        if (href) return <p key={key} style={style}><a href={href} target="_blank" rel="noopener noreferrer">{label}</a></p>;
       }
       if (tag==="a") {const href=safeEvidenceUrl(element.getAttribute("href") ?? "");return href ? <a key={key} href={href} target="_blank" rel="noopener noreferrer">{children}</a> : children;}
       if (tag==="img") {
@@ -41,10 +51,10 @@ export function ContributorRichText({content,imagesAsLinks=false}:{content:strin
         return <img key={key} src={src} alt={alt} loading="lazy" />;
       }
       if (tag === "ol") return <ol key={key} reversed={element.hasAttribute("reversed")} start={element.hasAttribute("start") ? (element as HTMLOListElement).start : undefined}>{children}</ol>;
-      if (tag === "li" && element.hasAttribute("value")) return <li key={key} value={(element as HTMLLIElement).value}>{children}</li>;
-      return createElement(tag,{key},...children);
+      if (tag === "li" && element.hasAttribute("value")) return <li key={key} style={style} value={(element as HTMLLIElement).value}>{children}</li>;
+      return createElement(tag,{key,style},...children);
     }
-    setParsed({source:content,imagesAsLinks,nodes:Array.from(template.content.childNodes).map((node,index)=>walk(node,String(index)))});
-  },[content,imagesAsLinks]);
-  return <div className={styles.rich}>{parsed?.source===content && parsed.imagesAsLinks===imagesAsLinks ? parsed.nodes : content.replace(/<!--[\s\S]*?-->/g,"").replace(/<[^>]*>/g,"")}</div>;
+    setParsed({source:content,imagesAsLinks,htmlOnly,nodes:Array.from(template.content.childNodes).map((node,index)=>walk(node,String(index)))});
+  },[content,imagesAsLinks,htmlOnly]);
+  return <div className={styles.rich}>{parsed?.source===content && parsed.imagesAsLinks===imagesAsLinks && parsed.htmlOnly===htmlOnly ? parsed.nodes : content.replace(/<!--[\s\S]*?-->/g,"").replace(/<[^>]*>/g,"")}</div>;
 }

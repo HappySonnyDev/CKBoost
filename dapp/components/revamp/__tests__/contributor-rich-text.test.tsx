@@ -2,6 +2,18 @@ import { render,screen } from "@testing-library/react";
 import { ContributorRichText } from "../contributor-rich-text";
 
 describe("campaign rich text",()=>{
+  it("reflects editor indents and alignment without copying unrelated styles",()=>{
+    const {container}=render(<ContributorRichText content={'<h2 style="text-align:right;padding-left:40px;position:fixed">Steps</h2><p style="padding-left:12vw">One</p>'}/>);
+    expect(container.querySelector("h2")).toHaveStyle({textAlign:"right",paddingLeft:"40px"});
+    expect(container.querySelector("h2")?.style.position).toBe("");
+    expect(container.querySelector("p")?.style.paddingLeft).toBe("");
+  });
+  it("links a standalone public URL but keeps code, unsafe URLs and literal answers untouched",()=>{
+    const {container}=render(<ContributorRichText htmlOnly content={'<u>**literal**</u><p>https://example.test/a</p><p>https://admin:pw@example.test/a</p><code>https://example.test/b</code>'}/>);
+    expect(screen.getByRole("link")).toHaveAttribute("href","https://example.test/a");
+    expect(container.querySelector("strong")).toBeNull();
+    expect(container.querySelector("u")).toHaveTextContent("**literal**");
+  });
   it("can preview public proposal formatting without loading third-party images",()=>{
     const content = "**proof** ![evidence](https://example.test/qa.png)";
     const {container,rerender}=render(<ContributorRichText content={content} imagesAsLinks/>);

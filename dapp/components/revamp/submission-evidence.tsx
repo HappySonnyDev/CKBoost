@@ -45,7 +45,7 @@ export function SafeEvidenceValue({value, type = ""}: {value: string; type?: str
   if (!text) return <span className={styles.answer}>-</span>;
   if (inlineFile) return <InlineEvidenceDownload file={inlineFile} />;
   if (isRichHtml(text)) return <div className={styles.answer}>
-    <ContributorRichText content={text} imagesAsLinks />
+    <ContributorRichText content={text} imagesAsLinks htmlOnly />
   </div>;
   let url = safeEvidenceUrl(text);
   let label = text;

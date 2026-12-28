@@ -104,7 +104,7 @@ function Frame({attributes, value, plainText, onValueChange, onLink, onReady}: S
       }}
       init={{
         theme:false, skin:false, content_css:false, toolbar:false, menubar:false,
-        plugins:"lists", contextmenu:false, object_resizing:false, resize:false,
+        plugins:"lists autolink", contextmenu:false, object_resizing:false, resize:false,
         browser_spellcheck:true, placeholder:attributes.placeholder,
         content_style:contentStyle, convert_urls:false, entity_encoding:"raw",
         paste_data_images:false, block_unsupported_drop:true, automatic_uploads:false,

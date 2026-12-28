@@ -19,7 +19,9 @@ const markdown=new Marked({extensions:[{
 /** Existing authoring drafts include Markdown and a former inline alignment
  * extension. TinyMCE output must not undergo a second Markdown pass. */
 export function descriptionHtml(value: string) {
-  if (isRichHtml(value) && !/^\s*<p align="/i.test(value) && !/\n\s*\n\s*[^<\s]/.test(value)) return value;
+  // The old Markdown toolbar emitted literal <u> and <p align="..."> tags.
+  // TinyMCE wraps inline formatting in a block, including underlined text.
+  if (isRichHtml(value) && !/^\s*<(?:p align="|u>)/i.test(value) && !/\n\s*\n\s*[^<\s]/.test(value)) return value;
   return markdown.parse(value, {async:false, breaks:true});
 }
 

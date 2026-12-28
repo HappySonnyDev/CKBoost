@@ -133,7 +133,7 @@ for (const file of git("ls-tree","-r","--name-only",commit,"dapp/public").split(
 // CI installs frozen packages without postinstall. Only ship the self-hosted
 // TinyMCE runtime used by the revamp toolbar, never the full dependency tree.
 for (const file of ["tinymce.min.js", "icons/default/icons.min.js", "models/dom/model.min.js",
-  "plugins/lists/plugin.min.js", "license.md", "notices.txt"]) {
+  "plugins/lists/plugin.min.js", "plugins/autolink/plugin.min.js", "license.md", "notices.txt"]) {
   const bytes = readFileSync(join(dapp, "node_modules/tinymce", file));
   const target = join(web, "tinymce", file);
   mkdirSync(dirname(target), {recursive:true});

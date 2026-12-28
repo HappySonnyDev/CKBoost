@@ -52,9 +52,22 @@ export function isContributorFile(value: string): boolean {
     return decodedBytes===file.size;
   } catch {return false;}
 }
+/** Decode stored answers before applying the current quest's field count.
+ * A direct answer belongs to the first field even if new prompts were added. */
+export function submissionResponses(content: string): string[] | null {
+  const text = content.trim();
+  if (!text || text.startsWith("nevent1")) return null;
+  if (text.startsWith("{")) {
+    try {
+      const value: unknown = JSON.parse(text);
+      if (isNostrSubmissionData(value)) return value.subtasks.map(task => task.response);
+    } catch { /* A literal answer can also start with a brace. */ }
+  }
+  return [content];
+}
 export function parseContributorResponses(content: string, count: number): ContributorResponses | null {
-  try { const value: unknown = JSON.parse(content); if (isNostrSubmissionData(value)) return Object.fromEntries(value.subtasks.slice(0,count).map((task,index) => [index,task.response])); } catch { /* Legacy text remains editable in the first field. */ }
-  return count && content.trim() && !content.startsWith("nevent1") ? {0: content} : null;
+  const answers = submissionResponses(content);
+  return answers && count ? Object.fromEntries(answers.slice(0,count).entries()) : null;
 }
 export function contributorDraftKey(protocol: string, account: string, campaign: string, questId: number): string {
   const ids = [protocol,account,campaign].map(normalizePermissionHash);

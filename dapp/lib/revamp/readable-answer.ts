@@ -1,20 +1,20 @@
-import { buildQuestResponseEntries } from "@/lib/utils/submission-export";
+import { submissionResponses, type ContributorTask } from "./contributor-model";
 import { safeEvidenceUrl } from "./evidence-url";
 import { isRichHtml } from "./rich-text";
 
-type ReviewQuest = Parameters<typeof buildQuestResponseEntries>[0];
+type ReviewQuest = {sub_tasks?: readonly ContributorTask[]} | undefined;
 
 /** Match the contributor editor when a legacy unwrapped answer is read against
  * a quest that now has multiple fields. Only trust organizer-provided prompts. */
 export function reviewAnswers(quest: ReviewQuest, content: string) {
   const tasks = quest?.sub_tasks ?? [];
-  const legacy = tasks.length > 1 && isRichHtml(content);
-  return buildQuestResponseEntries(quest, content).map(({response}, index) => {
+  const answers = submissionResponses(content) ?? [];
+  return Array.from({length: Math.max(tasks.length, answers.length)}, (_, index) => {
     const task = tasks[index];
     return {
       task,
       title: task ? task.title || `Subtask ${index + 1}` : tasks.length ? "Additional response" : "Response",
-      response: legacy && index === 0 ? content : response,
+      response: answers[index] ?? "",
     };
   });
 }

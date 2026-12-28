@@ -8,6 +8,11 @@ describe("TinyMCE editing copies", () => {
     expect(editorHtml("<p>**literal**</p>",true)).toBe("<p>**literal**</p>");
     expect(editorHtml("<p>**literal**</p>",false)).toBe("<p>**literal**</p>");
   });
+  it("recovers authoring drafts beginning with inline underline without rewriting literal answers", () => {
+    const source="<u>First</u>\n**Second**";
+    expect(editorHtml(source,false)).toMatch(/<u>First<\/u><br>\s*<strong>Second<\/strong>/);
+    expect(editorHtml(source,true)).toBe(source);
+  });
   it("recovers mixed Markdown, aligned paragraphs and numbered lists from old drafts", () => {
     const source='<p align="center">**Hi**</p>\n\n1. Read\n2. [Send](https://example.test/guide)';
     const html=editorHtml(source,false);

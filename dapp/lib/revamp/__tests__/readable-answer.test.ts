@@ -1,14 +1,32 @@
 import { readableAnswer, reviewAnswers } from "../readable-answer";
 
 describe("readable submission text", () => {
-  it("keeps a legacy direct rich answer visible in the first field after more prompts are added", () => {
+  it.each([
+    ["<p>Completed <strong>all</strong> steps</p>", "Completed all steps"],
+    ["https://example.test/receipt?a=1&b=2", "https://example.test/receipt?a=1&b=2"],
+    ["First line\n@ckb", "First line\n@ckb"],
+    ['{"name":"proof.pdf","url":"https://example.test/file"}', "proof.pdf (https://example.test/file)"],
+  ])("keeps legacy direct answer %s visible in the first field after more prompts are added", (answer, readable) => {
     const quest = {sub_tasks:[{title:"Proof"}, {title:"Additional notes"}]};
-    const answer = "<p>Completed <strong>all</strong> steps</p>";
     const entries = reviewAnswers(quest, answer);
     expect(entries[0]).toMatchObject({title:"Proof", response:answer});
     expect(entries[1]).toMatchObject({title:"Additional notes", response:""});
-    expect(readableAnswer(entries[0].response)).toBe("Completed all steps");
+    expect(readableAnswer(entries[0].response)).toBe(readable);
   });
+  it("keeps empty fields and extra responses without adopting participant-supplied prompts", () => {
+    const quest = {sub_tasks:[{title:"Proof"}, {title:"Notes"}]};
+    const content = JSON.stringify({format:"json", version:"1.0", timestamp:1, subtasks:[
+      {title:"Other title", response:""}, {title:"Untrusted", response:"Notes here"}, {title:"Another", response:"Extra"},
+    ]});
+    expect(reviewAnswers(quest, content).map(({title,response}) => [title,response])).toEqual([
+      ["Proof",""], ["Notes","Notes here"], ["Additional response","Extra"],
+    ]);
+  });
+  it.each(["nevent1unresolved", " ", '{"format":"json","version":"1.0","timestamp":1,"subtasks":[]}'])(
+    "does not substitute metadata or unresolved references for missing responses in %s", content => {
+      expect(reviewAnswers({sub_tasks:[{},{}]}, content).map(entry => entry.response)).toEqual(["",""]);
+    }
+  );
   it("keeps literal plain text and code examples intact", () => {
     for (const value of ["A < B &amp; C", "@ckb_demo", "**plain**", "```\n<p>literal</p>\n```", "https://example.test/?x=1&y=2"]) {
       expect(readableAnswer(value)).toBe(value);

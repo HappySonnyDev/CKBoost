@@ -61,8 +61,11 @@ describe("contributor evidence and local progress",()=>{
     const payload=buildContributorSubmission([{title:"A",type:"Text"},{title:"B",type:"Link"}],{0:"<p>Original</p>",1:"https://example.com"},123);
     expect(JSON.parse(payload)).toMatchObject({format:"json",version:"1.0",timestamp:123});
     expect(parseContributorResponses(payload,2)).toEqual({0:"<p>Original</p>",1:"https://example.com"});
+    expect(parseContributorResponses(payload,1)).toEqual({0:"<p>Original</p>"});
     expect(parseContributorResponses("original legacy response",2)).toEqual({0:"original legacy response"});
+    expect(parseContributorResponses("https://example.com",2)).toEqual({0:"https://example.com"});
     expect(parseContributorResponses("nevent1unresolved",2)).toBeNull();
+    expect(parseContributorResponses("  nevent1unresolved\n",2)).toBeNull();
     expect(contributorTasks([])).toHaveLength(1);
   });
 });
