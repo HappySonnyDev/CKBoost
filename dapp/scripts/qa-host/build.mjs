@@ -88,7 +88,7 @@ await build({
   ...shared, entryPoints:[hosted("points-index.ts")], platform:"node", format:"cjs", outfile:helper,
   plugins:[isolated],
 });
-const index = await require(helper).buildPointsIndex();
+const {index,requests} = await require(helper).buildPointsIndex();
 const app = await build({
   ...shared, entryPoints:[hosted("app.jsx")],
   format:"iife",write:false,minify:true,legalComments:"eof",metafile:true,
@@ -140,6 +140,10 @@ if (!javascript?.includes("/api/qa/profile-signer") || !javascript.includes("/ap
 }
 if(inputs.some(i=>!i.startsWith("qa:") && /(\.qa-local\/|\/deployments\.json|\/isolated-runtime\.mjs|\/nostr-provider\.tsx|\/testnet-setup\/|\/testnet-.*-upgrade\/)/.test(i))) throw Error("Non-QA dependency in site");
 const version = createHash("sha256");
+const preload = read(hosted("leaderboard-preload.mjs")) +
+  "\npreloadLeaderboard("+JSON.stringify(getIsolatedRuntime().rpcUrl)+","+JSON.stringify(requests)+");\n";
+writeFileSync(join(web,"leaderboard-preload.js"),preload);
+version.update(preload);
 for(const file of app.outputFiles) {
   if(/\.qa-local\/|\/Users\/sonny\/|077a64a38a313aa4c11aea53356b2448d6098afdc22c7955dffb963abcec2c4f|73bd77dcbe8bc89dccdfb400d9d032d9561b2eecb322cf948d414951a53ff9c1|transactionSkeletonHex.{0,8}0x[0-9a-f]{200}/i.test(file.text)) throw Error("Non-QA data in bundle");
   writeFileSync(join(web,file.path.endsWith(".css")?"app.css":"app.js"),file.contents);
