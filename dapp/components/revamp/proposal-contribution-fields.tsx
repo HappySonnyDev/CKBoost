@@ -4,8 +4,8 @@ import {useId, useRef, useState, type KeyboardEvent} from "react";
 import * as Popover from "@radix-ui/react-popover";
 import * as Select from "@radix-ui/react-select";
 import type {CommunityTipDraft} from "@/lib/revamp/community-tipping-transactions";
-import {communityContributionTags, communityContributionTypes} from "@/lib/revamp/community-tip-fields";
-import {DescriptionEditor} from "./description-editor";
+import {communityContributionTags, communityContributionTypes, proposalDescriptionOverflow} from "@/lib/revamp/community-tip-fields";
+import {RichTextEditor} from "./rich-text-editor";
 import {useRevampTheme} from "./theme";
 import {RevampIcon, RevampInput, RevampTag, RevampTextarea} from "./ui";
 import categories from "./creation-categories.module.css";
@@ -200,6 +200,7 @@ export function ProposalContributionFields(props: Props) {
   const {fields, update, busy, errors} = props;
   const hash = fields.recipientMode === "lockHash";
   const id = useId();
+  const bodyError = errors.fullDescription || proposalDescriptionOverflow(fields.fullDescription?.trim() ?? "");
   const description = (key: string) => errors[key] ? id + "-" + key : undefined;
   const error = (key: string) => errors[key] && <small role="alert" id={description(key)}>{errors[key]}</small>;
   return <div className={styles.fields}>
@@ -228,12 +229,12 @@ export function ProposalContributionFields(props: Props) {
         disabled={busy} onChange={event => update("summary", event.target.value)}/>
       {error("summary")}
     </label>
-    <div className={styles.field + " " + styles.editor}>
+    <div className={styles.field}>
       <label htmlFor={id + "-full"}>Full description <b>*</b></label>
-      <DescriptionEditor imagesAsLinks id={id + "-full"} className={styles.full} aria-label="Full description" aria-required="true"
-        aria-invalid={!!errors.fullDescription} aria-describedby={description("fullDescription")} maxLength={4000}
+      <RichTextEditor imagesAsLinks id={id + "-full"} aria-label="Full description" aria-required="true"
+        aria-invalid={!!bodyError} aria-describedby={bodyError ? id + "-fullDescription" : undefined}
         value={fields.fullDescription ?? ""} disabled={busy} onValueChange={value => update("fullDescription", value)}/>
-      {error("fullDescription")}
+      {bodyError && <small role="alert" id={id + "-fullDescription"}>{bodyError}</small>}
     </div>
   </div>;
 }

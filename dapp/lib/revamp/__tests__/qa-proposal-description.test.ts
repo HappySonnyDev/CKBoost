@@ -143,9 +143,12 @@ test("legacy five-field signatures stay valid and cannot be reused for a new for
     .toThrow(ProposalDraftMismatch);
 });
 
-test("a full description is signed independently from its summary, type, ordered tags and input mode", async () => {
+test.each([
+  "Full text\n中文",
+  '<p><strong>中文 &amp; CKB</strong></p>\n<ul><li><a href="https://example.test/">Guide</a></li></ul>',
+])("a full description is signed independently from its summary, type, ordered tags and input mode %#", async fullDescription => {
   const f = await fixture();
-  const draft = {...f.draft, fullDescription: "Full text\n中文", contributionType: "Analysis",
+  const draft = {...f.draft, fullDescription, contributionType: "Analysis",
     additionalTags: ["first", "second"], recipientMode: "address" as const};
   const auth = await authorizeProposalComments(f.signer, f.actor, draft, ready);
   const {reference, text} = await storeProposalDescription(auth, ready);
@@ -168,7 +171,7 @@ test("a full description is signed independently from its summary, type, ordered
 test("invalid fields or a lock hash without scope fail before requesting a wallet signature", async () => {
   const f = await fixture();
   for (const change of [
-    {additionalTags: ["ckboost:expiry"]}, {fullDescription: " "}, {contributionType: "Unknown"},
+    {additionalTags: ["ckboost:expiry"]}, {fullDescription: " "}, {fullDescription:"<p><br></p>"}, {contributionType: "Unknown"},
     {recipient: f.actor, recipientMode: "lockHash" as const},
   ]) {
     await expect(authorizeProposalComments(f.signer, f.actor, {...f.draft, ...change}, ready)).rejects.toThrow();

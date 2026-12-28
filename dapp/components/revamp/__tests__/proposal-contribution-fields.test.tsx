@@ -102,21 +102,34 @@ it("keeps the previous tags when validation fails and allows keyboard selection"
   expect(update).toHaveBeenLastCalledWith("additionalTags", []);
 });
 
-it("keeps the two descriptions separate, preserves line breaks and supports formatting and preview", async () => {
+it("keeps the summary separate and preserves the exact edited HTML through preview", async () => {
   render(<Example/>);
   const summary = text("Short description"), full = text("Full description");
   expect(summary).toHaveAttribute("maxlength", "4000");
-  expect(full).toHaveAttribute("maxlength", "4000");
   type(summary, "A quick guide");
   expect(update).toHaveBeenLastCalledWith("summary", "A quick guide");
-  type(full, "First\nSecond");
-  full.setSelectionRange(0, 5);
-  click("Bold");
-  expect(update).toHaveBeenLastCalledWith("fullDescription", "**First**\nSecond");
+  const body = "<p><strong>First</strong><br>Second</p>";
+  type(full, body);
+  expect(update).toHaveBeenLastCalledWith("fullDescription", body);
   expect(summary).toHaveValue("A quick guide");
   fireEvent.mouseDown(screen.getByRole("tab", {name:"Preview"}), {button:0});
-  expect((await screen.findByText("First")).tagName).toBe("STRONG");
+  expect(await screen.findByText("First", {selector:"strong"})).toBeVisible();
+  fireEvent.mouseDown(screen.getByRole("tab", {name:"Edit"}), {button:0});
+  expect(text("Full description")).toHaveValue(body);
+  expect(update).toHaveBeenCalledTimes(2);
   expect(submit).not.toHaveBeenCalled();
+});
+
+it("reports the signed event size limit without truncating rich text or losing edits", () => {
+  render(<Example/>);
+  const body = "<p>" + "x".repeat(3994) + "</p>";
+  const full = text("Full description");
+  type(full, body);
+  expect(full).toHaveValue(body);
+  expect(full).toHaveAccessibleDescription(/4,000 characters including formatting/);
+  expect(full).toHaveAttribute("aria-invalid", "true");
+  type(full, "<p>Shorter</p>");
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("displays external field errors, preserves edit values and locks all write controls while busy", () => {

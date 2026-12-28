@@ -130,6 +130,16 @@ for (const file of git("ls-tree","-r","--name-only",commit,"dapp/public").split(
   mkdirSync(dirname(target),{recursive:true});
   copyFileSync(join(tmp,file), target);
 }
+// CI installs frozen packages without postinstall. Only ship the self-hosted
+// TinyMCE runtime used by the revamp toolbar, never the full dependency tree.
+for (const file of ["tinymce.min.js", "icons/default/icons.min.js", "models/dom/model.min.js",
+  "plugins/lists/plugin.min.js", "license.md", "notices.txt"]) {
+  const bytes = readFileSync(join(dapp, "node_modules/tinymce", file));
+  const target = join(web, "tinymce", file);
+  mkdirSync(dirname(target), {recursive:true});
+  writeFileSync(target, bytes);
+  version.update(bytes);
+}
 writeFileSync(join(web,"index.html"),read(hosted("index.html")).replaceAll("BUILD_ID",version.digest("hex").slice(0,14)));
 writeFileSync(join(web,"qa-version.json"),JSON.stringify({branch,commit,network:"testnet",protocol:getIsolatedRuntime().protocol.typeHash,local:preview}));
 copyFileSync(join(here,"netlify.toml"),join(out,"netlify.toml"));

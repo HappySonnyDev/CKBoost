@@ -87,6 +87,8 @@ test("browser and function round-trip without a wallet, remote relay or private 
     metadata:{title:"Test",short_description:"",long_description:"",requirements:"",difficulty:1,time_estimate:"30"},
     sub_tasks:[{id:1,title:"Task",type:"Text",description:"",proof_required:"",required_response:true}]});
   const cover = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+  submission.content = JSON.stringify({format:"json",version:"1.0",timestamp:Date.now(),
+    subtasks:[{title:"Proof",response:`<p><img src="${cover}" alt="Test"></p>`}]});
   const draft = {campaignTypeId:"draft-"+crypto.randomUUID()};
   for (const [type,input] of [
     ["submission",submission], ["quest_content",{...draft,metadata:{quest_id:"1"},content:quest}],
@@ -138,4 +140,18 @@ test("only legacy campaign descriptions can ignore relay hints, using a verified
   assert.deepEqual(loaded.advertisedRelays, []);
   assert.deepEqual(loaded.relayAttempts, []);
   assert.equal(mock.mock.callCount(), 7);
+});
+
+test("answers allow bounded pasted raster images but no arbitrary files or SVG", async () => {
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+  const answer = response => {
+    const time = Date.now();
+    const event=make(JSON.stringify({format:"json",version:"1.0",timestamp:time,subtasks:[{title:"Proof",response}]}),
+      time,tagsFor(campaignTypeId,"submission",time,1));
+    return validEvent(event,event.id);
+  };
+  assert.equal(answer(`<p><img src="${png}" alt="Proof"></p>`), true);
+  for (const value of [png,"<img src='data:image/svg+xml;base64,YQ=='>",'<img src="data:image/png;base64,YQ==">',`<img src="${png}">${png}`, "ckboost-file"]) {
+    assert.equal(answer(value), false);
+  }
 });

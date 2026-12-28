@@ -5,7 +5,7 @@ import { subtaskTypes } from "@/lib/revamp/subtask-types";
 import { moveItem, ReorderHandle } from "./reorder-handle";
 import { ThemeIcon } from "./theme-icon";
 import { FigmaIcon } from "./figma-icon";
-import {DescriptionEditor} from "./description-editor";
+import {RichTextEditor} from "./rich-text-editor";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import type { CreationErrors, CreationQuest, CreationSubtask } from "@/lib/revamp/creation-model";
 import { buildCampaignRewards, type CampaignRewardDisplay } from "@/lib/revamp/campaign-rewards";
@@ -90,7 +90,7 @@ type EditorProps = {
 
 function focusQuestField(panel: HTMLElement, key: string, quest: CreationQuest, number: number) {
   let target = Array.from(panel.querySelectorAll<HTMLElement>("[data-error-key]"))
-    .find(field => field.dataset.errorKey === key)?.querySelector<HTMLElement>("input, textarea, [role=combobox]");
+    .find(field => field.dataset.errorKey === key)?.querySelector<HTMLElement>("input, textarea:not([aria-hidden=true]), iframe, [role=combobox]");
   const reward = /^quest\.\d+\.reward\.(\d+)\.(asset|count|amount)$/.exec(key);
   if (reward) {
     const row = quest.rewards?.findIndex(item => item.id === Number(reward[1])) ?? -1;
@@ -212,7 +212,7 @@ export function CreationQuestEditor({
           onChange={event => set({description:event.target.value})} placeholder="Summarize what participants will do."/>
       </CreationField>
       <CreationField label="Long description">
-        <DescriptionEditor aria-label={`Quest ${number} long description`} rows={5} readOnly={readOnly} disabled={inactive}
+        <RichTextEditor aria-label={`Quest ${number} long description`} rows={5} readOnly={readOnly} disabled={inactive}
           value={quest.longDescription ?? ""} onValueChange={longDescription=>set({longDescription})}
           placeholder="Add detailed instructions for contributors"/>
       </CreationField>
@@ -263,7 +263,7 @@ export function CreationQuestEditor({
               </CreationField>
             </div>
             <CreationField label="Description" {...field(`${taskKey}.description`)}>
-              <DescriptionEditor rows={4} readOnly={readOnly} disabled={inactive} aria-label={`${label} instructions`} value={task.description} {...inputError(`${taskKey}.description`)}
+              <RichTextEditor rows={4} readOnly={readOnly} disabled={inactive} aria-label={`${label} instructions`} value={task.description} {...inputError(`${taskKey}.description`)}
                 onValueChange={description => taskSet(task.id, {description})}
                 placeholder={task.type === "url" ? "e.g. Paste a public link to your screenshots." : "e.g. Share one thing you learned."}/>
             </CreationField>

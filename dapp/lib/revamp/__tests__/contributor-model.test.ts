@@ -1,4 +1,4 @@
-import { buildContributorSubmission, contributorDraftKey, contributorTasks, isContributorFile, parseContributorResponses, readContributorDraft, responseHasContent, validateContributorResponses } from "../contributor-model";
+import { buildContributorSubmission, contributorDraftKey, contributorTasks, isContributorFile, legacyRichFields, parseContributorResponses, readContributorDraft, responseHasContent, validateContributorResponses } from "../contributor-model";
 
 const hash=(letter:string)=>`0x${letter.repeat(64)}`;
 describe("contributor evidence and local progress",()=>{
@@ -14,6 +14,23 @@ describe("contributor evidence and local progress",()=>{
     expect(validateContributorResponses(tasks,{1:"optional answer"})).toEqual({0:"This response is required."});
     expect(validateContributorResponses(tasks,{0:"done"})).toEqual({});
     expect(validateContributorResponses([{required_response:false}],{})).toHaveProperty("0");
+  });
+  it("distinguishes existing rich answers from new structured answers and keeps all v1 values intact",()=>{
+    const tasks=["Link","Social","File","Link","File"].map(type=>({type,required_response:true}));
+    const answers={
+      0:'<p><a href="https://example.com">Homepage</a></p><p>Second paragraph</p>',
+      1:'<p>Telegram <b>@ckb</b></p>',
+      2:'<p><img src="data:image/png;base64,YQ==" alt="Proof"></p>',
+      3:"https://example.com",
+      4:JSON.stringify({format:"ckboost-file",name:"proof.txt",type:"text/plain",size:1,data_url:"data:text/plain;base64,YQ=="})
+    };
+    const rich=legacyRichFields(answers);
+    expect(rich).toEqual(new Set([0,1,2]));
+    expect(validateContributorResponses(tasks,answers,rich)).toEqual({});
+    expect(validateContributorResponses(tasks,answers)).toHaveProperty("0");
+    expect(validateContributorResponses(tasks,{...answers,0:"<p><br></p>"},rich)).toEqual({0:"This response is required."});
+    expect(validateContributorResponses(tasks,{...answers,3:"<p>not a link</p>"},rich)).toHaveProperty("3");
+    expect(parseContributorResponses(buildContributorSubmission(tasks,answers),tasks.length)).toEqual(answers);
   });
   it.each(["javascript:alert(1)","data:text/html,evil","ftp://example.com/file","not a URL"])("rejects unsafe or malformed link evidence: %s",value=>{
     expect(validateContributorResponses([{type:"Link"}],{0:value})).toHaveProperty("0");

@@ -1,10 +1,25 @@
 import type {ccc} from "@ckb-ccc/connector-react";
 import type {CommunityTipDraft} from "./community-tipping-transactions";
 import type {ProfileReadScope} from "./profile-model";
+import {isRichHtml, richTextHasContent} from "./rich-text";
 
 export const communityContributionTypes = ["Analysis", "Tutorial", "Proposal", "Comment"] as const;
 export const MAX_COMMUNITY_TAGS = 10;
 export const MAX_COMMUNITY_TAG_LENGTH = 32;
+// This is the size of the signed event content, including serialized markup.
+export const MAX_PROPOSAL_DESCRIPTION_LENGTH = 4000;
+
+/** Some older proposals have HTML bodies without a recognized contribution
+ * type. Untyped, plain QA submissions must still display their literal text. */
+export function formattedProposalBody(tags: readonly string[], body?: string | null) {
+  return communityContributionTypes.some(type => type === tags[0]) || isRichHtml(body ?? "");
+}
+
+export function proposalDescriptionOverflow(body: string) {
+  if (body.length > MAX_PROPOSAL_DESCRIPTION_LENGTH) {
+    return "Full description exceeds 4,000 characters including formatting. Shorten it or remove some formatting.";
+  }
+}
 
 /** Keep author order (contribution type first), excluding protocol metadata. */
 export function visibleContributionTags(tags: readonly string[] = []) {
@@ -45,9 +60,14 @@ export function validateCommunityFields(draft: Fields): Record<string, string> {
   } else if (draft.recipientMode !== undefined && draft.recipientMode !== "address") {
     errors.recipient = "Choose a CKB address or lock hash.";
   }
-  if (draft.fullDescription !== undefined && (typeof draft.fullDescription !== "string" ||
-      !draft.fullDescription.trim() || draft.fullDescription.length > 4000)) {
-    errors.fullDescription = "Enter a full description of 1–4,000 characters.";
+  if (draft.fullDescription !== undefined) {
+    const body = draft.fullDescription;
+    if (typeof body !== "string" || !richTextHasContent(body)) {
+      errors.fullDescription = "Enter a full description.";
+    } else {
+      const overflow = proposalDescriptionOverflow(body);
+      if (overflow) errors.fullDescription = overflow;
+    }
   }
   if (draft.contributionType !== undefined && !communityContributionTypes.some(t => t === draft.contributionType)) {
     errors.contributionType = "Choose a contribution type.";

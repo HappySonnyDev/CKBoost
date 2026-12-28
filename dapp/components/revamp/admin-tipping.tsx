@@ -11,7 +11,7 @@ import Link from "next/link";
 import {useRouter,useSearchParams} from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import {useTippingDescription} from "@/lib/revamp/use-tipping-description";
-import {communityContributionTypes, visibleContributionTags} from "@/lib/revamp/community-tip-fields";
+import {formattedProposalBody, visibleContributionTags} from "@/lib/revamp/community-tip-fields";
 import {ProposalTags, ProposalText} from "./proposal-text";
 import {ContributorRichText} from "./contributor-rich-text";
 import {CheckSavedRejection, TipRejectionModal} from "./tip-rejection";
@@ -465,10 +465,10 @@ function ProposalDetailSession({state}:{state:AdminTippingState}){
   const [dialog,setDialog]=useState<{action:"approve"|"reject"|"receipt";version:string}|null>(null);
   const shortages=row&&state.pool?tipShortfalls(row,state.pool):null,already=Boolean(row?.supporters.includes(state.viewerLockHash as `0x${string}`));
   const description=useTippingDescription(row?.data.metadata.long_description);
-  // Match public detail. Older QA descriptions have no contribution type and stay plain text.
+  // Match public detail, including older HTML bodies with custom tags.
   const tags = visibleContributionTags(row?.data.metadata.contribution_type_tags);
   const formatted = description.local && !description.isPending && !description.error &&
-    communityContributionTypes.some(type => type === tags[0]) ? description.data : null;
+    formattedProposalBody(tags, description.data) ? description.data : null;
   const sameText = description.data?.trim() === row?.summary.trim();
   // A proposal keeps its ID across votes and resubmissions. A focus refresh
   // must never turn an open first-vote review into a final payout review.

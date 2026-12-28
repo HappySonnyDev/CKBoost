@@ -2,18 +2,18 @@
 
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { buildQuestResponseEntries, type ResolvedSubmissionEvent } from "@/lib/utils/submission-export";
+import type { ResolvedSubmissionEvent } from "@/lib/utils/submission-export";
 import { contributorFieldKind } from "@/lib/revamp/contributor-model";
 import { decodeInlineEvidenceFile, type InlineEvidenceFile } from "@/lib/revamp/inline-evidence";
+import { safeEvidenceUrl } from "@/lib/revamp/evidence-url";
+import { readableAnswer, reviewAnswers } from "@/lib/revamp/readable-answer";
+import { isRichHtml } from "@/lib/revamp/rich-text";
+import { ContributorRichText } from "./contributor-rich-text";
+import { useCopyValue } from "./copy-feedback";
 import { RevampButton, RevampTag } from "./ui";
 import styles from "./submission-evidence.module.css";
 
-export function safeEvidenceUrl(value: string): string | null {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
-  } catch { return null; }
-}
+export { safeEvidenceUrl };
 
 function InlineEvidenceDownload({file}: {file: InlineEvidenceFile}) {
   const download = useRef<HTMLAnchorElement>(null);
@@ -37,16 +37,18 @@ function InlineEvidenceDownload({file}: {file: InlineEvidenceFile}) {
   </div>;
 }
 
-/** Evidence is user-authored. Render React text and validated URLs; never
- * interpret its HTML or pass it to dangerouslySetInnerHTML. */
+/** Keep plain evidence literal. Rich answers use the same allowlisted React
+ * renderer as campaign descriptions, without fetching remote images. */
 export function SafeEvidenceValue({value, type = ""}: {value: string; type?: string}) {
   const text = value.trim();
   const inlineFile = useMemo(() => text.startsWith("{") ? decodeInlineEvidenceFile(text) : null, [text]);
   if (!text) return <span className={styles.answer}>-</span>;
   if (inlineFile) return <InlineEvidenceDownload file={inlineFile} />;
+  if (isRichHtml(text)) return <div className={styles.answer}>
+    <ContributorRichText content={text} imagesAsLinks />
+  </div>;
   let url = safeEvidenceUrl(text);
   let label = text;
-  let fileType = type;
   if (!url && text.startsWith("{")) {
     try {
       const file = JSON.parse(text) as Record<string, unknown>;
@@ -54,38 +56,44 @@ export function SafeEvidenceValue({value, type = ""}: {value: string; type?: str
       if (typeof source === "string") url = safeEvidenceUrl(source);
       if (url) {
         label = typeof file.name === "string" ? file.name : typeof file.filename === "string" ? file.filename : url;
-        fileType = typeof file.type === "string" ? file.type : type;
       }
     } catch { /* A non-file JSON response remains escaped text. */ }
   }
   if (url) {
-    const isImage = /image/i.test(fileType) || /\.(?:png|jpe?g|gif|webp|avif)(?:[?#]|$)/i.test(url);
     return <div className={styles.answer}>
       <a href={url} target="_blank" rel="noopener noreferrer">{label}</a>
-      {isImage && <a href={url} target="_blank" rel="noopener noreferrer"><img className={styles.image} src={url} alt="Submitted evidence" loading="lazy" /></a>}
     </div>;
   }
   return <div className={`${styles.answer} ${/text|textarea/i.test(type) ? styles.longAnswer : ""}`}>{text}</div>;
 }
 
+function CopyResponse({response, number}: {response: string; number: number}) {
+  const text = useMemo(() => readableAnswer(response), [response]);
+  const {copied, copy} = useCopyValue(text);
+  if (!text) return null;
+  return <div className={styles.copyResponse}>
+    {copied && <span role="status" className={styles.muted}>Copied</span>}
+    {copied === false && <span role="alert" className={styles.error}>Copy unavailable. Select the response to copy it.</span>}
+    <RevampButton variant="secondary" size="icon" aria-label={`Copy response ${number}`} title="Copy response as text" onClick={copy}>
+      <span aria-hidden="true" className={styles.copyIcon} />
+    </RevampButton>
+  </div>;
+}
+
 const fieldLabels = {link: "Link", text: "Text", file: "File", social: "Social"};
 
 export function SubmissionResponseFields({quest, content, heading, className}: {
-  quest?: Parameters<typeof buildQuestResponseEntries>[0];
+  quest?: Parameters<typeof reviewAnswers>[0];
   content: string;
   heading?: ReactNode;
   className?: string;
 }) {
-  const entries = buildQuestResponseEntries(quest, content);
+  const entries = reviewAnswers(quest, content);
   return <section className={`${styles.card} ${styles.responses} ${className ?? ""}`} aria-label="Submitted responses">
     {heading}
     <h3>Subtask responses</h3>
-    {entries.length ? entries.map(({response}, index) => {
-      // Only the resolved campaign defines the questions. Submission metadata can
-      // contain different labels, instructions or additional unconfigured fields.
-      const task = quest?.sub_tasks?.[index];
+    {entries.length ? entries.map(({response, task, title}, index) => {
       const kind = contributorFieldKind(task ?? {});
-      const title = task ? task.title || `Subtask ${index + 1}` : quest?.sub_tasks?.length ? "Additional response" : "Response";
       return <div role="group" aria-label={`Response ${index + 1}`} className={styles.field} key={index}>
         <div className={styles.fieldHeader}>
           <span className={styles.number} aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
@@ -94,9 +102,10 @@ export function SubmissionResponseFields({quest, content, heading, className}: {
               <h4>{title}</h4>
               {task && <RevampTag className={styles.kind}>{fieldLabels[kind]}</RevampTag>}
             </div>
-            {task?.description && <p>{task.description}</p>}
+            {task?.description && <ContributorRichText content={task.description} imagesAsLinks/>}
             {task?.proof_required && <p>{task.proof_required}</p>}
           </div>
+          {response.trim() && <CopyResponse response={response} number={index + 1} />}
         </div>
         <div className={styles.response} data-kind={kind}>
           {response.trim() ? <SafeEvidenceValue value={response} type={task?.type}/> :

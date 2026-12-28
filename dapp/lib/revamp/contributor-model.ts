@@ -1,11 +1,12 @@
 import { isNostrSubmissionData } from "@/types/submission";
 import { normalizePermissionHash } from "./campaign-permissions";
+import { isRichHtml, richTextHasContent } from "./rich-text";
 
 export interface ContributorTask { title?: string; description?: string; type?: string; proof_required?: string; required_response?: boolean }
 export type ContributorResponses = Record<number, string>;
 export function contributorTasks(tasks: readonly ContributorTask[]): readonly ContributorTask[] { return tasks.length ? tasks : [{title:"Your response",type:"Text",description:"Provide evidence that you completed this quest."}]; }
 export function responseHasContent(value: string): boolean {
-  return Boolean(value.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]*>/g, "").replace(/&(?:nbsp|#160);/gi, " ").trim() || /<(?:img|video|audio)\b[^>]+src\s*=/i.test(value));
+  return richTextHasContent(value);
 }
 export function contributorFieldKind(task: ContributorTask): "link" | "file" | "social" | "text" {
   const type = (task.type ?? "").toLowerCase();
@@ -14,17 +15,30 @@ export function contributorFieldKind(task: ContributorTask): "link" | "file" | "
   if (/social|telegram|twitter|discord/.test(type)) return "social";
   return "text";
 }
-export function validateContributorResponses(tasks: readonly ContributorTask[], responses: ContributorResponses): Record<number, string> {
+/** Old TinyMCE answers may contain multiple links, captions or images even
+ * for a single Link/File task. Choose the editing mode from the saved evidence
+ * once, so clearing the editor doesn't unmount it or discard its undo history. */
+export function legacyRichFields(responses: ContributorResponses): ReadonlySet<number> {
+  return new Set(Object.entries(responses).filter(([,value])=>isRichHtml(value)).map(([field])=>Number(field)));
+}
+export function validateContributorResponses(tasks: readonly ContributorTask[], responses: ContributorResponses, richFields?: ReadonlySet<number>): Record<number, string> {
   const errors: Record<number, string> = {};
+  let answered = false;
   tasks.forEach((task, index) => {
     const response = responses[index] ?? "";
-    if (task.required_response === true && !responseHasContent(response)) errors[index] = "This response is required.";
-    if (response.trim() && ["link", "file"].includes(contributorFieldKind(task)) && !(contributorFieldKind(task)==="file" && isContributorFile(response))) {
+    if (!responseHasContent(response)) {
+      if (task.required_response === true) errors[index] = "This response is required.";
+      return;
+    }
+    answered = true;
+    const kind = contributorFieldKind(task);
+    if (richFields?.has(index) && isRichHtml(response)) return;
+    if ((kind==="link" || kind==="file") && !(kind==="file" && isContributorFile(response))) {
       try { const url = new URL(response.trim()); if (!["https:","http:"].includes(url.protocol)) throw new Error(); }
       catch { errors[index] = "Enter a public HTTP or HTTPS link."; }
     }
   });
-  if (!tasks.some((_,index)=>responseHasContent(responses[index] ?? "")) && !Object.keys(errors).length) errors[0] = "Provide at least one response for this quest.";
+  if (!answered && !Object.keys(errors).length) errors[0] = "Provide at least one response for this quest.";
   return errors;
 }
 export const MAX_CONTRIBUTOR_FILE_BYTES = 10 * 1024 * 1024;

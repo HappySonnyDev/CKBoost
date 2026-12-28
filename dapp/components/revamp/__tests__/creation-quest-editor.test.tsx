@@ -177,16 +177,16 @@ it("keeps the read-only overview expandable without exposing any edit actions", 
   expect(changed).not.toHaveBeenCalled();
 });
 
-it("keeps quest and subtask Markdown independent when switching between Edit and Preview", () => {
+it("keeps quest and subtask HTML independent when switching between Edit and Preview", () => {
   render(<Editor/>);
   for (const name of ["Quest 1 long description", "Quest 1 subtask 1 instructions"]) {
     const input = screen.getByRole("textbox", {name});
     const editor = within(input.closest<HTMLElement>("[data-description-editor]")!);
-    fireEvent.change(input, {target:{value:`**${name}**`}});
+    fireEvent.change(input, {target:{value:`<p><strong>${name}</strong></p>`}});
     fireEvent.mouseDown(editor.getByRole("tab",{name:"Preview"}), {button:0});
     expect(editor.getByRole("tabpanel").querySelector("strong")).toHaveTextContent(name);
     fireEvent.mouseDown(editor.getByRole("tab",{name:"Edit"}), {button:0});
-    expect(input).toHaveValue(`**${name}**`);
+    expect(input).toHaveValue(`<p><strong>${name}</strong></p>`);
   }
 });
 

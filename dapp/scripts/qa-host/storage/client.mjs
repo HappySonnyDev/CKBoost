@@ -82,7 +82,7 @@ export const useNostrFetch = () => ({fetchSubmission});
 export async function upload(input, type, ask = true) {
   const {campaignTypeId, content} = input;
   const submission = type === "submission";
-  if (submission && /ckboost-file|data:[^,\s]*;base64,/i.test(content)) {
+  if (submission && /ckboost-file/i.test(content)) {
     throw Error("Attachments cannot be published in QA. Use a public test link instead.");
   }
   const time = Date.now(), tags = tagsFor(campaignTypeId, type, time, submission ? input.questId : input.metadata?.quest_id);
@@ -91,7 +91,7 @@ export async function upload(input, type, ask = true) {
   if (new TextEncoder().encode(body).length > MAX_BYTES || !validEvent(event, event.id)) {
     throw Error("Check the QA content format. Use up to 192 KiB of text or a supported cover image up to 2 MiB.");
   }
-  const subject = submission ? "your responses and links" : "the campaign description, cover and quests";
+  const subject = submission ? "your responses, images and links" : "the campaign description, cover and quests";
   if (ask && !window.confirm(`Publish ${subject} to the QA site? Anyone with the event ID can read this content, even if you cancel the wallet request later. Use test data only. Do not include personal data, passwords or private keys.`)) {
     throw Error("QA upload cancelled.");
   }

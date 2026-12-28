@@ -345,6 +345,15 @@ test.each([true, false])("QA review formats typed proposals with a readable sour
   }
   expect(model.approve).not.toHaveBeenCalled();
 });
+test("legacy HTML is formatted without a current category and remote images stay links", () => {
+  const selected = detailRow();
+  selected.data.metadata.contribution_type_tags = ["Research"];
+  mockDescription = '<p><strong>Research notes</strong></p><p><img src="https://example.test/proof.png" alt="Proof"></p>';
+  mount(<TipProposalDetail state={state({detailMode:true, selected})}/>);
+  expect(screen.getByText("Research notes", {selector:"strong"})).toBeVisible();
+  expect(screen.getByRole("link", {name:"Proof"})).toHaveAttribute("href", "https://example.test/proof.png");
+  expect(screen.queryByRole("img", {name:"Proof"})).toBeNull();
+});
 test("a typed QA proposal with matching summary and body shows one formatted copy", () => {
   const selected = detailRow();
   selected.data.metadata.contribution_type_tags = ["Analysis"];

@@ -1,16 +1,8 @@
-.response > textarea {
-  display: block;
-}
-
-.response > textarea[aria-invalid="true"] {
-  min-height: 60px;
-}
-
 .response > [role="alert"] {
   margin-top: 0;
 }
 
-[data-sending="true"] .response > :is(input, textarea):disabled {
+[data-sending="true"] .response > input:disabled {
   color: var(--ckb-text-primary);
   background: var(--ckb-background-surface);
 }

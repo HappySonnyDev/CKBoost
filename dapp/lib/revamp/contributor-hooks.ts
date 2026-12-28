@@ -21,13 +21,9 @@ import type { CampaignRewardDisplay } from "./campaign-rewards";
 import { readContributorApprovalTimes } from "./contributor-approval-time";
 import { contributorCapabilities, contributorQuestState, decodeContributorCampaign, loadContributorEligibility, loadContributorIdentity, refreshContributorFacts, type ContributorIdentity } from "./contributor-data";
 import { descriptionReadError, type DescriptionReadError } from "./campaign-description-error";
-import { decodeCreationDescription } from "./creation-content";
+import { campaignEventContent as eventContent, decodeCreationDescription } from "./creation-content";
 import { buildContributorSubmission, contributorTasks, validateContributorResponses, type ContributorResponses } from "./contributor-model";
 
-function eventContent(content: string): string {
-  try { const value: unknown = JSON.parse(content); if(value && typeof value==="object" && (value as {format?:unknown}).format==="ckboost-campaign-long-description" && typeof (value as {contentHtml?:unknown}).contentHtml==="string") return (value as {contentHtml:string}).contentHtml; if (value && typeof value === "object" && typeof (value as {content?:unknown}).content === "string") return (value as {content:string}).content; } catch { /* Direct content is supported. */ }
-  return content;
-}
 export function useContributorCampaign(campaignId: string) {
   const { client } = ccc.useCcc();
   const signer = ccc.useSigner();
@@ -325,7 +321,7 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
     }
     setTransaction(null);
   }
-  const submit=async (input:{campaign:CampaignDisplay;identity:ContributorIdentity;quest:QuestDataLike;responses:ContributorResponses;editing:boolean;name:string}) => {
+  const submit=async (input:{campaign:CampaignDisplay;identity:ContributorIdentity;quest:QuestDataLike;responses:ContributorResponses;richFields?:ReadonlySet<number>;editing:boolean;name:string}) => {
     if (!sameSession() || processing() || recoverSubmission() || hasDeletion()) return;
     if (unresolved.current) {setTransaction({...unresolved.current,stage:"error",minimized:false,error:"A submitted transaction is still awaiting confirmation. Retry confirmation before sending another response."});return;}
     inFlight.current=session; cancelled.current=false; canCancel.current=true; retryConfirmation.current=null;
@@ -363,7 +359,7 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       : readFacts();
     try {
       setTransaction({stage:"uploading",questId,minimized:false,walletStarted:false});
-      if (Object.keys(validateContributorResponses(contributorTasks(input.quest.sub_tasks),input.responses)).length) throw new Error("Complete the required responses before submitting.");
+      if (Object.keys(validateContributorResponses(contributorTasks(input.quest.sub_tasks),input.responses,input.richFields)).length) throw new Error("Complete the required responses before submitting.");
       await check();
       if(cancelled.current)return;
       const result=await storeSubmission.mutateAsync({campaignTypeId:input.campaign.typeId!,questId,userAddress:input.identity.address,content:buildContributorSubmission(contributorTasks(input.quest.sub_tasks),input.responses),timestamp:Date.now()});

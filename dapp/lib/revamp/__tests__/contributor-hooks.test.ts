@@ -52,6 +52,22 @@ beforeEach(()=>{
 });
 
 describe("contributor submission boundaries",()=>{
+  it("preserves an edited rich Link answer in the v1 envelope but still requires a URL on new Link tasks",async()=>{
+    const request=input();
+    const linkTask={...request.quest.sub_tasks[0],type:"Link"};
+    const response='<p><a href="https://example.org">Code</a></p><p>Change notes</p>';
+    const edit={...request,quest:{...request.quest,sub_tasks:[linkTask]},responses:{0:response}};
+    const {result}=renderHook(()=>useContributorSubmit(jest.fn()));
+    await act(async()=>{await result.current.submit(edit);});
+    expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+    await act(async()=>{await result.current.submit({...edit,editing:true,richFields:new Set([0])});});
+    expect(mockPublish).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mockPublish.mock.calls[0][0].content)).toMatchObject({
+      format:"json",version:"1.0",subtasks:[{type:"Link",response}],
+    });
+    expect(result.current.transaction?.stage).toBe("confirmed");
+  });
   it.each([false,true])("blocks early publication before evidence upload or before wallet entry (editing=%s)",async editing=>{
     const {result}=renderHook(()=>useContributorSubmit(jest.fn()));
     const blocked=Error("Results are published. This quest is read-only.");

@@ -10,6 +10,17 @@ function valid(){const model=newCreationModel("UTC");Object.assign(model,{title:
 describe("organizer drafts, templates and setup validation",()=>{
   beforeAll(()=>Object.defineProperty(crypto,"randomUUID",{configurable:true,value:()=>"test-template-id"}));
   beforeEach(()=>localStorage.clear());
+  it("rejects empty formatting and round-trips the campaign body without rewriting the signed content",()=>{
+    const model = valid();
+    model.description = "<p><strong>&nbsp;</strong><br></p>";
+    expect(validateCreation(model).description).toBe("Enter the full description.");
+    const html = '<p>Build <strong>a transaction</strong></p>\n<ul><li>Send 1 tCKB</li></ul>';
+    model.description = html;
+    expect(validateCreation(model)).toEqual({});
+    saveCreationDraft(key,"rich",model,true);
+    expect(readCreationStore(key).drafts[0].saved?.description).toBe(html);
+    expect(saveCreationTemplate(key,"Rich campaign",model).model.description).toBe(html);
+  });
   it("scopes drafts to the network, full protocol and full connected lock hash",()=>{
     saveCreationDraft(key,"draft-a",valid(),true);
     expect(readCreationStore(key).drafts).toHaveLength(1);
@@ -74,7 +85,10 @@ describe("organizer drafts, templates and setup validation",()=>{
   it("round-trips an existing schedule's seconds and DST overlap while rejecting a newly typed ambiguous clock",()=>{
     const start=Date.parse("2026-11-01T06:30:45Z")/1000,end=Date.parse("2026-11-01T08:00:30Z")/1000;
     const data={metadata:{title:"Old campaign",short_description:"Summary",difficulty:1,categories:[],verification_requirements:[0],image_url:""},starting_time:BigInt(start),ending_time:BigInt(end),quests:[],rules:[],staff_lock_hash_vec:[]} as unknown as CampaignDataLike;
-    const restored=creationFromCampaign(data,encodeCreationDescription("Description","America/New_York"),[]);
+    const html = '<p>Campaign <strong>details</strong></p>';
+    const legacy = JSON.stringify({format:"ckboost-campaign-long-description",contentHtml:encodeCreationDescription(html,"America/New_York")});
+    const restored=creationFromCampaign(data,legacy,[]);
+    expect(restored).toMatchObject({description:html, originalDescription:html, timeZone:"America/New_York"});
     expect(restored.start).toBe("2026-11-01T01:30");expect(creationScheduleUnix(restored,"start")).toBe(start);expect(creationScheduleUnix(restored,"end")).toBe(end);
     expect(validateCreation(restored).start).toBeUndefined();
     restored.start="2026-11-01T01:31";expect(()=>creationScheduleUnix(restored,"start")).toThrow("occurs twice");

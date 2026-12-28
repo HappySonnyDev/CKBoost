@@ -23,7 +23,7 @@ import {ContributorRichText} from "./contributor-rich-text";
 import {ProposalTags, ProposalText} from "./proposal-text";
 import {RevampSiteShell} from "./site-shell";
 import {RevampButton} from "./ui";
-import {communityContributionTypes, visibleContributionTags} from "@/lib/revamp/community-tip-fields";
+import {formattedProposalBody, visibleContributionTags} from "@/lib/revamp/community-tip-fields";
 import {CommunityTipStatus, TipRewardAmounts} from "./public-tipping";
 import {CheckSavedRejection, TipRejectionModal} from "./tip-rejection";
 import {DirectTipModal} from "./personal-tip";
@@ -137,12 +137,12 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
   const proposer = row && state.people.get(row.proposer.lockHash);
   const own = !!row && row.proposer.lockHash === state.account.lockHash;
   const tags = visibleContributionTags(row?.data.metadata.contribution_type_tags);
-  const formatted = communityContributionTypes.some(type => type === tags[0]);
+  const formatted = formattedProposalBody(tags, state.description);
   // Older drafts stored the entire contribution as the on-chain fallback.
   // Show the lead paragraph only once we can render the matching full text below.
   const intro = row?.data.metadata.long_description && state.localDescription &&
     !state.descriptionLoading && !state.descriptionError && state.description?.trim() === row.summary.trim()
-    ? row.summary.trim().split(/\r?\n[ \t]*\r?\n/, 1)[0]
+    ? formatted ? null : row.summary.trim().split(/\r?\n[ \t]*\r?\n/, 1)[0]
     : row?.summary;
   const revised = state.history?.some(event => event.kind === "resubmitted");
   function detailSubtitle() {
@@ -391,7 +391,7 @@ export function PublicTipDetail({tipId}: {tipId: string}) {
                     <section className={detail.intro}>
                       {underReview ? <h2>{row.title}</h2> : tags[0] && <h2>{tags[0]}</h2>}
                       <ProposalTags tags={underReview ? tags : tags.slice(1)} />
-                      <p>{intro}</p>
+                      {intro && <p>{intro}</p>}
                     </section>
                     <div className={styles.people + " " + detail.people}>
                       <div>

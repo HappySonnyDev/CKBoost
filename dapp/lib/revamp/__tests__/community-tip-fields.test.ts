@@ -29,7 +29,7 @@ test.each(["", "0xAA", "0x" + "0".repeat(64), "a".repeat(64), "0x" + "g".repeat(
   expect(validateCommunityFields({...draft, recipient}).recipient).toMatch(/nonzero/);
 });
 
-test.each(["", "   ", "a".repeat(4001)])("invalid full description and type are reported separately %#", fullDescription => {
+test.each(["", "   ", "<p>&nbsp;<br></p>", "<p><strong> </strong></p>", "a".repeat(4001)])("invalid full description and type are reported separately %#", fullDescription => {
   expect(validateCommunityFields({...draft, fullDescription, contributionType: "Other"})).toMatchObject({
     fullDescription: expect.any(String), contributionType: expect.any(String),
   });

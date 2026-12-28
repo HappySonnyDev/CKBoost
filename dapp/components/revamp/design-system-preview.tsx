@@ -1,6 +1,6 @@
 "use client";
 import { FigmaIcon } from "./figma-icon";
-import {DescriptionEditor} from "./description-editor";
+import {RichTextEditor} from "./rich-text-editor";
 
 import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
@@ -124,7 +124,7 @@ export function DesignSystemPreview() {
                 {nameError ? 'Enter a campaign name.' : 'A short, clear title helps people find your campaign.'}
               </small>
             </div>
-            <div className={styles.field}><label htmlFor="preview-description">Description</label><DescriptionEditor id="preview-description" value={description} onValueChange={setDescription} placeholder="What will contributors learn or build?" rows={3} /></div>
+            <div className={styles.field}><label htmlFor="preview-description">Description</label><RichTextEditor id="preview-description" value={description} onValueChange={setDescription} placeholder="What will contributors learn or build?" rows={3} /></div>
             <div className={styles.field}><span>Difficulty</span><RevampSelect label="Difficulty" value={difficulty} onValueChange={setDifficulty} options={[{value:'all',label:'All difficulties'},{value:'easy',label:'Easy'},{value:'intermediate',label:'Intermediate'},{value:'hard',label:'Hard'}]} /></div>
             <div className={styles.row}><RevampSwitch id="preview-updates" checked={enabled} onCheckedChange={setEnabled} /><label htmlFor="preview-updates">Campaign updates {enabled ? 'on' : 'off'}</label></div>
             <div className={styles.row}>

@@ -1174,9 +1174,11 @@ describe("isolated proposal comments", () => {
     fireEvent.click(await screen.findByRole("option", {name: value}));
   }
 
-  test("the regular QA route binds the selected type, tags, lock hash and both descriptions to the same draft", async () => {
+  test.each([
+    "**Independent Testnet QA**\n\n![Evidence](https://example.test/qa.png)\n\n<script>hidden()</script>",
+    '<p><strong>Independent Testnet QA</strong></p><p><img alt="Evidence" src="https://example.test/qa.png"></p><script>hidden()</script>',
+  ])("the regular QA route binds the selected type, tags, lock hash and both descriptions to the same draft %#", async fullDescription => {
     window.history.replaceState(null, "", "/revamp/tipping/new");
-    const fullDescription = "**Independent Testnet QA**\n\n![Evidence](https://example.test/qa.png)\n\n<script>hidden()</script>";
     local.storeProposalDescription.mockResolvedValue({...description, text: fullDescription});
     local.readProposalDescription.mockReturnValue(fullDescription);
     function checkReview() {

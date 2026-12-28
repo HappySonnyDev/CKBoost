@@ -226,7 +226,7 @@ it("puts save and cancel above the schedule for Edit without moving the start of
   }
   expect(screen.getByLabelText("Start time")).toBeDisabled();
   expect(screen.getByLabelText("End time")).toBeEnabled();
-  expect(screen.getByRole("toolbar",{name:"Markdown formatting"})).toBeVisible();
+  expect(screen.getByRole("toolbar",{name:"Format Full description"})).toBeVisible();
   expect(button("Drafts")).toBeEnabled();
   expect(button("Save changes")).toBeDisabled();
 });

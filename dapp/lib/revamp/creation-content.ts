@@ -1,6 +1,21 @@
 const PREFIX = "<!--ckboost-campaign-settings:v1:";
 const MAX_METADATA_LENGTH = 2048;
 
+/** Older Nostr events wrapped the description in a named HTML payload.
+ * The display and edit paths must unwrap the same body before decoding the
+ * optional time-zone comment. Submission and quest JSON pass through intact. */
+export function campaignEventContent(raw: string): string {
+  if (!raw.trimStart().startsWith("{")) return raw;
+  try {
+    const data: Record<string, unknown> = JSON.parse(raw);
+    if (data.format === "ckboost-campaign-long-description" && typeof data.contentHtml === "string") {
+      return data.contentHtml;
+    }
+    if (typeof data.content === "string") return data.content;
+  } catch { /* An ordinary description can also start with a brace. */ }
+  return raw;
+}
+
 export function validCreationTimeZone(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 100) return false;
   try { new Intl.DateTimeFormat("en-US", {timeZone: value}).format(); return true; } catch { return false; }

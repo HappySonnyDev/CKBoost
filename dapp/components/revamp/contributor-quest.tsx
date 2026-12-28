@@ -11,7 +11,7 @@ import { formatQuestPoints } from "@/lib/revamp/campaign-labels";
 import { buildCampaignRewards } from "@/lib/revamp/campaign-rewards";
 import { contributorCapabilities, contributorQuestState } from "@/lib/revamp/contributor-data";
 import type { useContributorCampaign, useContributorSubmit } from "@/lib/revamp/contributor-hooks";
-import { contributorDraftKey, contributorFieldKind, contributorTasks, MAX_CONTRIBUTOR_FILE_BYTES, parseContributorResponses, readContributorDraft, validateContributorResponses, type ContributorResponses } from "@/lib/revamp/contributor-model";
+import { contributorDraftKey, contributorFieldKind, contributorTasks, legacyRichFields, MAX_CONTRIBUTOR_FILE_BYTES, parseContributorResponses, readContributorDraft, validateContributorResponses, type ContributorResponses } from "@/lib/revamp/contributor-model";
 import { isNeventReference, unwrapStorageReference } from "@/lib/utils/campaign-nostr-content";
 import { RequiredFieldsSubmit, RevampButton, RevampInput, RevampTag } from "./ui";
 import { CreationModal } from "./creation-modal";
@@ -19,7 +19,7 @@ import { FigmaIcon } from "./figma-icon";
 import { SafeEvidenceValue } from "./submission-evidence";
 import { ContributorRichText } from "./contributor-rich-text";
 import { ContributorEvidencePanel } from "./contributor-evidence";
-import { ContributorResponseTextarea } from "./contributor-response-input";
+import { RichTextEditor } from "./rich-text-editor";
 import styles from "./contributor.module.css";
 import responseStyles from "./contributor-response.module.css";
 
@@ -46,6 +46,7 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
   const capabilities=contributorCapabilities(campaign,protocol,data.identity,data.eligible,questId,data.protocolCell);
   const submissionsOpen = capabilities.submissionsOpen && !resultGuard;
   const [editing,setEditing]=useState(false), [responses,setResponses]=useState<ContributorResponses>({}), [name,setName]=useState("");
+  const [richFields,setRichFields]=useState<ReadonlySet<number>>(()=>new Set());
   const [errors,setErrors]=useState<Record<number,string>>({}), [message,setMessage]=useState<string|null>(null), [fileLoading,setFileLoading]=useState(false);
   const [deleteReview, setDeleteReview] = useState<{
     campaign: typeof campaign;
@@ -62,9 +63,16 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
   const approvedLabel=state.accepted ? responseTime(data.approvalTimes?.[questId]) : null;
   const key=data.identity ? contributorDraftKey(data.identity.protocolHash,data.identity.lockHash,campaign.typeId!,questId) : null;
   useEffect(()=>{
-    setEditing(false);setResponses({});setName("");setErrors({});setMessage(null);
+    setEditing(false);setResponses({});setRichFields(new Set());setName("");setErrors({});setMessage(null);
     if (!key || state.submission || state.accepted) return;
-    try { const draft=readContributorDraft(localStorage.getItem(key),tasks.length); if (draft) {setResponses(draft);setMessage("Saved progress restored for this wallet.");} } catch { /* A form can be used when local storage is unavailable. */ }
+    try {
+      const draft=readContributorDraft(localStorage.getItem(key),tasks.length);
+      if (draft) {
+        setResponses(draft);
+        setRichFields(legacyRichFields(draft));
+        setMessage("Saved progress restored for this wallet.");
+      }
+    } catch { /* A form can be used when local storage is unavailable. */ }
   },[key,Boolean(state.submission),state.accepted]);
   // A retry snapshot is no longer a draft once exactly those answers load
   // from the submitted record. Leave manual saves and newer edits alone.
@@ -80,8 +88,7 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
     } catch { /* Storage can be disabled. Never block evidence display. */ }
   }, [key, state.submission, existing, data.evidenceLoading, evidenceError, tasks.length]);
   const editable=Boolean(data.identity && data.eligible && submissionsOpen && !state.accepted && !contentError && (state.submission ? editing && capabilities.canEditSubmission : editing && capabilities.canSubmitQuest));
-  const form=useRef<HTMLFormElement>(null);
-  const focusRequest=useRef<"response"|"edit"|null>(null);
+  const returnToEdit=useRef(false);
   const editButton=useRef<HTMLButtonElement>(null);
   const questHeader=useRef<HTMLButtonElement>(null);
   useEffect(()=>{
@@ -91,10 +98,8 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
     if (document.activeElement===document.body) questHeader.current?.focus();
   },[submissionsOpen,editing,deleteReview]);
   useEffect(()=>{
-    if (editable && focusRequest.current==="response")
-      form.current?.querySelector<HTMLInputElement|HTMLTextAreaElement>("input:not([type=hidden]), textarea")?.focus();
-    if (!editable && focusRequest.current==="edit") editButton.current?.focus();
-    focusRequest.current=null;
+    if (!editable && returnToEdit.current) editButton.current?.focus();
+    returnToEdit.current=false;
   },[editable]);
   const shown=state.submission && !editable ? parseContributorResponses(existing ?? "",tasks.length) ?? {} : responses;
   const started=editing || Object.values(responses).some(Boolean);
@@ -122,18 +127,23 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
     setDeleteReview(null);
     void submission.deleteSubmission({campaign, identity:data.identity, quest});
   }
-  const invalidResponses=Object.keys(validateContributorResponses(tasks,responses)).length>0;
+  const validation=useMemo(()=>validateContributorResponses(tasks,responses,richFields),[tasks,responses,richFields]);
+  const invalidResponses=Object.keys(validation).length>0;
   const missingName = !data.identity?.userTypeId && !name.trim();
   const invalid = invalidResponses || missingName;
   const nameError = message === "Enter a display name to create your profile.";
   useEffect(()=>{if(!invalidResponses && message==="Complete all required fields.")setMessage(null);},[invalidResponses,message]);
   useEffect(()=>{if(!expanded){setEditing(false);setErrors({});}},[expanded]);
-  useEffect(()=>{const remaining=validateContributorResponses(tasks,responses);setErrors(previous=>{const next=Object.fromEntries(Object.entries(previous).filter(([field])=>Boolean(remaining[Number(field)])));return Object.keys(next).length===Object.keys(previous).length?previous:next;});},[responses,tasks]);
-  const cancel=()=>{focusRequest.current="edit";setEditing(false);setErrors({});if(state.submission)setResponses({});setMessage(null);};
+  useEffect(()=>{setErrors(previous=>{const next=Object.fromEntries(Object.entries(previous).filter(([field])=>Boolean(validation[Number(field)])));return Object.keys(next).length===Object.keys(previous).length?previous:next;});},[validation]);
+  const cancel=()=>{returnToEdit.current=true;setEditing(false);setErrors({});if(state.submission)setResponses({});setMessage(null);};
   function start() {
     setErrors({});setMessage(null);
-    if (state.submission) {const parsed=parseContributorResponses(existing ?? "",tasks.length);if(!parsed){setMessage("Your existing evidence must load successfully before it can be edited.");return;}setResponses(parsed);}
-    focusRequest.current="response";
+    if (state.submission) {
+      const parsed=parseContributorResponses(existing ?? "",tasks.length);
+      if(!parsed){setMessage("Your existing evidence must load successfully before it can be edited.");return;}
+      setResponses(parsed);
+      setRichFields(legacyRichFields(parsed));
+    }
     setEditing(true);
   }
   function saveProgress(){if(!key)return;try{localStorage.setItem(key,JSON.stringify({version:1,responses,updatedAt:Date.now()}));setMessage("Progress saved on this device for this wallet.");}catch{setMessage("Unable to save progress on this device. Your current responses remain in the form.");}}
@@ -147,12 +157,11 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
   async function handleSubmit(event:FormEvent){
     event.preventDefault();
     if(busy || !editable)return;
-    const validation=validateContributorResponses(tasks,responses);
-    if(Object.keys(validation).length)setMessage("Complete all required fields.");else if(missingName)setMessage("Enter a display name to create your profile.");else setMessage(null);
+    if(invalidResponses)setMessage("Complete all required fields.");else if(missingName)setMessage("Enter a display name to create your profile.");else setMessage(null);
     setErrors(validation);
-    if(Object.keys(validation).length || !data.identity || !editable || missingName)return;
+    if(invalid || !data.identity)return;
     if(key){try{localStorage.setItem(key,JSON.stringify({version:1,source:"submission",responses,updatedAt:Date.now()}));}catch{/* The submission remains usable if storage is full. */}}
-    await submission.submit({campaign,identity:data.identity,quest,responses,editing:Boolean(state.submission),name});
+    await submission.submit({campaign,identity:data.identity,quest,responses,richFields,editing:Boolean(state.submission),name});
   }
   const {short_description:summary,long_description:details}=quest.metadata;
   return <article className={styles.quest} data-editing={editable || undefined} data-submitted={Boolean(state.submission) || undefined}>
@@ -177,24 +186,38 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
       </div>
       {contentError && <div className={styles.prerequisite} role="alert">{contentError}<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry quest content</RevampButton></div>}
       {state.submission && (data.evidenceLoading || evidenceError) && <div className={styles.prerequisite} role={evidenceError?"alert":"status"}>{evidenceError || "Loading your submitted responses…"}{evidenceError && <RevampButton variant="secondary" size="small" onClick={data.reload}>Retry evidence</RevampButton>}</div>}
-      <form ref={form} onSubmit={handleSubmit} noValidate data-pending-evidence={showEvidence && !state.accepted && !showingConfirmation || undefined}>
+      <form onSubmit={handleSubmit} noValidate data-pending-evidence={showEvidence && !state.accepted && !showingConfirmation || undefined}>
         <div className={styles.fields} data-sending={sending || undefined}>
           {showEvidence && <ContributorEvidencePanel reference={reference} verified={!data.evidenceLoading && !evidenceError && typeof existing==="string"}/>}
           {(editable || state.submission) && <h3 className={styles.responsesHeading}>Subtask responses</h3>}
           {tasks.map((task,field)=>{
           const kind=contributorFieldKind(task), id=`quest-${questId}-response-${field}`;
+          const rich=kind==="text" || richFields.has(field);
+          const value=responses[field] ?? "";
+          const attachment=kind==="file" && value.startsWith("{");
+          const title=task.title || `Task ${field+1}`;
+          const inputProps={
+            id, autoFocus:field===0, disabled:busy, "aria-required":task.required_response===true,
+            "aria-invalid":Boolean(errors[field]), "aria-describedby":errors[field] ? `${id}-error` : undefined,
+          };
+          const update=(answer:string)=>setResponses(previous=>({...previous,[field]:answer}));
           const typeLabel=subtaskTypeLabel(task.type) ?? {text:"Text",link:"Link",social:"Social",file:"File"}[kind];
           return <section className={styles.field} key={field}><div className={styles.fieldHeader}><span className={styles.number}>{String(field+1).padStart(2,"0")}</span><div className={styles.fieldBody}>
-            <div className={styles.fieldTitle}><label htmlFor={editable?id:undefined}>{task.title || `Task ${field+1}`}{editable && task.required_response===true && <span className={styles.required} aria-label="required">*</span>}</label><RevampTag className={styles.responseType}>{typeLabel}</RevampTag></div>
+            <div className={styles.fieldTitle}><label htmlFor={editable?id:undefined}>{title}{editable && task.required_response===true && <span className={styles.required} aria-label="required">*</span>}</label><RevampTag className={styles.responseType}>{typeLabel}</RevampTag></div>
             {task.description && <div className={styles.fieldDescription}><ContributorRichText content={task.description}/></div>}{task.proof_required && <p className={styles.proof}>{task.proof_required}</p>}
             </div></div>{(editable || state.submission) && <div className={`${styles.fieldResponse} ${responseStyles.response}`}>
             {editable ? <>
-              {kind==="text" ? <ContributorResponseTextarea compact={Boolean(state.submission || errors[field])} id={id}
-                placeholder="Write your response…" value={responses[field] ?? ""} disabled={busy} aria-required={task.required_response===true}
-                aria-invalid={Boolean(errors[field])} aria-describedby={errors[field]?`${id}-error`:undefined}
-                onChange={event=>setResponses(previous=>({...previous,[field]:event.target.value}))}/>
-                : <RevampInput id={id} type={kind==="link"?"url":"text"} value={kind==="file" && (responses[field] ?? "").startsWith("{") ? "" : responses[field] ?? ""} disabled={busy} placeholder={kind==="social"?"@your_handle":"https://"} aria-required={task.required_response===true} aria-invalid={Boolean(errors[field])} aria-describedby={errors[field]?`${id}-error`:undefined} onChange={event=>setResponses(previous=>({...previous,[field]:event.target.value}))}/>}
-              {kind==="file" && <><div className={styles.file}><input aria-label={`Attach file for ${task.title || `Task ${field+1}`}`} type="file" disabled={busy} onChange={event=>void attachFile(event.target.files?.[0],field)}/><span className={styles.label}>File or public link · maximum 10 MB</span></div>{(responses[field] ?? "").startsWith("{") && <SafeEvidenceValue value={responses[field]}/>}</>}
+              {rich ? <RichTextEditor {...inputProps} plainText aria-label={title} placeholder="Write your response…"
+                value={value} onValueChange={update}/>
+                : <RevampInput {...inputProps} type={kind==="link"?"url":"text"} value={attachment ? "" : value}
+                  placeholder={kind==="social"?"@your_handle":"https://"} onChange={event=>update(event.currentTarget.value)}/>}
+              {!rich && kind==="file" && <>
+                <div className={styles.file}>
+                  <input aria-label={`Attach file for ${title}`} type="file" disabled={busy} onChange={event=>void attachFile(event.target.files?.[0],field)}/>
+                  <span className={styles.label}>File or public link · maximum 10 MB</span>
+                </div>
+                {attachment && <SafeEvidenceValue value={value}/>}
+              </>}
             </> : state.submission && !data.evidenceLoading && !evidenceError ? <div className={styles.responseValue} data-multiline={kind==="text" || undefined}><SafeEvidenceValue value={shown[field] ?? ""} type={task.type}/></div> : null}
             {errors[field] && <p className={styles.error} id={`${id}-error`} role="alert">
               {errors[field]==="This response is required." ? "This field is required." : errors[field]}

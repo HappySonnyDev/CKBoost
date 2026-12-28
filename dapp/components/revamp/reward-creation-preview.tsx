@@ -1,7 +1,7 @@
 "use client";
 import { moveItem, ReorderHandle } from "./reorder-handle";
 import {Breadcrumb} from "./breadcrumb";
-import {DescriptionEditor} from "./description-editor";
+import {RichTextEditor} from "./rich-text-editor";
 
 import {creationRewardRange} from "@/lib/revamp/creation-reward-range";
 import {useRevampSnackbar} from "./snackbar";
@@ -116,7 +116,7 @@ export function RewardCreationPreview({screen,onNavigate}:{screen?:RewardScreen;
           <Field label="Difficulty"><RevampSelect label="Campaign difficulty" value={draft.difficulty} options={difficulties} onValueChange={difficulty => set({difficulty})}/></Field>
           <Field label="Categories"><RevampInput aria-label="Campaign categories" value={draft.categories} onChange={event => set({categories:event.target.value})}/></Field>
           <div className={styles.threeColumns}><Field label="Start time"><RevampInput type="datetime-local" aria-label="Campaign start time" value={draft.start??""} onChange={event=>set({start:event.target.value})}/></Field><Field label="End time"><RevampInput type="datetime-local" aria-label="Campaign end time" value={draft.end??""} onChange={event=>set({end:event.target.value})}/></Field><Field label="Time zone"><RevampSelect label="Campaign time zone" value={draft.timeZone??"Asia/Shanghai"} options={[{value:"Asia/Shanghai",label:"UTC+08:00"},{value:"UTC",label:"UTC+00:00"}]} onValueChange={timeZone=>set({timeZone})}/></Field></div>
-          <Field label="Description"><DescriptionEditor aria-label="Campaign full description" placeholder="Describe your campaign and what contributors will learn." value={draft.description??""} onValueChange={text=>set({description:text})}/></Field>
+          <Field label="Description"><RichTextEditor aria-label="Campaign full description" placeholder="Describe your campaign and what contributors will learn." value={draft.description??""} onValueChange={text=>set({description:text})}/></Field>
           <Field label="Rules"><RevampTextarea aria-label="Campaign rules" placeholder="Add eligibility requirements and campaign rules." value={draft.rules??""} onChange={event=>set({rules:event.target.value})}/></Field>
         </div> : tab === "permission" ? <RewardReviewerInvitation reviewers={draft.reviewers ?? []} onChange={reviewers => set({reviewers})} openOptions={screen?.key==="reviewer-options"}/> : <div className={styles.quests}>
           {draft.quests.map((quest,index) => <article data-reorder-item className={`${styles.quest} ${card.reorderItem}`} key={quest.id} aria-label={`Quest ${index+1} editor`}>

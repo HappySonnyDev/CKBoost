@@ -133,6 +133,25 @@ describe.each(["csv", "markdown"] as const)("%s review export", format => {
   const extension = format === "csv" ? "csv" : "md";
   const base = {format, campaignTitle: "Campaign", campaignTypeId, userDetails: new Map<string, UserDataLike>()};
 
+  it("exports readable responses after resolving legacy Nostr data without mutating it", async () => {
+    const response = '<p>Verify <strong>this</strong> &amp; <a href="https://example.test/receipt?id=1&amp;a=2">view receipt</a><br>@alice</p><ol><li>Send</li><li>Check</li></ol><p><img src="data:image/png;base64,ABCD" alt="Proof"></p>';
+    const file = JSON.stringify({format:"ckboost-file", name:"proof.txt", type:"text/plain", size:3, data_url:"data:text/plain;base64,YWJj"});
+    const evidence = {content:JSON.stringify({format:"json", version:"1.0", timestamp:1, subtasks:[
+      {title:"Spoofed label", response}, {title:"Spoofed file", response:file},
+    ]})};
+    const selected = quest(1);
+    selected.sub_tasks = [{id:1, title:"Proof", type:"url", description:"", proof_required:""}];
+    const rows = buildReviewQueue([selected], new Map([[1, [submission("0xaa", 1, 100, "nevent1legacy")]]])).byQuest.get(1)!;
+    const result = await buildReviewExport({...base, quest:selected, rows, fetchSubmission:async () => evidence});
+    expect(result.content).toContain("Verify this & view receipt (https://example.test/receipt?id=1&a=2)\n@alice");
+    expect(result.content).toContain("1. Send\n2. Check");
+    expect(result.content).toContain("[Image: Proof]");
+    expect(result.content).toContain("[File: proof.txt]");
+    expect(result.content).not.toMatch(/<p>|<strong>|<img|<li>|base64|Spoofed/);
+    expect(JSON.parse(evidence.content).subtasks[0].response).toBe(response);
+    expect(rows[0].submission_content).toBe("nevent1legacy");
+  });
+
   it("exports an empty first quest without inventing a response or requesting evidence", async () => {
     const fetchSubmission = jest.fn();
     const selected = quest(0);

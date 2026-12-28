@@ -1,8 +1,9 @@
 import type { QuestDataLike, UserDataLike, UserSubmissionRecordLike } from "ssri-ckboost/types";
 import { getLatestDisplayName } from "@/lib/profile/profile-data";
 import { extractIdentityDisplayName } from "@/lib/utils/identity";
-import { buildQuestResponseEntries, resolveSubmissionContent, type SubmissionFetcher } from "@/lib/utils/submission-export";
+import { resolveSubmissionContent, type SubmissionFetcher } from "@/lib/utils/submission-export";
 import { getQuestContentNeventId, mergeQuestContentPayload, parseQuestContentPayload } from "@/lib/utils/campaign-nostr-content";
+import { readableAnswer, reviewAnswers } from "./readable-answer";
 
 export type ReviewStatus = "pending" | "approved";
 export type ReviewSubmission = UserSubmissionRecordLike & {userTypeId: string; walletAddress?: string};
@@ -114,8 +115,8 @@ function codeFence(value: string) {
 }
 
 /** Export the entire current selected quest, across both review statuses.
- * Nostr resolution reuses the existing fetch/cache path. Full response text is
- * retained; this format has no Excel continuation-row limit. */
+ * Resolve the original evidence first. Only the exported copy uses plain text,
+ * with the same link, list and file handling as the review clipboard. */
 export async function buildReviewExport(options: {
   format: "csv" | "markdown";
   campaignTitle: string;
@@ -140,14 +141,17 @@ export async function buildReviewExport(options: {
     if (!fetchCache.has(id)) fetchCache.set(id, fetchSubmission(id));
     return fetchCache.get(id)!;
   } : undefined;
-  const prepared: Array<{row: ReviewRow; name: string; timestamp: string; responses: ReturnType<typeof buildQuestResponseEntries>; sources: string}> = [];
+  const prepared: Array<{row: ReviewRow; name: string; timestamp: string; responses: {title: string; text: string}[]; sources: string}> = [];
   // Keep export fetching bounded instead of opening every relay request at once.
   for (let index = 0; index < rows.length; index += 4) {
     prepared.push(...await Promise.all(rows.slice(index, index + 4).map(async row => {
       const name = reviewContributorName(row.userTypeId, userDetails.get(row.userTypeId), row.walletAddress);
       const resolved = await resolveSubmissionContent(row.submission_content, cachedFetch);
       const timestamp = new Date(Number(row.submission_timestamp));
-      return {row, name, timestamp: Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : "", responses: buildQuestResponseEntries(quest, resolved.resolvedContent), sources: resolved.events.map(event => event.error ? `${event.neventId} (${event.error})` : event.neventId).join("\n")};
+      const responses = reviewAnswers(quest, resolved.resolvedContent).map(({title, response}) => ({
+        title, text: readableAnswer(response) || "-",
+      }));
+      return {row, name, timestamp: Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : "", responses, sources: resolved.events.map(event => event.error ? `${event.neventId} (${event.error})` : event.neventId).join("\n")};
     })));
   }
   const questNumber = options.questNumber ?? questId;
@@ -155,12 +159,12 @@ export async function buildReviewExport(options: {
   const filename = `${options.campaignTitle || "campaign"}-quest-${questNumber}-submissions`.replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "");
   if (format === "csv") {
     const headers = ["Campaign", "Campaign type ID", "Quest", "User type ID", "Contributor", "Status", "Submitted at (UTC)", "Responses", "Nostr evidence"];
-    const records = prepared.map(item => [options.campaignTitle, options.campaignTypeId, title, item.row.userTypeId, item.name, item.row.status === "approved" ? "Approved" : "Pending review", item.timestamp, item.responses.map(response => `${response.title}: ${response.response.trim() || "-"}`).join("\n\n"), item.sources]);
+    const records = prepared.map(item => [options.campaignTitle, options.campaignTypeId, title, item.row.userTypeId, item.name, item.row.status === "approved" ? "Approved" : "Pending review", item.timestamp, item.responses.map(response => `${response.title}: ${response.text}`).join("\n\n"), item.sources]);
     return {filename: `${filename}.csv`, mimeType: "text/csv;charset=utf-8", content: "\ufeff" + [headers, ...records].map(row => row.map(escapeReviewCsvCell).join(",")).join("\r\n")};
   }
   const content = [`# ${markdownText(options.campaignTitle)} — ${markdownText(title)}`, `Campaign type ID: ${options.campaignTypeId}`, `${prepared.length} current submission${prepared.length === 1 ? "" : "s"}. Export includes Pending review and Approved.`, ...prepared.flatMap(item => [
     `## ${markdownText(item.name)}`, `User type ID: ${item.row.userTypeId}`, `Status: ${item.row.status === "approved" ? "Approved" : "Pending review"}`, `Submitted at (UTC): ${item.timestamp || "-"}`,
-    ...item.responses.flatMap(response => [`### ${markdownText(response.title)}`, codeFence(response.response.trim() || "-")]),
+    ...item.responses.flatMap(response => [`### ${markdownText(response.title)}`, codeFence(response.text)]),
     "### Nostr evidence", codeFence(item.sources || "No Nostr reference"),
   ])].join("\n\n");
   return {filename: `${filename}.md`, mimeType: "text/markdown;charset=utf-8", content};

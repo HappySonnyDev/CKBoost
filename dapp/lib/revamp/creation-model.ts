@@ -1,5 +1,6 @@
 import type { AssetListLike, CampaignDataLike, QuestDataLike } from "ssri-ckboost/types";
-import { creationUnixTime, creationDateInput, decodeCreationDescription, requiredResponse } from "./creation-content";
+import { campaignEventContent, creationUnixTime, creationDateInput, decodeCreationDescription, requiredResponse } from "./creation-content";
+import { richTextHasContent } from "./rich-text";
 import {summarizeCreationRewards,type CreationRewardAsset,type CreationRewardRow} from "./creation-rewards";
 import {REVIEWER_ACCESS_MARKER,REVIEWER_QA_PROTOCOL,decodeCampaignReviewers} from "./reviewer-access";
 
@@ -31,7 +32,7 @@ export function newCreationModel(timeZone = "UTC"): CreationModel {
 }
 
 export function creationFromCampaign(data: CampaignDataLike, resolvedDescription: string, resolvedQuests: QuestDataLike[], timeZone = "UTC"): CreationModel {
-  const description = decodeCreationDescription(resolvedDescription);
+  const description = decodeCreationDescription(campaignEventContent(resolvedDescription));
   const zone = description.timeZone ?? timeZone;
   const quests = resolvedQuests.map(quest => ({
     id:Number(quest.quest_id), title:quest.metadata.title, description:quest.metadata.short_description,
@@ -69,7 +70,7 @@ export function validateCreation(model: CreationModel,rewardAssets:CreationRewar
   Object.assign(errors,summarizeCreationRewards(model.quests,rewardAssets).errors);
   if (!model.title.trim()) errors.title="Enter a campaign title.";
   if (!model.summary.trim()) errors.summary="Enter a one-sentence summary.";
-  if (!model.description.trim()) errors.description="Enter the full description.";
+  if (!richTextHasContent(model.description)) errors.description="Enter the full description.";
   if (![1,2,3].includes(model.difficulty)) errors.difficulty="Choose a supported difficulty.";
   let start:number|undefined; let end:number|undefined;
   try { start=creationScheduleUnix(model,"start"); } catch(error) { errors.start=(error as Error).message; }

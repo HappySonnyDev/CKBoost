@@ -1,13 +1,12 @@
 "use client";
 
 import {useLayoutEffect, useRef, useState, type ComponentProps} from "react";
-import {useIsMobile} from "@/hooks/use-mobile";
-import {format, groups, insertUrl, type Action, type Selection} from "./description-format";
+import {FormattingToolbar} from "./formatting-toolbar";
+import {format, insertUrl, type Action, type Selection} from "./description-format";
 import * as Tabs from "@radix-ui/react-tabs";
 import {ContributorRichText} from "./contributor-rich-text";
 import styles from "./description-editor.module.css";
 
-const quickActions = new Set<Action>(["bold", "italic", "link", "list"]);
 
 type Props = Omit<ComponentProps<"textarea">, "value" | "onChange" | "ref"> & {
   imagesAsLinks?: boolean;
@@ -25,7 +24,6 @@ function webUrl(value: string) {
 }
 
 export function DescriptionEditor({value, onValueChange, className, imagesAsLinks, ...props}: Props) {
-  const mobile = useIsMobile();
   const [more, setMore] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const [mode, setMode] = useState("edit");
@@ -115,15 +113,6 @@ export function DescriptionEditor({value, onValueChange, className, imagesAsLink
     setInsert(null);
   }
   const disabled = props.disabled || props.readOnly;
-  function tool([action,label]: readonly [Action,string]) {
-    return <button key={action} type="button" aria-label={label} title={label}
-      disabled={disabled || (action==="undo2" && !history.canUndo) || (action==="redo2" && !history.canRedo)}
-      onMouseDown={e=>e.preventDefault()} onClick={()=>run(action)}>
-      <span style={{maskImage:`url(/assets/revamp/format/${action}.svg)`}} />
-    </button>;
-  }
-  const helpButton = <button type="button" aria-label="Formatting help" title="Formatting help" aria-expanded={help}
-    onClick={()=>{setInsert(null);setHelp(!help);}}><span className={styles.helpIcon} /></button>;
   if (props.readOnly) return <textarea {...props} className={styles.area} value={value}/>;
   return <Tabs.Root className={styles.editor} data-description-editor="" value={mode} onValueChange={next=>{setMore(false);setHelp(false);setMode(next);}}>
     <Tabs.List className={styles.tabs} aria-label={`${props["aria-label"] ?? "Description"} mode`}>
@@ -131,46 +120,9 @@ export function DescriptionEditor({value, onValueChange, className, imagesAsLink
       <Tabs.Trigger value="preview">Preview</Tabs.Trigger>
     </Tabs.List>
     <Tabs.Content value="edit" forceMount hidden={mode !== "edit"} tabIndex={-1}>
-    <div role="toolbar" aria-label={props["aria-label"] === "Full description" ? "Markdown formatting" : `Format ${props["aria-label"] ?? "description"}`} className={styles.toolbar} onKeyDown={event=>{
-      if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
-      const buttons=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
-      const index=buttons.indexOf(event.target as HTMLButtonElement);
-      if(index<0)return;
-      event.preventDefault();
-      const direction=event.key==="ArrowLeft"?-1:1;
-      buttons[event.key==="Home"?0:event.key==="End"?buttons.length-1:(index+direction+buttons.length)%buttons.length].focus();
-    }}>
-      {mobile ? <>
-        <div className={styles.quickTools}>
-          {groups.flat().filter(([action])=>quickActions.has(action)).map(tool)}
-          <button type="button" aria-label="More formatting options" title="More formatting options"
-            aria-expanded={more} onMouseDown={e=>e.preventDefault()}
-            onClick={()=>{setHelp(false);setInsert(null);setMore(!more);}}>•••</button>
-        </div>
-        {more && <div className={styles.extraTools}>
-          {groups.flat().filter(([action])=>!quickActions.has(action)).map(tool)}
-          {helpButton}
-        </div>}
-      </> : <>
-        <div className={styles.tools}>
-          {groups.map(group=><div key={group[0][0]} className={styles.group}>{group.map(tool)}</div>)}
-        </div>
-        {helpButton}
-      </>}
-    </div>
-    {help && <div className={styles.help}>Select text to format it or type Markdown. Ctrl/⌘ + B bold, I italic, U underline, K link, Z undo.</div>}
-    {insert && <div className={styles.insert} onKeyDown={e=>{
-      if (e.key==="Enter") {e.preventDefault();add();}
-      if (e.key==="Escape") {e.stopPropagation();setInsert(null);input.current?.focus();}
-    }}>
-      <input autoFocus type="url" aria-label={insert.image ? "Image URL" : "Link URL"} placeholder="https://"
-        value={insert.url} onChange={e=>setInsert({...insert,url:e.target.value})}/>
-      <input aria-label={insert.image ? "Alt text" : "Link text"} placeholder={insert.image ? "Alt text" : "Link text"}
-        value={insert.label} onChange={e=>setInsert({...insert,label:e.target.value})}/>
-      <button type="button" disabled={!href} onClick={add}>Insert</button>
-      <button type="button" onClick={()=>{setInsert(null);input.current?.focus();}}>Cancel</button>
-      {insert.url && !href && <small role="alert">Enter an HTTP or HTTPS URL.</small>}
-    </div>}
+    <FormattingToolbar title={props["aria-label"] === "Full description" ? "Markdown formatting" : `Format ${props["aria-label"] ?? "description"}`}
+      disabled={disabled} history={history} run={run} add={add} focus={()=>input.current?.focus()}
+      more={more} setMore={setMore} help={help} setHelp={setHelp} insert={insert} setInsert={setInsert} href={href}/>
     <textarea {...props} ref={input} className={[styles.area,className].filter(Boolean).join(" ")} value={value}
       onInvalid={event=>{
         props.onInvalid?.(event);

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { SafeEvidenceValue, SubmissionNostrEvidence, SubmissionResponseFields } from "../submission-evidence";
 
@@ -21,10 +21,44 @@ describe("safe submission evidence", () => {
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(screen.queryByText("Storage verified")).not.toBeInTheDocument();
   });
-  it("renders user-authored HTML as escaped text", () => {
-    const {container} = render(<SafeEvidenceValue value={'<img src=x onerror="alert(1)"><script>alert(1)</script>'} />);
-    expect(container.querySelector("script,img")).toBeNull();
-    expect(container.textContent).toContain("<script>");
+  it("renders only safe formatting and never loads external resources from submitted HTML", () => {
+    const {container} = render(<SafeEvidenceValue value={'<p onclick="evil()"><strong>Proof</strong><a href="javascript:evil()">bad</a><img src="https://example.test/receipt.png" alt="Receipt" onerror="evil()"><script>evil()</script></p>'} />);
+    expect(container.querySelector("strong")).toHaveTextContent("Proof");
+    expect(container.querySelector("script,img,[onclick],[onerror]")).toBeNull();
+    expect(container.textContent).not.toContain("evil()");
+    expect(screen.getByRole("link", {name: "Receipt"})).toHaveAttribute("href", "https://example.test/receipt.png");
+  });
+  it("renders plain source examples literally and keeps direct image URLs opt-in", () => {
+    const source = "Example: <b>literal</b> &amp; **text**";
+    const {container, rerender} = render(<SafeEvidenceValue value={source} />);
+    expect(container.textContent).toBe(source);
+    rerender(<SafeEvidenceValue value="https://example.test/image.png" type="image" />);
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByRole("link")).toHaveAttribute("href", "https://example.test/image.png");
+  });
+  it("copies readable legacy answers with URLs and line breaks separately from the reviewer's instructions", async () => {
+    const before = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Blocked"));
+    Object.defineProperty(navigator, "clipboard", {value: {writeText}, configurable: true});
+    try {
+      const quest = {sub_tasks: [{title: "Proof", type: "link", description: "<p><strong>Share proof</strong></p>"}, {title: "Optional"}]};
+      const response = '<p>Code: <a href="https://example.test/project">Fiber</a><br>@alice</p><ol><li>Send</li><li>Verify</li></ol>';
+      const content = JSON.stringify({format:"json", version:"1.0", timestamp:1, subtasks:[{title:"Untrusted title", response}]});
+      const page = render(<SubmissionResponseFields quest={quest} content={content} />);
+      expect(page.container.querySelector("strong")).toHaveTextContent("Share proof");
+      expect(screen.getByRole("link", {name: "Fiber"})).toHaveAttribute("href", "https://example.test/project");
+      expect(screen.getAllByRole("listitem")).toHaveLength(2);
+      expect(screen.queryByRole("button", {name: "Copy response 2"})).toBeNull();
+      const copy = screen.getByRole("button", {name: "Copy response 1"});
+      fireEvent.click(copy);
+      expect(await screen.findByRole("status")).toHaveTextContent("Copied");
+      expect(writeText).toHaveBeenCalledWith("Code: Fiber (https://example.test/project)\n@alice\n\n1. Send\n2. Verify");
+      fireEvent.click(copy);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Copy unavailable");
+    } finally {
+      if (before) Object.defineProperty(navigator, "clipboard", before);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
   it("does not turn unsafe URL schemes into links", () => {
     const {container} = render(<SafeEvidenceValue value="javascript:alert(1)" />);

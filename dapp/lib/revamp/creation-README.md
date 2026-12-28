@@ -14,7 +14,7 @@ The publishing dock follows actual Nostr verification, wallet/send results and t
 
 Entry authority checks and existing-submission scans each have a 12-second UI deadline with their own Retry action. Expired or old signer/client/route scopes cannot update UI. Checks stop before follow-up campaign queries, and read-only scan iterators stop requesting further pages after expiry. The scan service is constructed directly from the successful fresh authority snapshot; it does not wait on a second global ProtocolProvider request or CampaignAdminProvider. The same service builder supplies the publishing adapter.
 
-Full description retains the legacy requirement: the original editor rejects an empty description without an existing Nostr reference, and the campaign-type validator requires nonempty metadata.long_description. Markdown is supported by the shared sanitized renderer. Visible difficulty names are Easy / Intermediate / Hard; numeric codes remain 1 / 2 / 3.
+Full description retains the legacy requirement: the original editor rejects an empty description without an existing Nostr reference, and the campaign-type validator requires nonempty metadata.long_description. The revamp uses self-hosted TinyMCE and a shared Edit/Preview toolbar for authoring. Existing Markdown is rendered in the editing copy and remains untouched until the field is changed. Submission text fields use the same editor without the authoring tabs. Visible difficulty names are Easy / Intermediate / Hard; numeric codes remain 1 / 2 / 3.
 
 Deployment capability for Organizer edits
 

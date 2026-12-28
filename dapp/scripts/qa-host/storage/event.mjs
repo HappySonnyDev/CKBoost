@@ -39,12 +39,24 @@ function isQuest(value, quest) {
     new Set(value.sub_tasks.map(t => t.id)).size === value.sub_tasks.length;
 }
 
+// TinyMCE can embed a pasted raster in the answer. Keep the 192 KiB
+// event ceiling and reject file envelopes and all other data attachments.
+function validAnswerImages(response) {
+  if (/ckboost-file/i.test(response)) return false;
+  const rest = response.replace(/<img\s[^<>]*?>/gi, tag => {
+    const src = /\ssrc=(["'])(data:image\/[^"']+)\1/i.exec(tag);
+    if (!src || !isCover(src[2])) return tag;
+    return tag.replace(src[0], "");
+  });
+  return !/data:[^,\s]*;base64,/i.test(rest);
+}
+
 function isSubmission(value) {
   return fields(value, ["format", "version", "timestamp", "subtasks"]) && value.format === "json" &&
     value.version === "1.0" && Number.isSafeInteger(value.timestamp) && value.timestamp > 0 &&
     Array.isArray(value.subtasks) && value.subtasks.length > 0 && value.subtasks.length <= 255 &&
     value.subtasks.every(t => fields(t, ["title", "response"], ["description", "type", "proof_required"]) &&
-      Object.values(t).every(text) && !/ckboost-file|data:[^,\s]*;base64,/i.test(t.response)) &&
+      Object.values(t).every(text) && validAnswerImages(t.response)) &&
     value.subtasks.some(t => !!t.response.trim());
 }
 

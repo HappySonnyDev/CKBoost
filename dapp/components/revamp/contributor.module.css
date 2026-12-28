@@ -340,3 +340,6 @@
 @media (max-width:767px) {
   .questHeading .questRewards { grid-column:1/-1; flex-wrap:wrap; }
 }
+.rich table { display:block; overflow-x:auto; max-width:100%; border-collapse:collapse; }
+.rich td,.rich th { padding:4px 8px; border:1px solid var(--ckb-border-subtle); }
+.rich blockquote { border-inline-start:3px solid var(--ckb-border-strong); padding-inline-start:12px; }

@@ -2,7 +2,7 @@
 import { moveItem } from "./reorder-handle";
 import { ThemeIcon } from "./theme-icon";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
-import {DescriptionEditor} from "./description-editor";
+import {RichTextEditor} from "./rich-text-editor";
 import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
 
 import { memo, type ComponentProps, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
@@ -117,7 +117,7 @@ export function CreationWorkspace(props: WorkspaceProps) {
 }
 
 const noErrors: CreationErrors = {};
-const CampaignDescription = memo(DescriptionEditor);
+const CampaignDescription = memo(RichTextEditor);
 
 type QuestRowProps = Omit<ComponentProps<typeof CreationQuestEditor>, "onMove" | "onDelete"> & {
   move: (index: number, to: number) => void;

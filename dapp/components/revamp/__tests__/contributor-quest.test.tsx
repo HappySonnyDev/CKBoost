@@ -58,6 +58,62 @@ describe("early publication takes priority over an open schedule", () => {
 });
 
 describe("quest response editing",()=>{
+  it("restores rich drafts for a new answer and submits the original HTML without a preview step",()=>{
+    const setup=props();
+    const view=render(<ContributorQuest {...setup}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+    const answer='<p>Demo <strong>proof</strong></p><ol><li>Install</li><li>Test</li></ol>';
+    fireEvent.change(screen.getByRole("textbox"),{target:{value:answer}});
+    fireEvent.click(screen.getByRole("button",{name:"Save progress"}));
+    view.unmount();
+    render(<ContributorQuest {...setup}/>);
+    expect(screen.getByText("Saved progress restored for this wallet.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+    expect(screen.getByRole("textbox")).toHaveValue(answer);
+    expect(screen.queryByText("Preview")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Submit quest"}));
+    expect(setup.submission.submit).toHaveBeenCalledWith(expect.objectContaining({responses:{0:answer},editing:false}));
+  });
+  it.each(["Link","Social","File"])("edits a legacy %s answer as rich text even when the editor is cleared",type=>{
+    mockPending=true;
+    const setup=props();
+    const answer='<p><a href="https://example.com/1">One</a> and <a href="https://example.com/2">Two</a></p>';
+    const updated=answer+"<p>New caption</p>";
+    setup.data.evidence[1]=JSON.stringify({format:"json",version:"1.0",timestamp:1,subtasks:[{title:"Required proof",type,response:answer}]});
+    const task={...setup.quest.sub_tasks[0],type};
+    render(<ContributorQuest {...setup} quest={{...setup.quest,sub_tasks:[task]}}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit submission"}));
+    const editor=screen.getByRole("textbox",{name:/Required proof/});
+    expect(editor.tagName).toBe("TEXTAREA");
+    expect(editor).toHaveValue(answer);
+    expect(screen.queryByLabelText(/Attach file/)).toBeNull();
+    fireEvent.change(editor,{target:{value:""}});
+    expect(screen.getByRole("textbox")).toBe(editor);
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+    expect(setup.submission.submit).not.toHaveBeenCalled();
+    fireEvent.change(editor,{target:{value:updated}});
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+    expect(setup.submission.submit).toHaveBeenCalledWith(expect.objectContaining({responses:{0:updated},editing:true,richFields:new Set([0])}));
+  });
+  it("keeps typed URL, handle and file inputs intact for new structured answers",()=>{
+    const setup=props();
+    const tasks=["Link","Social","File"].map((type,id)=>({...setup.quest.sub_tasks[0],title:type,type,id}));
+    render(<ContributorQuest {...setup} quest={{...setup.quest,sub_tasks:tasks}}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Start quest"}));
+    const link=screen.getByRole("textbox",{name:/Link/});
+    expect(link).toHaveAttribute("type","url");
+    expect(link).toHaveFocus();
+    expect(screen.getByLabelText("Attach file for File")).toHaveAttribute("type","file");
+    fireEvent.change(link,{target:{value:"<p>not a URL</p>"}});
+    fireEvent.change(screen.getByPlaceholderText("@your_handle"),{target:{value:"@ckb"}});
+    fireEvent.change(screen.getByRole("textbox",{name:/File/}),{target:{value:"https://example.org/proof.pdf"}});
+    fireEvent.click(screen.getByRole("button",{name:"Submit quest"}));
+    expect(screen.getByText("Enter a public HTTP or HTTPS link.")).toBeVisible();
+    expect(setup.submission.submit).not.toHaveBeenCalled();
+    fireEvent.change(link,{target:{value:"https://example.org"}});
+    fireEvent.click(screen.getByRole("button",{name:"Submit quest"}));
+    expect(setup.submission.submit).toHaveBeenCalledWith(expect.objectContaining({responses:{0:"https://example.org",1:"@ckb",2:"https://example.org/proof.pdf"}}));
+  });
   it("focuses the quest when a blank active editor expires and clears its transient state",()=>{
     const setup=props();
     const view=render(<ContributorQuest {...setup}/>);
