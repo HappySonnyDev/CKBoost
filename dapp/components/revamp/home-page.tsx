@@ -162,7 +162,7 @@ export function RevampHomePage() {
     <main className={styles.main} id="campaign-discovery" aria-busy={isLoading}>
       <div className={styles.heading}>
         <h2>Explore Campaigns</h2>
-        <span role={isLoading ? undefined : "status"}>{isLoading ? <LoadingSkeleton label="Loading campaigns…"/> : search && !visible.length && !pendingCount && !hasError ? "0 results" : `${visible.length} ${visible.length === 1 ? "campaign" : "campaigns"}${pendingCount ? ` · Loading ${pendingCount} more…` : ""}`}</span>
+        <span role={isLoading ? undefined : "status"}>{isLoading ? <LoadingSkeleton label="Loading campaigns…"/> : search && !visible.length && !pendingCount && !hasError ? "0 results" : <>{visible.length} {visible.length === 1 ? "campaign" : "campaigns"}{pendingCount > 0 && <> · <LoadingSkeleton label={`Loading ${pendingCount} more…`}/></>}</>}</span>
       </div>
       <CampaignToolbar status={status} difficulty={difficulty} onFilter={changeFilter}
         search={{ inputRef:searchRef, scope:searchScope, search, matches:isLoading || hasError ? [] : visible,

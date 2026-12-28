@@ -1,11 +1,13 @@
 import React from "react";
-import {act, renderHook} from "@testing-library/react";
+import {act, render, renderHook} from "@testing-library/react";
+import {AdminTabSession} from "../admin-tab-session";
 import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
 import {DiscoveryTimeoutError} from "../discovery-loader";
 import {useAdminCampaigns} from "../use-admin-campaigns";
 
 const mockAddress = {script: {hash: () => "admin"}};
-const mockSigner = {getRecommendedAddressObj: jest.fn()};
+const mockSigner = {getRecommendedAddressObj: jest.fn(),onReplaced:jest.fn()};
+jest.mock("next/navigation",()=>({usePathname:()=>"/revamp/admin/campaigns"}));
 const mockClient = {addressPrefix: "ckt"};
 const mockCell = {cellOutput: {}, outPoint: {txHash: "protocol", index: 0}, outputData: "0x"};
 const mockRefresh = jest.fn().mockResolvedValue(undefined);
@@ -49,6 +51,35 @@ beforeEach(() => {
   mockReadReviews.mockResolvedValue(null);
 });
 afterEach(() => jest.useRealTimers());
+
+test("tab returns reuse the current list, but a wallet replacement while away retires it",async()=>{
+  const queryClient = new QueryClient();
+  let replaceAccount!:()=>void;
+  mockSigner.onReplaced.mockImplementation(listener=>{replaceAccount=listener;return ()=>{};});
+  function List() {
+    const data=useAdminCampaigns();
+    return <span>{data.access} {data.campaigns.data?.length}</span>;
+  }
+  const tree = (show:boolean) => <QueryClientProvider client={queryClient}>
+    <AdminTabSession>{show && <List/>}</AdminTabSession>
+  </QueryClientProvider>;
+  const page=render(tree(true));
+  await advance(20);
+  expect(page.container.textContent).toBe("allowed 1");
+  page.rerender(tree(false));
+  page.rerender(tree(true));
+  await advance(20);
+  expect(mockReadCampaigns).toHaveBeenCalledTimes(1);
+  page.rerender(tree(false));
+  mockIsAdmin.mockReturnValue(false);
+  act(()=>replaceAccount());
+  page.rerender(tree(true));
+  await advance(20);
+  expect(page.container.textContent).toBe("denied ");
+  expect(mockReadCampaigns).toHaveBeenCalledTimes(1);
+  page.unmount();
+  queryClient.clear();
+});
 
 test("the 12-second access deadline identifies the wallet account and waits for manual retry", async () => {
   mockSigner.getRecommendedAddressObj.mockImplementationOnce(never);

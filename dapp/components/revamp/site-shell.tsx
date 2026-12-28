@@ -8,7 +8,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ccc } from "@ckb-ccc/connector-react";
 import { ProtocolData } from "ssri-ckboost/types";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
-import { useDiscovery } from "@/lib/revamp/discovery-provider";
+import { useDiscovery, useDiscoveryProtocol } from "@/lib/revamp/discovery-provider";
 import { useHeaderAccount, type HeaderAccountScope } from "@/lib/revamp/use-header-account";
 import { RevampButton, RevampIcon } from "./ui";
 import { darkSurfaceStyle } from "./tokens";
@@ -26,7 +26,16 @@ const HomeOnboarding = dynamic(() => import("./qa-onboarding").then(m => m.HomeO
 
 export function RevampSiteHeader() {
   const pathname = usePathname();
-  return pathname === "/revamp" ? <DiscoveryHeader /> : <BusinessHeader />;
+  if (pathname === "/revamp") return <DiscoveryHeader />;
+  if (pathname === "/revamp/leaderboard" || pathname === "/revamp/tipping") return <PublicHeader />;
+  return <BusinessHeader />;
+}
+
+function PublicHeader() {
+  const {configuration, protocol} = useDiscoveryProtocol();
+  return <RevampHeaderAccount protocolCell={protocol.data?.cell ?? null}
+    protocolLoading={!configuration.error && protocol.isPending}
+    protocolError={(configuration.error ?? protocol.error)?.message} />;
 }
 
 function DiscoveryHeader() {
@@ -36,10 +45,10 @@ function DiscoveryHeader() {
 
 function NavigationLinks({pathname, admin, onNavigate}: {pathname:string; admin:boolean; onNavigate?:()=>void}) {
   return <>
-      <Link onClick={onNavigate} href="/revamp" prefetch={false} aria-current={pathname === "/revamp" || pathname.startsWith("/revamp/campaign") ? "page" : undefined}><span className={styles.navFlag} aria-hidden="true" />Campaigns</Link>
-      <Link onClick={onNavigate} href="/revamp/leaderboard" prefetch={false} aria-current={pathname.startsWith("/revamp/leaderboard")?"page":undefined}><FigmaIcon name="trophy" size={18} />Leaderboard</Link>
-      <Link onClick={onNavigate} href="/revamp/tipping" prefetch={false} aria-current={pathname.startsWith("/revamp/tipping")?"page":undefined}><FigmaIcon name="udt" size={18} />Tipping</Link>
-      {admin && <Link onClick={onNavigate} href="/revamp/admin" prefetch={false} aria-current={pathname === "/revamp/admin" || pathname.startsWith("/revamp/admin/") ? "page" : undefined}><span className={styles.navAdmin} aria-hidden="true" />Admin console</Link>}
+      <Link onClick={onNavigate} href="/revamp" aria-current={pathname === "/revamp" || pathname.startsWith("/revamp/campaign") ? "page" : undefined}><span className={styles.navFlag} aria-hidden="true" />Campaigns</Link>
+      <Link onClick={onNavigate} href="/revamp/leaderboard" aria-current={pathname.startsWith("/revamp/leaderboard")?"page":undefined}><FigmaIcon name="trophy" size={18} />Leaderboard</Link>
+      <Link onClick={onNavigate} href="/revamp/tipping" aria-current={pathname.startsWith("/revamp/tipping")?"page":undefined}><FigmaIcon name="udt" size={18} />Tipping</Link>
+      {admin && <Link onClick={onNavigate} href="/revamp/admin" aria-current={pathname === "/revamp/admin" || pathname.startsWith("/revamp/admin/") ? "page" : undefined}><span className={styles.navAdmin} aria-hidden="true" />Admin console</Link>}
   </>;
 }
 

@@ -10,6 +10,8 @@ import {extractIdentityDisplayName} from "@/lib/utils/identity";
 import {profileTimestamp, readProfilePages, type ProfileReadScope} from "./profile-model";
 import type {AdminRewardPeriod} from "./admin-rewards-model";
 import type {RewardSettlementRank} from "./reward-settlement-model";
+import {makePointsCheckpoint,restorePointsCheckpoint,type PointsCheckpoint} from "./leaderboard-checkpoint";
+import {discoveryAbortError} from "./discovery-loader";
 
 export interface PublicContributor {
   avatar?:string|null;
@@ -73,35 +75,63 @@ export async function readPublicContributors(scope:ProfileReadScope,signal?:Abor
   }return result;
 }
 
+async function readPointsIndex(client:ccc.Client, points:ccc.Script, tip:ccc.ClientBlockHeader, signal?:AbortSignal) {
+  const txs=new Map<ccc.Hex,bigint>();
+  let cursor:string|undefined;
+  for(let page=0;page<100;page++){
+    if(signal?.aborted)throw discoveryAbortError();
+    const response=await client.findTransactionsPaged({
+      script:points,scriptType:"type",scriptSearchMode:"exact",filter:{blockRange:[0,tip.number+1n]},groupByTransaction:true,
+    },"asc",100,cursor);
+    for(const tx of response.transactions){
+      const height=ccc.numFrom(tx.blockNumber),previous=txs.get(tx.txHash);
+      if(height>tip.number || previous!==undefined && previous!==height) throw new Error("Inconsistent Points transaction index.");
+      txs.set(tx.txHash,height);
+    }
+    if(txs.size>3000)throw new Error("The complete Points history exceeds this reader's limit.");
+    if(response.transactions.length<100) return [...txs];
+    if(!response.lastCursor||response.lastCursor===cursor)throw new Error("Points history pagination did not complete.");
+    cursor=response.lastCursor;
+  }
+  throw new Error("The Points index did not return a complete history.");
+}
+
 /** Enumerates the complete exact Points history, including spent outputs. A
  * transfer never scores; a ClaimablePool mint scores its rights, not its later
  * claims. Canonical transaction bodies and headers prove every credited mint.
  * Limits fail closed instead of displaying a partial ranking as a full one. */
-export async function readLeaderboardEvidence(scope:ProfileReadScope,signal?:AbortSignal):Promise<LeaderboardEvidence>{
+async function readMintHistory(scope:ProfileReadScope,signal?:AbortSignal,checkpoint?:PointsCheckpoint){
   const client=scope.client,points=ccc.Script.from({codeHash:hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_points_udt_type_code_hash),hashType:"type",args:scope.protocolHash});
-  const tip=await client.getTipHeader(),anchor=tip.number,at=Number(tip.timestamp),runtime=getIsolatedRuntime();
+  const runtime=getIsolatedRuntime();
+  const qa = runtime?.network === "testnet" && runtime.profileHash === REWARD_QA_PROFILE &&
+    runtime.protocol.typeHash === REWARD_QA_PROTOCOL && scope.network === "testnet" && client.addressPrefix === "ckt" &&
+    scope.protocolHash === REWARD_QA_PROTOCOL && scope.protocolCell.cellOutput.type?.hash() === REWARD_QA_PROTOCOL;
   const pins=runtime?.claimablePool&&runtime.network===scope.network&&runtime.protocol.typeHash===scope.protocolHash?poolCodesFor(runtime):[];
-  const claimPin=getLeaderboardClaimPin(scope);if(claimPin)await verifyLeaderboardClaimCode(scope,claimPin,signal);
-  for(const pin of pins){const code=await client.getCellLiveNoCache({txHash:pin.transactionHash,index:pin.index},true,true);if(!code||code.cellOutput.type?.hash()!==pin.typeHash||ccc.hashCkb(code.outputData)!==pin.dataHash||ccc.bytesFrom(code.outputData).length!==pin.contractSize)throw new Error("The configured Points claim pool executable cannot be verified.");}
-  const txs=new Map<ccc.Hex,bigint>();let cursor:string|undefined,complete=false;
-  for(let page=0;page<100;page++){
-    if(signal?.aborted)throw new DOMException("Read cancelled","AbortError");
-    const response=await client.findTransactionsPaged({script:points,scriptType:"type",scriptSearchMode:"exact",filter:{blockRange:[0,anchor+1n]},groupByTransaction:true},"asc",100,cursor);
-    for(const tx of response.transactions){const height=ccc.numFrom(tx.blockNumber),previous=txs.get(tx.txHash);if(height>anchor||previous!==undefined&&previous!==height)throw new Error("Inconsistent Points transaction index.");txs.set(tx.txHash,height);}
-    if(txs.size>3000)throw new Error("The complete Points history exceeds this reader's limit.");
-    if(response.transactions.length<100){complete=true;break;}if(!response.lastCursor||response.lastCursor===cursor)throw new Error("Points history pagination did not complete.");cursor=response.lastCursor;
-  }if(!complete)throw new Error("The Points index did not return a complete history.");
+  const claimPin=getLeaderboardClaimPin(scope);
+  // These independent checks all have to pass before crediting any mint.
+  const tipRead = client.getTipHeader();
+  const index = tipRead.then(async tip => {
+    const entries = await readPointsIndex(client, points, tip, signal);
+    const cached = qa ? await restorePointsCheckpoint(checkpoint, client, points, tip, entries, signal) : null;
+    return {tip, entries, cached};
+  });
+  const [{tip, entries, cached}] = await Promise.all([
+    index,
+    claimPin && verifyLeaderboardClaimCode(scope,claimPin,signal,tipRead),
+    ...pins.map(async pin => {
+      const code=await client.getCellLiveNoCache({txHash:pin.transactionHash,index:pin.index},true,true);
+      if(!code||code.cellOutput.type?.hash()!==pin.typeHash||ccc.hashCkb(code.outputData)!==pin.dataHash||ccc.bytesFrom(code.outputData).length!==pin.contractSize)throw new Error("The configured Points claim pool executable cannot be verified.");
+    }),
+  ]);
+  const anchor=tip.number;
   const current = () => { if (signal?.aborted) throw new DOMException("Read cancelled","AbortError"); };
   const parents=new Map<string,Promise<NonNullable<Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>>>>();
   const headers=new Map<bigint,Promise<ccc.ClientBlockHeader>>();
   const header=(height:bigint)=>{let p=headers.get(height);if(!p){if (qa) current();p=client.getHeaderByNumberNoCache(height).then(h=>{if(!h||h.number!==height)throw new Error("Canonical Points block unavailable.");return h;});headers.set(height,p);}return p;};
   const parent=(id:ccc.Hex)=>{let p=parents.get(id);if(!p){p=client.getTransactionNoCache(id).then(async t=>{if(!t||t.status!=="committed"||t.transaction.hash()!==id||t.blockNumber==null||t.blockNumber>anchor||!t.blockHash||(await header(t.blockNumber)).hash!==t.blockHash)throw new Error("A canonical Points transaction is unavailable. Retry the ranking.");return t;});parents.set(id,p);}return p;};
-  const qa = runtime?.network === "testnet" && runtime.profileHash === REWARD_QA_PROFILE &&
-    runtime.protocol.typeHash === REWARD_QA_PROTOCOL && scope.network === "testnet" && client.addressPrefix === "ckt" &&
-    scope.protocolHash === REWARD_QA_PROTOCOL && scope.protocolCell.cellOutput.type?.hash() === REWARD_QA_PROTOCOL;
   const batchSize = qa ? 4 : 1;
   async function* verifiedInOrder() {
-    const indexed = [...txs];
+    const indexed = cached?.remaining ?? entries;
     for (let offset = 0; offset < indexed.length; offset += batchSize) {
       current();
       const batch = await Promise.all(indexed.slice(offset,offset+batchSize).map(async ([id,height]) => {
@@ -124,7 +154,7 @@ export async function readLeaderboardEvidence(scope:ProfileReadScope,signal?:Abo
       yield* batch;
     }
   }
-  const mints:LeaderboardMint[]=[];
+  const mints:LeaderboardMint[]=cached?.mints ?? [];
   for await (const {id,height,tx} of verifiedInOrder()){
     current();
     const inputs=await Promise.all(tx.inputs.map(async i=>{const p=(await parent(i.previousOutput.txHash)).transaction,index=Number(i.previousOutput.index);if(!p.outputs[index]||p.outputsData[index]===undefined)throw new Error("Points input parent is missing.");return {output:p.outputs[index],data:p.outputsData[index]};}));
@@ -151,15 +181,53 @@ export async function readLeaderboardEvidence(scope:ProfileReadScope,signal?:Abo
     for(const [lockHash,r] of recipients)if(r.amount>0n)mints.push({lockHash,lock:r.lock,amount:r.amount,at:when,transactionHash:id});
   }
   if (qa) current();
-  const people=await readPublicContributors(scope,signal),accepted=new Set<string>();
+  return {mints,points,tip,entries};
+}
+
+/** Built from the full verified history, with no user profiles or wallet state. */
+export async function createPointsCheckpoint(scope:ProfileReadScope,signal?:AbortSignal) {
+  const {mints,points,tip,entries}=await readMintHistory(scope,signal);
+  if((await scope.client.getHeaderByNumberNoCache(tip.number))?.hash!==tip.hash)throw Error("The chain reorganized during the Points index build.");
+  if(signal?.aborted)throw discoveryAbortError();
+  return makePointsCheckpoint(points,tip,entries,mints);
+}
+
+export async function readLeaderboardEvidence(scope:ProfileReadScope,signal?:AbortSignal,
+  checkpoint=process.env.NEXT_PUBLIC_CKBOOST_QA_POINTS_INDEX as unknown as PointsCheckpoint | undefined,
+):Promise<LeaderboardEvidence>{
+  const client=scope.client;
+  const history=readMintHistory(scope,signal,checkpoint);
+  // With the QA checkpoint the verification is short and independent of
+  // profiles. Keep the two current-state reads off its critical path.
+  if (!checkpoint) await history;
+  const accepted=new Set<string>();
   const code=hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash);
   const ambiguousQuests = new Set<string>();
-  for (const id of scope.protocol.campaigns_approved) {
-    const script = ccc.Script.from({codeHash:code,hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:scope.protocolHash}))});
-    const cells = await readProfilePages(scope,{script,scriptType:"type",scriptSearchMode:"exact",withData:true},`leaderboard-campaign:${script.hash()}`,signal);
-    if (cells.length !== 1) throw new Error("An approved campaign is unavailable; quest totals cannot be verified.");
+  // Scan the campaign type once, then match the full connected type of
+  // each approved ID. A missing or duplicate match still fails the ranking.
+  const approved = scope.protocol.campaigns_approved;
+  const [{mints,tip}, people, cells] = await Promise.all([
+    history,
+    readPublicContributors(scope,signal),
+    approved.length ? readProfilePages(scope, {
+      script:{codeHash:code,hashType:"type",args:"0x"},scriptType:"type",scriptSearchMode:"prefix",withData:true,
+    },`leaderboard-campaigns:${scope.protocolHash}:${code}`,signal) : [],
+  ]);
+  const anchor=tip.number,at=Number(tip.timestamp);
+  const campaigns = new Map<string, ccc.Cell[]>();
+  for (const cell of cells) {
+    const type = cell.cellOutput.type;
+    if (!type || type.codeHash !== code || type.hashType !== "type") continue;
+    const matches = campaigns.get(type.args) ?? [];
+    matches.push(cell);
+    campaigns.set(type.args, matches);
+  }
+  for (const id of approved) {
+    const args = ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:scope.protocolHash}));
+    const matches = campaigns.get(args);
+    if (matches?.length !== 1) throw new Error("An approved campaign is unavailable; quest totals cannot be verified.");
     const seen = new Set<string>();
-    for (const q of CampaignData.decode(cells[0].outputData).quests) {
+    for (const q of CampaignData.decode(matches[0].outputData).quests) {
       const key = `${hash(id)}:${ccc.numFrom(q.quest_id)}`;
       if (seen.has(key)) ambiguousQuests.add(key);
       seen.add(key);
@@ -167,7 +235,7 @@ export async function readLeaderboardEvidence(scope:ProfileReadScope,signal?:Abo
     }
   }
   if((await client.getHeaderByNumberNoCache(anchor))?.hash!==tip.hash)throw new Error("The chain reorganized during the ranking read. Retry.");
-  if (qa) current();
+  if(signal?.aborted)throw discoveryAbortError();
   return {mints,people,accepted,ambiguousQuests,anchor,at};
 }
 export async function buildLeaderboardRows(evidence:LeaderboardEvidence,client:ccc.Client,period:AdminRewardPeriod|null):Promise<LeaderboardRow[]> {

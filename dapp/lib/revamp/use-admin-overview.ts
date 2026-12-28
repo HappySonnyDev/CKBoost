@@ -14,6 +14,7 @@ import { readCampaignReviewRegistry } from "./admin-campaigns-model";
 import { readAdminTipCapability } from "./admin-tipping-capability";
 import { buildAdminTipRows, legacyTipSettings, type AdminTipRow } from "./admin-tipping-model";
 import { useTipDeadline } from "./use-tip-deadline";
+import { useAdminTabSession } from "./admin-tab-session";
 import { mergeAdminActivity } from "./admin-activity";
 import { adminNeedActions, adminRecordedActivity, isOverviewAdmin, readAdminCurrentSnapshot, readAdminFunding, readAdminFundingSeries, readAdminOverviewMetrics,
   type AdminPeriod, type AdminResource, type AdminActionItem, type AdminActivityItem } from "./admin-overview-model";
@@ -40,9 +41,10 @@ export function useAdminOverview() {
   const protocolKey = protocolCell ? `${protocolCell.cellOutput.type?.hash()}:${protocolCell.outPoint.txHash}:${protocolCell.outPoint.index}:${ccc.hashCkb(protocolCell.outputData)}` : "pending";
   // Some connectors replace the account in place. A fresh mount must also
   // resolve its own Admin identity before showing a previous wallet's data.
+  const tabSession = useAdminTabSession();
   const connection = useMemo(() => ({signer, signerInfo, walletClient, revision}), [signer, signerInfo, walletClient, revision]);
-  useEffect(() => signer?.onReplaced?.(() => setRevision(value => value + 1)), [signer, revision]);
-  const sessionKey = [objectId(connection), objectId(configuration.client ?? undefined), configuration.network, protocolKey].join(":");
+  useEffect(() => tabSession ? undefined : signer?.onReplaced?.(() => setRevision(value => value + 1)), [tabSession, signer, revision]);
+  const sessionKey = [objectId(tabSession ?? connection), revision, objectId(configuration.client ?? undefined), configuration.network, protocolKey].join(":");
   const currentSession = useRef(sessionKey); currentSession.current = sessionKey;
   const rootKey = ["revamp-admin-overview", sessionKey] as const;
   const scopeEnabled = Boolean(signer && protocolCell && !protocol.isLoading && !protocol.error && configuration.client);

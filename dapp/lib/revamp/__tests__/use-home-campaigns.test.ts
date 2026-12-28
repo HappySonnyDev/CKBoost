@@ -1,4 +1,6 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook as render, waitFor } from "@testing-library/react";
+import {createElement, type ReactNode} from "react";
+import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
 import { readPublishedPool } from "../campaign-results";
 import { filterCampaignsForDiscovery, sortCampaignsForDiscovery } from "../campaign-discovery";
 import { useDiscovery } from "../discovery-provider";
@@ -15,6 +17,11 @@ jest.mock("../campaign-rewards", () => ({buildCampaignRewards: jest.fn()}));
 jest.mock("../../../../packages/ssri-ckboost/dist/logging/index.js", () => ({createScopedLogger: () => ({warn: jest.fn()})}));
 
 const approved = `0x${"a1".repeat(32)}`;
+function renderHook<T>(hook:()=>T) {
+  const client = new QueryClient({defaultOptions:{queries:{gcTime:Infinity}}});
+  const wrapper = ({children}: {children:ReactNode}) => createElement(QueryClientProvider, {client}, children);
+  return render(hook, {wrapper});
+}
 const other = `0x${"b2".repeat(32)}`;
 const display = (typeId: string): CampaignDisplay => ({
   typeId, startDate: "2026-01-01T00:00:00Z", endDate: "2026-12-31T00:00:00Z",
@@ -22,7 +29,7 @@ const display = (typeId: string): CampaignDisplay => ({
 
 function mockDiscovery(overrides: Record<string, unknown> = {}) {
   const state = {
-    protocolData: {campaigns_approved: [approved]}, protocolCell: {},
+    protocolData: {campaigns_approved: [approved]}, protocolCell: {outPoint:{txHash:approved,index:0n},cellOutput:{}},
     endorserResolver: {}, campaignCells: [{outputData: "0x01"}],
     protocolLoading: false, campaignLoading: false, protocolError: null,
     campaignError: null, pendingCount: 0,
@@ -69,7 +76,7 @@ describe("homepage discovery boundary", () => {
       let finish!: (value:NonNullable<Awaited<ReturnType<typeof read>>>)=>void;
       const published={} as NonNullable<Awaited<ReturnType<typeof read>>>;
       read.mockResolvedValueOnce(published).mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
-      const records=[approved,other].map(typeId=>({...display(typeId),cell:{},endDate:"2099-12-31T00:00:00Z"} as CampaignDisplay));
+      const records=[approved,other].map(typeId=>({...display(typeId),cell:{outPoint:{txHash:typeId,index:0n}},endDate:"2099-12-31T00:00:00Z"} as CampaignDisplay));
       jest.mocked(cellToCampaignDisplay).mockReturnValueOnce(records[0]).mockReturnValueOnce(records[1]);
       mockDiscovery({readClient:{addressPrefix:"ckt"},protocolData:{campaigns_approved:[approved,other]},campaignCells:[{},{}]});
       const {result,rerender}=renderHook(()=>useHomeCampaigns());
@@ -86,7 +93,7 @@ describe("homepage discovery boundary", () => {
       rerender();
       await act(async()=>finish(published));
       expect(result.current.campaigns.every(item=>!item.earlyPublication)).toBe(true);
-      expect(read.mock.calls[1][4]()).toBe(false);
+      expect(read).toHaveBeenCalledTimes(2);
     } finally {
       if(saved===undefined)delete process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA;
       else process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA=saved;

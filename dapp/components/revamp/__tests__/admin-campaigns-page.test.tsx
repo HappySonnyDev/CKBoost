@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom";
 import {fireEvent, render, screen} from "@testing-library/react";
 import type {ReactNode} from "react";
+import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
 import {AdminCampaignsPage} from "../admin-campaigns-page";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc:jest.requireActual("@ckb-ccc/core")}));
@@ -20,7 +21,8 @@ it("keeps every keystroke, the current status and a shareable return query witho
   const path = "/revamp/admin/campaigns";
   window.history.replaceState(null, "", path + "?status=active&page=4");
   try {
-    const {rerender} = render(<AdminCampaignsPage/>);
+    const client = new QueryClient();
+    const {rerender} = render(<AdminCampaignsPage/>, {wrapper:({children})=><QueryClientProvider client={client}>{children}</QueryClientProvider>});
     const search = screen.getByRole("searchbox");
     const word = "workflow 测试 & 1";
     for (const letter of word) fireEvent.change(search, {target:{value:(search as HTMLInputElement).value + letter}});

@@ -8,7 +8,7 @@ import {readTipPoolHistory} from "@/lib/revamp/tipping-pool-history";
 import type {AdminRewardsAsset} from "@/lib/revamp/admin-rewards-model";
 import styles from "./public-tipping.module.css";
 export function TippingPoolChart({scope,asset}:{scope:ProfileReadScope;asset:AdminRewardsAsset}){
- const id=useId().replaceAll(":",""),query=useQuery({queryKey:["public-tip-pool-history",scope.network,scope.protocolHash,scope.protocolCell.outPoint.txHash],retry:false,staleTime:60_000,refetchOnWindowFocus:false,queryFn:({signal})=>withProfileDeadline(active=>readTipPoolHistory(scope,active),signal,120_000)});
+ const id=useId().replaceAll(":",""),query=useQuery({queryKey:["public-tip-pool-history",scope.network,scope.protocolHash,scope.protocolCell.outPoint.txHash],retry:false,staleTime:60_000,refetchOnWindowFocus:false,queryFn:()=>withProfileDeadline(active=>readTipPoolHistory(scope,active),undefined,120_000)});
  if(query.isPending || (query.isFetching && !query.data))return <div className={styles.poolHistory}><LoadingSkeleton label="Loading history…" lines={3}/></div>;
  if(query.error)return <div className={styles.poolHistory}><button type="button" title={query.error.message} onClick={()=>void query.refetch()}>History unavailable · Retry</button></div>;
  if(!query.data.length)return <div className={styles.poolHistory}>No funding history yet</div>;

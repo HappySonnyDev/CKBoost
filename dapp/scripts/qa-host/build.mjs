@@ -10,6 +10,7 @@ import {fileURLToPath, pathToFileURL} from "node:url";
 import {setupOnboarding} from "./onboarding.mjs";
 import {getIsolatedRuntime, isolatedRuntimeEnvironment} from "./runtime.mjs";
 import {branch, checkNetlify, isFork} from "./release-scope.mjs";
+import {ADMIN_NAVIGATION} from "../../lib/revamp/admin-navigation.ts";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here,"../../..");
 const git = (...args) => execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
@@ -49,7 +50,13 @@ mkdirSync(functions);
 const read = file => readFileSync(file,"utf8");
 const env = isolatedRuntimeEnvironment();
 const filenames = git("ls-tree","-r","--name-only",commit,"dapp/app/revamp").split("\n");
+// QA ships one bundle. Resolve the tab components synchronously so switching
+// tabs never suspends for a dynamic import of code already in that bundle.
+const tabPaths = ["/revamp","/revamp/leaderboard","/revamp/tipping",...ADMIN_NAVIGATION.map(tab => tab.href)];
+const tabImports = tabPaths.map((path,i) => 'import Tab'+i+' from "@/app'+path+'/page";').join("\n");
+const tabEntries = tabPaths.map((path,i) => '["'+path+'",Tab'+i+']').join(",");
 const routes = filenames.filter(file => file.endsWith("/page.tsx")).map(f=>f.slice("dapp/app".length,-"/page.tsx".length))
+  .filter(path => !tabPaths.includes(path))
   .filter(path => /^\/revamp(\/(admin|profile|campaign|campaigns|contributors|tipping|leaderboard)(\/|$)|\/rewards\/qa\/\[campaignTypeId\](\/|$)|$)/.test(path))
   .filter(path => !/(?:setup|\/d05$|\/first-win$)/.test(path))
   .map(path => {
@@ -60,17 +67,34 @@ const routes = filenames.filter(file => file.endsWith("/page.tsx")).map(f=>f.sli
 const hosted = file => join(source,file);
 const proposal = (preview && !existsSync(join(here,"storage/proposal-plugin.mjs")))
   ? null : await import("./storage/proposal-plugin.mjs");
-const app = await build({
-  absWorkingDir:dapp, entryPoints:[hosted("app.jsx")], tsconfig:"tsconfig.json",
-  bundle:true,format:"iife",write:false,minify:true,legalComments:"eof",metafile:true,
-  jsx:"automatic",target:"es2022",outfile:"app.js",external:["/assets/*","/placeholder*"],
+const isolated = {name:"qa-runtime",setup(b){
+  b.onResolve({filter:/\/(isolated-runtime\.mjs|reviewed-qa-deployment)$/},()=>({path:hosted("runtime.mjs")}));
+  b.onResolve({filter:/\/deployments\.json$/},()=>({path:"empty",namespace:"qa-deployments"}));
+  b.onLoad({filter:/.*/,namespace:"qa-deployments"},()=>({contents:"export default {};"}));
+}};
+const shared = {
+  absWorkingDir:dapp, tsconfig:"tsconfig.json", bundle:true, jsx:"automatic",target:"es2022",
   nodePaths:[join(dapp,"node_modules"),join(sdk,"node_modules")],
   define:{"process.env.NODE_ENV":'"production"',"process.env":"{}","global":"globalThis",
     "process.env.NEXT_PUBLIC_QA_PROFILE_AUTO":'"1"',
     ...Object.fromEntries(Object.entries(env).map(([k,v])=>["process.env."+k,JSON.stringify(v)]))},
   alias:{"next/navigation":hosted("navigation.jsx"),"ssri-ckboost/types":join(sdk,"src/generated"),
     "ssri-ckboost":join(sdk,"src"),"ckb-claimable-pool-lock":join(tmp,"contracts/contracts/claimable-pool-lock/ts/src")},
-  plugins:[{name:"hosted-qa", setup(b){
+};
+// Generate the read-only index from the same verifier the browser uses.
+// The build helper stays outside the published site and contains no wallet.
+const helper = join(tmp,"points-index.cjs");
+await build({
+  ...shared, entryPoints:[hosted("points-index.ts")], platform:"node", format:"cjs", outfile:helper,
+  plugins:[isolated],
+});
+const index = await require(helper).buildPointsIndex();
+const app = await build({
+  ...shared, entryPoints:[hosted("app.jsx")],
+  format:"iife",write:false,minify:true,legalComments:"eof",metafile:true,
+  outfile:"app.js",external:["/assets/*","/placeholder*"],
+  define:{...shared.define,"process.env.NEXT_PUBLIC_CKBOOST_QA_POINTS_INDEX":JSON.stringify(index)},
+  plugins:[isolated,{name:"hosted-qa", setup(b){
     setupOnboarding(b);
     proposal?.setupProposal(b);
     // Keep every Testnet read on the two explicit HTTPS endpoints, even
@@ -85,11 +109,9 @@ const app = await build({
     });
     b.onResolve({filter:/\/(nostr-provider|use-nostr-storage|use-nostr-fetch|nostr\/browser-fetch)$/},
       () => ({path:hosted("storage/client.mjs")}));
-    b.onResolve({filter:/\/(isolated-runtime\.mjs|reviewed-qa-deployment)$/},()=>({path:hosted("runtime.mjs")}));
-    b.onResolve({filter:/^(next\/(link|dynamic)|qa-routes)$|\/deployments\.json$/},({path})=>({path,namespace:"qa"}));
+    b.onResolve({filter:/^(next\/(link|dynamic)|qa-routes)$/},({path})=>({path,namespace:"qa"}));
     b.onLoad({filter:/.*/,namespace:"qa"},({path})=>({
-      contents:path==="qa-routes" ? "export default ["+routes.join(",")+"];"
-        : path.endsWith("deployments.json") ? "export default {};"
+      contents:path==="qa-routes" ? tabImports+"\nexport const tabs=new Map(["+tabEntries+"]);export default ["+routes.join(",")+"];"
         : 'export {'+(path==="next/link"?"Link":"dynamic")+' as default} from "./navigation";',
       resolveDir:source,
     }));
@@ -162,4 +184,4 @@ if (!preview) {
   const {bundleExecutor}=await import(pathToFileURL(hosted("executor/export.mjs")).href);
   await bundleExecutor({build,functions});
 }
-console.log(JSON.stringify({out,branch,commit,pages:routes.length,bytes:app.outputFiles.map(f=>f.contents.length),preview}));
+console.log(JSON.stringify({out,branch,commit,pages:routes.length+tabPaths.length,bytes:app.outputFiles.map(f=>f.contents.length),preview}));

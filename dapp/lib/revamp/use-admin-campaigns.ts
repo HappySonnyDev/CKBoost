@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {useQuery} from "@tanstack/react-query";
+import {useAdminTabSession} from "./admin-tab-session";
 import {ccc} from "@ckb-ccc/connector-react";
 import {useProtocol} from "@/lib/providers/protocol-provider";
 import {currentDeployment} from "@/lib/ckb/current-deployment";
@@ -16,10 +17,11 @@ const message=(e:unknown)=>e instanceof Error?e.message:"Unable to load current 
 export function useAdminCampaigns(){
  const signer=ccc.useSigner(),{client:walletClient,signerInfo,open}=ccc.useCcc(),protocol=useProtocol();
  const[revision,setRevision]=useState(0);
- useEffect(()=>signer?.onReplaced?.(()=>setRevision(value=>value+1)),[signer]);
+ const tabSession=useAdminTabSession();
+ useEffect(()=>tabSession?undefined:signer?.onReplaced?.(()=>setRevision(value=>value+1)),[tabSession,signer,revision]);
  const configuration=useMemo(()=>{try{const network=currentDeployment.getCurrentNetwork();return{network,client:getDiscoveryReadClient(network),error:null};}catch(e){return{network:null,client:null,error:message(e)};}},[walletClient]);
  const cell=protocol.protocolCell,cellKey=cell?`${cell.cellOutput.type?.hash()}:${cell.outPoint.txHash}:${cell.outPoint.index}:${ccc.hashCkb(cell.outputData)}`:"pending";
- const session=[id(signer),id(signerInfo),id(walletClient),id(configuration.client??undefined),configuration.network,cellKey,revision].join(":");const current=useRef(session);
+ const session=[id(tabSession??undefined),id(signer),id(signerInfo),id(walletClient),id(configuration.client??undefined),configuration.network,cellKey,revision].join(":");const current=useRef(session);
  useLayoutEffect(()=>{current.current=session;return()=>{if(current.current===session)current.current="retired";};},[session]);
  const enabled=Boolean(signer&&cell&&!protocol.isLoading&&!protocol.error&&configuration.client);
  const scopeQuery=useQuery({
@@ -34,7 +36,7 @@ export function useAdminCampaigns(){
  const scope=enabled?scopeQuery.data??null:null,error=protocol.error??configuration.error??(scopeQuery.error?message(scopeQuery.error):null),allowed=!!scope&&isOverviewAdmin(scope);
  const access=!signer?"disconnected":error?"error":!scope?"checking":allowed?"allowed":"denied";
  const records=useQuery({
-   queryKey:["revamp-admin-campaigns",session,scope?.protocolHash,scope?.lockHash],enabled:allowed,retry:false,staleTime:0,refetchOnWindowFocus:false,
+   queryKey:["revamp-admin-campaigns",session,scope?.protocolHash,scope?.lockHash],enabled:allowed,retry:false,staleTime:tabSession?15_000:0,refetchOnWindowFocus:false,
    queryFn:({signal})=>withProfileDeadline(async active=>{
      if(!scope||!signer)throw Error("Current Admin access is required.");
      const address=await signer.getRecommendedAddressObj();

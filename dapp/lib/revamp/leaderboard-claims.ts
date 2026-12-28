@@ -31,19 +31,21 @@ export function leaderboardClaimRecipient(pin:LeaderboardClaimPin,lock:ccc.Scrip
  const bytes=ccc.bytesFrom(lock.args);assert(bytes.length>=125&&ccc.hexFrom(bytes.slice(0,8))===ccc.hexFrom(ccc.bytesFrom(MAGIC,"utf8"))&&ccc.hexFrom(bytes.slice(8,40))===pin.protocolHash&&ccc.hexFrom(bytes.slice(40,72))===periodKey,"The recorded claim lock belongs to another protocol or reward period.");
  const recipient=ccc.Script.fromBytes(bytes.slice(72));assert(ccc.hexFrom(recipient.toBytes())===ccc.hexFrom(bytes.slice(72)),"Noncanonical claim recipient.");return recipient;
 }
-export async function verifyLeaderboardClaimCode(scope:ProfileReadScope,pin=getLeaderboardClaimPin(scope),signal?:AbortSignal){
+export async function verifyLeaderboardClaimCode(scope:ProfileReadScope,pin=getLeaderboardClaimPin(scope),signal?:AbortSignal,tipRead?:Promise<ccc.ClientBlockHeader>){
  assert(pin,"Deploy and confirm the independent QA leaderboard claim contract before publishing claimable rewards.");
- const client=scope.client,cell=await client.getCellLiveNoCache(pin.outPoint,true,true),type=ccc.Script.from(pin.typeScript);
- assert(cell&&cell.outPoint.eq(pin.outPoint)&&cell.cellOutput.type?.eq(type)&&ccc.hashCkb(cell.outputData)===pin.dataHash&&ccc.bytesFrom(cell.outputData).length===pin.byteLength,"The leaderboard claim executable does not match its reviewed live pin.");
- const reviewed=reviewedQaDeploymentReaders(scope,signal).get(cell.outPoint.txHash);
+ const client=scope.client,type=ccc.Script.from(pin.typeScript),point=ccc.OutPoint.from(pin.outPoint);
+ const reviewed=reviewedQaDeploymentReaders(scope,signal).get(point.txHash);
  const readParent=reviewed??(async()=>{
-  const parent=await client.getTransactionNoCache(cell.outPoint.txHash);
+  const parent=await client.getTransactionNoCache(point.txHash);
   assert(parent?.status==="committed"&&parent.blockNumber!=null,"The claim executable has no matching committed deployment.");
   const header=await client.getHeaderByNumberNoCache(parent.blockNumber);
   assert(header?.hash===parent.blockHash,"The claim executable deployment is no longer canonical.");
   return {transaction:parent.transaction,blockNumber:parent.blockNumber};
  });
- const [{transaction,blockNumber},tip]=await Promise.all([readParent(),client.getTipHeader()]);
+ const [cell,{transaction,blockNumber},tip]=await Promise.all([
+   client.getCellLiveNoCache(pin.outPoint,true,true),readParent(),tipRead ?? client.getTipHeader(),
+ ]);
+ assert(cell&&cell.outPoint.eq(pin.outPoint)&&cell.cellOutput.type?.eq(type)&&ccc.hashCkb(cell.outputData)===pin.dataHash&&ccc.bytesFrom(cell.outputData).length===pin.byteLength,"The leaderboard claim executable does not match its reviewed live pin.");
  const index=Number(cell.outPoint.index);
  assert(transaction.hash()===cell.outPoint.txHash&&transaction.outputs[index]?.eq(cell.cellOutput)&&transaction.outputsData[index]===cell.outputData,"The claim executable has no matching committed deployment.");
  assert(tip.number-blockNumber+1n>=6n,"The claim executable needs six canonical confirmations.");

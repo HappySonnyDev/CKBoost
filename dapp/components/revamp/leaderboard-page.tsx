@@ -168,7 +168,9 @@ export function LeaderboardPage({selectedPeriod, onSelectPeriod}: {
               </div>
               {state.error ? <div className={styles.notice} role="alert">{state.error.message}
                 <RevampButton size="small" variant="secondary" onClick={()=>void state.refresh()}>Retry rankings</RevampButton></div> :
-                state.loading ? <p role="status" className={styles.notice}>{period && state.checkingClaim ? "Checking published results…" : "Loading verified Points history…"}</p> :
+                state.loading ? <p className={styles.notice}>{period && state.checkingClaim
+                  ? <span role="status">Checking published results…</span>
+                  : <LoadingSkeleton label="Loading verified Points history…" lines={5}/>}</p> :
                 state.finalRankingUnavailable ? <p role="status" className={styles.notice}>Final standings are unavailable for this period.</p> :
                 state.rows?.length ? <>
                   <div key={periodId} className={styles.rankViewport} data-guest={!account.isConnected} ref={viewport}>

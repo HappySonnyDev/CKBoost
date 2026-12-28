@@ -3,6 +3,7 @@
 import {useEffect,useMemo,useRef,useState} from "react";
 import {useTipDeadline} from "./use-tip-deadline";
 import {useQuery,useQueryClient} from "@tanstack/react-query";
+import {useAdminTabSession} from "./admin-tab-session";
 import {ccc,ssri} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID,TippingData} from "ssri-ckboost/types";
 import {useProtocol} from "@/lib/providers/protocol-provider";
@@ -85,9 +86,10 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
   const protocolCell=protocol.protocolCell,protocolKey=protocolCell?`${protocolCell.cellOutput.type?.hash()}:${protocolCell.outPoint.txHash}:${protocolCell.outPoint.index}:${ccc.hashCkb(protocolCell.outputData)}`:"pending";
   // CCC can replace an account in place. Never reuse the previous account's
   // cached role or history, including after a remount with the same signer.
+  const tabSession=useAdminTabSession();
   const connection=useMemo(()=>({signer,signerInfo,walletClient,revision}),[signer,signerInfo,walletClient,revision]);
-  useEffect(()=>signer?.onReplaced?.(()=>setRevision(value=>value+1)),[signer,revision]);
-  const session=[identity(connection),identity(configuration.client),configuration.network,protocolKey,tipId??"manage"].join(":"),currentSession=useRef(session);currentSession.current=session;
+  useEffect(()=>tabSession?undefined:signer?.onReplaced?.(()=>setRevision(value=>value+1)),[tabSession,signer,revision]);
+  const session=[identity(tabSession??connection),revision,identity(configuration.client),configuration.network,protocolKey,tipId??"manage"].join(":"),currentSession=useRef(session);currentSession.current=session;
   const rootKey=["revamp-admin-tipping",session] as const,enabled=Boolean(signer&&protocolCell&&configuration.client&&configuration.network&&!protocol.isLoading&&!protocol.error);
   const scopeQuery=useQuery<ProfileReadScope,Error>({queryKey:[...rootKey,"scope"],enabled,retry:false,staleTime:30_000,queryFn:({signal})=>withProfileDeadline(async()=>{if(!signer||!protocolCell||!configuration.client||!configuration.network)throw new Error("Connect an Admin wallet.");const address=await signer.getRecommendedAddressObj();if(currentSession.current!==session)throw new Error("The wallet changed.");return makeProfileReadScope(configuration.client,protocolCell,address,configuration.network);},signal,12_000)});
   const scope=enabled?scopeQuery.data??null:null,isAdmin=Boolean(scope&&isOverviewAdmin(scope)),detailMode=Boolean(tipId),baseError=protocol.error??configuration.error??(scopeQuery.error?message(scopeQuery.error):null);

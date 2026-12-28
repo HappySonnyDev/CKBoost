@@ -2,6 +2,7 @@
 import {Suspense} from "react";
 import {useSearchParams} from "next/navigation";
 import {LeaderboardPage} from "@/components/revamp/leaderboard-page";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 
 function LeaderboardRoute() {
   const period = useSearchParams().get("period");
@@ -16,5 +17,5 @@ function LeaderboardRoute() {
 }
 
 export default function Page() {
-  return <Suspense fallback={<p role="status">Loading leaderboard…</p>}><LeaderboardRoute/></Suspense>;
+  return <Suspense fallback={<LoadingSkeleton label="Loading leaderboard…" lines={3}/>}><LeaderboardRoute/></Suspense>;
 }

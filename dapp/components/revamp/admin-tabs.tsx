@@ -53,10 +53,10 @@ export function AdminFrame({active, navigation=ADMIN_NAVIGATION, children}: {
       </div>
     </header>
     <div className={styles.container} data-section={active}>
-      <AdminTabs active={active}>{ADMIN_NAVIGATION.map(({id,label})=>{
+      <AdminTabs active={active}>{ADMIN_NAVIGATION.map(({id,label,href:tabHref})=>{
         const href = localHref(navigation.find(tab=>tab.id===id)?.href);
         const current = active===id ? "page" : undefined;
-        return href ? <Link key={id} href={href} prefetch={false} aria-current={current}>{label}</Link> :
+        return href ? <Link key={id} href={href} prefetch={href === tabHref ? undefined : false} aria-current={current}>{label}</Link> :
           <span key={id} aria-current={current} aria-disabled={!current || undefined}>{label}</span>;
       })}</AdminTabs>
       {children}

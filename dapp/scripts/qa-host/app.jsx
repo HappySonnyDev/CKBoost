@@ -5,12 +5,15 @@ import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import {PendingTransactionProvider} from "@/lib/providers/pending-transaction-provider";
 import {RevampThemeProvider} from "@/components/revamp/theme";
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
+import {AdminTabSession} from "@/lib/revamp/admin-tab-session";
+import {ADMIN_NAVIGATION} from "@/lib/revamp/admin-navigation";
 import {DiscoveryProvider} from "@/lib/revamp/discovery-provider";
 import {ProtocolProvider} from "@/lib/providers/protocol-provider";
 import {setLogLevel} from "ssri-ckboost/logging";
 import {Link, usePathname, useSearchParams, useRouter} from "./navigation";
 import {getIsolatedRuntime} from "./runtime.mjs";
-import routes from "qa-routes";
+import routes, {tabs} from "qa-routes";
 
 setLogLevel("error");
 const profile = getIsolatedRuntime();
@@ -52,10 +55,13 @@ function route(path, query) {
 }
 function App() {
   const path = usePathname(), query = useSearchParams();
-  const Page = useMemo(() => route(path,query),[path,path.includes("/funding") || path.includes("/claims") || path.includes("/badges/") ? query : null]);
-  const content = <Boundary key={path}><Suspense fallback={<p className="qa-missing" role="status">Loading Testnet QA…</p>}><Page/></Suspense></Boundary>;
-  return path === "/revamp" ? <DiscoveryProvider>{content}</DiscoveryProvider> :
-    <ProtocolProvider readMode="current">{content}</ProtocolProvider>;
+  const Page = useMemo(() => tabs.get(path) ?? route(path,query),[path,path.includes("/funding") || path.includes("/claims") || path.includes("/badges/") ? query : null]);
+  const content = <Boundary key={path}><Suspense fallback={<div className="qa-missing"><LoadingSkeleton label="Loading Testnet QA…" lines={3}/></div>}><Page/></Suspense></Boundary>;
+  if (path === "/revamp") return <DiscoveryProvider>{content}</DiscoveryProvider>;
+  if (path === "/revamp/leaderboard" || path === "/revamp/tipping") return content;
+  return <ProtocolProvider readMode="current">
+    {ADMIN_NAVIGATION.some(tab => tab.href === path) ? <AdminTabSession>{content}</AdminTabSession> : content}
+  </ProtocolProvider>;
 }
 const root = document.getElementById("app");
 if (location.origin !== "https://ckboost-revamp-qa.netlify.app" || client.addressPrefix !== "ckt" ||

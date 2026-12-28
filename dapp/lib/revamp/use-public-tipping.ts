@@ -22,11 +22,14 @@ export function usePublicTipping(tipId?:string){
  // Only the detail page renders a countdown. Lists refresh at the actual deadline.
  useEffect(()=>{if(!tipId)return;const timer=setInterval(()=>setNow(Date.now()),30_000);return()=>clearInterval(timer);},[tipId]);
  const key=["revamp-public-tipping",scope?.network,scope?.protocolHash,scope?.protocolCell.outPoint.txHash],enabled=Boolean(scope);
- const records=useQuery({queryKey:[...key,"records",tipId??"all"],enabled,retry:false,staleTime:30_000,refetchOnWindowFocus:true,queryFn:({signal})=>tipId?readProtocolTip(scope!,tipId,signal):readPublicTips(scope!,signal)});
- const registry=useQuery({queryKey:[...key,"registry"],enabled,retry:false,staleTime:30_000,refetchOnWindowFocus:true,queryFn:({signal})=>readProtocolAdminRegistry(scope!,signal)});
+ const records=useQuery({queryKey:[...key,"records",tipId??"all"],enabled,retry:false,staleTime:30_000,refetchOnWindowFocus:true,
+  queryFn:context=>tipId?readProtocolTip(scope!,tipId,context.signal):withProfileDeadline(active=>readPublicTips(scope!,active),undefined,60_000)});
+ const registry=useQuery({queryKey:[...key,"registry"],enabled,retry:false,staleTime:30_000,refetchOnWindowFocus:true,
+  queryFn:()=>withProfileDeadline(active=>readProtocolAdminRegistry(scope!,active),undefined,120_000)});
  const people=useQuery({queryKey:[...key,"people"],enabled,retry:false,staleTime:60_000,refetchOnWindowFocus:false,
-  queryFn:({signal})=>withProfileDeadline(active=>readPublicContributors(scope!,active),signal,60_000)});
- const pool=useQuery({queryKey:[...key,"pool"],enabled,retry:false,staleTime:30_000,refetchOnWindowFocus:true,queryFn:({signal})=>readProtocolTipPool(scope!,signal)});
+  queryFn:()=>withProfileDeadline(active=>readPublicContributors(scope!,active),undefined,60_000)});
+ const pool=useQuery({queryKey:[...key,"pool"],enabled,retry:false,staleTime:30_000,refetchOnWindowFocus:true,
+  queryFn:()=>withProfileDeadline(active=>readProtocolTipPool(scope!,active),undefined,60_000)});
  // A proposal can expire while the records or their active policy are loading.
  const now=Math.max(clock,records.dataUpdatedAt,registry.dataUpdatedAt);
  const built=useMemo(()=>{

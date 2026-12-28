@@ -36,20 +36,22 @@ export interface DiscoveryContextValue {
 
 const DiscoveryContext = createContext<DiscoveryContextValue | null>(null);
 
-export function DiscoveryProvider({ children }: { children: ReactNode }) {
-  const queryClient = useQueryClient();
+// The public header, campaign grid, leaderboard and tipping share one
+// protocol snapshot. Only the campaign grid subscribes to the card queries.
+export function useDiscoveryProtocol() {
   const configuration = useMemo(() => {
     try {
       const script = getProtocolTypeScript();
       const network = deploymentManager.getCurrentNetwork();
       return {
+        network,
         scope: [network, script.codeHash.toLowerCase(), script.hashType, script.args.toLowerCase()],
         script,
         client: getDiscoveryReadClient(network),
         error: null,
       };
     } catch (error) {
-      return { scope: ["invalid-configuration"], script: null, client: null, error: error instanceof Error ? error : new Error(String(error)) };
+      return { network: null, scope: ["invalid-configuration"], script: null, client: null, error: error instanceof Error ? error : new Error(String(error)) };
     }
   }, []);
   const client = configuration.client;
@@ -69,6 +71,13 @@ export function DiscoveryProvider({ children }: { children: ReactNode }) {
     },
   });
 
+  return {configuration, protocol};
+}
+
+export function DiscoveryProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
+  const {configuration, protocol} = useDiscoveryProtocol();
+  const client = configuration.client;
   const current = protocol.data;
   const approvedIds = useMemo(() => current
     ? [...new Set(current.data.campaigns_approved.map(id => ccc.hexFrom(id).toLowerCase()))].sort()

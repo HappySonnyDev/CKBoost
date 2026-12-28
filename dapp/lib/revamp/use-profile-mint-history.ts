@@ -11,6 +11,6 @@ export function useProfileMintHistory(scope: ProfileReadScope | null, enabled: b
     queryKey: ["revamp-public-leaderboard", scope?.network, scope?.protocolHash,
       scope?.protocolCell.outPoint.txHash, scope?.protocolCell.outPoint.index.toString(), "history"],
     enabled: Boolean(scope && enabled), retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
-    queryFn: ({signal}) => withProfileDeadline(active => readLeaderboardEvidence(scope!, active), signal, 120_000),
+    queryFn: () => withProfileDeadline(active => readLeaderboardEvidence(scope!, active), undefined, 120_000),
   });
 }

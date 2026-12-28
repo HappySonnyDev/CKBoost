@@ -101,7 +101,8 @@ it("keeps delivered cards usable while other campaigns load or fail", () => {
   const state = snapshot({campaigns:[campaigns[0]], pendingCount:1, missingCount:1});
   render(<RevampHomePage />);
   expect(screen.getByText("Fiber tutorial")).toBeInTheDocument();
-  expect(screen.getByText(/1 campaign · Loading 1 more/)).toBeInTheDocument();
+  expect(screen.getByText(/1 campaign ·/)).toBeInTheDocument();
+  expect(screen.getByText("Loading 1 more…").closest("[aria-busy]")).toHaveAttribute("aria-busy","true");
   expect(screen.queryByText("No campaigns yet")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name:"Retry"}));
   expect(state.retry).toHaveBeenCalledTimes(1);

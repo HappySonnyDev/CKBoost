@@ -1,5 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
-import {buildLeaderboardRows,leaderboardEligibility,orderedRewardPeriods,readLeaderboardEvidence,type LeaderboardEvidence,type LeaderboardRow,type PublicContributor} from "../public-leaderboard-model";
+import {ConnectedTypeID} from "ssri-ckboost/types";
+import {buildLeaderboardRows,createPointsCheckpoint,leaderboardEligibility,orderedRewardPeriods,readLeaderboardEvidence,type LeaderboardEvidence,type LeaderboardRow,type PublicContributor} from "../public-leaderboard-model";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import {readProfilePages,type ProfileReadScope} from "../profile-model";
 import {REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "../reward-qa-scope";
@@ -160,6 +161,46 @@ describe("canonical Points history",()=>{
     expect(e.anchor).toBe(s.tip.number);expect(e.at).toBe(1000);
   });
 
+  it("reuses a verified prefix, checks its block and verifies only the new transaction",async()=>{
+    const s=history();
+    const last=s.transactions.pop()!;
+    const checkpoint=await createPointsCheckpoint(s.scope);
+    expect(checkpoint.count).toBe(5);
+    expect(checkpoint.mints).toHaveLength(5);
+    s.client.getTransactionNoCache.mockClear();
+    s.client.getHeaderByNumberNoCache.mockClear();
+    last.blockNumber=11n;
+    s.transactions.push(last);
+    const read=s.client.getTransactionNoCache.getMockImplementation()!;
+    s.client.getTransactionNoCache.mockImplementation(async id=>{
+      const tx=await read(id);
+      return id===last.txHash ? {...tx,blockNumber:11n,blockHash:h("e")} : tx;
+    });
+    const tip={number:11n,timestamp:1100n,hash:h("e")};
+    s.client.getTipHeader=async()=>tip;
+    const previous=s.client.getHeaderByNumberNoCache.getMockImplementation()!;
+    s.client.getHeaderByNumberNoCache.mockImplementation(async n=>n===tip.number?tip:previous(n));
+    const result=await readLeaderboardEvidence(s.scope,undefined,checkpoint);
+    expect(result.mints.map(m=>m.amount)).toEqual([1n,2n,3n,4n,5n]);
+    expect(result.mints[0].lock?.hash()).toBe(result.mints[0].lockHash);
+    expect(result.anchor).toBe(tip.number);
+    expect(s.client.getHeaderByNumberNoCache).toHaveBeenCalledWith(s.tip.number);
+    expect(s.client.getTransactionNoCache.mock.calls.map(([id])=>id)).toEqual([last.txHash,s.ids[0]]);
+  });
+
+  it.each(["block","prefix","recipient","scope"])("falls back to the full proof on a changed %s",async cause=>{
+    const s=history();
+    const checkpoint=await createPointsCheckpoint(s.scope);
+    s.client.getTransactionNoCache.mockClear();
+    if(cause==="block")checkpoint.block=h("b");
+    if(cause==="prefix")checkpoint.digest=h("b");
+    if(cause==="recipient")checkpoint.mints[0].recipient=h("b");
+    if(cause==="scope")checkpoint.points=h("b");
+    const result=await readLeaderboardEvidence(s.scope,undefined,checkpoint);
+    expect(result.mints.map(m=>m.amount)).toEqual([1n,2n,3n,4n,5n]);
+    expect(s.client.getTransactionNoCache).toHaveBeenCalledTimes(s.ids.length+s.funding.length);
+  });
+
   it.each(["profile","protocol","network","prefix","outside QA"])("keeps indexed reads serial for another %s",async other=>{
     const s=history();
     if(other==="profile")s.runtime.profileHash=h("7");
@@ -178,6 +219,23 @@ describe("canonical Points history",()=>{
     await expect(readLeaderboardEvidence(s.scope)).rejects.toThrow("canonical Points transaction");
     expect(s.client.getTransactionNoCache).toHaveBeenCalledTimes(4);
     expect(readProfilePages).not.toHaveBeenCalled();
+  });
+
+  it("uses a single campaign scan and rejects missing or ambiguous approved identities",async()=>{
+    const {scope}=history();
+    const id=h("a");
+    const codeHash=h("5");
+    scope.protocol.campaigns_approved=[id] as typeof scope.protocol.campaigns_approved;
+    const campaign=(connected_key:ccc.Hex)=>({cellOutput:{type:ccc.Script.from({
+      codeHash,hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key})),
+    })}} as ccc.Cell);
+    const read=jest.mocked(readProfilePages);
+    read.mockResolvedValueOnce([]).mockResolvedValueOnce([campaign(h("b"))]);
+    await expect(readLeaderboardEvidence(scope)).rejects.toThrow("approved campaign is unavailable");
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls[1][1]).toMatchObject({script:{codeHash},scriptSearchMode:"prefix"});
+    read.mockResolvedValueOnce([]).mockResolvedValueOnce([campaign(scope.protocolHash),campaign(scope.protocolHash)]);
+    await expect(readLeaderboardEvidence(scope)).rejects.toThrow("approved campaign is unavailable");
   });
 
   it("does not start any additional proofs when aborted in a batch",async()=>{

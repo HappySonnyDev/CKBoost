@@ -2,6 +2,7 @@
 
 import {useMemo, useRef, useState} from "react";
 import {useQuery, useQueryClient} from "@tanstack/react-query";
+import {useAdminTabSession} from "./admin-tab-session";
 import {ccc} from "@ckb-ccc/connector-react";
 import {useProtocol} from "@/lib/providers/protocol-provider";
 import {usePendingTransactions} from "@/lib/providers/pending-transaction-provider";
@@ -44,7 +45,8 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
   const busy = useRef(busyAccess), pending = useRef(pendingAccess);
   const configuration = useMemo(() => {try {const network = currentDeployment.getCurrentNetwork(); return {network, client: getDiscoveryReadClient(network), error: null};} catch (error) {return {network: null, client: null, error: message(error)};}}, [walletClient]);
   const cell = protocol.protocolCell, protocolKey = cell ? `${cell.cellOutput.type?.hash()}:${cell.outPoint.txHash}:${cell.outPoint.index}:${ccc.hashCkb(cell.outputData)}` : "pending";
-  const session = [id(signer), id(signerInfo), id(walletClient), id(configuration.client), configuration.network, protocolKey, userId, revision].join(":");
+  const tabSession = useAdminTabSession();
+  const session = [id(tabSession), id(signer), id(signerInfo), id(walletClient), id(configuration.client), configuration.network, protocolKey, userId, revision].join(":");
   const currentSession = useRef(session); currentSession.current = session;
   const rootKey = ["revamp-admin-users", session] as const;
   const scopeEnabled = Boolean(signer && cell && configuration.client && !protocol.isLoading && !protocol.error);

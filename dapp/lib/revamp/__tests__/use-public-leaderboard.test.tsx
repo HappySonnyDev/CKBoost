@@ -39,6 +39,20 @@ function withHistory(){
 }
 beforeEach(()=>jest.resetAllMocks());
 
+test("returning to the same public leaderboard joins an in-flight history scan",async()=>{
+  const {wrapper}=withHistory();
+  let finish!: (value:Awaited<ReturnType<typeof readLeaderboardEvidence>>) => void;
+  const pending = new Promise<Awaited<ReturnType<typeof readLeaderboardEvidence>>>(resolve=>{finish=resolve;});
+  jest.mocked(readLeaderboardEvidence).mockReturnValueOnce(pending);
+  const first=renderHook(()=>usePublicLeaderboard("all"),{wrapper});
+  await waitFor(()=>expect(readLeaderboardEvidence).toHaveBeenCalledTimes(1));
+  first.unmount();
+  const second=renderHook(()=>usePublicLeaderboard("all"),{wrapper});
+  await act(async()=>finish({mints:[],people:new Map(),accepted:new Set(),anchor:1n,at:1}));
+  await waitFor(()=>expect(second.result.current.rows?.[0].points).toBe(99n));
+  expect(readLeaderboardEvidence).toHaveBeenCalledTimes(1);
+});
+
 test("a verified claim keeps the current queue intact but forces the next mount to check its ledger",async()=>{
   const {wrapper,result:ledger}=withHistory();
   jest.mocked(readPublicLeaderboardSettlement).mockResolvedValue(ledger);

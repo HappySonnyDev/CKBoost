@@ -36,7 +36,7 @@ export function AdminCampaignsWorkspace(props:AdminCampaignsWorkspaceProps){
       <div className={styles.filters}><label className={styles.search}><span className={styles.searchIcon} aria-hidden="true"/><input type="search" aria-label="Search campaign or organizer" placeholder="Search campaign or organizer…" value={props.query.search} onChange={e=>patch({search:e.target.value})}/></label><div className={styles.statusFilter}><RevampSelect label="Campaign status" value={props.query.status} active={props.query.status !== "all"} displayValue={`Status: ${ADMIN_CAMPAIGN_LABELS[props.query.status]}`} onValueChange={value=>patch({status:value as AdminCampaignQuery["status"]})} options={ADMIN_CAMPAIGN_FILTERS.filter(status=>status!=="rejected"||props.query.status==="rejected"||rows?.some(row=>row.status==="rejected")).map(status=>({value:status,label:ADMIN_CAMPAIGN_LABELS[status]}))}/></div></div>
       {props.writeUnavailableReason&&<p className={styles.notice}>{props.writeUnavailableReason}</p>}
       {props.campaigns.error&&<div role="alert" className={styles.error}><span>{props.campaigns.error}</span><RevampButton variant="secondary" size="small" onClick={props.onRetry}>Retry campaigns</RevampButton></div>}
-      {props.campaigns.loading && <LoadingSkeleton label="Loading current campaigns…" lines={rows?.length ? 1 : 6}/>}
+      {props.campaigns.loading && !rows?.length && <LoadingSkeleton label="Loading current campaigns…" lines={6}/>}
       {(!props.campaigns.loading || !!rows?.length) && <div className={styles.results}>
         <table className={styles.table} aria-label="Campaigns">
           <colgroup>{[280,80,200,176,224,160,144].map((width,i)=><col key={i} style={{width:width/1264*100+"%"}}/>)}</colgroup>

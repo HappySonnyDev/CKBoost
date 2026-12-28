@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom";
 import {act, fireEvent, render, screen, within, waitFor} from "@testing-library/react";
 import type {ReactNode} from "react";
+import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import {adminCampaignApprovalFixture} from "@/lib/revamp/__tests__/admin-campaigns-fixtures";
 import {adminCampaignRows} from "@/lib/revamp/admin-campaigns-model";
@@ -18,6 +19,7 @@ jest.mock("@/lib/revamp/campaign-results",()=>({
   readPublishedPool:(...args:unknown[])=>mockReadPool(...args),
 }));
 jest.mock("@/lib/revamp/use-campaign-results",()=>({
+  ...jest.requireActual("@/lib/revamp/use-campaign-results"),
   usePublishedCampaign:(...args:unknown[])=>mockPublication(...args),
 }));
 const mockRejection = jest.fn();
@@ -66,7 +68,7 @@ beforeEach(()=>{
   mockWallet.mockReset().mockRejectedValue(Error("Stopped at mock wallet"));
 });
 
-const list = () => <RevampThemeProvider><AdminCampaignsPage/></RevampThemeProvider>;
+const list = () => <QueryClientProvider client={new QueryClient()}><RevampThemeProvider><AdminCampaignsPage/></RevampThemeProvider></QueryClientProvider>;
 const detail = (id:string=mockFixture.campaignId) => <RevampThemeProvider><AdminCampaignDetailPage campaignTypeId={id}/></RevampThemeProvider>;
 it("keeps a rejected row out of the approval queue when the list refreshes its clock",()=>{
   mockRows=[{...mockRows[0],status:"rejected"}];

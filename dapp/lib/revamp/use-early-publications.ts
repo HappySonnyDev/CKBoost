@@ -1,6 +1,8 @@
 "use client";
 
 import {useEffect, useMemo, useState} from "react";
+import {useQueryClient} from "@tanstack/react-query";
+import {readListPublication} from "./use-campaign-results";
 import type {ccc} from "@ckb-ccc/connector-react";
 import type {CampaignSchedule} from "./campaign-discovery";
 
@@ -10,6 +12,7 @@ type State = CampaignSchedule["earlyPublication"];
 // Verify early publication before filtering so a direct visit to Completed can
 // find results too. A missing proof must never promote a row to Completed.
 export function useEarlyPublications(candidates:PublicationCandidate[], client?:ccc.Client, protocol?:ccc.Cell) {
+  const cache = useQueryClient();
   const request = useMemo(() => {
     if (process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA !== "1" || client?.addressPrefix !== "ckt" || !protocol) return null;
     const now = Date.now();
@@ -27,10 +30,8 @@ export function useEarlyPublications(candidates:PublicationCandidate[], client?:
         if (!active || !request) return;
         let state: State;
         try {
-          const {readPublishedPool} = await import("./campaign-results");
-          if (!active) return;
-          const result = await readPublishedPool(request.client, request.protocol, item.cell, item.id, () => active);
-          state = result ? "confirmed" : undefined;
+          const published = await readListPublication(cache, request.client, request.protocol, item.cell, item.id, false);
+          state = published ? "confirmed" : undefined;
         } catch {
           state = "unavailable";
         }
@@ -44,6 +45,6 @@ export function useEarlyPublications(candidates:PublicationCandidate[], client?:
     void check();
     void check();
     return () => {active = false;};
-  }, [initial, request]);
+  }, [cache, initial, request]);
   return snapshot?.request === request ? snapshot.states : initial;
 }

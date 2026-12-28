@@ -10,9 +10,20 @@ import {buildLeaderboardRows,readLeaderboardEvidence,readPublicContributors,type
 export function usePublicLeaderboard(periodId:string){
   const protocol=usePublicProtocol(),scope=protocol.scope;
   const key=["revamp-public-leaderboard",scope?.network,scope?.protocolHash,scope?.protocolCell.outPoint.txHash,scope?.protocolCell.outPoint.index.toString()];
-  const registry=useQuery({queryKey:[...key,"periods"],enabled:Boolean(scope),retry:false,staleTime:30_000,refetchOnWindowFocus:false,queryFn:({signal})=>withProfileDeadline(active=>readProtocolAdminRegistry(scope!,active),signal,120_000)});
-  const evidence=useQuery({queryKey:[...key,"history"],enabled:Boolean(scope),retry:false,staleTime:60_000,refetchOnWindowFocus:false,queryFn:({signal})=>withProfileDeadline(active=>readLeaderboardEvidence(scope!,active),signal,120_000)});
+  // The scan belongs to this public protocol snapshot. Keep the bounded read
+  // alive across tab changes so a second visit can join the original request.
+  const evidence=useQuery({
+    queryKey:[...key,"history"],enabled:Boolean(scope),retry:false,staleTime:60_000,refetchOnWindowFocus:false,
+    queryFn:()=>withProfileDeadline(active=>readLeaderboardEvidence(scope!,active),undefined,120_000),
+  });
   const allTime = periodId === "all";
+  // The optional period menu should not compete with the initial rankings
+  // for the same RPC connection. Direct period links still read immediately.
+  const registry=useQuery({
+    queryKey:["revamp-public-tipping",scope?.network,scope?.protocolHash,scope?.protocolCell.outPoint.txHash,"registry"],
+    enabled:Boolean(scope && (!allTime || !evidence.isPending)),retry:false,staleTime:30_000,refetchOnWindowFocus:false,
+    queryFn:()=>withProfileDeadline(active=>readProtocolAdminRegistry(scope!,active),undefined,120_000),
+  });
   const periods = registry.data?.data?.periods ?? [];
   const period = allTime ? null : periods.find(p => p.id === periodId) ?? null;
   const periodsLoading = Boolean(scope && registry.isPending);

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAdminTabSession } from "./admin-tab-session";
 import { ccc } from "@ckb-ccc/connector-react";
 import { useProtocol } from "@/lib/providers/protocol-provider";
 import { usePendingTransactions } from "@/lib/providers/pending-transaction-provider";
@@ -33,9 +34,10 @@ export function useAdminRewards({tab="achievements",achievementId=null,periodId=
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
   const configuration=useMemo(()=>{try{const network=currentDeployment.getCurrentNetwork();return{network,client:getDiscoveryReadClient(network),error:null};}catch(error){return{network:null,client:null,error:message(error)};}},[walletClient]);
   const cell=protocol.protocolCell,protocolKey=cell?`${cell.cellOutput.type?.hash()}:${cell.outPoint.txHash}:${cell.outPoint.index}:${ccc.hashCkb(cell.outputData)}`:"pending";
-  const sessionKey=[objectId(signer),objectId(signerInfo),objectId(walletClient),objectId(configuration.client??undefined),configuration.network,protocolKey,revision].join(":");
+  const tabSession=useAdminTabSession();
+  const sessionKey=[objectId(tabSession??undefined),objectId(signer),objectId(signerInfo),objectId(walletClient),objectId(configuration.client??undefined),configuration.network,protocolKey,revision].join(":");
   const session=useRef(sessionKey);session.current=sessionKey;
-  useEffect(()=>signer?.onReplaced?.(()=>setRevision(value=>value+1)),[signer,revision]);
+  useEffect(()=>tabSession?undefined:signer?.onReplaced?.(()=>setRevision(value=>value+1)),[tabSession,signer,revision]);
   const scopeEnabled=Boolean(signer&&cell&&!protocol.isLoading&&!protocol.error&&configuration.client);
   const rootKey=["revamp-admin-rewards",sessionKey] as const;
   const scopeQuery=useQuery<ProfileReadScope,Error>({queryKey:[...rootKey,"scope"],enabled:scopeEnabled,retry:false,staleTime:30_000,refetchOnWindowFocus:true,

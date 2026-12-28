@@ -16,6 +16,7 @@ const RevampBusinessProviders = dynamic(() => import("./revamp/business-provider
 export function Providers({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const isDiscovery = pathname === "/revamp";
+  const isPublicList = pathname === "/revamp/leaderboard" || pathname === "/revamp/tipping";
   const isDesignSystem = pathname === "/revamp/design-system" || pathname.startsWith("/revamp/design-system/");
   const isTestnetSetup = ["/revamp/testnet-setup", "/revamp/testnet-code-upgrade", "/revamp/testnet-admin-upgrade", "/revamp/testnet-admin-financial-upgrade", "/revamp/testnet-admin-financial-sign"].some(route => pathname === route || pathname.startsWith(`${route}/`));
   const isRevampBusiness = pathname.startsWith("/revamp/") && !isDesignSystem && !isTestnetSetup;
@@ -43,7 +44,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
           <PendingTransactionProvider>
             {isDiscovery ? (
               <NostrProvider><DiscoveryProvider>{children}</DiscoveryProvider></NostrProvider>
-            ) : isDesignSystem || isTestnetSetup ? children : isRevampBusiness ? (
+            ) : isPublicList ? <NostrProvider>{children}</NostrProvider>
+              : isDesignSystem || isTestnetSetup ? children : isRevampBusiness ? (
               <RevampBusinessProviders>{children}</RevampBusinessProviders>
             ) : (
               <LegacyBusinessProviders>{children}</LegacyBusinessProviders>
