@@ -111,7 +111,7 @@ export function CreationWorkspace(props: WorkspaceProps) {
   // QA feature checks validate the deployment manifest. Keep them and the
   // navigation outside the component that updates on each field change.
   return <RevampSiteShell>
-    <CampaignEditor {...props} rewardCreation={!props.campaignTypeId && creationRewardsEnabled()}
+    <CampaignEditor key={props.manage ? props.campaignTypeId : undefined} {...props} rewardCreation={!props.campaignTypeId && creationRewardsEnabled()}
       granularReviewers={reviewerPermissionsEnabled()} />
   </RevampSiteShell>;
 }
@@ -214,6 +214,7 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
   const busy=Boolean(launch&&launch.stage!=="confirmed"&&
     (!launch.error||launch.txHash||launch.stage==="broadcast"||launch.stage==="confirming"));
   const readOnly=Boolean(campaignTypeId && (manage && (!scope || scope!==editScope) || !allowed || mutationBlock));
+  const loadingPanel=loading || (manage && (authorization.loading || (!!scope && loadedScope!==scope && !loadError)));
   const canResumeDraft=allowed&&!mutationBlock&&!loading&&!loadError&&!busy&&launch?.stage!=="confirmed"&&Boolean(scope&&loadedScope===scope);
   const editable=canResumeDraft&&!readOnly;
   const canEditStaff=editable&&(!campaignTypeId||capabilities.canManageStaff);
@@ -286,7 +287,10 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
     setLocalEdit(false);
     setDisplay(undefined);
     let cancelled=false;operationRef.current++;editorRef.current++;autosaveEnabled.current=false;setDirty(false);setAutosaved(false);setLoadedScope(null);setLaunch(null);setModal(null);setLoadError(null);setInspected([]);setStaffAdding(false);setStaffInput("");
-    clear();setNotice(null);setError(null);setReplacement(null);setEditScope(null);setFocusError(undefined);setTab("overview");setSelection("");
+    clear();setNotice(null);setError(null);setReplacement(null);setEditScope(null);setFocusError(undefined);setSelection("");
+    // The manage route is keyed by campaign. Resolving the wallet must not
+    // undo a tab selection made while its permissions were loading.
+    if(!manage)setTab("overview");
     const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
     const requestedAcceptance=scope&&allowed&&rewardCreation?new URLSearchParams(window.location.search).get("acceptance"):null;
     const acceptance=requestedAcceptance==="section1"||requestedAcceptance==="section3"||requestedAcceptance==="section4",acceptanceDraftId=requestedAcceptance==="section4"?"acceptance:reward-section4":requestedAcceptance==="section3"?"acceptance:reward-section3":"acceptance:reward-section1";
@@ -637,6 +641,7 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
     if (href) {router.push(href);return;}
     // Re-read the live campaign, never substitute a saved edit for published content.
     setEditScope(null);
+    setTab("overview");
     setLoadAttempt(value=>value+1);
   }
   function cancelEdit() {
@@ -754,7 +759,7 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
           const next=event.key==="ArrowRight"?options[(index+1)%3]:event.key==="ArrowLeft"?options[(index+2)%3]:event.key==="Home"?options[0]:event.key==="End"?options[2]:null;
           if(next){event.preventDefault();setFocusError(undefined);setTab(next);document.getElementById("creation-tab-"+next)?.focus();}
         }} tabIndex={tab===value?0:-1}>{value[0].toUpperCase()+value.slice(1)}</button>)}</div>
-      {loading?<div className={styles.panel}><LoadingSkeleton label="Loading campaign content…"/></div>:<div role="tabpanel" id={`creation-panel-${tab}`} aria-labelledby={`creation-tab-${tab}`} className={styles.form}>
+      {loadingPanel?<div className={styles.panel}><LoadingSkeleton label="Loading campaign content…"/></div>:<div role="tabpanel" id={`creation-panel-${tab}`} aria-labelledby={`creation-tab-${tab}`} className={styles.form}>
       {tab==="overview"&&<>
         {!qaEdit&&detailsPanel}
         {configuration}

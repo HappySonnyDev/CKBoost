@@ -39,7 +39,9 @@ jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: Reac
 
 const button = (name: string) => screen.getByRole("button", {name});
 
-async function manage(role: "admin" | "view" | "pendingEdit" | "acceptedEdit" | "outsider", managePage = true, approved = false, qaDeadline = false) {
+type Role = "admin" | "view" | "pendingEdit" | "acceptedEdit" | "outsider";
+
+function accessFixture(role: Role, approved = false, qaDeadline = false) {
   const {campaignId, campaignCell, campaign, protocolCell, scope, lock, targetLock} = adminCampaignsFixture();
   const reviewer = userHash("7");
   const lockHash = role === "admin" ? lock.hash() : role === "outsider" ? userHash("8") : reviewer;
@@ -58,7 +60,12 @@ async function manage(role: "admin" | "view" | "pendingEdit" | "acceptedEdit" | 
   expect(capabilities.roles.reviewerEdit).toBe(role === "acceptedEdit");
   expect(capabilities.roles.reviewerPending).toBe(role === "pendingEdit");
   if(qaDeadline)jest.spyOn(protocolCell.cellOutput.type!, "hash").mockReturnValue(REVIEWER_QA_PROTOCOL);
-  mockAuth.mockReturnValue({snapshot: {signer:mockSigner, campaignTypeId: campaignId, campaignCell, campaignData, protocolCell, protocolData: scope.protocol, lockHash, capabilities}});
+  return {campaignId, campaign, snapshot: {signer:mockSigner, campaignTypeId: campaignId, campaignCell, campaignData, protocolCell, protocolData: scope.protocol, lockHash, capabilities}};
+}
+
+async function manage(role: Role, managePage = true, approved = false, qaDeadline = false) {
+  const {campaignId, campaign, snapshot}=accessFixture(role, approved, qaDeadline);
+  mockAuth.mockReturnValue({snapshot});
   render(<RevampThemeProvider><CreationWorkspace manage={managePage} campaignTypeId={campaignId}/></RevampThemeProvider>);
   return screen.findByDisplayValue(campaign.data.metadata.title);
 }
@@ -139,6 +146,22 @@ it("discards unsaved edits only after confirmation and restores the published pr
   fireEvent.click(within(screen.getByRole("dialog", {name: "Leave campaign editing?"})).getByRole("button", {name: "Discard changes"}));
   expect(await screen.findByDisplayValue("Actual Campaign")).toBeDisabled();
   expect(preview().getByText("Actual Campaign")).toBeVisible();
+});
+
+it("keeps an early Permission selection while the manager checks View access", async () => {
+  const {campaignId, snapshot}=accessFixture("view");
+  mockAuth.mockReturnValue({loading:true});
+  const workspace=()=> <RevampThemeProvider><CreationWorkspace manage campaignTypeId={campaignId}/></RevampThemeProvider>;
+  const view=render(workspace());
+  const permission=screen.getByRole("tab",{name:"Permission"});
+  fireEvent.click(permission);
+  expect(permission).toHaveAttribute("aria-selected","true");
+  expect(screen.queryByRole("link",{name:"View my permissions"})).toBeNull();
+  mockAuth.mockReturnValue({snapshot,loading:false});
+  view.rerender(workspace());
+  expect(await screen.findByRole("link",{name:"View my permissions"})).toHaveAttribute("href",`/revamp/campaign/${campaignId}/reviewers`);
+  expect(permission).toHaveAttribute("aria-selected","true");
+  expect(screen.getByRole("combobox",{name:"Permission for reviewer 1"})).toBeDisabled();
 });
 
 it("allows a View reviewer to inspect quests without editing the campaign or its tasks", async () => {
