@@ -191,6 +191,10 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
     confirmation.end===Date.parse(campaign.endDate) && now<confirmation.until;
   const canEditOpen=qaEditor && !fixedSettings && capabilities.submissionsOpen && !checking && !failed && !results && !reopened;
   const editorOverview=expired || reopened || !!results || canEditOpen || tab==="results";
+  // An accepted View assignment shares the navigation, never the editor's actions.
+  // reviewerView also includes Edit reviewers and can overlap with an owner/admin.
+  const viewOnlyReviewer=qaCampaign && accountReady && capabilities.roles.reviewerView && !capabilities.canEditCampaign;
+  const reviewTabs=editorOverview || viewOnlyReviewer;
   // Keep the public tabs mounted through both the account and publication reads.
   const checkingAccess=refreshingReview || (qaCampaign && (data.accountLoading || checking));
   const fullWidthTabs=qaCampaign || editorOverview;
@@ -236,7 +240,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         : checking && (expired || resultBanner) ? <strong>Checking campaign results…</strong>
         : failed && resultBanner ? <strong>Campaign results unavailable</strong> : undefined}
       editHref={canEditExpired || canEditOpen ? `/revamp/campaign/${campaignTypeId}/edit` : undefined} deadline={deadline} reopened={reopened} timeZone={data.timeZone}
-      actions={editorOverview || !accountReady ? undefined : capabilities.canEditCampaign || capabilities.canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
+      actions={reviewTabs || !accountReady ? undefined : capabilities.canEditCampaign || capabilities.canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
       {!fixedSettings && (capabilities.canEditCampaign || capabilities.roles.reviewerView) && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/manage`}>Manage campaign</Link></RevampButton>}
       {capabilities.canViewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview} aria-current={tab==="submissions"?"page":undefined}>{capabilities.canReviewSubmissions?"Review submissions":"View submissions"}</Link></RevampButton>}
       {canShowPermissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link></RevampButton>}
@@ -247,13 +251,13 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         <nav className={fullWidthTabs ? `${styles.tabs} ${styles.editorTabs}` : styles.tabs} aria-label="Campaign sections">
           <button className={`${styles.tab} ${tab==="overview"?styles.tabActive:""}`} aria-current={tab==="overview"?"page":undefined} onClick={()=>changeTab("overview")}>Overview</button>
           <button className={`${styles.tab} ${tab==="quests"?styles.tabActive:""}`} aria-current={tab==="quests"?"page":undefined} onClick={()=>changeTab("quests")}>
-            Quests{!editorOverview && !checkingAccess && <span className={styles.tabCount}> ({campaign.quests.length})</span>}
+            Quests{!reviewTabs && !checkingAccess && <span className={styles.tabCount}> ({campaign.quests.length})</span>}
           </button>
           {checkingAccess && tab!=="results" && <span className={styles.pendingTab} role="status">
             <span className={shared.srOnly}>Checking campaign access…</span>
             <Placeholder width="72px" height={16}/>
           </span>}
-          {!checkingAccess && editorOverview && accountReady && capabilities.canViewSubmissions && <Link className={`${styles.tab} ${tab==="submissions"?styles.tabActive:""}`}
+          {!checkingAccess && reviewTabs && accountReady && capabilities.canViewSubmissions && <Link className={`${styles.tab} ${tab==="submissions"?styles.tabActive:""}`}
             aria-current={tab==="submissions"?"page":undefined} href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview}>Submissions</Link>}
           {!checkingAccess && results && <button className={`${styles.tab} ${tab==="results"?styles.tabActive:""}`} aria-current={tab==="results"?"page":undefined} onClick={()=>changeTab("results")}>Results</button>}
         </nav>
@@ -278,6 +282,11 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
           <details className={styles.overviewSection} open><summary><ThemeIcon name="contributor-overview-caret" size={24}/>Rules</summary><div className={styles.overviewBody}>
             {campaign.rules.length ? <ul className={styles.rules}>{campaign.rules.map((rule,index)=><li key={index}><CheckCircle size={24} aria-hidden="true"/><ContributorRichText content={rule}/></li>)}</ul> : <p className={styles.muted}>No additional rules.</p>}
           </div></details>
+          {qaCampaign && <div className={styles.reviewerSettings}>
+            {!checkingAccess && viewOnlyReviewer && (!fixedSettings
+              ? <Link href={`/revamp/campaign/${campaignTypeId}/manage`}>View campaign settings</Link>
+              : canShowPermissions && <Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View my permissions</Link>)}
+          </div>}
         </section> : data.contentLoading ? <RevampSkeleton label="Loading quest requirements…" lines={5}/> : <div className={styles.quests} ref={questList}>
           {data.quests.length ? data.quests.map((quest,index)=><ContributorQuest key={`${data.identity?.lockHash ?? "visitor"}:${Number(quest.quest_id)}`} quest={quest} index={index} expanded={expanded===Number(quest.quest_id)} onToggle={()=>toggleQuest(Number(quest.quest_id))} data={data} submission={submission} resultGuard={resultGuard}/>) : <p className={styles.muted}>No quests are available in this campaign.</p>}
           {Object.keys(data.contentErrors).length>0 && <div className={styles.prerequisite} role="alert">Some quest requirements are unavailable. Those quests cannot be submitted until their content loads.<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry requirements</RevampButton></div>}

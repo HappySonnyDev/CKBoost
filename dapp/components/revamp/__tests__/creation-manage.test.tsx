@@ -150,6 +150,11 @@ it("allows a View reviewer to inspect quests without editing the campaign or its
   fireEvent.click(button("Expand quest 1"));
   expect(screen.getByLabelText("Quest 1 title")).toBeDisabled();
   expect(screen.queryByRole("button", {name: /Add quest|Delete quest|Clear fields/})).toBeNull();
+  fireEvent.click(screen.getByRole("tab", {name: "Permission"}));
+  const {campaignId}=adminCampaignsFixture();
+  expect(screen.getByRole("link", {name: "View my permissions"})).toHaveAttribute("href", `/revamp/campaign/${campaignId}/reviewers`);
+  expect(screen.getByRole("combobox", {name: "Permission for reviewer 1"})).toBeDisabled();
+  expect(screen.queryByRole("button", {name: /Invite reviewer|Remove reviewer|Save changes/})).toBeNull();
 });
 
 it("allows an accepted Edit reviewer to edit campaign details but keeps reviewer access read-only", async () => {
@@ -185,6 +190,7 @@ it.each(["manage", "edit"])("links a pending Edit reviewer back to the same invi
   expect(screen.queryByText("This wallet has read-only access to the campaign.")).toBeNull();
   expect(button("Drafts")).toBeDisabled();
   fireEvent.click(screen.getByRole("tab", {name: "Permission"}));
+  expect(screen.queryByRole("link", {name: "View my permissions"})).toBeNull();
   expect(screen.queryByRole("button", {name: /Edit campaign|Save changes|Invite reviewer|Remove/})).toBeNull();
 });
 

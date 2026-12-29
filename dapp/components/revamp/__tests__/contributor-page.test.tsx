@@ -488,7 +488,7 @@ it("opens the active QA editor directly without duplicate management links", () 
 });
 
 it.each([
-  {permission:"view", accepted:true, links:{"Manage campaign":"/manage", "View submissions":"/review", "Campaign permissions":"/reviewers"}},
+  {permission:"view", accepted:true, links:{"View campaign settings":"/manage", "Submissions":"/review"}},
   {permission:"view", accepted:false, links:{"Campaign permissions":"/reviewers"}},
   {permission:"edit", accepted:false, links:{"Campaign permissions":"/reviewers"}},
   {permission:"edit", accepted:true, links:{"Edit campaign":"/edit", "Submissions":"/review"}},
@@ -501,11 +501,72 @@ it.each([
   jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
   try {
     render(page);
-    const actions = screen.getAllByRole("link",{name:/^(Edit campaign|Manage campaign|Campaign permissions|(?:View |Review )?Submissions)$/i});
+    const actions = screen.getAllByRole("link",{name:/^(Edit campaign|Manage campaign|View campaign settings|View my permissions|Campaign permissions|(?:View |Review )?Submissions)$/i});
     expect(actions).toHaveLength(Object.keys(links).length);
     for (const [name, path] of Object.entries(links)) {
       expect(screen.getByRole("link",{name})).toHaveAttribute("href",mockPath+path);
     }
+  } finally { jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false); }
+});
+
+it("keeps the public tabs in place and shows View access only for the current authorized wallet", async () => {
+  const active=organizerCampaign("active",REWARD_QA_PROTOCOL,"0x"+"f".repeat(64));
+  const members=encodeCampaignReviewers([{lock:active.identity!.lockHash,permission:"view",accepted:true}]);
+  const reviewer={...active,campaign:{...active.campaign!,staff_lock_hash_vec:members}};
+  const read=jest.mocked(useContributorCampaign);
+  const publication=jest.mocked(useCampaignResults);
+  jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+  try {
+    read.mockReturnValue({...reviewer,accountLoading:true});
+    const view=render(page);
+    const nav=screen.getByRole("navigation",{name:"Campaign sections"});
+    const overview=within(nav).getByRole("button",{name:"Overview"});
+    const quests=within(nav).getByRole("button",{name:"Quests"});
+    const rerender=()=>view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    const noAccess=()=>expect(screen.queryByRole("link",{name:/campaign settings|permissions|submissions|manage campaign|edit campaign/i})).toBeNull();
+    noAccess();
+    read.mockReturnValue(reviewer);
+    publication.mockReturnValue({results:undefined,loading:true,failed:undefined});
+    rerender();
+    noAccess();
+    publication.mockReturnValue({results:null,loading:false,failed:false});
+    rerender();
+    expect(within(nav).getByRole("button",{name:"Overview"})).toBe(overview);
+    expect(within(nav).getByRole("button",{name:"Quests"})).toBe(quests);
+    expect(screen.queryByRole("link",{name:/Manage campaign|Campaign permissions|Edit campaign|View submissions|Review submissions/})).toBeNull();
+    const settings=within(screen.getByRole("region",{name:"Campaign overview"}));
+    expect(settings.getByRole("link",{name:"View campaign settings"})).toHaveAttribute("href",mockPath+"/manage");
+    const submissions=within(nav).getByRole("link",{name:"Submissions"});
+    expect(submissions).toHaveAttribute("href",mockPath+"/review");
+    fireEvent.click(submissions);
+    expect(mockPush).toHaveBeenLastCalledWith(mockPath+"?source=home&tab=submissions",{scroll:false});
+    mockSearch.set("tab","submissions");
+    rerender();
+    expect(await screen.findByRole("region",{name:"Review panel"})).toBeVisible();
+    expect(submissions).toHaveAttribute("aria-current","page");
+    expect(screen.queryByRole("link",{name:"View campaign settings"})).toBeNull();
+    mockSearch.delete("tab");
+    read.mockReturnValue(active);
+    rerender();
+    noAccess();
+    expect(overview).toHaveAttribute("aria-current","page");
+  } finally {
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+    publication.mockReturnValue({results:null,loading:false,failed:false});
+  }
+});
+
+it("keeps the permissions route but no management link for a View reviewer on a fixed campaign", () => {
+  const base=organizerCampaign("completed",REWARD_QA_PROTOCOL,"0x"+"f".repeat(64));
+  const staff=encodeCampaignReviewers([{lock:base.identity!.lockHash,permission:"view",accepted:true}]);
+  jest.mocked(useContributorCampaign).mockReturnValue({...base,campaign:{...base.campaign!,staff_lock_hash_vec:staff}});
+  jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+  try {
+    render(<ContributorCampaignPage campaignTypeId={pin.campaignTypeId}/>);
+    const root="/revamp/campaign/"+pin.campaignTypeId;
+    expect(screen.getByRole("link",{name:"Submissions"})).toHaveAttribute("href",root+"/review");
+    expect(screen.getByRole("link",{name:"View my permissions"})).toHaveAttribute("href",root+"/reviewers");
+    expect(screen.queryByRole("link",{name:/Manage campaign|Edit campaign|View campaign settings/})).toBeNull();
   } finally { jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false); }
 });
 

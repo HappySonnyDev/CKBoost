@@ -24,6 +24,8 @@
 .overviewSection > summary { display:flex; align-items:center; gap:4px; font-size:24px; line-height:32px; color:var(--ckb-text-primary); font-weight:700; cursor:pointer; list-style:none; }
 .overviewSection > summary::-webkit-details-marker { display:none; }.overviewSection[open] > summary [data-asset] { transform:rotate(90deg); }
 .overviewBody { margin-top:16px; }
+.reviewerSettings { min-height:24px; font-size:14px; line-height:24px; }
+.reviewerSettings a { color:var(--ckb-text-link); text-decoration:underline; text-underline-offset:3px; }
 .rules { display:flex; flex-direction:column; gap:12px; list-style:none; }.rules li { display:flex; align-items:flex-start; gap:8px; }.rules svg { flex-shrink:0; }
 .summaryColumn { display:flex; flex-direction:column; gap:16px; min-width:0; }
 .unusedFunding {
