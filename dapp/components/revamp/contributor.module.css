@@ -197,6 +197,11 @@
 .editorLayout { align-content:start; row-gap:24px; }
 .editorLayout .main { display:contents; }
 .editorLayout .main > * { min-width:0; }
+.layout.reviewLayout { grid-template-columns:minmax(0,1fr); align-content:start; }
+.reviewLayout.editorLayout { row-gap:16px; }
+.editorLayout .loadingTabs { grid-column:1 / -1; margin-bottom:0; }
+.pendingLinks { display:flex; gap:16px; margin-left:auto; }
+@media(max-width:767px) { .pendingLinks { display:none; } }
 .resultsLayout { row-gap:16px; column-gap:24px; padding-bottom:40px; }
 .resultsLayout[data-funding="false"]:not(:has(> .summaryColumn)) { --ckb-results-gap:24px; grid-template-columns:minmax(0,1fr); row-gap:var(--ckb-results-gap); }
 .bannerCustom strong { color:var(--ckb-text-primary); }

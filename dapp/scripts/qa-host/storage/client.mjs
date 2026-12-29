@@ -3,12 +3,18 @@ import { useMutation } from "@tanstack/react-query";
 import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
 import { neventEncode, decode } from "nostr-tools/nip19";
 import { ENDPOINT, KIND, SITE, MAX_BYTES, tagsFor, validEvent } from "./event.mjs";
+import { legacyReference, validLegacyEvent } from "./legacy.mjs";
 
 // The cover cache iterates a list of ws-shaped labels before invoking
 // nostr.query. This reserved, non-routable label is never dialled, advertised
 // or included in an nevent. No client here consumes caller-supplied relays.
 export const DEFAULT_NOSTR_RELAYS = Object.freeze(["wss://qa-content.invalid"]);
 export const NostrProvider = ({children}) => children;
+
+// Historical locator syntax only. Never pass these strings to a transport.
+const archivedHints = new Set([
+  "wss://relay.damus.io", "wss://relay.primal.net", "wss://relay.nostr.net", "wss://nos.lol",
+]);
 
 async function request(id, body, signal, legacyDescription = false) {
   if (globalThis.location?.origin !== SITE || !/^[0-9a-f]{64}$/.test(id)) {
@@ -31,7 +37,8 @@ async function request(id, body, signal, legacyDescription = false) {
       "The QA content service could not verify this request. Please retry.");
   }
   const result = await response.json();
-  if (result?.id !== id || (!body && !validEvent(result, id))) throw Error("The QA content signature or ID is invalid.");
+  const validate = legacyReference(id) ? validLegacyEvent : validEvent;
+  if (result?.id !== id || (!body && !validate(result, id))) throw Error("The QA content signature or ID is invalid.");
   return result;
 }
 
@@ -46,22 +53,32 @@ const pool = Object.freeze({nostr: Object.freeze({
 export const useNostr = () => pool;
 
 export async function fetchNeventWithCache({neventId, kind = KIND, signal, campaignDescription = false}) {
-  const format = campaignDescription ? /^nevent1[a-z0-9]{1,1024}$/ : /^nevent1[a-z0-9]{1,128}$/;
-  if (kind !== KIND || typeof neventId !== "string" || !format.test(neventId)) {
+  if (kind !== KIND || typeof neventId !== "string" || !/^nevent1[a-z0-9]{1,1024}$/.test(neventId)) {
     throw Error("Unsupported QA content reference.");
   }
   const pointer = decode(neventId);
-  // Early Testnet descriptions included relay hints. Use only the exact event
-  // ID in this site's immutable store. Never dial, return or publish the hints.
-  const legacyDescription = campaignDescription && pointer.type === "nevent" &&
-    !!pointer.data.relays?.length && (pointer.data.kind === undefined || pointer.data.kind === KIND) &&
-    neventEncode(pointer.data) === neventId;
-  if (pointer.type !== "nevent" || (!legacyDescription && neventEncode({id: pointer.data.id}) !== neventId)) {
+  if (pointer.type !== "nevent") throw Error("Unsupported QA content reference.");
+  const {id, author, relays = []} = pointer.data;
+  const archived = legacyReference(id);
+  if (!archived && !campaignDescription && !/^nevent1[a-z0-9]{1,128}$/.test(neventId)) {
+    throw Error("Unsupported QA content reference.");
+  }
+  // Keep the existing description-only fallback for unarchived Testnet
+  // campaigns. Only pinned IDs accept historical task and answer locators.
+  const legacyDescription = campaignDescription && relays.length > 0;
+  const historical = archived
+    ? relays.length === new Set(relays).size && relays.every(hint => archivedHints.has(hint))
+    : legacyDescription;
+  if (neventEncode({id}) !== neventId && (!historical ||
+      (pointer.data.kind !== undefined && pointer.data.kind !== KIND) || neventEncode(pointer.data) !== neventId)) {
     throw Error("Only QA references without relay hints can be read here.");
   }
-  const event = await request(pointer.data.id, undefined, signal, legacyDescription);
-  if (campaignDescription && (event.tags[2][1] !== "long_description" ||
-      (pointer.data.author !== undefined && event.pubkey !== pointer.data.author))) {
+  if (campaignDescription && archived && archived.type !== "long_description") {
+    throw Error("The QA event does not match this campaign description.");
+  }
+  const event = await request(id, undefined, signal, legacyDescription);
+  if (author !== undefined && event.pubkey !== author) throw Error("The QA event does not match this author.");
+  if (campaignDescription && event.tags[2][1] !== "long_description") {
     throw Error("The QA event does not match this campaign description.");
   }
   return {event, source: "qa", advertisedRelays: [], relayAttempts: []};
@@ -70,6 +87,15 @@ export async function fetchNeventWithCache({neventId, kind = KIND, signal, campa
 async function fetchSubmission(neventId) {
   const {event} = await fetchNeventWithCache({neventId});
   const metadata = Object.fromEntries(event.tags);
+  const archived = legacyReference(event.id);
+  if (archived) {
+    // The edit and review flows also use this reader for descriptions and
+    // tasks. Early tags contain a draft identifier or omit type and quest.
+    metadata.campaign = archived.campaign;
+    metadata.type = archived.type;
+    if (archived.quest !== undefined) metadata.quest = String(archived.quest);
+    delete metadata.user;
+  }
   return {
     campaignTypeId: metadata.campaign, questId: Number(metadata.quest || 0),
     content: event.content, timestamp: Number(metadata.timestamp), userAddress: "",

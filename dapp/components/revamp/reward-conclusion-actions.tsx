@@ -32,11 +32,11 @@ import { WinnerPicker, AwardEditor } from "./reward-conclusion-awards";
 import ui from "./reward-workflow-preview.module.css";
 import styles from "./reward-conclusion.module.css";
 
-type Props = { data: ReviewDataset; publicationBlocked?: boolean; onRefresh: () => void };
+type Props = { data: ReviewDataset; publicationBlocked?: boolean; onRefresh: () => void; onConfirmed?: () => void };
 type Mode = "winners" | "empty";
 const message = (error: unknown) => (error instanceof Error ? error.message : "Unable to verify reward results.");
 
-export default function CampaignConclusionActions({ data, publicationBlocked, onRefresh }: Props) {
+export default function CampaignConclusionActions({ data, publicationBlocked, onRefresh, onConfirmed }: Props) {
   const { portalContainer } = useRevampTheme();
   const [result, setResult] = useState<{
     data: ReviewDataset; scope?: ConclusionScope; error?: string; mode?: Mode; opener?: HTMLButtonElement | null;
@@ -115,6 +115,7 @@ export default function CampaignConclusionActions({ data, publicationBlocked, on
           scope={scope}
           mode={mode}
           returnFocus={result.opener}
+          onConfirmed={onConfirmed}
           onClose={(refresh) => {
             setMode(undefined);
             if (refresh) onRefresh();
@@ -130,12 +131,14 @@ export function ConclusionWizard({
   scope,
   mode,
   returnFocus,
+  onConfirmed,
   onClose,
 }: {
   data: ReviewDataset;
   scope: ConclusionScope;
   mode: Mode;
   returnFocus?: HTMLElement | null;
+  onConfirmed?: () => void;
   onClose: (refresh: boolean) => void;
 }) {
   const empty = mode === "empty";
@@ -259,6 +262,7 @@ export function ConclusionWizard({
             ? "Waiting for confirmation · " + result.confirmations + "/6"
             : "Confirmation unavailable. Check your saved transaction."
         );
+        if (result.status === "confirmed") onConfirmed?.();
       }
     } catch (e) {
       if (current()) setError(message(e));

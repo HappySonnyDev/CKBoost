@@ -7,7 +7,7 @@ import { useSubmissionReview } from "@/lib/revamp/use-submission-review";
 import { usePublishedCampaign } from "@/lib/revamp/use-campaign-results";
 import { readReviewApprovalTime } from "@/lib/revamp/contributor-approval-time";
 import { reviewerPermissionsEnabled } from "@/lib/revamp/reviewer-access-code";
-import { SubmissionReviewPage, SubmissionReviewWorkspace } from "../submission-review";
+import { SubmissionReviewPage, SubmissionReviewPanel, SubmissionReviewWorkspace } from "../submission-review";
 import { formatCampaignDeadline } from "@/lib/revamp/campaign-discovery";
 import { createDisplayNameRecord } from "@/lib/profile/profile-data";
 import {planApprovalFunding} from "@/lib/revamp/review-funding-amounts";
@@ -25,8 +25,9 @@ jest.mock("@/lib/revamp/review-funding-wallet", () => ({
     largest:50000000000n,fee:100000n,storage:15400000000n,change:6300000000n}),
 }));
 let mockSigner: ccc.Signer | undefined;
+const mockOpenWallet = jest.fn();
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {...jest.requireActual("@ckb-ccc/core"),
-  useCcc: () => ({open: jest.fn(), signerInfo: mockSigner && {signer:mockSigner}})}}));
+  useCcc: () => ({open: mockOpenWallet, signerInfo: mockSigner && {signer:mockSigner}})}}));
 jest.mock("@/lib/services/udt-registry", () => ({udtRegistry: {getTokenByScriptHash: () => undefined}}));
 jest.mock("@/lib/revamp/use-submission-review", () => ({useSubmissionReview: jest.fn()}));
 jest.mock("@/lib/revamp/reviewer-access-code", () => ({reviewerPermissionsEnabled:jest.fn(() => false)}));
@@ -65,6 +66,78 @@ function fixture(single = false) {
   const review = {dataset: {campaignData: campaign, submissions, userDetails: details, context: {campaignCell: {outputData: campaign}, capabilities: {isApproved: true,canReviewSubmissions:true,canViewSubmissions:true,canExportSubmissions:true}}}, access: "allowed", approval: null, approvalTimes: {}, error: null, refreshing: false, refresh: jest.fn(), approve: jest.fn(), authorizeExport:jest.fn(async()=>{}), checkConfirmation: jest.fn(), explorerBaseUrl: "https://example.com/"} as unknown as ReturnType<typeof useSubmissionReview>;
   return {campaign, review};
 }
+
+describe("embedded submission review", () => {
+  const mocked = jest.mocked(useSubmissionReview);
+  afterEach(() => {
+    mocked.mockReset();
+    mockOpenWallet.mockClear();
+  });
+
+  it("uses the authorized queue without a second header, page or navigation and hides stale data on revocation", () => {
+    const {review} = fixture();
+    mocked.mockReturnValue(review);
+    const panel = render(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
+    expect(mocked).toHaveBeenCalledWith(campaignId);
+    expect(screen.getByRole("region", {name: "Campaign submission review"})).toBeVisible();
+    expect(screen.getByRole("button", {name: "Pending review (2)"})).toBeVisible();
+    expect(screen.queryByRole("main")).toBeNull();
+    expect(screen.queryByRole("navigation")).toBeNull();
+    expect(screen.queryByRole("heading", {name: "Build on CKB"})).toBeNull();
+
+    mocked.mockReturnValue({...review, access: "denied"});
+    panel.rerender(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("heading", {level: 2, name: "Review access required"})).toBeVisible();
+    expect(screen.queryByRole("region", {name: "Campaign submission review"})).toBeNull();
+    expect(screen.queryByRole("link", {name: /Back to campaign/})).toBeNull();
+    expect(screen.queryByRole("button", {name: /export|approve/i})).toBeNull();
+  });
+
+  it("keeps checking, wallet connection, invitation and retry states inside the panel", () => {
+    const {review} = fixture();
+    const unloaded = {...review, dataset: null};
+    mocked.mockReturnValue({...unloaded, access: "loading"});
+    const panel = render(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("heading", {level: 2, name: /Checking campaign review access/})).toBeVisible();
+    expect(screen.queryByRole("link", {name: /Back to campaign/})).toBeNull();
+    mocked.mockReturnValue({...unloaded, access: "disconnected"});
+    panel.rerender(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
+    fireEvent.click(screen.getByRole("button", {name: "Connect wallet"}));
+    expect(mockOpenWallet).toHaveBeenCalledTimes(1);
+    mocked.mockReturnValue({...unloaded, access: "invited"});
+    panel.rerender(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("link", {name: "View invitation"})).toHaveAttribute("href", `/revamp/campaign/${campaignId}/reviewers`);
+    expect(screen.queryByRole("button", {name: /export|approve/i})).toBeNull();
+    mocked.mockReturnValue({...unloaded, access: "error", error: "Review access check timed out."});
+    panel.rerender(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
+    expect(screen.getByText("Review access check timed out.")).toBeVisible();
+    expect(screen.queryByRole("link", {name: "View invitation"})).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "Try again"}));
+    expect(review.refresh).toHaveBeenCalledWith(true);
+  });
+
+  it("notifies the shared campaign once for the current reviewer's confirmed approval only", () => {
+    const {review} = fixture();
+    review.dataset!.context.lockHash = dee;
+    mocked.mockReturnValue(review);
+    const changed = jest.fn();
+    const panel = () => <SubmissionReviewPanel campaignTypeId={campaignId} onCampaignChanged={changed}/>;
+    const view = render(panel());
+    fireEvent.click(screen.getByRole("button", {name: "Refresh"}));
+    const state = {questId: 0, userTypeIds: [ada]};
+    review.approval = {...state, phase: "pending"};
+    view.rerender(panel());
+    review.approval = {...state, phase: "error", feedback: {result: "rejected", actorLockHash: dee, campaignTypeId: campaignId}};
+    view.rerender(panel());
+    review.approval = {...state, phase: "confirmed", feedback: {result: "approved", actorLockHash: bea, campaignTypeId: campaignId}};
+    view.rerender(panel());
+    expect(changed).not.toHaveBeenCalled();
+    review.approval = {...state, phase: "confirmed", feedback: {result: "approved", actorLockHash: dee, campaignTypeId: campaignId}};
+    view.rerender(panel());
+    view.rerender(panel());
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("review workspace interactions", () => {
   it("shows a real deadline to View and only mounts reopening for an eligible Edit wallet on the independent QA deployment", async () => {

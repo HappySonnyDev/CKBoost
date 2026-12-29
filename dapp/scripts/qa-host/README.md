@@ -39,6 +39,10 @@ The currently published deploy remains available.
 
 ## Test boundaries
 
+For pre-migration descriptions, requirements and submissions, see the
+[signed-event archive and offline checks](storage/LEGACY.md). The archive
+is separate from current uploads and is never populated by the build.
+
 Use dedicated Testnet wallets. The site grants no roles automatically. The protocol admin list, campaign permissions and contributor status are read from the isolated protocol. The member approves one profile transaction in their wallet. A [separately deployed profile verifier](../qa-profile-signer/README.md) checks that signature and returns a witness. The browser verifies the witness, simulates and submits the transaction, then checks confirmation. Review the wallet prompt before every signature. Do not send signed receipt files to anyone.
 
 Treat campaign content, cropped photos, task responses and proposal descriptions as public test data. Receiving an event ID can allow another person to fetch it even when the subsequent wallet request was cancelled. No production Nostr relays, bot credentials, signing keys or local storage archives belong in this deploy. Local-only content previously created on a workstation is not migrated. Standalone file attachments, deployment and contract upgrades are excluded. Rich answers can contain pasted PNG, JPEG, GIF or WebP images within the existing 192 KiB total event content limit. External images are shown as links in QA.

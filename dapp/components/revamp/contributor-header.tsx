@@ -7,12 +7,14 @@ import type { CampaignDisplay } from "@/lib/utils/campaign-utils";
 import type { CampaignReview } from "@/lib/revamp/use-campaign-review";
 import { formatCampaignDeadline, formatCampaignSchedule, getDiscoveryStatus } from "@/lib/revamp/campaign-discovery";
 import { RevampButton, RevampTag } from "./ui";
+import shared from "./revamp.module.css";
 import type { TagTone } from "./tokens";
 import styles from "./contributor.module.css";
 
 const topicTones:Record<string,TagTone>={development:"blue",education:"teal",fiber:"cyan",ai:"violet",agents:"magenta",hackathon:"amber"};
 
-export function CampaignHero({ campaign, now, platformApproved, review, actions, mobileDetails, banner, deadline, editHref, reopened, timeZone, concluded, showSubmissionDeadline }: {
+export function CampaignHero({ campaign, now, platformApproved, review, actions, mobileDetails, banner, deadline, editHref, reopened, timeZone, concluded, showSubmissionDeadline, pendingActions }: {
+  pendingActions?: boolean;
   review?: CampaignReview;
   concluded?: boolean;
   showSubmissionDeadline?: boolean;
@@ -54,6 +56,9 @@ export function CampaignHero({ campaign, now, platformApproved, review, actions,
         <div className={styles.introCopy}><h1>{campaign.title}</h1><p className={styles.shortDescription}>{campaign.shortDescription}</p></div>
         <div className={styles.tags}>{campaign.difficulty && <RevampTag tone={difficultyTone} className={styles.topicTag}>{difficultyLabel}</RevampTag>}{campaign.categories.map((category,index) => <RevampTag key={`${category}:${index}`} tone={topicTones[category.toLowerCase()] ?? "blue"} className={styles.topicTag}>{category}</RevampTag>)}</div>
       </div>
+      {pendingActions ? <div className={styles.deadlineRow} aria-hidden="true">
+        <span className={shared.skeletonLine} style={{width:"100%",height:48}}/>
+      </div> : <>
       <div className={styles.deadlineRow}>
       {mobileDetails && !platformApproved && review && <div className={`${styles.banner} ${bannerTone}`} role="status"><CampaignReviewBanner review={review}/></div>}
       {mobileDetails ? <details className={styles.mobileInfo}>
@@ -68,6 +73,7 @@ export function CampaignHero({ campaign, now, platformApproved, review, actions,
       </RevampButton>}
       </div>
       {actions && <div className={styles.management}>{actions}</div>}
+      </>}
     </div>
   </header>;
 }

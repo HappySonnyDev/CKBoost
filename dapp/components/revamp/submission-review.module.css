@@ -1,8 +1,10 @@
 .main { flex: 1; min-width: 0; background: var(--ckb-background-canvas); color: var(--ckb-text-primary); }
 .workspace { width: min(100%, 1440px); margin-inline: auto; padding: 16px 72px 32px; display: flex; flex-direction: column; gap: 16px; }
+.panel { min-width: 0; }
+.panel .workspace { width: 100%; padding: 0; }
 /* On narrow screens the footer pushes the 38px feedback above the last action. */
 @media (max-width: 799px) {
-  .main:has(button[data-tone]) .workspace { padding-bottom: 80px; }
+  :is(.main, .panel):has(button[data-tone]) .workspace { padding-bottom: 80px; }
   .detailActions button { scroll-margin-block-end: 80px; }
   /* Leave room for both the empty queue link and the batch result. */
   .batchButton { scroll-margin-block-end: min(208px, 35vh); }
@@ -93,6 +95,8 @@
 .error { padding: 16px; background: var(--ckb-status-error-surface); color: var(--ckb-status-error-text); border: 1px solid var(--ckb-status-error-border); border-radius: 8px; font-size: 14px; line-height: 20px; }
 .accessState { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; min-height: 60vh; padding: 48px max(24px, calc((100vw - 1296px) / 2)); }
 .accessState h1 { font-size: 32px; line-height: 40px; font-weight: 700; }
+.panel .accessState { min-height: 0; padding: 0; overflow-wrap: anywhere; }
+.panel .accessState h2 { font-size: 20px; line-height: 28px; font-weight: 700; }
 .accessState p { color: var(--ckb-text-secondary); }
 .accessState a { color: var(--ckb-text-link); }
 @media (max-width: 1199px) { .workspace { padding-inline: 32px; } .questHeader { flex-wrap: wrap; padding: 16px; } .questActions { margin-left: 32px; } .split { grid-template-columns: minmax(280px, 38%) minmax(0, 1fr); } .tableHeading, .submissionRow { grid-template-columns: minmax(0, 1fr) 128px; gap: 8px; } }

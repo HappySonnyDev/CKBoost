@@ -4,6 +4,7 @@ import {finalizeEvent, generateSecretKey} from "nostr-tools/pure";
 import {neventEncode} from "nostr-tools/nip19";
 import {ENDPOINT, KIND, MAX_BYTES, SITE, tagsFor, validEvent} from "./event.mjs";
 import {serve} from "./function.mjs";
+import {legacyIds} from "./legacy.mjs";
 import {fetchNeventWithCache, upload, useNostr, useNostrFetch} from "./client.mjs";
 
 const campaignTypeId = "0x" + "1".repeat(64);
@@ -37,6 +38,23 @@ test("exact immutable lookup, including duplicate POST and corrupt stored event"
   assert.equal((await result.json()).content, event.content);
   store.entries.get("events/" + event.id).content = "tampered";
   assert.equal((await read()).status, 502);
+});
+
+test("historical IDs select a read-only archive on this QA site only", async () => {
+  const live = localStore(), archive = localStore(), id = legacyIds[0], event = make();
+  let reads = 0;
+  const run = (request, ctx = context) => serve(request, ctx, () => live, () => {reads++; return archive;});
+  const read = () => new Request(url(id));
+  assert.equal((await run(read(), {site:{id:"other"}})).status, 404);
+  assert.equal((await run(read(), {...context,deploy:{context:"deploy-preview"}})).status, 404);
+  assert.equal((await run(new Request(url(event.id)))).status, 404);
+  assert.equal((await run(post({...event,id}))).status, 422);
+  assert.equal(reads, 0);
+  assert.equal((await run(read())).status, 404);
+  archive.entries.set("events/" + id, event);
+  assert.equal((await run(read())).status, 502);
+  assert.equal(reads, 2);
+  assert.equal(live.entries.size, 0);
 });
 
 test("invalid requests never access the store", async () => {

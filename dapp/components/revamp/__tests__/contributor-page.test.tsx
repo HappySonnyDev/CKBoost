@@ -39,6 +39,12 @@ jest.mock("@/lib/utils/campaign-utils", () => ({}));
 jest.mock("@/lib/utils/endorser-resolver", () => ({}));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: React.ReactNode}) => <>{children}</>}));
 jest.mock("../contributor-transaction", () => ({ContributorTransactionDock: () => <div data-testid="transaction-dock"/>}));
+jest.mock("../submission-review", () => ({
+  SubmissionReviewPanel: ({campaignTypeId,onCampaignChanged}:{campaignTypeId:string;onCampaignChanged:()=>void}) =>
+    <section aria-label="Review panel" data-campaign={campaignTypeId}>
+      <button onClick={onCampaignChanged}>Confirm approval</button>
+    </section>,
+}));
 jest.mock("../contributor-rich-text", () => ({ContributorRichText: () => null}));
 jest.mock("../contributor-quest", () => ({
   ContributorQuest: ({quest, expanded, onToggle, resultGuard}: {resultGuard?:string;quest:{quest_id:number};expanded:boolean;onToggle:()=>void}) =>
@@ -349,6 +355,95 @@ it.each(["view", "edit"] as const)("shows read-only published results to an acce
     jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
     jest.mocked(useCampaignResults).mockReturnValue({results:null, failed:false, loading:false});
   }
+});
+
+it("waits for the wallet and publication before exposing a single set of QA management controls", () => {
+  const active = organizerCampaign("active", REWARD_QA_PROTOCOL, "0x" + "a".repeat(64));
+  const query = jest.mocked(useCampaignResults);
+  jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+  const setAccount = (loading:boolean) => jest.mocked(useContributorCampaign).mockReturnValue({
+    ...active, contentLoading:true, accountLoading:loading, identity:loading ? null : active.identity,
+  });
+  try {
+    setAccount(true);
+    query.mockReturnValue({results:null,loading:false,failed:false});
+    const view=render(page);
+    const title=screen.getByRole("heading",{name:"Test"});
+    const pending=()=>{
+      expect(screen.getByText("Checking campaign access…")).toBeInTheDocument();
+      expect(screen.queryByRole("link",{name:/Manage campaign|Review submissions|Campaign permissions|Edit campaign|Submissions/})).toBeNull();
+      expect(screen.queryByRole("button",{name:/Quests/})).toBeNull();
+    };
+    pending();
+    setAccount(false);
+    query.mockReturnValue({results:undefined,loading:true,failed:undefined});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    pending();
+    query.mockReturnValue({results:null,loading:false,failed:false});
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("heading",{name:"Test"})).toBe(title);
+    expect(screen.getByRole("link",{name:"Edit campaign"})).toBeVisible();
+    expect(screen.queryByRole("link",{name:"Review submissions"})).toBeNull();
+    const nav=within(screen.getByRole("navigation",{name:"Campaign sections"}));
+    for(const name of ["Manage campaign","Campaign permissions","Submissions"]) expect(nav.getByRole("link",{name})).toBeVisible();
+    setAccount(true);
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    pending();
+  } finally {
+    jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
+    query.mockReturnValue({results:null,loading:false,failed:false});
+  }
+});
+
+it("switches only the content for Submissions, retains the standalone link and refreshes only changed data", async () => {
+  const active = organizerCampaign("active", REWARD_QA_PROTOCOL, "0x" + "a".repeat(64));
+  const reload=jest.fn();
+  jest.mocked(useContributorCampaign).mockReturnValue({...active,contentLoading:true,reload});
+  jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+  try {
+    const view=render(page);
+    const title=screen.getByRole("heading",{name:"Test"});
+    const edit=screen.getByRole("link",{name:"Edit campaign"});
+    const submissions=screen.getByRole("link",{name:"Submissions"});
+    const dock=screen.getByTestId("transaction-dock");
+    expect(submissions).toHaveAttribute("href",mockPath+"/review");
+    const switchTo=(next:string)=>{
+      mockSearch.set("tab",next);
+      view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    };
+    fireEvent.click(submissions,{ctrlKey:true});
+    expect(mockPush).not.toHaveBeenCalled();
+    fireEvent.click(submissions);
+    expect(mockPush).toHaveBeenCalledWith(mockPath+"?source=home&tab=submissions",{scroll:false});
+    switchTo("submissions");
+    expect(await screen.findByRole("region",{name:"Review panel"})).toHaveAttribute("data-campaign",campaignId);
+    expect(submissions).toHaveAttribute("aria-current","page");
+    expect(screen.getByRole("link",{name:"Edit campaign"})).toBe(edit);
+    expect(screen.getByRole("heading",{name:"Test"})).toBe(title);
+    expect(screen.getByTestId("transaction-dock")).toBe(dock);
+    expect(screen.queryByRole("region",{name:"Campaign overview"})).toBeNull();
+    expect(screen.queryByRole("complementary",{name:"Campaign details"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Overview"}));
+    expect(mockPush).toHaveBeenLastCalledWith(mockPath+"?source=home",{scroll:false});
+    switchTo("overview");
+    expect(screen.queryByRole("region",{name:"Review panel"})).toBeNull();
+    expect(screen.getByRole("link",{name:"Submissions"})).toBe(submissions);
+    expect(reload).not.toHaveBeenCalled();
+    switchTo("submissions");
+    fireEvent.click(await screen.findByRole("button",{name:"Confirm approval"}));
+    expect(reload).not.toHaveBeenCalled();
+    switchTo("quests");
+    expect(reload).toHaveBeenCalledTimes(1);
+    jest.mocked(useContributorCampaign).mockReturnValue({...active,contentLoading:true,reload,loading:true});
+    switchTo("quests");
+    expect(screen.getByRole("heading",{name:"Test"})).toBe(title);
+    expect(screen.getByText("Refreshing campaign…")).toBeInTheDocument();
+    jest.mocked(useContributorCampaign).mockReturnValue({...active,campaign:{...active.campaign!},contentLoading:true,reload});
+    switchTo("overview");
+    expect(screen.getByRole("heading",{name:"Test"})).toBe(title);
+    expect(screen.queryByText("Refreshing campaign…")).toBeNull();
+    expect(reload).toHaveBeenCalledTimes(1);
+  } finally { jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false); }
 });
 
 it("opens the active QA editor directly only for authorized accounts and keeps management available", () => {

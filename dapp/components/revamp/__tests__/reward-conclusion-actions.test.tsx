@@ -27,9 +27,9 @@ const publish = jest.mocked(publishCampaignResults),
 const scope = { asset: "native", canPublish: true, href: "/results" };
 const data = {} as ReviewDataset;
 const byButton = (name: string) => screen.getByRole("button", { name });
-function mount() {
+function mount(onConfirmed?: () => void) {
   const refresh = jest.fn();
-  render(<CampaignConclusionActions data={data} onRefresh={refresh} />);
+  render(<CampaignConclusionActions data={data} onRefresh={refresh} onConfirmed={onConfirmed} />);
   return refresh;
 }
 beforeAll(() => {
@@ -75,7 +75,8 @@ async function select() {
 }
 
 it("preserves choices through search, reviews per-quest totals, and verifies before reporting success", async () => {
-  const refresh = mount();
+  const confirmed = jest.fn();
+  const refresh = mount(confirmed);
   await select();
   const amount = screen.getByLabelText("Quest 1 amount");
   fireEvent.change(amount, { target: { value: "0.51" } });
@@ -90,8 +91,12 @@ it("preserves choices through search, reviews per-quest totals, and verifies bef
   fireEvent.click(byButton("Continue to wallet"));
   await screen.findByText(/Results submitted/);
   expect(publish).toHaveBeenCalledTimes(1);
+  expect(confirmed).not.toHaveBeenCalled();
   fireEvent.click(byButton("Check confirmation"));
-  fireEvent.click(await screen.findByText("Done"));
+  const done = await screen.findByText("Done");
+  expect(confirmed).toHaveBeenCalledTimes(1);
+  fireEvent.click(done);
+  expect(confirmed).toHaveBeenCalledTimes(1);
   expect(refresh).toHaveBeenCalled();
 });
 
@@ -314,7 +319,8 @@ it("requires explicit confirmation and a separate wallet review when concluding 
 });
 
 it("releases a stalled no-winner confirmation without signing again or accepting a late result", async () => {
-  mount();
+  const confirmed = jest.fn();
+  mount(confirmed);
   fireEvent.keyDown(await screen.findByLabelText("Conclude campaign options"), {key:"ArrowDown"});
   fireEvent.click(await screen.findByRole("menuitem", {name:"Conclude without winners"}));
   fireEvent.click(await screen.findByRole("button", {name:"Conclude without winners"}));
@@ -334,6 +340,7 @@ it("releases a stalled no-winner confirmation without signing again or accepting
     await act(async () => { fireEvent.click(byButton("Check confirmation")); });
     await act(async () => release());
     expect(screen.getByText(/2\/6/)).toBeInTheDocument();
+    expect(confirmed).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", {name:"Done"})).toBeNull();
     expect(publish).toHaveBeenCalledTimes(1);
   } finally {

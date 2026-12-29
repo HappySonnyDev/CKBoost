@@ -240,33 +240,51 @@ function ApprovalProgress({approval, explorerBaseUrl, onCheck, data, onTopUp}: {
 }
 
 export function SubmissionReviewPage({campaignTypeId}: {campaignTypeId: string}) {
+  return <RevampSiteShell><main id="revamp-main" className={styles.main}>
+    <ReviewContent campaignTypeId={campaignTypeId} embedded={false}/>
+  </main></RevampSiteShell>;
+}
+
+type ReviewPanelProps = {campaignTypeId: string; onCampaignChanged?: () => void};
+
+export function SubmissionReviewPanel(props: ReviewPanelProps) {
+  return <div className={styles.panel}>
+    <ReviewContent {...props} embedded/>
+  </div>;
+}
+
+// Both entry points recheck access for the current wallet independently of tab visibility.
+function ReviewContent({campaignTypeId, embedded, onCampaignChanged}: ReviewPanelProps & {embedded: boolean}) {
   const {open} = ccc.useCcc();
   const review = useSubmissionReview(campaignTypeId);
   const data = review.dataset;
-  return <RevampSiteShell><main id="revamp-main" className={styles.main}>
-    {!data || review.access !== "allowed" ? <div className={styles.accessState}>
-      <Link href={`/revamp/campaign/${campaignTypeId}`}>← Back to campaign</Link>
-      {review.access === "invited" ? <>
-        <h1>Reviewer invitation pending</h1>
-        <p>Accept your invitation with this wallet before you can view or export submissions.</p>
-        <RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View invitation</Link></RevampButton>
-      </> : <>
-        <h1>{review.access === "disconnected" ? "Connect your wallet to review submissions" : review.access === "denied" ? "Review access required" : review.access === "error" ? "Unable to load submissions" : "Checking campaign review access…"}</h1>
-        <p>{review.access === "denied" ? "Only platform administrators, this campaign's current authorized Organizer owner, or currently assigned reviewers can review its submissions." : review.error ?? "Review access is checked for the currently connected wallet."}</p>
-      </>}
-      {review.access === "disconnected" ? <RevampButton onClick={() => open()}>Connect wallet</RevampButton> : review.access === "error" ? <RevampButton onClick={() => void review.refresh(true)}>Try again</RevampButton> : null}
-    </div> : <SubmissionReviewWorkspace key={`${campaignTypeId}:${data.context.lockHash}`} campaignTypeId={campaignTypeId} review={review} campaign={data.campaignData} />}
-  </main></RevampSiteShell>;
+  if (data && review.access === "allowed") {
+    return <SubmissionReviewWorkspace key={`${campaignTypeId}:${data.context.lockHash}`}
+      campaignTypeId={campaignTypeId} review={review} campaign={data.campaignData} embedded={embedded} onCampaignChanged={onCampaignChanged}/>;
+  }
+  const Heading = embedded ? "h2" : "h1";
+  return <div className={styles.accessState} aria-live="polite">
+    {!embedded && <Link href={`/revamp/campaign/${campaignTypeId}`}>← Back to campaign</Link>}
+    {review.access === "invited" ? <>
+      <Heading>Reviewer invitation pending</Heading>
+      <p>Accept your invitation with this wallet before you can view or export submissions.</p>
+      <RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View invitation</Link></RevampButton>
+    </> : <>
+      <Heading>{review.access === "disconnected" ? "Connect your wallet to review submissions" : review.access === "denied" ? "Review access required" : review.access === "error" ? "Unable to load submissions" : "Checking campaign review access…"}</Heading>
+      <p>{review.access === "denied" ? "Only platform administrators, this campaign's current authorized Organizer owner, or currently assigned reviewers can review its submissions." : review.error ?? "Review access is checked for the currently connected wallet."}</p>
+    </>}
+    {review.access === "disconnected" ? <RevampButton onClick={() => open()}>Connect wallet</RevampButton> : review.access === "error" ? <RevampButton onClick={() => void review.refresh(true)}>Try again</RevampButton> : null}
+  </div>;
 }
 
 // A refetch may temporarily unmount the workspace while preserving its receipt.
 // Announce each outcome once, even if the same receipt reappears after loading.
 const announced = new WeakSet<NonNullable<ReviewApprovalState["feedback"]>>();
 
-export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
-  campaignTypeId: string;
+export function SubmissionReviewWorkspace({campaignTypeId, review, campaign, embedded = false, onCampaignChanged}: ReviewPanelProps & {
   review: ReturnType<typeof useSubmissionReview>;
   campaign: CampaignDataLike;
+  embedded?: boolean;
 }) {
   const data = review.dataset!;
   const {show, clear, snackbar} = useRevampSnackbar();
@@ -294,7 +312,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
   const [exporting, setExporting] = useState<number | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const heroCampaign = useMemo(() => cellToCampaignDisplay(data.context.campaignCell), [data.context.campaignCell]);
+  const heroCampaign = useMemo(() => embedded ? null : cellToCampaignDisplay(data.context.campaignCell), [embedded, data.context.campaignCell]);
   const queue = useMemo(() => buildReviewQueue(campaign.quests, data.submissions), [campaign.quests, data.submissions]);
   const visibleQuests = campaign.quests.filter(quest => questFilter === "all" || String(Number(quest.quest_id)) === questFilter);
   const selectedIndex = campaign.quests.findIndex(quest => String(Number(quest.quest_id)) === questFilter);
@@ -396,7 +414,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
     deadlinePassed &&
     queue.totals.pending === 0 && !busy && !review.error && !review.refreshing;
   const closed = isApproved && !concluded && deadlinePassed;
-  const zone = closed ? decodeCreationDescription(campaign.metadata.long_description ?? "").timeZone : undefined;
+  const zone = !embedded && closed ? decodeCreationDescription(campaign.metadata.long_description ?? "").timeZone : undefined;
   useEffect(() => {
     if (!feedback || feedback.actorLockHash !== data.context.lockHash ||
         feedback.campaignTypeId !== campaignTypeId.toLowerCase()) return clear();
@@ -404,9 +422,10 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
     announced.add(feedback);
     switch (feedback.result) {
       case "approved": {
+        const approval = review.approval;
+        if (approval?.phase === "confirmed") onCampaignChanged?.();
         // Only a new confirmation may move the reviewer out of Pending.
         // Leave other quests and a manually selected filter alone.
-        const approval = review.approval;
         if (closed && approval?.phase === "confirmed" && status === "pending" &&
             (questFilter === "all" || questFilter === String(approval.questId)) &&
             !queue.totals.pending && count > 0) {
@@ -428,7 +447,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
       case "funded-canceled": show("warning", "Funds added. Approval canceled."); break;
       case "rejected": show("error", "Approval transaction failed."); break;
     }
-  }, [feedback, count, data.context.lockHash, campaignTypeId, show, clear, closed, review.approval, status, questFilter, queue, selected]);
+  }, [feedback, count, data.context.lockHash, campaignTypeId, show, clear, closed, review.approval, status, questFilter, queue, selected, onCampaignChanged]);
   const rejectedNotice = Boolean(snackbar) && feedback?.result === "rejected";
   useEffect(() => {
     if (!rejectedNotice || window.innerWidth >= 800) return;
@@ -439,26 +458,26 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
     });
     return () => cancelAnimationFrame(frame);
   }, [rejectedNotice]);
-  const canReopen = closed && !reviewerCase && !mixedCase && !mutationBlock && !busy && !review.error &&
+  const canReopen = !embedded && closed && !reviewerCase && !mixedCase && !mutationBlock && !busy && !review.error &&
     !review.refreshing && supportsDeadlineChange(data);
   const refresh = () => void review.refresh();
   return <>
     {snackbar}
-    <CampaignHero campaign={heroCampaign} now={now} platformApproved={isApproved} concluded={concluded}
+    {heroCampaign && <CampaignHero campaign={heroCampaign} now={now} platformApproved={isApproved} concluded={concluded}
       showSubmissionDeadline={closed} timeZone={zone}
       deadline={canReopen && <Suspense fallback={null}>
         <CampaignReopen key={`${data.context.campaignCell.outPoint.txHash}:${data.context.campaignCell.outPoint.index}`}
           id={campaignTypeId} signer={data.signer} actor={data.context.lockHash} cell={data.context.campaignCell}
           expired timeZone={zone} onRefresh={refresh} onResolved={refresh}/>
       </Suspense>}
-      banner={closed ? undefined : <><strong>Campaign results</strong><span>{countLabel(queue.totals.participants, "participant")} · {countLabel(queue.totals.submissions, "submission")}</span></>} />
+      banner={closed ? undefined : <><strong>Campaign results</strong><span>{countLabel(queue.totals.participants, "participant")} · {countLabel(queue.totals.submissions, "submission")}</span></>} />}
     <section className={styles.workspace} aria-label="Campaign submission review">
-      <nav className={styles.tabs} aria-label="Campaign pages" data-concluded={concluded || undefined}>
+      {!embedded && <nav className={styles.tabs} aria-label="Campaign pages" data-concluded={concluded || undefined}>
         <Link href={`/revamp/campaign/${campaignTypeId}`}>Overview</Link>
         <Link href={`/revamp/campaign/${campaignTypeId}?tab=quests`}>{concluded ? "Quests" : `Quests (${campaign.quests.length})`}</Link>
         <Link href={`/revamp/campaign/${campaignTypeId}/review`} aria-current="page">Submissions</Link>
         {concluded && <Link href={`/revamp/campaign/${campaignTypeId}?tab=results`}>Results</Link>}
-      </nav>
+      </nav>}
       <div className={styles.toolbar}>
         <div className={styles.questSelect}>
           <RevampSelect label="Quest" value={questFilter} triggerClassName={styles.questTrigger} contentClassName={styles.questOptions}
@@ -475,7 +494,7 @@ export function SubmissionReviewWorkspace({campaignTypeId, review, campaign}: {
             <Link href={`/revamp/rewards/qa/${campaignTypeId}/results`}>Reward results →</Link>}
           <RevampButton variant="secondary" loading={review.refreshing} disabled={busy} onClick={() => void review.refresh()}>Refresh</RevampButton>
           {readyToConclude && <Suspense fallback={<span role="status">Checking reward pool…</span>}>
-            <CampaignConclusionActions data={data} publicationBlocked={concluded || !!mutationBlock} onRefresh={()=>void review.refresh()}/>
+            <CampaignConclusionActions data={data} publicationBlocked={concluded || !!mutationBlock} onRefresh={()=>void review.refresh()} onConfirmed={onCampaignChanged}/>
           </Suspense>}
         </div>
       </div>

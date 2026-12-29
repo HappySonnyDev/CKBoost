@@ -10,7 +10,7 @@ import { useCampaignReview } from "@/lib/revamp/use-campaign-review";
 
 import Link from "next/link";
 import { CheckCircle } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {reviewerPermissionsEnabled} from "@/lib/revamp/reviewer-access-code";
 import {REWARD_QA_PROTOCOL} from "@/lib/revamp/reward-qa-scope";
@@ -29,6 +29,7 @@ import { ContributorTransactionDock } from "./contributor-transaction";
 import styles from "./contributor.module.css";
 
 const CampaignReopen = lazy(() => import("./campaign-reopen"));
+const SubmissionReviewPanel = lazy(() => import("./submission-review").then(module => ({default: module.SubmissionReviewPanel})));
 
 import {useIsMobile} from "@/hooks/use-mobile";
 import {CampaignCreator} from "./campaign-creator";
@@ -96,10 +97,19 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   // Keep the requested view while its publication proof is being checked.
   // Only an absent or unsupported result should fall back to Overview.
   const requestedTab=params.get("tab");
-  const tab=requestedTab==="quests" ? "quests" : requestedTab==="results" && (results || checking || failed) ? "results" : "overview";
+  const tab=requestedTab==="quests" || requestedTab==="submissions" ? requestedTab
+    : requestedTab==="results" && (results || checking || failed) ? "results" : "overview";
+  // Only a confirmed review mutation invalidates the contributor snapshot.
+  // Keep the reviewer and their transaction receipt mounted until they leave.
+  const {campaign, identity, reload}=data;
+  const [reviewedSnapshot,setReviewedSnapshot]=useState<typeof campaign>(null);
+  const onCampaignChanged=useCallback(()=>setReviewedSnapshot(campaign),[campaign]);
+  const refreshingReview=!!campaign && campaign===reviewedSnapshot && tab!=="submissions";
+  useEffect(()=>{
+    if(refreshingReview) reload();
+  },[refreshingReview,reload]);
   const [expanded,setExpanded]=useState<number|null>(null),[now,setNow]=useState(Date.now);
   useEffect(()=>{const interval=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(interval);},[]);
-  const {campaign, identity}=data;
   const capabilities=campaign && data.protocol ? contributorCapabilities(campaign,data.protocol,identity,data.eligible,undefined,data.protocolCell) : null;
   const review=useCampaignReview(data.client,data.protocolCell,capabilities && !capabilities.isApproved ? campaign : null);
   const [confirmation,setConfirmation]=useState<{scope:string;end:number;until:number}|null>(null);
@@ -133,9 +143,17 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
     return {firstSubmitted,firstRemaining};
   },[campaign,identity]);
   function changeTab(next:string){const query=new URLSearchParams(params.toString());if(next==="overview")query.delete("tab");else query.set("tab",next);const suffix=query.toString();router.push(`${pathname}${suffix?`?${suffix}`:""}`,{scroll:false});}
+  // Keep the standalone /review URL for bookmarks and new windows. Only a
+  // regular click in this detail view should switch the local tab.
+  function openReview(event:MouseEvent<HTMLAnchorElement>){
+    if(event.defaultPrevented || event.button!==0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if(tab!=="submissions") changeTab("submissions");
+  }
   if(!/^0x[0-9a-f]{64}$/i.test(campaignTypeId)) return <RevampSiteShell><main id="revamp-main" className={styles.empty}><h1>Invalid campaign link</h1><Link href="/revamp">Return to campaigns</Link></main></RevampSiteShell>;
-  if(!data.error && (data.loading || !campaign || !data.protocol)) return <CampaignDetailLoading/>;
-  if(data.loading || !campaign || !data.protocol || !capabilities) return <RevampSiteShell><main id="revamp-main" className={styles.empty}>{data.error?<><h1>Campaign unavailable</h1><p role="alert">{data.error}</p><RevampButton onClick={data.reload}>Retry</RevampButton><Link href="/revamp">Return to campaigns</Link></>:<p role="status">Loading campaign…</p>}</main></RevampSiteShell>;
+  const loadingPage=data.loading && !refreshingReview;
+  if(!data.error && (loadingPage || !campaign || !data.protocol)) return <CampaignDetailLoading/>;
+  if(loadingPage || !campaign || !data.protocol || !capabilities) return <RevampSiteShell><main id="revamp-main" className={styles.empty}>{data.error?<><h1>Campaign unavailable</h1><p role="alert">{data.error}</p><RevampButton onClick={data.reload}>Retry</RevampButton><Link href="/revamp">Return to campaigns</Link></>:<p role="status">Loading campaign…</p>}</main></RevampSiteShell>;
   const accountReady=!data.accountLoading && !data.accountError && (!data.signer || identity!==null);
   const canShowProgress=accountReady && capabilities.isApproved && capabilities.status!=="upcoming";
   // Only the isolated QA results hook can return these states. Its pool can
@@ -172,6 +190,10 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
     confirmation.end===Date.parse(campaign.endDate) && now<confirmation.until;
   const canEditOpen=qaEditor && !fixedSettings && capabilities.submissionsOpen && !checking && !failed && !results && !reopened;
   const editorOverview=expired || reopened || !!results || canEditOpen || tab==="results";
+  // The initial account read and its wallet-specific publication check can
+  // resolve on separate renders. Neither intermediate state is a viewer role.
+  const resolvingLayout=refreshingReview || (tab!=="results" && data.protocolCell?.cellOutput.type?.hash()===REWARD_QA_PROTOCOL &&
+    (data.accountLoading || checking));
   const resultBanner=tab==="results" && capabilities.isApproved;
   const canShowPermissions=!mixedCase && reviewerPermissionsEnabled() &&
     (capabilities.canManageStaff || capabilities.roles.reviewerView || capabilities.roles.reviewerPending);
@@ -204,37 +226,45 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         <CampaignCreator name={campaignOrganizerName(data.protocol,capabilities.ownerLockHash)} lockHash={capabilities.ownerLockHash ?? null} transactionHash={campaign.cell?.outPoint?.txHash} client={data.client} protocolCell={data.protocolCell}/>
         </div></div>}
         {management}
-        {tab==="overview" && <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>}
+        {tab==="overview" && (resolvingLayout ? <Placeholder height={48}/> : <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>)}
       </aside>;
   return <RevampSiteShell><main id="revamp-main">
-    <CampaignHero key={campaignTypeId+tab} mobileDetails={collapseInfo ? summary : undefined} campaign={campaign} now={now} platformApproved={capabilities.isApproved} review={review} concluded={!!results}
+    <CampaignHero key={campaignTypeId} pendingActions={resolvingLayout} mobileDetails={collapseInfo ? summary : undefined} campaign={campaign} now={now} platformApproved={capabilities.isApproved} review={review} concluded={!!results}
       banner={results ? <><strong>Campaign results</strong><span>{capabilities.status==="completed"
         ? `Submissions closed on ${formatCampaignDeadline(campaign.endDate,data.timeZone)}.`
         : "Results are now available."}</span></>
         : checking && (expired || resultBanner) ? <strong>Checking campaign results…</strong>
         : failed && resultBanner ? <strong>Campaign results unavailable</strong> : undefined}
       editHref={canEditExpired || canEditOpen ? `/revamp/campaign/${campaignTypeId}/edit` : undefined} deadline={deadline} reopened={reopened} timeZone={data.timeZone}
-      actions={editorOverview ? undefined : capabilities.canEditCampaign || capabilities.canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
+      actions={editorOverview || !accountReady ? undefined : capabilities.canEditCampaign || capabilities.canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
       {!fixedSettings && (capabilities.canEditCampaign || capabilities.roles.reviewerView) && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/manage`}>Manage campaign</Link></RevampButton>}
-      {capabilities.canViewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`}>{capabilities.canReviewSubmissions?"Review submissions":"View submissions"}</Link></RevampButton>}
+      {capabilities.canViewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview} aria-current={tab==="submissions"?"page":undefined}>{capabilities.canReviewSubmissions?"Review submissions":"View submissions"}</Link></RevampButton>}
       {canShowPermissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link></RevampButton>}
     </> : undefined}/>
-    <div className={editorOverview ? `${styles.layout} ${styles.editorLayout} ${tab==="results"?styles.resultsLayout:""}` : styles.layout}
+    <div className={[styles.layout,(editorOverview || resolvingLayout) && styles.editorLayout,tab==="results" && styles.resultsLayout,tab==="submissions" && styles.reviewLayout].filter(Boolean).join(" ")}
       data-funding={tab==="results" ? showFunding : undefined}>
       <div className={styles.main}>
-        <nav className={editorOverview ? `${styles.tabs} ${styles.editorTabs}` : styles.tabs} aria-label="Campaign sections">
+        {resolvingLayout ? <div className={styles.loadingTabs} aria-busy="true">
+          <span role="status" className={shared.srOnly}>Checking campaign access…</span>
+          <Placeholder width="80px"/><Placeholder width="64px"/><Placeholder width="96px"/>
+          <span className={styles.pendingLinks} aria-hidden="true"><Placeholder width="112px"/><Placeholder width="136px"/></span>
+        </div> : <nav className={editorOverview ? `${styles.tabs} ${styles.editorTabs}` : styles.tabs} aria-label="Campaign sections">
           <button className={`${styles.tab} ${tab==="overview"?styles.tabActive:""}`} aria-current={tab==="overview"?"page":undefined} onClick={()=>changeTab("overview")}>Overview</button>
           <button className={`${styles.tab} ${tab==="quests"?styles.tabActive:""}`} aria-current={tab==="quests"?"page":undefined} onClick={()=>changeTab("quests")}>{editorOverview ? "Quests" : `Quests (${campaign.quests.length})`}</button>
-          {editorOverview && capabilities.canViewSubmissions && <Link className={styles.tab} href={`/revamp/campaign/${campaignTypeId}/review`}>Submissions</Link>}
+          {editorOverview && accountReady && capabilities.canViewSubmissions && <Link className={`${styles.tab} ${tab==="submissions"?styles.tabActive:""}`}
+            aria-current={tab==="submissions"?"page":undefined} href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview}>Submissions</Link>}
           {canEditOpen && <span className={styles.editorLinks}>
             <Link href={`/revamp/campaign/${campaignTypeId}/manage`}>Manage campaign</Link>
             {canShowPermissions && <Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link>}
           </span>}
           {results && <button className={`${styles.tab} ${tab==="results"?styles.tabActive:""}`} aria-current={tab==="results"?"page":undefined} onClick={()=>changeTab("results")}>Results</button>}
-        </nav>
+        </nav>}
         {checking && tab==="results" && !resultBanner && <p role="status">Checking campaign results…</p>}
         {failed && <p role="alert" className={styles.resultsNotice}>Couldn’t confirm the latest campaign results. <button onClick={data.reload}>Retry</button></p>}
-        {tab==="results" ? results && <>
+        {refreshingReview ? <RevampSkeleton label="Refreshing campaign…" lines={4}/> :
+        tab==="submissions" ? <Suspense fallback={<RevampSkeleton label="Checking campaign review access…" lines={4}/>}>
+          <SubmissionReviewPanel key={campaignTypeId} campaignTypeId={campaignTypeId} onCampaignChanged={onCampaignChanged}/>
+        </Suspense> : tab==="results" ? results && <>
           <div className={styles.resultMetrics}>
             <div><span>Total quests</span><strong>{campaign.quests.length}</strong></div>
             <div><span>Submissions</span><strong>{data.stats && !data.stats.error ? data.stats.submissions : "—"}</strong></div>
@@ -255,7 +285,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
           {Object.keys(data.contentErrors).length>0 && <div className={styles.prerequisite} role="alert">Some quest requirements are unavailable. Those quests cannot be submitted until their content loads.<RevampButton variant="secondary" size="small" onClick={data.reload}>Retry requirements</RevampButton></div>}
         </div>}
       </div>
-      {!collapseInfo && summary}
+      {!refreshingReview && !collapseInfo && tab!=="submissions" && summary}
     </div>
     {reopened && <div role="status" className={styles.reopened}><i aria-hidden className={styles.reopenedIcon}/>Deadline extended. Submissions are open again.</div>}
     <ContributorTransactionDock submission={submission}/>

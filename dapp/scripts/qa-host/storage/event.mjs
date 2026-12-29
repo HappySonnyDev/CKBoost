@@ -5,6 +5,7 @@ export const ENDPOINT = "/.netlify/functions/qa-content";
 export const MAX_BYTES = 3 * 1024 * 1024;
 export const KIND = 30078;
 const protocol = "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034";
+export {protocol as QA_PROTOCOL, checkContent, fields};
 const hash = /^0x[0-9a-f]{64}$/;
 const draft = /^draft-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const id = /^[0-9a-f]{64}$/;

@@ -1,7 +1,8 @@
 import { getStore } from "@netlify/blobs";
 import { ENDPOINT, MAX_BYTES, SITE, validEvent } from "./event.mjs";
+import { legacyReference, validLegacyEvent } from "./legacy.mjs";
+import { LEGACY_STORE, QA_SITE_ID } from "./legacy-store.mjs";
 
-const QA_SITE_ID = "0666e979-ff70-45ab-8ad2-cc385406114b";
 const headers = {
   "Cache-Control": "no-store",
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
@@ -32,7 +33,8 @@ async function readBody(request) {
 // Scope persists across releases of this one QA site. No tokens, custom
 // endpoints, cross-site stores, list, update or delete API are exposed.
 const storage = () => getStore({name: "revamp-qa-public-events-v1", consistency: "strong"});
-export async function serve(request, context, open = storage) {
+const archive = () => getStore({name: LEGACY_STORE, consistency: "strong"});
+export async function serve(request, context, open = storage, openArchive = archive) {
   const url = new URL(request.url);
   if (context.site?.id !== QA_SITE_ID || url.origin !== SITE || url.pathname !== ENDPOINT ||
       (context.deploy?.context && context.deploy.context !== "production")) return reply(404);
@@ -42,9 +44,13 @@ export async function serve(request, context, open = storage) {
   const key = "events/" + id;
   try {
     if (request.method === "GET") {
-      const event = await open().get(key, {type: "json"});
+      // Only the pinned, pre-migration IDs can read the separate archive.
+      // No request can write it or fall back to a public relay.
+      const historical = legacyReference(id);
+      const event = await (historical ? openArchive() : open()).get(key, {type: "json"});
       if (!event) return reply(404);
-      return validEvent(event, id) ? reply(200, event) : reply(502);
+      const verify = historical ? validLegacyEvent : validEvent;
+      return verify(event, id) ? reply(200, event) : reply(502);
     }
     if (request.headers.get("origin") !== SITE ||
         (request.headers.has("sec-fetch-site") && request.headers.get("sec-fetch-site") !== "same-origin")) return reply(403);
