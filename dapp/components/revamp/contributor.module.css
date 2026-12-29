@@ -199,7 +199,6 @@
 .editorLayout .main > * { min-width:0; }
 .layout.reviewLayout { grid-template-columns:minmax(0,1fr); align-content:start; }
 .reviewLayout.editorLayout { row-gap:16px; }
-.editorLayout .loadingTabs { grid-column:1 / -1; margin-bottom:0; }
 .resultsLayout { row-gap:16px; column-gap:24px; padding-bottom:40px; }
 .resultsLayout[data-funding="false"]:not(:has(> .summaryColumn)) { --ckb-results-gap:24px; grid-template-columns:minmax(0,1fr); row-gap:var(--ckb-results-gap); }
 .bannerCustom strong { color:var(--ckb-text-primary); }
@@ -225,14 +224,22 @@
   .resultMetrics { gap:8px; }
   .resultMetrics div { padding:8px 4px; font-size:12px; text-align:center; }
 }
-.editorTabs { grid-column:1 / -1; flex-wrap:wrap; overflow:visible; width:100%; margin-bottom:0; }
+.editorTabs { grid-column:1 / -1; width:100%; margin-bottom:0; scrollbar-width:none; }
+.tabCount { white-space:pre; }
+.pendingTab { display:flex; align-items:center; justify-content:center; flex:none; width:112px; }
+/* The deadline, edit and reviewer actions share one area. Reserve the space
+   before wallet access resolves and allow longer notices to grow naturally. */
+.heroInner[data-reserve-actions] { padding-bottom:0; }
+.accessSlot { margin-top:24px; min-height:96px; padding-bottom:8px; }
+.accessSlot .deadlineRow { margin-top:0; }
+.accessSlot .management { margin-top:8px; }
 @media (max-width:980px) {
   .deadlineRow { flex-direction:column; }
   .deadlineRow .banner { width:100%; }
+  .accessSlot { min-height:128px; }
 }
 @media (max-width:767px) {
   .extend { margin-left:0; }
-  .editorTabs .tab { flex:1 1 auto; padding-inline:6px; min-width:0; }
 }
 @media (max-width:559px) {
   .deadlineDates { grid-template-columns:minmax(0,1fr); }
@@ -240,6 +247,16 @@
 .bannerMessage { flex:1; min-width:0; overflow-wrap:anywhere; }
 .editIcon { display:inline-block; flex-shrink:0; width:14px; height:14px; background:currentColor; -webkit-mask:url('/assets/revamp/icon-edit.svg') center / contain no-repeat; mask:url('/assets/revamp/icon-edit.svg') center / contain no-repeat; }
 .tabs .tab { display:flex; justify-content:center; align-items:center; height:40px; min-width:112px; padding:8px 16px; font-size:14px; line-height:20px; font-weight:700; color:var(--ckb-text-muted); border-bottom:1px solid transparent; cursor:pointer; }
+/* Balance the count with space on the left so the Quests label stays put. */
+.editorTabs .tab:has(.tabCount) { padding-inline:4px; }
+.editorTabs .tab:has(.tabCount)::before { content:""; flex:1; }
+.editorTabs .tabCount { flex:1; text-align:left; }
+@media (max-width:767px) {
+  .editorTabs .tab, .pendingTab { flex:0 0 min(112px, 30%); min-width:max-content; padding-inline:6px; white-space:nowrap; }
+  .editorTabs .tab:nth-child(n+3) { flex-basis:auto; }
+  .accessSlot .management { flex-wrap:nowrap; }
+  .accessSlot .management a[data-size="small"] { flex:1; min-width:0; height:auto; min-height:48px; padding:6px 4px; text-align:center; overflow-wrap:anywhere; }
+}
 .tabs .tab:hover { color:var(--ckb-text-primary); }
 .tabs .tabActive, .tabs .tabActive:hover { border-color:var(--ckb-action-primary-border); color:var(--ckb-brand-text); }
 .dates strong { display:block; color:var(--ckb-text-primary); font-weight:700; font-size:14px; line-height:20px; margin-top:4px; }

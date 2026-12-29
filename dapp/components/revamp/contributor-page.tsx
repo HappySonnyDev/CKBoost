@@ -177,8 +177,9 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   const scope=campaignTypeId+":"+identity?.lockHash;
   const fixedSettings=hasFixedCampaignSettings(campaignTypeId,data.protocolCell?.cellOutput.type?.hash());
   const mixedCase=isMixedCloseCase(campaignTypeId,data.protocolCell?.cellOutput.type?.hash());
-  const qaEditor=accountReady && capabilities.isApproved && capabilities.canEditCampaign &&
-    reviewerPermissionsEnabled() && data.protocolCell?.cellOutput.type?.hash()===REWARD_QA_PROTOCOL;
+  const qaCampaign=data.protocolCell?.cellOutput.type?.hash()===REWARD_QA_PROTOCOL;
+  const qaEditor=qaCampaign && accountReady && capabilities.isApproved && capabilities.canEditCampaign &&
+    reviewerPermissionsEnabled();
   const expired=qaEditor && !results && capabilities.status==="completed";
   // An expired deadline alone cannot distinguish a closed campaign from a concluded one.
   const canEditExpired=!fixedSettings && expired && !checking && !failed;
@@ -190,10 +191,9 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
     confirmation.end===Date.parse(campaign.endDate) && now<confirmation.until;
   const canEditOpen=qaEditor && !fixedSettings && capabilities.submissionsOpen && !checking && !failed && !results && !reopened;
   const editorOverview=expired || reopened || !!results || canEditOpen || tab==="results";
-  // The initial account read and its wallet-specific publication check can
-  // resolve on separate renders. Neither intermediate state is a viewer role.
-  const resolvingLayout=refreshingReview || (tab!=="results" && data.protocolCell?.cellOutput.type?.hash()===REWARD_QA_PROTOCOL &&
-    (data.accountLoading || checking));
+  // Keep the public tabs mounted through both the account and publication reads.
+  const checkingAccess=refreshingReview || (qaCampaign && (data.accountLoading || checking));
+  const fullWidthTabs=qaCampaign || editorOverview;
   const resultBanner=tab==="results" && capabilities.isApproved;
   const canShowPermissions=!mixedCase && reviewerPermissionsEnabled() &&
     (capabilities.canManageStaff || capabilities.roles.reviewerView || capabilities.roles.reviewerPending);
@@ -226,10 +226,10 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         <CampaignCreator name={campaignOrganizerName(data.protocol,capabilities.ownerLockHash)} lockHash={capabilities.ownerLockHash ?? null} transactionHash={campaign.cell?.outPoint?.txHash} client={data.client} protocolCell={data.protocolCell}/>
         </div></div>}
         {management}
-        {tab==="overview" && (resolvingLayout ? <Placeholder height={48}/> : <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>)}
+        {tab==="overview" && (checkingAccess ? <Placeholder height={48}/> : <RevampButton className={styles.continueButton} variant={canStart ? "primary" : "secondary"} onClick={openQuests}>{action}</RevampButton>)}
       </aside>;
   return <RevampSiteShell><main id="revamp-main">
-    <CampaignHero key={campaignTypeId} pendingActions={resolvingLayout} mobileDetails={collapseInfo ? summary : undefined} campaign={campaign} now={now} platformApproved={capabilities.isApproved} review={review} concluded={!!results}
+    <CampaignHero key={campaignTypeId} reserveActions={qaCampaign} pendingActions={checkingAccess && tab!=="results"} mobileDetails={collapseInfo ? summary : undefined} campaign={campaign} now={now} platformApproved={capabilities.isApproved} review={review} concluded={!!results}
       banner={results ? <><strong>Campaign results</strong><span>{capabilities.status==="completed"
         ? `Submissions closed on ${formatCampaignDeadline(campaign.endDate,data.timeZone)}.`
         : "Results are now available."}</span></>
@@ -241,19 +241,22 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
       {capabilities.canViewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview} aria-current={tab==="submissions"?"page":undefined}>{capabilities.canReviewSubmissions?"Review submissions":"View submissions"}</Link></RevampButton>}
       {canShowPermissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link></RevampButton>}
     </> : undefined}/>
-    <div className={[styles.layout,(editorOverview || resolvingLayout) && styles.editorLayout,tab==="results" && styles.resultsLayout,tab==="submissions" && styles.reviewLayout].filter(Boolean).join(" ")}
+    <div className={[styles.layout,fullWidthTabs && styles.editorLayout,tab==="results" && styles.resultsLayout,tab==="submissions" && styles.reviewLayout].filter(Boolean).join(" ")}
       data-funding={tab==="results" ? showFunding : undefined}>
       <div className={styles.main}>
-        {resolvingLayout ? <div className={styles.loadingTabs} aria-busy="true">
-          <span role="status" className={shared.srOnly}>Checking campaign access…</span>
-          <Placeholder width="80px"/><Placeholder width="64px"/><Placeholder width="96px"/>
-        </div> : <nav className={editorOverview ? `${styles.tabs} ${styles.editorTabs}` : styles.tabs} aria-label="Campaign sections">
+        <nav className={fullWidthTabs ? `${styles.tabs} ${styles.editorTabs}` : styles.tabs} aria-label="Campaign sections">
           <button className={`${styles.tab} ${tab==="overview"?styles.tabActive:""}`} aria-current={tab==="overview"?"page":undefined} onClick={()=>changeTab("overview")}>Overview</button>
-          <button className={`${styles.tab} ${tab==="quests"?styles.tabActive:""}`} aria-current={tab==="quests"?"page":undefined} onClick={()=>changeTab("quests")}>{editorOverview ? "Quests" : `Quests (${campaign.quests.length})`}</button>
-          {editorOverview && accountReady && capabilities.canViewSubmissions && <Link className={`${styles.tab} ${tab==="submissions"?styles.tabActive:""}`}
+          <button className={`${styles.tab} ${tab==="quests"?styles.tabActive:""}`} aria-current={tab==="quests"?"page":undefined} onClick={()=>changeTab("quests")}>
+            Quests{!editorOverview && !checkingAccess && <span className={styles.tabCount}> ({campaign.quests.length})</span>}
+          </button>
+          {checkingAccess && tab!=="results" && <span className={styles.pendingTab} role="status">
+            <span className={shared.srOnly}>Checking campaign access…</span>
+            <Placeholder width="72px" height={16}/>
+          </span>}
+          {!checkingAccess && editorOverview && accountReady && capabilities.canViewSubmissions && <Link className={`${styles.tab} ${tab==="submissions"?styles.tabActive:""}`}
             aria-current={tab==="submissions"?"page":undefined} href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview}>Submissions</Link>}
-          {results && <button className={`${styles.tab} ${tab==="results"?styles.tabActive:""}`} aria-current={tab==="results"?"page":undefined} onClick={()=>changeTab("results")}>Results</button>}
-        </nav>}
+          {!checkingAccess && results && <button className={`${styles.tab} ${tab==="results"?styles.tabActive:""}`} aria-current={tab==="results"?"page":undefined} onClick={()=>changeTab("results")}>Results</button>}
+        </nav>
         {checking && tab==="results" && !resultBanner && <p role="status">Checking campaign results…</p>}
         {failed && <p role="alert" className={styles.resultsNotice}>Couldn’t confirm the latest campaign results. <button onClick={data.reload}>Retry</button></p>}
         {refreshingReview ? <RevampSkeleton label="Refreshing campaign…" lines={4}/> :

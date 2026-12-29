@@ -357,7 +357,7 @@ it.each(["view", "edit"] as const)("shows read-only published results to an acce
   }
 });
 
-it("waits for the wallet and publication before exposing a single set of QA management controls", () => {
+it("keeps Overview and Quests interactive while wallet and publication checks gate QA actions", () => {
   const active = organizerCampaign("active", REWARD_QA_PROTOCOL, "0x" + "a".repeat(64));
   const query = jest.mocked(useCampaignResults);
   jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
@@ -369,23 +369,45 @@ it("waits for the wallet and publication before exposing a single set of QA mana
     query.mockReturnValue({results:null,loading:false,failed:false});
     const view=render(page);
     const title=screen.getByRole("heading",{name:"Test"});
+    const nav=screen.getByRole("navigation",{name:"Campaign sections"});
+    const overview=within(nav).getByRole("button",{name:"Overview"});
+    const quests=within(nav).getByRole("button",{name:"Quests"});
+    const expectStableTabs=()=>{
+      expect(screen.getByRole("navigation",{name:"Campaign sections"})).toBe(nav);
+      expect(within(nav).getByRole("button",{name:"Overview"})).toBe(overview);
+      expect(within(nav).getByRole("button",{name:"Quests"})).toBe(quests);
+    };
     const pending=()=>{
+      expectStableTabs();
       expect(screen.getByText("Checking campaign access…")).toBeInTheDocument();
       expect(screen.queryByRole("link",{name:/Manage campaign|Review submissions|Campaign permissions|Edit campaign|Submissions/})).toBeNull();
-      expect(screen.queryByRole("button",{name:/Quests/})).toBeNull();
+      expect(screen.queryByRole("button",{name:/Start quest|View quests/})).toBeNull();
     };
     pending();
+    fireEvent.click(quests);
+    expect(mockPush).toHaveBeenLastCalledWith(mockPath+"?source=home&tab=quests",{scroll:false});
+    mockSearch.set("tab","quests");
     setAccount(false);
     query.mockReturnValue({results:undefined,loading:true,failed:undefined});
     view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
     pending();
+    expect(quests).toHaveAttribute("aria-current","page");
+    expect(screen.getByText("Loading quest requirements…")).toBeInTheDocument();
+    fireEvent.click(overview);
+    expect(mockPush).toHaveBeenLastCalledWith(mockPath+"?source=home",{scroll:false});
+    mockSearch.delete("tab");
+    view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    pending();
+    expect(overview).toHaveAttribute("aria-current","page");
+    expect(screen.getByRole("region",{name:"Campaign overview"})).toBeVisible();
     query.mockReturnValue({results:null,loading:false,failed:false});
     view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    expectStableTabs();
+    expect(screen.queryByText("Checking campaign access…")).toBeNull();
     expect(screen.getByRole("heading",{name:"Test"})).toBe(title);
     expect(screen.getByRole("link",{name:"Edit campaign"})).toBeVisible();
     expect(screen.queryByRole("link",{name:"Review submissions"})).toBeNull();
-    const nav=within(screen.getByRole("navigation",{name:"Campaign sections"}));
-    expect(nav.getByRole("link",{name:"Submissions"})).toBeVisible();
+    expect(within(nav).getByRole("link",{name:"Submissions"})).toBeVisible();
     expect(screen.queryByRole("link",{name:/Manage campaign|Campaign permissions/})).toBeNull();
     setAccount(true);
     view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
