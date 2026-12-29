@@ -385,7 +385,8 @@ it("waits for the wallet and publication before exposing a single set of QA mana
     expect(screen.getByRole("link",{name:"Edit campaign"})).toBeVisible();
     expect(screen.queryByRole("link",{name:"Review submissions"})).toBeNull();
     const nav=within(screen.getByRole("navigation",{name:"Campaign sections"}));
-    for(const name of ["Manage campaign","Campaign permissions","Submissions"]) expect(nav.getByRole("link",{name})).toBeVisible();
+    expect(nav.getByRole("link",{name:"Submissions"})).toBeVisible();
+    expect(screen.queryByRole("link",{name:/Manage campaign|Campaign permissions/})).toBeNull();
     setAccount(true);
     view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
     pending();
@@ -446,14 +447,14 @@ it("switches only the content for Submissions, retains the standalone link and r
   } finally { jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false); }
 });
 
-it("opens the active QA editor directly only for authorized accounts and keeps management available", () => {
+it("opens the active QA editor directly without duplicate management links", () => {
   const active = organizerCampaign("active", REWARD_QA_PROTOCOL, "0x" + "a".repeat(64));
   jest.mocked(useContributorCampaign).mockReturnValue({...active,contentLoading:true});
   jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
   try {
     const view=render(page);
     expect(screen.getByRole("link",{name:"Edit campaign"})).toHaveAttribute("href",mockPath+"/edit");
-    expect(screen.getByRole("link",{name:"Manage campaign"})).toHaveAttribute("href",mockPath+"/manage");
+    expect(screen.queryByRole("link",{name:/Manage campaign|Campaign permissions/})).toBeNull();
     expect(screen.getByRole("link",{name:"Submissions"})).toHaveAttribute("href",mockPath+"/review");
     expect(screen.getByRole("button",{name:"Quests"})).toBeVisible();
     jest.mocked(useContributorCampaign).mockReturnValue({...active,identity:{...active.identity!,lockHash:viewerId as `0x${string}`}});
@@ -462,6 +463,28 @@ it("opens the active QA editor directly only for authorized accounts and keeps m
   } finally {
     jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false);
   }
+});
+
+it.each([
+  {permission:"view", accepted:true, links:{"Manage campaign":"/manage", "View submissions":"/review", "Campaign permissions":"/reviewers"}},
+  {permission:"view", accepted:false, links:{"Campaign permissions":"/reviewers"}},
+  {permission:"edit", accepted:false, links:{"Campaign permissions":"/reviewers"}},
+  {permission:"edit", accepted:true, links:{"Edit campaign":"/edit", "Submissions":"/review"}},
+] as const)("shows active campaign links for reviewer permission $permission (accepted: $accepted)", ({permission, accepted, links}) => {
+  const active = organizerCampaign("active", REWARD_QA_PROTOCOL, "0x" + "f".repeat(64));
+  const members = encodeCampaignReviewers([{lock:active.identity!.lockHash, permission, accepted}]);
+  jest.mocked(useContributorCampaign).mockReturnValue({
+    ...active, contentLoading:true, campaign:{...active.campaign!,staff_lock_hash_vec:members},
+  });
+  jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+  try {
+    render(page);
+    const actions = screen.getAllByRole("link",{name:/^(Edit campaign|Manage campaign|Campaign permissions|(?:View |Review )?Submissions)$/i});
+    expect(actions).toHaveLength(Object.keys(links).length);
+    for (const [name, path] of Object.entries(links)) {
+      expect(screen.getByRole("link",{name})).toHaveAttribute("href",mockPath+path);
+    }
+  } finally { jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false); }
 });
 
 it("keeps the editor hidden while checking a closed campaign, including failed reads and published results", () => {

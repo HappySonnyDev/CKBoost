@@ -200,8 +200,6 @@
 .layout.reviewLayout { grid-template-columns:minmax(0,1fr); align-content:start; }
 .reviewLayout.editorLayout { row-gap:16px; }
 .editorLayout .loadingTabs { grid-column:1 / -1; margin-bottom:0; }
-.pendingLinks { display:flex; gap:16px; margin-left:auto; }
-@media(max-width:767px) { .pendingLinks { display:none; } }
 .resultsLayout { row-gap:16px; column-gap:24px; padding-bottom:40px; }
 .resultsLayout[data-funding="false"]:not(:has(> .summaryColumn)) { --ckb-results-gap:24px; grid-template-columns:minmax(0,1fr); row-gap:var(--ckb-results-gap); }
 .bannerCustom strong { color:var(--ckb-text-primary); }
@@ -228,9 +226,6 @@
   .resultMetrics div { padding:8px 4px; font-size:12px; text-align:center; }
 }
 .editorTabs { grid-column:1 / -1; flex-wrap:wrap; overflow:visible; width:100%; margin-bottom:0; }
-.editorLinks { display:flex; flex-wrap:wrap; align-items:center; gap:0 16px; margin-left:auto; }
-.editorLinks a { display:inline-flex; align-items:center; min-height:40px; font-size:14px; color:var(--ckb-text-link); }
-.editorLinks a:hover, .editorLinks a:focus-visible { text-decoration:underline; }
 @media (max-width:980px) {
   .deadlineRow { flex-direction:column; }
   .deadlineRow .banner { width:100%; }
@@ -238,7 +233,6 @@
 @media (max-width:767px) {
   .extend { margin-left:0; }
   .editorTabs .tab { flex:1 1 auto; padding-inline:6px; min-width:0; }
-  .editorLinks { width:100%; justify-content:space-between; }
 }
 @media (max-width:559px) {
   .deadlineDates { grid-template-columns:minmax(0,1fr); }

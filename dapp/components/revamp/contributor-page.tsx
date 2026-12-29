@@ -247,16 +247,11 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         {resolvingLayout ? <div className={styles.loadingTabs} aria-busy="true">
           <span role="status" className={shared.srOnly}>Checking campaign access…</span>
           <Placeholder width="80px"/><Placeholder width="64px"/><Placeholder width="96px"/>
-          <span className={styles.pendingLinks} aria-hidden="true"><Placeholder width="112px"/><Placeholder width="136px"/></span>
         </div> : <nav className={editorOverview ? `${styles.tabs} ${styles.editorTabs}` : styles.tabs} aria-label="Campaign sections">
           <button className={`${styles.tab} ${tab==="overview"?styles.tabActive:""}`} aria-current={tab==="overview"?"page":undefined} onClick={()=>changeTab("overview")}>Overview</button>
           <button className={`${styles.tab} ${tab==="quests"?styles.tabActive:""}`} aria-current={tab==="quests"?"page":undefined} onClick={()=>changeTab("quests")}>{editorOverview ? "Quests" : `Quests (${campaign.quests.length})`}</button>
           {editorOverview && accountReady && capabilities.canViewSubmissions && <Link className={`${styles.tab} ${tab==="submissions"?styles.tabActive:""}`}
             aria-current={tab==="submissions"?"page":undefined} href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview}>Submissions</Link>}
-          {canEditOpen && <span className={styles.editorLinks}>
-            <Link href={`/revamp/campaign/${campaignTypeId}/manage`}>Manage campaign</Link>
-            {canShowPermissions && <Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link>}
-          </span>}
           {results && <button className={`${styles.tab} ${tab==="results"?styles.tabActive:""}`} aria-current={tab==="results"?"page":undefined} onClick={()=>changeTab("results")}>Results</button>}
         </nav>}
         {checking && tab==="results" && !resultBanner && <p role="status">Checking campaign results…</p>}
