@@ -40,7 +40,7 @@ if (preview) {
   mkdirSync(source,{recursive:true});
   if(existsSync(join(here,"storage/proposal.mjs"))) {mkdirSync(join(source,"storage"),{recursive:true});copyFileSync(join(here,"storage/proposal.mjs"),join(source,"storage/proposal.mjs"));}
   for (const file of ["app.jsx","history.mjs","resolve.mjs","storage/avatar.mjs","navigation.jsx","site.css","index.html","runtime.mjs","public-runtime.json","storage/client.mjs","storage/event.mjs","storage/function.mjs",
-    "storage/legacy.mjs","storage/legacy-store.mjs","storage/tipping-social.mjs","storage/social-schema.mjs","storage/social-chain.mjs","release-scope.mjs"]) {
+    "storage/legacy.mjs","storage/legacy-store.mjs","storage/relay-client.mjs","storage/tipping-social.mjs","storage/social-schema.mjs","storage/social-chain.mjs","release-scope.mjs"]) {
     mkdirSync(dirname(join(source,file)),{recursive:true});
     copyFileSync(join(here,file),join(source,file));
   }
@@ -134,6 +134,10 @@ const app = await build({
 });
 const inputs = Object.keys(app.metafile.inputs);
 const javascript = app.outputFiles.find(file=>file.path.endsWith(".js"))?.text;
+if (/QA_RELAY_TOKEN|ckboost-qa-relay-[ab]-qa\.up\.railway\.app/.test(javascript) ||
+    inputs.some(path => path.endsWith("storage/relay-client.mjs"))) {
+  throw Error("Server-only relay client in browser bundle.");
+}
 if (!javascript?.includes("/api/qa/profile-signer") || !javascript.includes("/api/qa/telegram/sign") ||
     /Save QA receipt|Review a member.s signed profile receipt|Switch to QA Account 1 in this browser|QA_PROFILE_SIGNING_KEY/.test(javascript) ||
     inputs.some(path=>path.includes("scripts/qa-profile-signer/"))) {

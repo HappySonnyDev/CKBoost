@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { getStore } from "@netlify/blobs";
+import { qaRelays } from "./relay-client.mjs";
 
 const QA_SITE_ID = "0666e979-ff70-45ab-8ad2-cc385406114b";
 const SITE = "https://ckboost-revamp-qa.netlify.app";
@@ -12,11 +13,14 @@ const headers = {
   "X-Robots-Tag": "noindex, nofollow",
 };
 const empty = status => new Response(null, {status, headers});
+const photo = (bytes, source) => new Response(bytes, {
+  headers: {...headers, "Content-Type":"image/jpeg", "X-QA-Storage":source},
+});
 
 // Accept the narrow, single-scan 256px baseline JPEG produced by exportAvatar.
 // The browser already hashed the crop. Reject metadata instead of silently
 // changing the bytes under that digest. Only thumbnail-free JFIF is allowed.
-function isCrop(bytes, digest) {
+export function isCrop(bytes, digest) {
   if (bytes.length < 12 || bytes.length > MAX_BYTES || bytes.readUInt16BE() !== 0xffd8 ||
       bytes.readUInt16BE(bytes.length - 2) !== 0xffd9 ||
       createHash("sha256").update(bytes).digest("hex") !== digest) return false;
@@ -87,7 +91,7 @@ async function readUpload(request) {
 }
 
 const storage = () => getStore({name: "revamp-qa-avatar-v1", consistency: "strong"});
-export async function serveAvatar(request, context, open = storage) {
+export async function serveAvatar(request, context, open = storage, connect = null) {
   const url = new URL(request.url);
   const digest = /^\/revamp\/qa\/avatar\/([a-f0-9]{64})$/.exec(url.pathname)?.[1];
   if (!digest || url.origin !== SITE || url.search || context.site?.id !== QA_SITE_ID ||
@@ -101,6 +105,7 @@ export async function serveAvatar(request, context, open = storage) {
           request.headers.has("content-encoding")) return empty(415);
       const bytes = await readUpload(request);
       if (!bytes || !isCrop(bytes, digest)) return empty(400);
+      if (connect) await connect().publishCrop(bytes, digest);
       const store = open();
       const {modified} = await store.set(digest, bytes, {onlyIfNew: true});
       if (!modified) {
@@ -110,15 +115,21 @@ export async function serveAvatar(request, context, open = storage) {
       return empty(204);
     }
     if (request.method !== "GET") return empty(405);
+    if (connect) {
+      try {
+        const bytes = await connect().readCrop(digest);
+        if (bytes && isCrop(bytes, digest)) return photo(bytes, "relay");
+      } catch { /* The same digest and JPEG checks apply to the backup. */ }
+    }
     const data = await open().get(digest, {type:"arrayBuffer"});
     if (!data || !isCrop(Buffer.from(data), digest)) return empty(404);
-    return new Response(data, {headers: {...headers, "Content-Type":"image/jpeg"}});
+    return photo(data, "blobs");
   } catch {
     return empty(503);
   }
 }
 
-export default (request, context) => serveAvatar(request, context);
+export default (request, context) => serveAvatar(request, context, storage, qaRelays);
 export const config = {
   path: "/revamp/qa/avatar/:digest",
   rateLimit: {action:"rate_limit", aggregateBy:["ip","domain"], windowSize:60, windowLimit:120},

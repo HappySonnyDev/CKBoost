@@ -10,6 +10,10 @@ const root = join(here, "../../..");
 const git = (...args) => execFileSync("git", args, {cwd: root, encoding:"utf8", timeout:30000}).trim();
 const commit = git("rev-parse","HEAD");
 checkNetlify(process.env,commit);
+// The QA site's plan also makes runtime secrets available to its builds.
+// Never pass relay credentials to installers, tests or the browser bundler.
+delete process.env.QA_RELAY_TOKEN_A;
+delete process.env.QA_RELAY_TOKEN_B;
 const assertCurrent = () => checkRevision(commit,git("ls-remote","--exit-code",repo,"refs/heads/" + branch));
 assertCurrent();
 console.log("Building independent Testnet QA",branch,commit);

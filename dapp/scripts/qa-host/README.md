@@ -39,6 +39,11 @@ The currently published deploy remains available.
 
 ## Test boundaries
 
+The [two QA relays](../qa-relay/README.md) serve public content through
+the QA functions. The browser has no relay credentials and cannot choose a
+relay. New uploads require verified readback from both nodes and an independent
+QA Blobs copy. Reads fall back to the existing QA copies during an outage.
+
 For pre-migration descriptions, requirements and submissions, see the
 [signed-event archive and offline checks](storage/LEGACY.md). The archive
 is separate from current uploads and is never populated by the build.
@@ -55,8 +60,9 @@ The QA host bundles `qa-tipping-social` alongside `qa-proposal`. The two
 functions use different site stores. A proposal's signed description and
 initial comments pointer stay immutable. Likes, comments and per-proposal
 blocks live in `revamp-qa-tipping-social-v1`, keyed by the isolated protocol
-hash and proposal Type ID. The function uses Netlify's existing site Blobs
-access and needs no additional environment variables or signing credentials.
+hash and proposal Type ID. A conditional update also commits a reference to
+the replicated likes and comments. Only that exact revision may be shown.
+Moderation information and replay receipts stay out of relay events.
 
 Use only public test content. A public proposal exposes the current likes,
 comments and blocked wallet lock hashes. Posting requires an existing live

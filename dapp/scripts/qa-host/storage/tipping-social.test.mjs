@@ -35,14 +35,14 @@ const post = (a,headers={},signature="mock",extra={}) => new Request(url,{
   body:JSON.stringify({action:a,signature,...extra}),
 });
 
-function fixture() {
+function fixture(relays=null) {
   const db=new Map();
   const store={
     async getWithMetadata(key) {return structuredClone(db.get(key)??null);},
     async setJSON(key,data,options) {
       const current=db.get(key);
       if (current ? current.etag !== options.onlyIfMatch : options.onlyIfNew!==true) return {modified:false};
-      db.set(key,{data:structuredClone(data),etag:"version-"+data.state.revision});
+      db.set(key,{data:structuredClone(data),etag:"version-"+data.state.revision,metadata:options.metadata});
       return {modified:true};
     },
   };
@@ -52,7 +52,7 @@ function fixture() {
     member:async ()=>true,
     until:async tip=>tip===id?Infinity:0,
   };
-  const send=(request,ctx=context)=>serveSocial(request,ctx,()=>store,()=>chain);
+  const send=(request,ctx=context)=>serveSocial(request,ctx,()=>store,()=>chain,relays);
   const write=async(a,status=200)=>{
     const res=await send(post(a));
     const data=await res.json();
@@ -62,6 +62,120 @@ function fixture() {
   };
   return {db,store,chain,send,write};
 }
+
+function relayFixture() {
+  const snapshots=new Map(), reads=[];
+  const relay={
+    async publishSocial(snapshot) {
+      const eventId=(snapshots.size+1).toString(16).padStart(64,"0");
+      snapshots.set(eventId,structuredClone(snapshot));
+      return eventId;
+    },
+    async readSocial(snapshot,eventId) {
+      reads.push({snapshot,eventId});
+      return structuredClone(snapshots.get(eventId));
+    },
+  };
+  const f=fixture(()=>relay);
+  return {...f,snapshots,reads,relay,stored:()=>f.db.get(SOCIAL_PROTOCOL+"/"+id),read:()=>f.send(new Request(url))};
+}
+
+test("the atomic metadata pointer exposes only the committed social snapshot on both relay operations",async()=>{
+  const {snapshots,reads,stored,write,read}=relayFixture();
+  const comment=action();
+  await write(comment);
+  await write(vote());
+  const state=await write(moderate({kind:"block",target:actor,blocked:true}));
+  const {blocked,...publicState}=state;
+  assert.deepEqual(blocked,[actor]);
+  assert.deepEqual(Object.keys(stored().data),["state","receipts"]);
+  const {qaRelayEventId}=stored().metadata;
+  assert.deepEqual(stored().metadata,{qaRelayEventId});
+  assert.deepEqual(snapshots.get(qaRelayEventId),publicState);
+  for (const data of snapshots.values()) assert.deepEqual(Object.keys(data),["id","revision","likes","comments"]);
+  const res=await read();
+  assert.equal(res.headers.get("x-qa-storage"),"relay");
+  assert.deepEqual(await res.json(),state);
+  assert.deepEqual(reads,[{snapshot:publicState,eventId:qaRelayEventId}]);
+  await write(comment);
+  await write(vote(),403);
+  assert.equal(snapshots.size,3);
+});
+
+test("missing metadata, a stale snapshot, tampered fields or a failed relay read keep the validated Blob state",async()=>{
+  const {stored,write,reads,relay,read,chain}=relayFixture();
+  const state=await write(vote());
+  const {qaRelayEventId}=stored().metadata;
+  const fallback=async()=>{
+    const res=await read();
+    assert.equal(res.headers.get("x-qa-storage"),"blobs");
+    assert.deepEqual(await res.json(),state);
+  };
+  for (const metadata of [undefined,{}, {qaRelayEventId:"foreign"}]) {
+    stored().metadata=metadata;
+    await fallback();
+  }
+  assert.equal(reads.length,0);
+  stored().metadata={qaRelayEventId};
+  for (const change of [{revision:0},{likes:[]},{blocked:[actor]},{receipts:[]},{id:actor}]) {
+    relay.readSocial=async data=>({...data,...change});
+    await fallback();
+  }
+  relay.readSocial=async()=>{throw Error("provider details");};
+  await fallback();
+  chain.until=async()=>0;
+  let touched=false;
+  relay.readSocial=async()=>{touched=true;};
+  assert.equal((await read()).status,404);
+  assert.equal(touched,false);
+});
+
+test("a proposal that expires during a relay read cannot reveal its snapshot or backup",async t=>{
+  const {write,relay,chain,read}=relayFixture();
+  await write(action());
+  let clock=Date.now();
+  t.mock.method(Date,"now",()=>clock);
+  const until=clock+100;
+  chain.until=async()=>until;
+  relay.readSocial=async data=>{clock=until; return data;};
+  assert.equal((await read()).status,404);
+});
+
+test("failed, partial or expired relay publication cannot commit a receipt or a new revision",async t=>{
+  const {relay,chain,write,db}=relayFixture();
+  const op=action();
+  relay.publishSocial=async()=>{throw Error("private diagnostic");};
+  assert.doesNotMatch((await write(op,503)).error,/private diagnostic/);
+  relay.publishSocial=async()=>null;
+  await write(op,503);
+  relay.publishSocial=async()=>{chain.until=async()=>0;return "1".repeat(64);};
+  await write(op,404);
+  chain.until=async()=>Infinity;
+  let clock=op.at;
+  t.mock.method(Date,"now",()=>clock);
+  relay.publishSocial=async()=>{clock+=SOCIAL_TTL_MS;return "2".repeat(64);};
+  await write(op,401);
+  chain.until=async()=>op.at+SOCIAL_TTL_MS+100;
+  await write(action(),404);
+  assert.equal(db.size,0);
+});
+
+test("competing relay snapshots cannot publish a stale pointer after a conditional write conflict",async()=>{
+  const {snapshots,stored,write,read,relay}=relayFixture();
+  const publish=relay.publishSocial;
+  const first=action(),second=action({actor:admin});
+  relay.publishSocial=async data=>{
+    const result=await publish(data);
+    if (snapshots.size===1) await write(second);
+    return result;
+  };
+  const state=await write(first);
+  assert.equal(snapshots.size,3);
+  assert.equal(state.revision,2);
+  assert.deepEqual(state.comments.map(c=>c.id),[first.nonce,second.nonce]);
+  assert.equal(stored().metadata.qaRelayEventId,[...snapshots.keys()].at(-1));
+  assert.deepEqual(await (await read()).json(),state);
+});
 
 test("plain text, formatting and bounded same-origin images survive without raw HTML",()=>{
   for (const text of ["{center}++formatted++\n\t- Item\n[Link](https://example.invalid/path)","你好 ☀️", "a".repeat(2000),
