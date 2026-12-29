@@ -30,10 +30,10 @@ function resource<T>(query: {data: T | undefined;isPending: boolean;error: Error
 
 /** Read-only overview. Admin access is checked from the authoritative protocol
  * cell, never the provider's editable local whitelist or a cached role label. */
-export function useAdminOverview() {
+export function useAdminOverview(visible = true) {
   const signer = ccc.useSigner(), {client: walletClient, signerInfo, open} = ccc.useCcc();
   const protocol = useProtocol();
-  const [period, setPeriod] = useState<AdminPeriod>("weekly"), [revision, setRevision] = useState(0);
+  const [revision, setRevision] = useState(0);
   const configuration = useMemo(() => {
     try {const network = currentDeployment.getCurrentNetwork(); return {network, client: getDiscoveryReadClient(network), error: null};}
     catch (error) {return {network: null, client: null, error: message(error)};}
@@ -51,9 +51,18 @@ export function useAdminOverview() {
   const sessionKey = [objectId(tabSession ?? connection), revision, objectId(configuration.client ?? undefined), configuration.network, protocolKey].join(":");
   const currentSession = useRef(sessionKey); currentSession.current = sessionKey;
   const rootKey = ["revamp-admin-overview", sessionKey] as const;
-  const scopeEnabled = Boolean(signer && protocolCell && !protocol.isLoading && !protocol.error && configuration.client);
+  const [visit, setVisit] = useState<{key: string; period: AdminPeriod} | null>(() =>
+    visible ? {key: sessionKey, period: "weekly"} : null);
+  if (visible && visit?.key !== sessionKey) setVisit({key: sessionKey, period: "weekly"});
+  const period = visit?.key === sessionKey ? visit.period : "weekly";
+  // A first visit starts the pipeline for this wallet and protocol. Off-tab,
+  // finish missing stages only. Re-enabling a settled observer on return lets
+  // React Query refresh stale entries in place without polling other tabs.
+  const whenNeeded = (ready: boolean) => (query: {state: {status: string}}) =>
+    ready && (visible || query.state.status === "pending");
+  const scopeEnabled = Boolean((visible || visit?.key === sessionKey) && signer && protocolCell && !protocol.isLoading && !protocol.error && configuration.client);
   const scopeQuery = useQuery<ProfileReadScope, Error>({
-    queryKey: [...rootKey, "scope"], enabled: scopeEnabled, retry: false, staleTime: 30_000, refetchOnWindowFocus: true,
+    queryKey: [...rootKey, "scope"], enabled: whenNeeded(scopeEnabled), retry: false, staleTime: 30_000, refetchOnWindowFocus: true,
     queryFn: context => withProfileDeadline(async () => {
       if (!signer || !protocolCell || !configuration.client || !configuration.network) throw new Error("Connect a wallet and load the current protocol.");
       const address = await signer.getRecommendedAddressObj();
@@ -76,7 +85,7 @@ export function useAdminOverview() {
     }
   }
   const recordsQuery = useQuery({
-    queryKey: [...key, "current-records"], enabled: allowed, retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: true,
+    queryKey: [...key, "current-records"], enabled: whenNeeded(allowed), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: true,
     queryFn: context => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminCurrentSnapshot(scope!, signal); await guard(captured); return result;}, readSignal(context), 20_000),
   });
   const snapshot = allowed && !recordsQuery.error ? recordsQuery.data ?? null : null;
@@ -86,7 +95,7 @@ export function useAdminOverview() {
   const creationDates = snapshot?.campaigns.map(row => String(row.data.created_at)).sort();
   const needsReviews = Boolean(scope?.network === "testnet" && process.env.NEXT_PUBLIC_CKBOOST_ADMIN_REGISTRY && snapshot?.campaigns.length);
   const reviewsQuery = useQuery({
-    queryKey:[...key, "campaign-reviews"], enabled:needsReviews, retry:false, staleTime:30_000,
+    queryKey:[...key, "campaign-reviews"], enabled: whenNeeded(needsReviews), retry:false, staleTime:30_000,
     queryFn:context => withProfileDeadline(async active => {
       const captured = current.current;
       await guard(captured);
@@ -101,7 +110,7 @@ export function useAdminOverview() {
     data.status !== "granted" && !data.status.startsWith("rejected:") &&
     !data.metadata.contribution_type_tags.some(tag => tag.startsWith("ckboost:expiration-seconds:"))));
   const policyQuery = useQuery({
-    queryKey: [...key, "tipping-policy"], enabled: needsPolicy, retry: false, staleTime: 30_000,
+    queryKey: [...key, "tipping-policy"], enabled: whenNeeded(needsPolicy), retry: false, staleTime: 30_000,
     queryFn: context => withProfileDeadline(async active => {
       const captured = current.current;
       await guard(captured);
@@ -112,11 +121,11 @@ export function useAdminOverview() {
     }, readSignal(context), 30_000),
   });
   const fundingQuery = useQuery({
-    queryKey: [...key, "funding", campaignIds], enabled: Boolean(allowed && snapshot), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
+    queryKey: [...key, "funding", campaignIds], enabled: whenNeeded(Boolean(allowed && snapshot)), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: context => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminFunding(scope!, snapshot!, signal); await guard(captured); return result;}, readSignal(context), 20_000),
   });
   const metricsQuery = useQuery<Record<AdminPeriod, AdminOverviewMetrics>>({
-    queryKey: [...key, "metrics", creationDates], enabled: Boolean(allowed && snapshot), retry: false,
+    queryKey: [...key, "metrics", creationDates], enabled: whenNeeded(Boolean(allowed && snapshot)), retry: false,
     staleTime: query => {
       const weekly = query.state.data?.weekly;
       return weekly?.newUsers.retryable || weekly?.questParticipants.retryable ? 30_000 : HISTORY_STALE_MS;
@@ -138,7 +147,7 @@ export function useAdminOverview() {
   const [campaign, tipping] = useQueries({queries: (["campaign", "tipping"] as const).map(pool => ({
     queryKey: [...key, "funding-history", pool, pool === "campaign" ? campaignIds : null,
       fundingQuery.data?.nativeOutpoints?.[pool].slice().sort()],
-    enabled: historyEnabled && !metricsQuery.isPending, retry: false, staleTime: HISTORY_STALE_MS, refetchOnWindowFocus: false,
+    enabled: whenNeeded(historyEnabled && !metricsQuery.isPending), retry: false, staleTime: HISTORY_STALE_MS, refetchOnWindowFocus: false,
     queryFn: (context: {signal: AbortSignal}) => withProfileDeadline(async active => {
       const captured = current.current;
       await guard(captured);
@@ -153,7 +162,7 @@ export function useAdminOverview() {
   const hasBadges = Boolean(scope?.protocol.protocol_config.achievement_type_hashes?.length);
   const needsBadges = Boolean(registrations?.length && hasBadges);
   const badgesQuery = useQuery({
-    queryKey: [...key, "activity-badges"], enabled: needsBadges,
+    queryKey: [...key, "activity-badges"], enabled: whenNeeded(needsBadges),
     retry: false, staleTime: HISTORY_STALE_MS, refetchOnWindowFocus: false,
     queryFn: context => withProfileDeadline(async active => {
       const captured = current.current;
@@ -210,7 +219,7 @@ export function useAdminOverview() {
   };
   if (allowed && recordsError) funding.error = recordsError;
   if (allowed && recordsError) metrics.error = recordsError;
-  return {access, error, period, onPeriodChange: (value: AdminPeriod) => setPeriod(value), metrics, actions, funding, activity,
+  return {access, error, period, onPeriodChange: (value: AdminPeriod) => setVisit({key: sessionKey, period: value}), metrics, actions, funding, activity,
     protocolTypeHash: scope?.protocolHash ?? null,
     metricsDescription: metrics.data?.coverageNote ?? overviewCoverageNote(period),
     currentDataDescription: "Charts show native CKB changes with six confirmations for current campaigns and the tipping pool. Typed-cell storage is excluded. Activity shows up to 20 campaign and tip records, live profile registrations and badge claims for those profiles.",

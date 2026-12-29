@@ -101,7 +101,17 @@ function PendingActivity() {
   </div>;
 }
 
-export function AdminOverview(props: AdminOverviewProps) {
+const pending = {loading: true, data: null, error: null};
+
+export function AdminOverview(input: AdminOverviewProps) {
+  // Wallet restoration can verify access more than once. Keep the same grid
+  // throughout and never project cached data or actions into the pending view.
+  const checking = input.access === "checking";
+  const props: AdminOverviewProps = checking ? {
+    access: "checking", navigation: input.navigation, period: "weekly",
+    metrics: pending, actions: pending, funding: pending, activity: pending,
+    metricsDescription: input.metricsDescription, onPeriodChange: () => {},
+  } : input;
   const mounted = useSyncExternalStore(subscribeToClient, () => true, () => false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -120,12 +130,13 @@ export function AdminOverview(props: AdminOverviewProps) {
     finally {if (version === operation.current) {busy.current = false; setBusyId(null);}}
   }
   return <AdminFrame active="overview" navigation={props.navigation ?? []}>
-      {props.access !== "allowed" ? <section className={styles.accessState} aria-busy={props.access === "checking"}>
-        <h2>{props.access === "checking" ? <LoadingSkeleton label="Checking administrator access…" /> : props.access === "disconnected" ? "Connect your administrator wallet" : props.access === "error" ? "Administrator access unavailable" : "Platform administrator access required"}</h2>
+      {checking && <span className={styles.statusLabel} role="status">Checking administrator access…</span>}
+      {!checking && props.access !== "allowed" ? <section className={styles.accessState}>
+        <h2>{props.access === "disconnected" ? "Connect your administrator wallet" : props.access === "error" ? "Administrator access unavailable" : "Platform administrator access required"}</h2>
         {props.error && <p>{props.error}</p>}
         {props.access === "disconnected" && props.onConnect && <RevampButton onClick={props.onConnect}>Connect wallet</RevampButton>}
         {(props.access === "error" || props.access === "denied") && props.onRetry && <RevampButton variant="secondary" onClick={props.onRetry}>Retry access</RevampButton>}
-      </section> : <div className={styles.columns}>
+      </section> : <div className={styles.columns} inert={checking} aria-hidden={checking || undefined}>
         <div className={styles.primary}>
           <section className={styles.panel} aria-labelledby="admin-health-heading" aria-busy={props.metrics.loading}>
             <div className={styles.healthHeading}><h2 id="admin-health-heading">Platform Health</h2><div className={styles.periods} role="group" aria-label="Metrics period">{(["weekly", "quarterly", "yearly"] as const).map(period => <button key={period} type="button" aria-pressed={props.period === period} onClick={() => {if (period !== props.period) props.onPeriodChange(period);}}>{period[0].toUpperCase() + period.slice(1)}</button>)}</div></div>
@@ -136,7 +147,7 @@ export function AdminOverview(props: AdminOverviewProps) {
           </section>
           <section className={`${styles.panel} ${styles.actionPanel}`} aria-labelledby="admin-action-heading" aria-busy={props.actions.loading}>
             <div className={styles.actionHeading}><h2 id="admin-action-heading">Need Action</h2><span className={styles.pendingCount} aria-label={pendingCount == null ? "Pending action count unavailable" : `${pendingCount} pending actions`}>{count(pendingCount)}</span></div>
-            <Notice resource={props.actions} label="actions" retry={props.onRetryActions} />{actionError && <p role="alert" className={styles.error}>{actionError}</p>}
+            <Notice resource={props.actions} label="actions" retry={props.onRetryActions} />{!checking && actionError && <p role="alert" className={styles.error}>{actionError}</p>}
             {loadingActions || props.actions.data?.length ? <div className={styles.tableScroll}><table className={styles.actionTable} aria-label="Pending admin actions"><colgroup><col className={styles.typeColumn} /><col /><col className={styles.timeColumn} /><col className={styles.actionColumn} /></colgroup><thead><tr><th scope="col">Type</th><th scope="col">Description</th><th scope="col">Time (local)</th><th scope="col" aria-label="Action" /></tr></thead><tbody>{loadingActions ? <PendingActionRows /> : props.actions.data?.map(item => <tr key={item.id}><td>{item.type === "campaign" ? "Campaign" : "Tipping"}</td><td><strong>{item.title}</strong><p>{item.description}</p></td><td title={item.at != null && mounted ? `${dateLabel(item.at, mounted, true)} (${utcOffset(item.at)})` : undefined}>{dateLabel(item.at, mounted)}</td><td>{props.onAction ? <button type="button" className={styles.actionLink} disabled={busyId !== null} aria-busy={busyId === item.id} onClick={() => void activate(item)}>{busyId === item.id ? "Working…" : item.actionLabel}</button> : localHref(item.href) ? <Link href={localHref(item.href)!} prefetch={false} className={styles.actionLink} title={`Open ${item.type} ${item.actionLabel.toLowerCase()}`}>{item.actionLabel}</Link> : <span className={styles.unavailable}>Unavailable</span>}</td></tr>)}</tbody></table></div> : props.actions.data && !props.actions.loading && !props.actions.error ? <Empty>No pending actions.</Empty> : !props.actions.loading && !props.actions.error && <Empty retry={props.onRetryActions}>Pending actions unavailable.</Empty>}
           </section>
           <section className={styles.panel} aria-labelledby="admin-funding-heading" aria-busy={props.funding.loading}>

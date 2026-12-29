@@ -7,12 +7,13 @@ import { adminUsersFixture } from "./admin-users-fixtures";
 import { readAdminRegistry } from "../admin-registry-service";
 import { readAdminAchievements, type AdminAchievement } from "../admin-rewards-model";
 import { readAdminTipCapability } from "../admin-tipping-capability";
-import { AdminTabSession } from "../admin-tab-session";
+import { AdminListSession, useSessionOverview } from "../admin-list-session";
 import { useAdminOverview } from "../use-admin-overview";
 import { makeProfileReadScope, type ProfileReadScope } from "../profile-model";
 import { adminNeedActions, adminRecordedActivity, readAdminCurrentSnapshot, readAdminFunding, readAdminFundingSeries, readAdminOverviewMetrics, type AdminCurrentSnapshot, type AdminOverviewMetrics } from "../admin-overview-model";
 
-jest.mock("next/navigation", () => ({usePathname: () => "/revamp/admin"}));
+let mockPath = "/revamp/admin";
+jest.mock("next/navigation", () => ({usePathname: () => mockPath}));
 let mockSigner: ccc.Signer | undefined, mockSignerInfo: object | undefined;
 let mockWalletClient: object = {}, mockProtocolCell: unknown;
 const mockClient = {addressPrefix: "ckt"}, mockOpen = jest.fn(), mockRefresh = jest.fn().mockResolvedValue(undefined);
@@ -245,23 +246,72 @@ describe("Admin overview authorization and independent data", () => {
   });
 });
 
-function tabHarness() {
+function tabHarness(initiallyVisible = true) {
   const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
   const latest = React.createRef<ReturnType<typeof useAdminOverview>>();
   function View() {
-    const overview = useAdminOverview();
+    const overview = useSessionOverview();
     React.useImperativeHandle(latest, () => overview);
     return null;
   }
-  const tree = (visible: boolean) => <QueryClientProvider client={client}>
-    <AdminTabSession>{visible && <View/>}</AdminTabSession>
-  </QueryClientProvider>;
-  const {rerender, unmount} = render(tree(true));
+  const tree = (visible: boolean) => {
+    mockPath = visible ? "/revamp/admin" : "/revamp/admin/users";
+    return <QueryClientProvider client={client}>
+      <AdminListSession>{visible && <View/>}</AdminListSession>
+    </QueryClientProvider>;
+  };
+  const {rerender, unmount} = render(tree(initiallyVisible));
   return {get current() {return latest.current!;}, show: (visible: boolean) => rerender(tree(visible)), unmount, client};
 }
 
 const funded = {campaignCkbShannons:75n, tippingCkbShannons:8n, assets:[],
   campaignHistory:null, tippingHistory:null, historyUnavailableReason:"", nativeOutpoints:{campaign:["a:0"], tipping:["b:1"]}};
+
+it("starts on first visit, finishes dependent reads off-tab and restores the selected period immediately", async () => {
+  const records = deferred<AdminCurrentSnapshot>();
+  jest.mocked(readAdminCurrentSnapshot).mockReturnValueOnce(records.promise);
+  jest.mocked(readAdminFunding).mockResolvedValue(funded);
+  jest.mocked(readAdminFundingSeries).mockResolvedValue([]);
+  const tab = tabHarness(false);
+  await act(async () => {});
+  expect(mockSigner!.getRecommendedAddressObj).not.toHaveBeenCalled();
+  expect(readAdminCurrentSnapshot).not.toHaveBeenCalled();
+  tab.show(true);
+  await waitFor(() => expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1));
+  act(() => tab.current.onPeriodChange("quarterly"));
+  tab.show(false);
+  await act(async () => records.resolve(snapshot));
+  await waitFor(() => expect(readAdminFundingSeries).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(tab.client.isFetching()).toBe(0));
+  for (let i = 0; i < 3; i++) {
+    tab.show(true);
+    expect(tab.current.period).toBe("quarterly");
+    expect(tab.current.metrics.data?.coverageNote).toBe("90 days");
+    expect(tab.current.funding.data?.historyStatus).toEqual({campaign:"success", tipping:"success"});
+    expect(tab.client.isFetching()).toBe(0);
+    tab.show(false);
+  }
+  expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(1);
+  expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1);
+  expect(readAdminFundingSeries).toHaveBeenCalledTimes(2);
+});
+
+it("resets the period and avoids preloading a replacement wallet while away", async () => {
+  const tab = tabHarness();
+  await waitFor(() => expect(tab.current.metrics.data).toEqual(metrics));
+  act(() => tab.current.onPeriodChange("yearly"));
+  tab.show(false);
+  mockSigner = signer("b");
+  mockSignerInfo = {signer: mockSigner};
+  tab.show(false);
+  await act(async () => {});
+  expect(mockSigner.getRecommendedAddressObj).not.toHaveBeenCalled();
+  tab.show(true);
+  expect(tab.current.period).toBe("weekly");
+  expect(tab.current.metrics.data).toBeNull();
+  await waitFor(() => expect(tab.current.access).toBe("denied"));
+  expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1);
+});
 
 it("reserves the metrics and balances on the first load and finishes a single scan across tab switches", async () => {
   const records = deferred<AdminCurrentSnapshot>();

@@ -1,5 +1,5 @@
-import {AdminTabSession} from "@/lib/revamp/admin-tab-session";
+import {AdminListSession} from "@/lib/revamp/admin-list-session";
 
 export default function AdminLayout({children}: {children: React.ReactNode}) {
-  return <AdminTabSession>{children}</AdminTabSession>;
+  return <AdminListSession>{children}</AdminListSession>;
 }

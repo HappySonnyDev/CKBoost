@@ -157,7 +157,14 @@ describe("Admin Overview presentation", () => {
   it("does not expose cached admin data while disconnected, checking, denied or access-error", () => {
     const props = fixture(), onConnect = jest.fn(), onRetry = jest.fn(); const {rerender} = render(<AdminOverview {...props} access="disconnected" onConnect={onConnect} />);
     fireEvent.click(screen.getByRole("button", {name: "Connect wallet"})); expect(onConnect).toHaveBeenCalledTimes(1); expect(screen.queryByText("Actual campaign")).not.toBeInTheDocument();
-    rerender(<AdminOverview {...props} access="checking" />); expect(screen.getByText("Checking administrator access…")).toBeInTheDocument(); expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    rerender(<AdminOverview {...props} access="checking" />);
+    expect(screen.getByText("Checking administrator access…")).toBeInTheDocument();
+    expect(screen.getByText("Platform Health").closest("[inert]")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByText("Actual campaign")).not.toBeInTheDocument();
+    expect(screen.queryByText("Campaign created")).not.toBeInTheDocument();
+    expect(screen.queryByText("Approve")).not.toBeInTheDocument();
+    expect(screen.queryByText("2")).not.toBeInTheDocument();
     rerender(<AdminOverview {...props} access="denied" onRetry={onRetry} />); expect(screen.getByText("Platform administrator access required")).toBeInTheDocument();
     rerender(<AdminOverview {...props} access="error" error="Cannot verify current role" onRetry={onRetry} />); fireEvent.click(screen.getByRole("button", {name: "Retry access"})); expect(onRetry).toHaveBeenCalledTimes(1);
   });

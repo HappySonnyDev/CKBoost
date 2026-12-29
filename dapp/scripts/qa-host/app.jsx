@@ -6,7 +6,7 @@ import {ccc} from "@ckb-ccc/connector-react";
 import {PendingTransactionProvider} from "@/lib/providers/pending-transaction-provider";
 import {RevampThemeProvider} from "@/components/revamp/theme";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
-import {AdminTabSession} from "@/lib/revamp/admin-tab-session";
+import {AdminListSession} from "@/lib/revamp/admin-list-session";
 import {ADMIN_NAVIGATION} from "@/lib/revamp/admin-navigation";
 import {DiscoveryProvider} from "@/lib/revamp/discovery-provider";
 import {ProtocolProvider} from "@/lib/providers/protocol-provider";
@@ -60,7 +60,7 @@ function App() {
   if (path === "/revamp") return <DiscoveryProvider>{content}</DiscoveryProvider>;
   if (path === "/revamp/leaderboard" || path === "/revamp/tipping") return content;
   return <ProtocolProvider readMode="current">
-    {ADMIN_NAVIGATION.some(tab => tab.href === path) ? <AdminTabSession>{content}</AdminTabSession> : content}
+    {ADMIN_NAVIGATION.some(tab => tab.href === path) ? <AdminListSession>{content}</AdminListSession> : content}
   </ProtocolProvider>;
 }
 const root = document.getElementById("app");
