@@ -1,5 +1,7 @@
 @import "tailwindcss/preflight.css";
-body {background:#10101c; color:#f6f5ff; font-family:"Cabinet Grotesk",sans-serif}
+body {background:#10101b; color:#f6f5ff; font-family:"Cabinet Grotesk",sans-serif}
+html[data-qa-initial-theme="light"] body:not(:has([data-ckboost-revamp])),
+body:has([data-ckboost-revamp][data-theme="light"]) {background:#f7f7fc; color:#141426}
 button:not(:disabled){cursor:pointer}
 .qa-missing {padding:48px; text-align:center}
 .qa-missing h1 {font-size:24px;margin-bottom:16px}

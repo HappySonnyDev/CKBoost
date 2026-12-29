@@ -73,6 +73,9 @@
 /* The primary column can become narrow again when the activity sidebar opens. */
 @container (width < 680px) {
   .panel th:not(:last-child), .panel td:not(:last-child) { padding-right: 8px; }
+  .typeColumn { width: 84px; }
+  .timeColumn { width: 112px; }
+  .actionColumn { width: 72px; }
 }
 @container (width < 480px) {
   .panel table, .panel tbody { display: block; }
@@ -104,6 +107,11 @@
 .activityList { list-style: none; margin: 0; padding: 0; min-width: 0; }
 .activityRow { display: flex; align-items: center; gap: 8px; min-height: 52px; padding-block: 8px; }
 a.activityRow:hover .eventDetails strong, a.activityRow:focus-visible .eventDetails strong { color: var(--ckb-text-link); text-decoration: underline; }
+/* Keep the title and supporting text in the same slots while the first read is pending. */
+.actionTable tr[aria-hidden] td:nth-child(2) strong > span,
+.activityList[aria-hidden] .eventDetails strong > span { width: 70%; }
+.actionTable tr[aria-hidden] td:nth-child(2) p > span,
+.activityList[aria-hidden] .eventDetails > span > span { width: 48%; }
 .eventIcon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 32px; width: 32px; height: 32px; border-radius: 16px; background: var(--ckb-brand-subtle); color: var(--ckb-text-primary); }
 .eventIcon[data-kind='tipping'] { background: var(--ckb-accent-subtle); }
 .eventIcon[data-kind='achievement'], .eventIcon[data-kind='reward'] { background: var(--ckb-status-warning-surface); }
@@ -114,7 +122,7 @@ a.activityRow:hover .eventDetails strong, a.activityRow:focus-visible .eventDeta
 .eventDetails { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .eventDetails strong { font-size: 14px; line-height: 20px; font-weight: 700; overflow-wrap: anywhere; }
 .eventDetails > span { color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
-.activityRow time { flex-shrink: 0; color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; max-width: 120px; text-align: right; }
+.activityTime { flex-shrink: 0; color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; max-width: 120px; text-align: right; }
 .dataNote, .unavailable { color: var(--ckb-text-muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; margin: 0; }
 .error { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 8px; color: var(--ckb-status-error-text); background: var(--ckb-status-error-surface); border-radius: 4px; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; margin: 0; }
 .error button { border: 0; padding: 0; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
@@ -123,9 +131,9 @@ a.activityRow:hover .eventDetails strong, a.activityRow:focus-visible .eventDeta
 .accessState { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; min-height: 60vh; padding-block: 32px; }
 .accessState h2 { font-size: 24px; line-height: 32px; font-weight: 700; margin: 0; }
 .accessState p { color: var(--ckb-text-secondary); font-size: 16px; line-height: 24px; margin: 0; }
-@media (max-width: 1199px) { .heroContent, .container { padding-inline: 32px; } .healthHeading { align-items: flex-start; flex-wrap: wrap; } .metrics { gap: 8px; } .metrics > div { padding-inline: 12px; } .columns { grid-template-columns: minmax(0, 1fr) 320px; } .activityRow { flex-wrap: wrap; } .activityRow time { margin-left: 40px; text-align: left; flex-basis: calc(100% - 40px); max-width: calc(100% - 40px); } }
-@media (max-width: 959px) { .columns { grid-template-columns: minmax(0, 1fr); } .activityPanel { min-height: 0; } .activityRow { flex-wrap: nowrap; } .activityRow time { margin-left: 0; flex-basis: auto; max-width: 160px; } }
-@media (max-width: 599px) { .heroContent, .container { padding-inline: 16px; } .heroContent { gap: 12px; } .rabbit { display: none; } .heroTitles { position: relative; z-index: 1; max-width: 100%; } .main .tabs a, .tabs > span { padding-inline: 12px; } .healthHeading { flex-direction: column; align-items: stretch; } .periods { width: 100%; flex-shrink: 1; } .periods button { flex: 1; padding-inline: 8px; } .metrics, .fundingCards { grid-template-columns: minmax(0, 1fr); } .metrics dd { justify-content: space-between; } .activityRow { flex-wrap: wrap; } .activityRow time { margin-left: 40px; text-align: left; flex-basis: calc(100% - 40px); max-width: calc(100% - 40px); } }
+@media (max-width: 1199px) { .heroContent, .container { padding-inline: 32px; } .healthHeading { align-items: flex-start; flex-wrap: wrap; } .metrics { gap: 8px; } .metrics > div { padding-inline: 12px; } .columns { grid-template-columns: minmax(0, 1fr) 320px; } .activityRow { flex-wrap: wrap; } .activityTime { margin-left: 40px; text-align: left; flex-basis: calc(100% - 40px); max-width: calc(100% - 40px); } }
+@media (max-width: 959px) { .columns { grid-template-columns: minmax(0, 1fr); } .activityPanel { min-height: 0; } .activityRow { flex-wrap: nowrap; } .activityTime { margin-left: 0; flex-basis: auto; max-width: 160px; } }
+@media (max-width: 599px) { .heroContent, .container { padding-inline: 16px; } .heroContent { gap: 12px; } .rabbit { display: none; } .heroTitles { position: relative; z-index: 1; max-width: 100%; } .main .tabs a, .tabs > span { padding-inline: 12px; } .healthHeading { flex-direction: column; align-items: stretch; } .periods { width: 100%; flex-shrink: 1; } .periods button { flex: 1; padding-inline: 8px; } .metrics, .fundingCards { grid-template-columns: minmax(0, 1fr); } .metrics dd { justify-content: space-between; } .activityRow { flex-wrap: wrap; } .activityTime { margin-left: 40px; text-align: left; flex-basis: calc(100% - 40px); max-width: calc(100% - 40px); } }
 @media (max-width: 599px) {
   .periods button:nth-child(n) { min-width: 0; }
   .hero, .heroContent { height: auto; min-height: 147px; }
@@ -138,7 +146,7 @@ a.activityRow:hover .eventDetails strong, a.activityRow:focus-visible .eventDeta
   --right-fade: 0px;
   mask-image: linear-gradient(to right, transparent, black var(--left-fade), black calc(100% - var(--right-fade)), transparent);
 }
-.actionTable { composes: mobileCards from "./admin-panel.module.css"; min-width: 680px; }
+.actionTable { composes: mobileCards from "./admin-panel.module.css"; }
 @media (min-width: 960px) {
   /* Let the three left panels determine the row height, even with a long feed. */
   .activityPanel { align-self: stretch; contain: size; min-height: 0; }
@@ -182,3 +190,5 @@ a.activityRow:hover .eventDetails strong, a.activityRow:focus-visible .eventDeta
 }
 .tabs[data-left] { --left-fade: 16px; }
 .tabs[data-right] { --right-fade: 16px; }
+
+.statusLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }

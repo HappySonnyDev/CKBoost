@@ -1,10 +1,12 @@
 import type { ReactNode } from "react";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ccc } from "@ckb-ccc/connector-react";
 import { ProtocolData } from "ssri-ckboost/types";
 import { readHeaderPointsBalance, useHeaderAccount, type HeaderAccountScope } from "../use-header-account";
+import { AdminTabSession } from "../admin-tab-session";
 
+jest.mock("next/navigation", () => ({usePathname: () => "/revamp/admin"}));
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {
   Address: {fromScript: (script:unknown) => ({script})}, useSigner: jest.fn(), useCcc: jest.fn(), hexFrom: (value: string) => value,
   bytesFrom: (value: string) => Uint8Array.from(Buffer.from(value.slice(2), "hex")),
@@ -60,6 +62,43 @@ beforeEach(() => {jest.clearAllMocks();jest.spyOn(ProtocolData,"decode").mockImp
 afterEach(() => {clients.splice(0).forEach(query => query.clear());});
 
 describe("lean header account", () => {
+  it("keeps the first header frame across admin tabs only for the same protocol and wallet session", async () => {
+    const first = wallet(), second = wallet(ownerB, "walletbbbb");
+    const rpc = client([points(5n), points(8n, ownerB)]);
+    let replaced!: () => void;
+    Object.assign(first.signer, {onReplaced: (callback: () => void) => { replaced = callback; }});
+    connected(first.signer, rpc);
+    const queries = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    clients.push(queries);
+    const cell = protocol();
+    function Header({current}: {current: ccc.Cell}) {
+      const {displayAddress, points} = useHeaderAccount({protocolCell: current});
+      return <span>{displayAddress ?? "Wallet"} / {points?.toString() ?? "Loading"}</span>;
+    }
+    const tab = (name: string, current = cell) => <QueryClientProvider client={queries}>
+      <AdminTabSession>{name && <Header key={name} current={current} />}</AdminTabSession>
+    </QueryClientProvider>;
+    const view = render(tab("overview"));
+    await view.findByText("ckt1...aaaa / 5");
+    const pending = deferred<ccc.Address>();
+    jest.mocked(first.signer.getRecommendedAddressObj).mockReturnValueOnce(pending.promise);
+    view.rerender(tab("users"));
+    expect(view.container.textContent).toBe("ckt1...aaaa / 5");
+    view.rerender(tab("campaigns", protocol(hash("e"))));
+    expect(view.container.textContent).toBe("Wallet / Loading");
+    await view.findByText("ckt1...aaaa / 0");
+    view.rerender(tab("tipping"));
+    await view.findByText("ckt1...aaaa / 5");
+    view.rerender(tab(""));
+    act(() => replaced());
+    jest.mocked(first.signer.getRecommendedAddressObj).mockResolvedValue(second.address as ccc.Address);
+    view.rerender(tab("overview"));
+    expect(view.container.textContent).toBe("Wallet / Loading");
+    await view.findByText("ckt1...bbbb / 8");
+    await act(async () => pending.resolve(first.address as ccc.Address));
+    expect(view.container.textContent).toBe("ckt1...bbbb / 8");
+  });
+
   it("refreshes confirmed Points without invalidating the open wallet identity", async () => {
     const cells = [points(1n)];
     connected(wallet().signer, client(cells));

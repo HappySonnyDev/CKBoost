@@ -39,7 +39,7 @@ if (preview) {
   // to application components or contracts from another worktree task.
   mkdirSync(source,{recursive:true});
   if(existsSync(join(here,"storage/proposal.mjs"))) {mkdirSync(join(source,"storage"),{recursive:true});copyFileSync(join(here,"storage/proposal.mjs"),join(source,"storage/proposal.mjs"));}
-  for (const file of ["app.jsx","history.mjs","resolve.mjs","storage/avatar.mjs","navigation.jsx","site.css","index.html","runtime.mjs","public-runtime.json","storage/client.mjs","storage/event.mjs","storage/function.mjs",
+  for (const file of ["app.jsx","history.mjs","resolve.mjs","storage/avatar.mjs","navigation.jsx","site.css","index.html","public-preload.mjs","runtime.mjs","public-runtime.json","storage/client.mjs","storage/event.mjs","storage/function.mjs",
     "storage/legacy.mjs","storage/legacy-store.mjs","storage/relay-client.mjs","storage/tipping-social.mjs","storage/social-schema.mjs","storage/social-chain.mjs","release-scope.mjs"]) {
     mkdirSync(dirname(join(source,file)),{recursive:true});
     copyFileSync(join(here,file),join(source,file));
@@ -145,8 +145,8 @@ if (!javascript?.includes("/api/qa/profile-signer") || !javascript.includes("/ap
 }
 if(inputs.some(i=>!i.startsWith("qa:") && /(\.qa-local\/|\/deployments\.json|\/isolated-runtime\.mjs|\/nostr-provider\.tsx|\/testnet-setup\/|\/testnet-.*-upgrade\/)/.test(i))) throw Error("Non-QA dependency in site");
 const version = createHash("sha256");
-const preload = read(hosted("public-preload.mjs")) +
-  "\npreloadPublicPage("+JSON.stringify(getIsolatedRuntime().rpcUrl)+","+JSON.stringify(pages)+");\n";
+const preload = "(() => {\n" + read(hosted("public-preload.mjs")) +
+  "\npreloadPublicPage("+JSON.stringify(getIsolatedRuntime().rpcUrl)+","+JSON.stringify(pages)+");\n})();\n";
 writeFileSync(join(web,"public-preload.js"),preload);
 version.update(preload);
 for(const file of app.outputFiles) {

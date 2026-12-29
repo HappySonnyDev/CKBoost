@@ -235,11 +235,34 @@ function metric(timestamps: readonly number[], now: number, days: number): Admin
 function comparedCounts(value: number, previous: number): AdminMetric {
   return {value, deltaPercent: previous > 0 ? (value - previous) * 100 / previous : null};
 }
+
+// Registration and participation independently verify the same creation
+// transactions. Keep completed reads only for this scan. The shared request
+// pool coalesces in-flight reads while each caller keeps its own deadline.
+function userTransactions(scope: ProfileReadScope) {
+  const completed = new Map<ccc.Hex, Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>>();
+  return async (id: ccc.Hex, signal?: AbortSignal) => {
+    if (signal?.aborted) throw discoveryAbortError();
+    const cached = completed.get(id);
+    if (cached) return cached;
+    const result = await request(scope, `transaction:${id}`, () => scope.client.getTransactionNoCache(id), signal);
+    if (result?.status === "committed" && result.blockHash && result.blockNumber != null && result.transaction.hash() === id) {
+      completed.set(id, result);
+    }
+    return result;
+  };
+}
+type ReadUserTransaction = ReturnType<typeof userTransactions>;
+
+export function readAdminUserBirth(scope: ProfileReadScope, userCell: ccc.Cell, signal?: AbortSignal): Promise<number> {
+  return verifyUserBirth(scope, userCell, userTransactions(scope), signal);
+}
+
 /** Prove a live User type's birth, not its latest update block. Every parent is
  * loaded from its canonical transaction; the full type must be absent in inputs.
  * TypeID recomputation additionally prevents an indexer update from masquerading
  * as creation even when its claimed ascending history is incomplete. */
-export async function readAdminUserBirth(scope: ProfileReadScope, userCell: ccc.Cell, signal?: AbortSignal): Promise<number> {
+async function verifyUserBirth(scope: ProfileReadScope, userCell: ccc.Cell, transaction: ReadUserTransaction, signal?: AbortSignal): Promise<number> {
   assertAdmin(scope);
   const userCode = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
   const id = scopedId(userCell, userCode, scope), type = userCell.cellOutput.type;
@@ -248,7 +271,7 @@ export async function readAdminUserBirth(scope: ProfileReadScope, userCell: ccc.
   const page = await request(scope, `birth-index:${type.hash()}`, () => scope.client.findTransactionsPaged({script: type, scriptType: "type", scriptSearchMode: "exact", groupByTransaction: true}, "asc", 1), signal);
   const first = page.transactions[0];
   if (!first || page.transactions.length !== 1) throw new Error("The User type creation transaction could not be located.");
-  const response = await request(scope, `transaction:${first.txHash}`, () => scope.client.getTransactionNoCache(first.txHash), signal);
+  const response = await transaction(first.txHash, signal);
   if (!response || response.status !== "committed" || response.blockNumber == null || !response.blockHash ||
       response.transaction.hash().toLowerCase() !== first.txHash.toLowerCase() || response.blockNumber !== first.blockNumber)
     throw new Error("The User creation transaction is not confirmed canonical evidence.");
@@ -259,7 +282,7 @@ export async function readAdminUserBirth(scope: ProfileReadScope, userCell: ccc.
   if (!first.cells.some(cell => !cell.isInput && cell.cellIndex === BigInt(outputIndex)) || !tx.outputs[outputIndex].lock.eq(userCell.cellOutput.lock) || ccc.hashTypeId(tx.inputs[0], outputIndex).toLowerCase() !== id) throw new Error("The historical User type does not prove creation for this wallet.");
   UserData.decode(tx.outputsData[outputIndex]);
   await Promise.all(tx.inputs.map(async input => {
-    const parent = await request(scope, `transaction:${input.previousOutput.txHash}`, () => scope.client.getTransactionNoCache(input.previousOutput.txHash), signal);
+    const parent = await transaction(input.previousOutput.txHash, signal);
     if (!parent || parent.status !== "committed" || parent.transaction.hash().toLowerCase() !== input.previousOutput.txHash.toLowerCase())
       throw new Error("A registration input parent could not be verified.");
     const output = parent.transaction.outputs[Number(input.previousOutput.index)];
@@ -273,10 +296,21 @@ export async function readAdminUserBirth(scope: ProfileReadScope, userCell: ccc.
   return milliseconds;
 }
 
+type Participation = {at: number; wallet: ccc.Hex};
+function participantMetric(events: Participation[], now: number, days: number): AdminMetric {
+  const current = new Set<string>(), previous = new Set<string>();
+  const start = now - days * 86_400_000, priorStart = start - days * 86_400_000;
+  for (const {at, wallet} of events) {
+    if (at >= start && at <= now) current.add(wallet);
+    else if (at >= priorStart && at < start) previous.add(wallet);
+  }
+  return comparedCounts(current.size, previous.size);
+}
+
 /** User cells hold mutable submissions. Replay every transition for each live
  * type from Type ID creation to the exact current outpoint. Block times place
  * submissions and edits in their windows; withdrawal is not a new submission. */
-async function readQuestParticipants(scope: ProfileReadScope, cells: ccc.Cell[], days: number, now: number, signal: AbortSignal): Promise<AdminMetric> {
+async function readQuestParticipants(scope: ProfileReadScope, cells: ccc.Cell[], transaction: ReadUserTransaction, signal: AbortSignal): Promise<Participation[]> {
   const {client} = scope;
   const tip = await request(scope, "participant-tip", () => client.getTipHeader(), signal);
   const height = tip.number - 5n;
@@ -284,8 +318,7 @@ async function readQuestParticipants(scope: ProfileReadScope, cells: ccc.Cell[],
   const anchor = await request(scope, `participant-anchor:${height}`, () => client.getHeaderByNumberNoCache(height), signal);
   if (!anchor?.hash || anchor.number !== height) throw new Error("Missing participation history anchor.");
   const code = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
-  const current = new Set<string>(), previous = new Set<string>();
-  const start = now - days * 86_400_000, priorStart = start - days * 86_400_000;
+  const events: Participation[] = [];
   const maxTransactions = 120;
   let remaining = maxTransactions, index = 0;
   await Promise.all(Array.from({length: Math.min(4, cells.length)}, async () => {
@@ -302,7 +335,7 @@ async function readQuestParticipants(scope: ProfileReadScope, cells: ccc.Cell[],
       for (const row of transactions) {
         if (signal.aborted) throw discoveryAbortError();
         const [response, header] = await Promise.all([
-          request(scope, `transaction:${row.txHash}`, () => client.getTransactionNoCache(row.txHash), signal),
+          transaction(row.txHash, signal),
           request(scope, `header:${row.blockNumber}`, () => client.getHeaderByNumberNoCache(row.blockNumber), signal),
         ]);
         const time = Number(header?.timestamp);
@@ -326,16 +359,16 @@ async function readQuestParticipants(scope: ProfileReadScope, cells: ccc.Cell[],
         last = ccc.OutPoint.from({txHash: row.txHash, index: output});
         lastData = tx.outputsData[output];
         const updated = new Map<string, {at: number; content: string}>();
+        let participated = false;
         for (const record of UserData.decode(lastData).submission_records) {
           const key = `${hash(record.campaign_type_id)}:${record.quest_id}`;
           const at = profileTimestamp(record.submission_timestamp), content = record.submission_content;
           if (!at || updated.has(key)) throw new Error("Unverifiable submission record.");
           updated.set(key, {at, content});
           const old = answers.get(key);
-          if (old?.at === at && old.content === content) continue;
-          if (time >= start && time <= now) current.add(lock.hash());
-          else if (time >= priorStart && time < start) previous.add(lock.hash());
+          if (old?.at !== at || old.content !== content) participated = true;
         }
+        if (participated) events.push({at: time, wallet: lock.hash()});
         answers = updated;
       }
       if (!last?.eq(cell.outPoint) || lastData !== cell.outputData) throw new Error("Participation history is stale or incomplete.");
@@ -343,10 +376,10 @@ async function readQuestParticipants(scope: ProfileReadScope, cells: ccc.Cell[],
   }));
   const verified = await request(scope, `verify-participants:${height}`, () => client.getHeaderByNumberNoCache(height), signal);
   if (verified?.number !== height || verified.hash !== anchor.hash) throw new Error("Participation history changed during the read.");
-  return comparedCounts(current.size, previous.size);
+  return events;
 }
 
-async function readRegistrations(scope: ProfileReadScope, cells: ccc.Cell[], period: AdminPeriod, now: number, signal: AbortSignal) {
+async function readRegistrations(scope: ProfileReadScope, cells: ccc.Cell[], transaction: ReadUserTransaction, signal: AbortSignal) {
   const userCode = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
   const births = new Map<string, number>();
   const profiles: AdminRegistration[] = [];
@@ -354,42 +387,63 @@ async function readRegistrations(scope: ProfileReadScope, cells: ccc.Cell[], per
   await Promise.all(Array.from({length: Math.min(4, cells.length)}, async () => {
     while (index < cells.length) {
       if (signal.aborted) throw discoveryAbortError();
-      const cell = cells[index++], at = await readAdminUserBirth(scope, cell, signal), lockHash = cell.cellOutput.lock.hash();
+      const cell = cells[index++], at = await verifyUserBirth(scope, cell, transaction, signal), lockHash = cell.cellOutput.lock.hash();
       births.set(lockHash, Math.min(births.get(lockHash) ?? Infinity, at));
       profiles.push({userId: scopedId(cell, userCode, scope)!, typeHash: cell.cellOutput.type!.hash(), at,
         name: getLatestDisplayName(UserData.decode(cell.outputData).profile_data) ?? null});
     }
   }));
-  return {profiles, count: metric([...births.values()], now, ADMIN_PERIOD_DAYS[period])};
+  return {profiles, births: [...births.values()]};
 }
-export async function readAdminOverviewMetrics(scope: ProfileReadScope, snapshot: AdminCurrentSnapshot, period: AdminPeriod, signal?: AbortSignal, now = Date.now()): Promise<AdminOverviewMetrics> {
-  assertSnapshot(scope, snapshot);
-  if (!(period in ADMIN_PERIOD_DAYS) || !Number.isSafeInteger(now)) throw new Error("Invalid overview period.");
-  const creationTimes = snapshot.campaigns.map(record => profileTimestamp(record.data.created_at));
-  const campaignsCreated = creationTimes.some(time => time === null) ? {value: null, deltaPercent: null, unavailableReason: "Some campaign creation timestamps are unavailable.", retryable: false} : metric(creationTimes as number[], now, ADMIN_PERIOD_DAYS[period]);
 
-  let newUsers: AdminMetric = {value: null, deltaPercent: null};
-  let questParticipants: AdminMetric = {value: null, deltaPercent: null, retryable: true,
-    unavailableReason: "Submissions can be edited or deleted. Complete confirmed submission history could not be verified."};
-  let registrations: AdminRegistration[] | undefined;
+export function overviewCoverageNote(period: AdminPeriod) {
+  const days = ADMIN_PERIOD_DAYS[period];
+  return `Rolling ${days} days versus the preceding equal window. Live profiles only. Each wallet counts once for first registration and once per period for confirmed quest submissions or edits, including withdrawn answers. Campaigns use created_at. Deleted profiles/campaigns are excluded.`;
+}
+
+/** The historical proofs are independent of the selected rolling window. */
+export async function readAdminOverviewMetrics(scope: ProfileReadScope, snapshot: AdminCurrentSnapshot, signal?: AbortSignal, now = Date.now()): Promise<Record<AdminPeriod, AdminOverviewMetrics>> {
+  assertSnapshot(scope, snapshot);
+  if (!Number.isSafeInteger(now)) throw new Error("Invalid overview timestamp.");
+  const creationTimes = snapshot.campaigns.map(record => profileTimestamp(record.data.created_at));
+  let users: Awaited<ReturnType<typeof readRegistrations>> | undefined;
+  let events: Participation[] | undefined;
+  let registrationError: string | undefined;
   try {
     const userCode = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
     const cells = await withProfileDeadline(active => typedCells(scope, userCode, active), signal, 10_000);
     if (cells.length > ADMIN_BIRTH_MAX_PROFILES) throw new Error("Registration proof exceeds the current 40-profile request budget.");
     if (new Set(cells.map(cell => cell.cellOutput.type!.hash())).size !== cells.length) throw new Error("The current registration query contains duplicate User type identities.");
+    const transaction = userTransactions(scope);
+    // Both branches share four RPC slots with funding history. Allow the same
+    // budget in parallel, leaving time for wallet checks within the 45s limit.
     const [births, participants] = await Promise.allSettled([
-      withProfileDeadline(active => readRegistrations(scope, cells, period, now, active), signal, 15_000),
-      cells.length ? withProfileDeadline(active => readQuestParticipants(scope, cells, ADMIN_PERIOD_DAYS[period], now, active), signal, 25_000) : comparedCounts(0,0),
+      withProfileDeadline(active => readRegistrations(scope, cells, transaction, active), signal, 30_000),
+      cells.length ? withProfileDeadline(active => readQuestParticipants(scope, cells, transaction, active), signal, 30_000) : [],
     ]);
-    if (participants.status === "fulfilled") questParticipants = participants.value;
+    if (participants.status === "fulfilled") events = participants.value;
     if (births.status === "rejected") throw births.reason;
-    registrations = births.value.profiles;
-    newUsers = births.value.count;
+    users = births.value;
   } catch (error) {
-    if (signal?.aborted) throw discoveryAbortError();
-    newUsers.unavailableReason = error instanceof Error ? error.message : "Verified registration history is unavailable.";
-    newUsers.retryable = true;
+    registrationError = error instanceof Error ? error.message : "Verified registration history is unavailable.";
   }
-  return {newUsers, registrations, campaignsCreated, questParticipants,
-    coverageNote: `Rolling ${ADMIN_PERIOD_DAYS[period]} days versus the preceding equal window. Live profiles only. Each wallet counts once for first registration and once per period for confirmed quest submissions or edits, including withdrawn answers. Campaigns use created_at. Deleted profiles/campaigns are excluded.`};
+  if (signal?.aborted) throw discoveryAbortError();
+  function summarize(period: AdminPeriod): AdminOverviewMetrics {
+    const days = ADMIN_PERIOD_DAYS[period];
+    return {
+      newUsers: users ? metric(users.births, now, days) : {
+        value: null, deltaPercent: null, retryable: true, unavailableReason: registrationError,
+      },
+      registrations: users?.profiles,
+      campaignsCreated: creationTimes.every(time => time !== null) ? metric(creationTimes, now, days) : {
+        value: null, deltaPercent: null, unavailableReason: "Some campaign creation timestamps are unavailable.", retryable: false,
+      },
+      questParticipants: events ? participantMetric(events, now, days) : {
+        value: null, deltaPercent: null, retryable: true,
+        unavailableReason: "Submissions can be edited or deleted. Complete confirmed submission history could not be verified.",
+      },
+      coverageNote: overviewCoverageNote(period),
+    };
+  }
+  return {weekly: summarize("weekly"), quarterly: summarize("quarterly"), yearly: summarize("yearly")};
 }

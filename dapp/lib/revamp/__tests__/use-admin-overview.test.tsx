@@ -1,5 +1,5 @@
 import React from "react";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ccc } from "@ckb-ccc/connector-react";
 import { ConnectedTypeID, TippingData } from "ssri-ckboost/types";
@@ -7,10 +7,12 @@ import { adminUsersFixture } from "./admin-users-fixtures";
 import { readAdminRegistry } from "../admin-registry-service";
 import { readAdminAchievements, type AdminAchievement } from "../admin-rewards-model";
 import { readAdminTipCapability } from "../admin-tipping-capability";
+import { AdminTabSession } from "../admin-tab-session";
 import { useAdminOverview } from "../use-admin-overview";
 import { makeProfileReadScope, type ProfileReadScope } from "../profile-model";
 import { adminNeedActions, adminRecordedActivity, readAdminCurrentSnapshot, readAdminFunding, readAdminFundingSeries, readAdminOverviewMetrics, type AdminCurrentSnapshot, type AdminOverviewMetrics } from "../admin-overview-model";
 
+jest.mock("next/navigation", () => ({usePathname: () => "/revamp/admin"}));
 let mockSigner: ccc.Signer | undefined, mockSignerInfo: object | undefined;
 let mockWalletClient: object = {}, mockProtocolCell: unknown;
 const mockClient = {addressPrefix: "ckt"}, mockOpen = jest.fn(), mockRefresh = jest.fn().mockResolvedValue(undefined);
@@ -26,6 +28,9 @@ jest.mock("../profile-model", () => ({...jest.requireActual("../profile-model"),
 jest.mock("../admin-overview-model", () => ({...jest.requireActual("../admin-overview-model"), readAdminCurrentSnapshot: jest.fn(), readAdminFunding: jest.fn(), readAdminFundingSeries:jest.fn(), readAdminOverviewMetrics: jest.fn(), adminNeedActions: jest.fn(), adminRecordedActivity: jest.fn()}));
 const snapshot = {protocolTypeHash: h("2"), campaigns: [], tippings: []} satisfies AdminCurrentSnapshot;
 const metrics = {newUsers: {value: null, deltaPercent: null}, campaignsCreated: {value: 0, deltaPercent: null}, questParticipants: {value: null, deltaPercent: null}, coverageNote: "Current records; not a complete historical ledger."} satisfies AdminOverviewMetrics;
+function periods(weekly: AdminOverviewMetrics = metrics) {
+  return {weekly, quarterly: {...weekly, coverageNote: "90 days"}, yearly: {...weekly, coverageNote: "365 days"}};
+}
 function deferred<T>() {let resolve!: (value: T) => void; const promise = new Promise<T>(yes => {resolve = yes;}); return {promise, resolve};}
 function signer(letter: string) {return {getRecommendedAddressObj: jest.fn().mockResolvedValue({script: {hash: () => h(letter)}, toString: () => `ckt-${letter}`})} as unknown as ccc.Signer;}
 function setup() {
@@ -45,7 +50,7 @@ beforeEach(() => {
   jest.mocked(adminNeedActions).mockReturnValue([{id: "actual-campaign", type: "campaign", title: "Needs review", description: "Not approved", at: 1700000000000, actionLabel: "Review", href: "/campaign-admin/actual"}]);
   jest.mocked(adminRecordedActivity).mockReturnValue([{id: "actual-record", kind: "campaign", title: "Actual update", description: "Recorded timestamp", at: 1700000000000}]);
   jest.mocked(readAdminFunding).mockResolvedValue({campaignCkbShannons: 0n, tippingCkbShannons: 0n, assets: [], campaignHistory: null, tippingHistory: null, historyUnavailableReason: "History unavailable"});
-  jest.mocked(readAdminOverviewMetrics).mockResolvedValue(metrics);
+  jest.mocked(readAdminOverviewMetrics).mockResolvedValue(periods());
 });
 
 it("keeps activity links on a failed badge scan, retries just that scan and drops them on disconnect", async () => {
@@ -55,8 +60,8 @@ it("keeps activity links on a failed badge scan, retries just that scan and drop
     scope.protocol.protocol_config.achievement_type_hashes = [h("d")];
     return scope;
   });
-  jest.mocked(readAdminOverviewMetrics).mockResolvedValue({...metrics,
-    registrations: [{userId:h("1"),typeHash:h("3"),name:"QA member",at:1700000000001}]});
+  jest.mocked(readAdminOverviewMetrics).mockResolvedValue(periods({...metrics,
+    registrations: [{userId:h("1"),typeHash:h("3"),name:"QA member",at:1700000000001}]}));
   jest.mocked(readAdminAchievements).mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce([
     {title:"First submission",claims:[{id:"claim",receiverTypeHash:h("3"),grantedAt:1700000000002}]} as AdminAchievement,
   ]);
@@ -185,22 +190,19 @@ describe("Admin overview authorization and independent data", () => {
     expect(result.current.funding.error).toBeNull();
   });
   it("shows current records and funding before slow historical proof completes", async () => {
-    const slow = deferred<AdminOverviewMetrics>(); jest.mocked(readAdminOverviewMetrics).mockReturnValue(slow.promise);
+    const slow = deferred<ReturnType<typeof periods>>(); jest.mocked(readAdminOverviewMetrics).mockReturnValue(slow.promise);
     const {result} = setup(); await waitFor(() => expect(result.current.funding.data?.campaignCkbShannons).toBe(0n));
     expect(result.current.access).toBe("allowed"); expect(result.current.actions.data).toHaveLength(1); expect(result.current.activity.data).toHaveLength(1);
     expect(result.current.metrics.loading).toBe(true); expect(result.current.metrics.data).toBeNull();
-    await act(async () => slow.resolve(metrics)); await waitFor(() => expect(result.current.metrics.data).toEqual(metrics));
+    await act(async () => slow.resolve(periods())); await waitFor(() => expect(result.current.metrics.data).toEqual(metrics));
   });
-  it("changing only period reloads metrics without reloading current funding or records", async () => {
+  it("changes the rolling period locally without reloading any history", async () => {
     const {result} = setup(); await waitFor(() => expect(result.current.metrics.data).toEqual(metrics));
     act(() => result.current.onPeriodChange("quarterly"));
-    await waitFor(() => expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(2));
-    expect(result.current.period).toBe("quarterly");
-    expect(jest.mocked(readAdminOverviewMetrics).mock.calls[1][2]).toBe("quarterly");
+    expect(result.current.metrics.data?.coverageNote).toBe("90 days");
     act(() => result.current.onPeriodChange("yearly"));
-    await waitFor(() => expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(3));
-    expect(result.current.period).toBe("yearly");
-    expect(jest.mocked(readAdminOverviewMetrics).mock.calls.map(call=>call[2])).toEqual(["weekly","quarterly","yearly"]);
+    expect(result.current.metrics.data?.coverageNote).toBe("365 days");
+    expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(result.current.funding.data?.campaignCkbShannons).toBe(0n));
     expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1); expect(readAdminFunding).toHaveBeenCalledTimes(1);
   });
@@ -241,4 +243,138 @@ describe("Admin overview authorization and independent data", () => {
     expect(result.current.actions.data).toBeNull(); expect(result.current.funding.data).toBeNull(); expect(result.current.metrics.data).toBeNull();
     expect(readAdminFunding).not.toHaveBeenCalled(); expect(readAdminOverviewMetrics).not.toHaveBeenCalled();
   });
+});
+
+function tabHarness() {
+  const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+  const latest = React.createRef<ReturnType<typeof useAdminOverview>>();
+  function View() {
+    const overview = useAdminOverview();
+    React.useImperativeHandle(latest, () => overview);
+    return null;
+  }
+  const tree = (visible: boolean) => <QueryClientProvider client={client}>
+    <AdminTabSession>{visible && <View/>}</AdminTabSession>
+  </QueryClientProvider>;
+  const {rerender, unmount} = render(tree(true));
+  return {get current() {return latest.current!;}, show: (visible: boolean) => rerender(tree(visible)), unmount, client};
+}
+
+const funded = {campaignCkbShannons:75n, tippingCkbShannons:8n, assets:[],
+  campaignHistory:null, tippingHistory:null, historyUnavailableReason:"", nativeOutpoints:{campaign:["a:0"], tipping:["b:1"]}};
+
+it("reserves the metrics and balances on the first load and finishes a single scan across tab switches", async () => {
+  const records = deferred<AdminCurrentSnapshot>();
+  const slow = deferred<ReturnType<typeof periods>>();
+  jest.mocked(readAdminCurrentSnapshot).mockReturnValueOnce(records.promise);
+  jest.mocked(readAdminOverviewMetrics).mockReturnValueOnce(slow.promise);
+  const tab = tabHarness();
+  await waitFor(() => expect(tab.current.access).toBe("allowed"));
+  expect(tab.current.metrics.loading).toBe(true);
+  expect(tab.current.funding.loading).toBe(true);
+  await act(async () => records.resolve(snapshot));
+  await waitFor(() => expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(1));
+  tab.show(false);
+  const signal = jest.mocked(readAdminOverviewMetrics).mock.calls[0][2];
+  expect(signal?.aborted).toBe(false);
+  tab.show(true);
+  expect(tab.current.access).toBe("allowed");
+  await act(async () => slow.resolve(periods()));
+  await waitFor(() => expect(tab.current.metrics.data).toEqual(metrics));
+  tab.show(false);
+  tab.show(true);
+  expect(tab.current.metrics.loading).toBe(false);
+  expect(tab.current.metrics.data).toEqual(metrics);
+  expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(1);
+  expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1);
+  expect(readAdminFunding).toHaveBeenCalledTimes(1);
+});
+
+it("cancels the departed session's pending reads when a wallet changes on another tab", async () => {
+  let replaced!: () => void;
+  mockSigner!.onReplaced = jest.fn(callback => {replaced = callback; return () => {};});
+  jest.mocked(readAdminOverviewMetrics).mockReturnValueOnce(deferred<ReturnType<typeof periods>>().promise);
+  const tab = tabHarness();
+  await waitFor(() => expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(1));
+  const signal = jest.mocked(readAdminOverviewMetrics).mock.calls[0][2];
+  tab.show(false);
+  mockSigner!.getRecommendedAddressObj = signer("b").getRecommendedAddressObj;
+  await act(async () => replaced());
+  expect(signal?.aborted).toBe(true);
+  tab.show(true);
+  expect(tab.current.actions.data).toBeNull();
+  await waitFor(() => expect(tab.current.access).toBe("denied"));
+  expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1);
+});
+
+it("keeps verified history during a fresh snapshot read and only replays a changed pool", async () => {
+  jest.mocked(readAdminFunding).mockResolvedValue(funded);
+  jest.mocked(readAdminFundingSeries).mockResolvedValue([]);
+  const tab = tabHarness();
+  await waitFor(() => expect(tab.current.funding.data?.historyStatus).toEqual({campaign:"success", tipping:"success"}));
+  const now = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(now + 31_000);
+  try {
+    tab.show(false);
+    tab.show(true);
+    expect(tab.current.metrics.loading).toBe(false);
+    expect(tab.current.funding.loading).toBe(false);
+    expect(tab.current.actions.loading).toBe(false);
+    await waitFor(() => expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(tab.client.isFetching()).toBe(0));
+    expect(readAdminFunding).toHaveBeenCalledTimes(2);
+    expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(1);
+    expect(readAdminFundingSeries).toHaveBeenCalledTimes(2);
+    jest.mocked(readAdminFunding).mockResolvedValue({...funded,nativeOutpoints:{campaign:["c:0"],tipping:["b:1"]}});
+    act(() => tab.current.onRetryFunding());
+    await waitFor(() => expect(readAdminFundingSeries).toHaveBeenCalledTimes(3));
+    expect(jest.mocked(readAdminFundingSeries).mock.calls[2][3]).toBe("campaign");
+    expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(1);
+  } finally {clock.mockRestore();}
+});
+
+it("recovers both registration metrics and activity with a single targeted retry", async () => {
+  jest.mocked(readAdminOverviewMetrics).mockResolvedValueOnce(periods({...metrics,
+    newUsers:{value:null, deltaPercent:null, retryable:true, unavailableReason:"The profile request timed out."}}))
+    .mockResolvedValueOnce(periods({...metrics, newUsers:{value:1,deltaPercent:null},
+      registrations:[{userId:h("1"),typeHash:h("3"),name:"Member",at:1700000000001}]}));
+  const {result} = setup();
+  await waitFor(() => expect(result.current.activity.error).toMatch(/registration history timed out/i));
+  expect(result.current.activity.data?.[0].kind).toBe("campaign");
+  act(() => { result.current.onRetryActivity(); result.current.onRetryMetrics(); });
+  await waitFor(() => expect(result.current.activity.data?.[0].kind).toBe("user"));
+  expect(result.current.activity.error).toBeNull();
+  expect(result.current.metrics.data?.newUsers.value).toBe(1);
+  expect(readAdminOverviewMetrics).toHaveBeenCalledTimes(2);
+  expect(readAdminCurrentSnapshot).toHaveBeenCalledTimes(1);
+  expect(readAdminFunding).toHaveBeenCalledTimes(1);
+});
+
+it("retries a failed series even when its funding outpoints did not change", async () => {
+  jest.mocked(readAdminFunding).mockResolvedValue(funded);
+  jest.mocked(readAdminFundingSeries).mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValue([]);
+  const {result} = setup();
+  await waitFor(() => expect(result.current.funding.data?.historyStatus).toEqual({campaign:"error", tipping:"success"}));
+  act(() => result.current.onRetryFunding());
+  await waitFor(() => expect(result.current.funding.data?.historyStatus).toEqual({campaign:"success", tipping:"success"}));
+  expect(readAdminFundingSeries).toHaveBeenCalledTimes(3);
+  expect(readAdminFunding).toHaveBeenCalledTimes(1);
+});
+
+it("prioritizes registration over graph replay without holding up balances or blocking charts on failure", async () => {
+  const gate = deferred<void>();
+  jest.mocked(readAdminOverviewMetrics).mockImplementationOnce(async () => {
+    await gate.promise;
+    throw new Error("Overview history timed out.");
+  });
+  jest.mocked(readAdminFunding).mockResolvedValue(funded);
+  jest.mocked(readAdminFundingSeries).mockResolvedValue([]);
+  const {result} = setup();
+  await waitFor(() => expect(result.current.funding.data?.campaignCkbShannons).toBe(75n));
+  expect(result.current.funding.data?.historyStatus).toEqual({campaign:"pending",tipping:"pending"});
+  expect(readAdminFundingSeries).not.toHaveBeenCalled();
+  await act(async () => gate.resolve());
+  await waitFor(() => expect(result.current.funding.data?.historyStatus).toEqual({campaign:"success",tipping:"success"}));
+  expect(result.current.activity.error).toBe("Registration history timed out.");
+  expect(readAdminFundingSeries).toHaveBeenCalledTimes(2);
 });

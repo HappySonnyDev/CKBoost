@@ -122,6 +122,7 @@ describe("Admin overview current records and funding", () => {
     expect(isOverviewAdmin(f.scope)).toBe(false);
     await expect(readAdminCurrentSnapshot(f.scope)).rejects.toThrow(/Only a current platform Admin/);
     await expect(readAdminFunding(f.scope, f.snapshot)).rejects.toThrow(/Only a current platform Admin/);
+    await expect(readAdminOverviewMetrics(f.scope, f.snapshot)).rejects.toThrow(/Only a current platform Admin/);
     expect(f.client.findCellsPaged).not.toHaveBeenCalled();
   });
   it("filters canonical full protocol identities even when another protocol uses the same code", async () => {
@@ -194,7 +195,7 @@ describe("Admin overview current records and funding", () => {
   });
 });
 
-function participantFixture(updates: {daysAgo: number; answer?: string}[], seed = "1") {
+function participantFixture(updates: {daysAgo: number; answer?: string}[], seed = "1", birthDaysAgo = 15) {
   const f = birthFixture(seed);
   const txs = [f.creation];
   for (const {daysAgo, answer} of updates) {
@@ -206,7 +207,7 @@ function participantFixture(updates: {daysAgo: number; answer?: string}[], seed 
       outputsData: [ccc.hexFrom(UserData.encode({...userData, last_activity_timestamp: NOW - daysAgo * DAY, submission_records: records}))],
     }));
   }
-  const headers = [15, ...updates.map(item => item.daysAgo)].map((days, i) => ({
+  const headers = [birthDaysAgo, ...updates.map(item => item.daysAgo)].map((days, i) => ({
     number: BigInt(10 + i), hash: h(String(i + 1)), timestamp: BigInt(NOW - days * DAY),
   }));
   const rows = txs.map((tx, i) => ({
@@ -229,9 +230,46 @@ function participantFixture(updates: {daysAgo: number; answer?: string}[], seed 
   });
   jest.mocked(f.client.getHeaderByNumberNoCache).mockImplementation(async n => (n === 95n ? anchor() :
     headers.find(header => header.number === n)) as Awaited<ReturnType<ccc.Client["getHeaderByNumberNoCache"]>>);
-  return {rows, cell, parent: f.parent, anchor, client: f.client, read: () => readAdminOverviewMetrics(f.scope, f.snapshot, "weekly", undefined, NOW)};
+  const readAll = (signal?: AbortSignal) => readAdminOverviewMetrics(f.scope, f.snapshot, signal, NOW);
+  return {rows, cell, parent: f.parent, anchor, client: f.client, readAll, read: async () => (await readAll()).weekly};
 }
 describe("Admin overview quest participation history", () => {
+  it("uses one scan for the three rolling windows and rechecks the anchor and evidence on refresh", async () => {
+    const f = participantFixture([
+      {daysAgo: 365, answer: "A"}, {daysAgo: 180, answer: "B"},
+      {daysAgo: 90, answer: "C"}, {daysAgo: 14, answer: "D"},
+    ], "1", 730);
+    const {weekly, quarterly, yearly} = await f.readAll();
+    expect(weekly.questParticipants).toEqual({value: 0, deltaPercent: -100});
+    expect(quarterly.questParticipants).toEqual({value: 1, deltaPercent: 0});
+    expect(yearly.questParticipants).toEqual({value: 1, deltaPercent: null});
+    expect(weekly.newUsers).toEqual({value: 0, deltaPercent: null});
+    expect(yearly.newUsers).toEqual({value: 0, deltaPercent: -100});
+    expect(yearly.registrations).toHaveLength(1);
+    expect(yearly.registrations).toBe(weekly.registrations);
+    expect(f.client.findCellsPaged).toHaveBeenCalledTimes(1);
+    // Both independent indexes are required, but the creation body is shared.
+    expect(f.client.findTransactionsPaged).toHaveBeenCalledTimes(2);
+    expect(f.client.getTransactionNoCache).toHaveBeenCalledTimes(f.rows.length + 1);
+    expect(f.anchor).toHaveBeenCalledTimes(2);
+    f.anchor.mockReturnValueOnce({number: 95n, hash: h("e")});
+    const refreshed = await f.readAll();
+    expect(f.client.getTransactionNoCache).toHaveBeenCalledTimes(2 * (f.rows.length + 1));
+    expect(f.anchor).toHaveBeenCalledTimes(4);
+    for (const metrics of Object.values(refreshed)) {
+      expect(metrics.questParticipants).toMatchObject({value: null, retryable: true});
+      expect(metrics.registrations).toHaveLength(1);
+    }
+  });
+  it("rejects cancellation rather than caching unavailable metrics for every period", async () => {
+    const f = participantFixture([{daysAgo: 1, answer: "A"}]);
+    const controller = new AbortController();
+    jest.mocked(f.client.findTransactionsPaged).mockImplementationOnce(async () => {
+      controller.abort();
+      return {transactions: [], lastCursor: "done"};
+    });
+    await expect(f.readAll(controller.signal)).rejects.toMatchObject({name: "AbortError"});
+  });
   it("counts a wallet once per window across edits, withdrawals and resubmissions", async () => {
     const f = participantFixture([{daysAgo: 14, answer: "A"}, {daysAgo: 7, answer: "B"}, {daysAgo: 5}, {daysAgo: 3, answer: "B"}, {daysAgo: 1}]);
     expect((await f.read()).questParticipants).toEqual({value: 1, deltaPercent: 0});
@@ -285,7 +323,7 @@ describe("Admin overview selected period registration proofs", () => {
     const f=fixture(),days={weekly:7,quarterly:90,yearly:365}[period];
     const start=NOW-days*DAY,prev=start-days*DAY;
     const campaigns=[NOW+1,NOW,start,start-1,prev+1,prev,prev-1].map((at,i)=>f.campaign(h(String(i+1)),at));
-    const metrics=await readAdminOverviewMetrics(f.scope,{...f.snapshot,campaigns},period,undefined,NOW);
+    const metrics=(await readAdminOverviewMetrics(f.scope,{...f.snapshot,campaigns},undefined,NOW))[period];
     expect(metrics.campaignsCreated.value).toBe(2);
     expect(metrics.campaignsCreated.deltaPercent).toBeCloseTo(-100/3);
     expect(metrics.coverageNote).toContain(`Rolling ${days} days`);
@@ -293,7 +331,7 @@ describe("Admin overview selected period registration proofs", () => {
   });
   it("distinguishes an empty prior period from a zero current count and an unreadable timestamp",async()=>{
     const f=fixture();
-    const value=async(at:number)=>(await readAdminOverviewMetrics(f.scope,{...f.snapshot,campaigns:[f.campaign(h("b"),at)]},"weekly",undefined,NOW)).campaignsCreated;
+    const value=async(at:number)=>(await readAdminOverviewMetrics(f.scope,{...f.snapshot,campaigns:[f.campaign(h("b"),at)]},undefined,NOW)).weekly.campaignsCreated;
     expect(await value(NOW)).toEqual({value:1,deltaPercent:null});
     expect(await value(NOW-8*DAY)).toEqual({value:0,deltaPercent:-100});
     expect(await value(0)).toMatchObject({value:null,deltaPercent:null});
@@ -309,7 +347,7 @@ describe("Admin overview selected period registration proofs", () => {
     jest.mocked(f.client.getTransactionNoCache).mockResolvedValueOnce({
       transaction:f.creation,status:"committed",blockNumber:10n,
     } as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>);
-    const result = await readAdminOverviewMetrics(f.scope, f.snapshot, "weekly", undefined, NOW);
+    const {weekly: result} = await readAdminOverviewMetrics(f.scope, f.snapshot, undefined, NOW);
     expect(result.newUsers).toMatchObject({value:null,retryable:true});
     expect(result.registrations).toBeUndefined();
     expect(result.campaignsCreated.value).toBe(1);
@@ -339,10 +377,9 @@ describe("Admin overview selected period registration proofs", () => {
     jest.mocked(client.getHeaderByNumberNoCache).mockImplementation(async number => ({
       number,hash:h(number===10n ? "1" : "3"),timestamp:BigInt(NOW-(number===10n ? 1 : 8)*DAY),
     }) as Awaited<ReturnType<ccc.Client["getHeaderByNumberNoCache"]>>);
-    const weekly = await readAdminOverviewMetrics(scope,snapshot,"weekly",undefined,NOW);
+    const {weekly, quarterly} = await readAdminOverviewMetrics(scope,snapshot,undefined,NOW);
     expect(weekly.registrations).toHaveLength(2);
     expect(weekly.newUsers).toEqual({value:0,deltaPercent:-100});
-    const quarterly = await readAdminOverviewMetrics(scope,snapshot,"quarterly",undefined,NOW);
     expect(quarterly.newUsers).toEqual({value:1,deltaPercent:null});
   });
   it("does not report a sample as a complete registration count beyond the profile limit", async () => {
@@ -350,7 +387,7 @@ describe("Admin overview selected period registration proofs", () => {
     const data = ccc.hexFrom(UserData.encode(userData));
     const cells = Array.from({length:41},(_,i) => f.typedCell(h("6"),ccc.hexFrom(ccc.numToBytes(i+1,32)),data));
     jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells,lastCursor:"done"});
-    const result = await readAdminOverviewMetrics(f.scope,f.snapshot,"yearly",undefined,NOW);
+    const {yearly: result} = await readAdminOverviewMetrics(f.scope,f.snapshot,undefined,NOW);
     expect(result.newUsers).toMatchObject({value:null,unavailableReason:expect.stringMatching(/40-profile/)});
     expect(result.registrations).toBeUndefined();
     expect(f.client.findTransactionsPaged).not.toHaveBeenCalled();
@@ -376,7 +413,7 @@ describe("Admin overview selected period registration proofs", () => {
   it("links only proven profiles, matching receivers by full type hash, then sorts and limits the whole feed", async () => {
     const f = birthFixture();
     jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells: [f.userCell], lastCursor: "done"});
-    const {registrations} = await readAdminOverviewMetrics(f.scope, f.snapshot, "weekly", undefined, NOW);
+    const {registrations} = (await readAdminOverviewMetrics(f.scope, f.snapshot, undefined, NOW)).weekly;
     const typeHash = f.userCell.cellOutput.type!.hash(), userId = ccc.hashTypeId(f.creation.inputs[0], 0);
     expect(registrations).toEqual([{typeHash, userId, name: null, at: NOW - DAY}]);
     const achievement = {title: "First submission", claims: [
@@ -400,7 +437,7 @@ describe("Admin overview selected period registration proofs", () => {
     const f = birthFixture();
     jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells: [f.userCell], lastCursor: "done"});
     const snapshot = {...f.snapshot, campaigns: [f.campaign(h("b"), NOW - DAY), f.campaign(h("d"), NOW - DAY * 2), f.campaign(h("e"), NOW - DAY * 9)]};
-    const metrics = await readAdminOverviewMetrics(f.scope, snapshot, "weekly", undefined, NOW);
+    const {weekly: metrics} = await readAdminOverviewMetrics(f.scope, snapshot, undefined, NOW);
     expect(metrics.newUsers).toMatchObject({value: 1, deltaPercent: null});
     expect(metrics.campaignsCreated).toEqual({value: 2, deltaPercent: 100});
     expect(metrics.questParticipants.value).toBeNull(); expect(metrics.questParticipants.unavailableReason).toMatch(/edited or deleted/); expect(metrics.questParticipants.retryable).toBe(true);
@@ -409,7 +446,7 @@ describe("Admin overview selected period registration proofs", () => {
   it("marks the entire registration metric unknown on partial proof failure without losing current campaign counts", async () => {
     const f = birthFixture(); jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells: [f.userCell], lastCursor: "done"});
     jest.mocked(f.client.findTransactionsPaged).mockRejectedValue(new Error("Birth history unavailable"));
-    const metrics = await readAdminOverviewMetrics(f.scope, f.snapshot, "weekly", undefined, NOW);
+    const {weekly: metrics} = await readAdminOverviewMetrics(f.scope, f.snapshot, undefined, NOW);
     expect(metrics.newUsers).toEqual({value: null, deltaPercent: null, unavailableReason: "Birth history unavailable", retryable: true});
     expect(metrics.registrations).toBeUndefined();
     expect(metrics.campaignsCreated.value).toBe(1);

@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ccc } from "@ckb-ccc/connector-react";
 import { ProtocolData } from "ssri-ckboost/types";
 import { normalizePermissionHash } from "./campaign-permissions";
+import { useAdminTabSession } from "./admin-tab-session";
 
 export interface HeaderAccountScope {
   /** Home passes Discovery's cell; details pass the authoritative protocol cell.
@@ -58,6 +59,7 @@ export async function readHeaderPointsBalance(
 }
 
 interface AccountIdentity {
+  session: object | null;
   signer: ccc.Signer;
   client: ccc.Client;
   revision: number;
@@ -67,12 +69,22 @@ interface AccountIdentity {
   error: string | null;
 }
 
+// Only the five admin tabs have a shared session that observes wallet replacements
+// across unmounts. Reuse its resolved header while rechecking the wallet. Roles
+// are always derived from the current protocol, never stored in this cache.
+const adminHeaders = new WeakMap<object, {cell: ccc.Cell; identity: AccountIdentity}>();
+
 export function useHeaderAccount({protocolCell, protocolLoading = false, protocolError = null}: HeaderAccountScope, detailsMode: boolean | "verification" = false) {
   const signer = ccc.useSigner();
   const {client} = ccc.useCcc();
   const queryClient = useQueryClient();
-  const [revision, setRevision] = useState(0);
-  const [resolved, setResolved] = useState<AccountIdentity | null>(null);
+  const session = useAdminTabSession();
+  const [resolved, setResolved] = useState<AccountIdentity | null>(() => {
+    const saved = session && adminHeaders.get(session);
+    return saved && saved.cell === protocolCell && !protocolLoading && !protocolError
+      ? saved.identity : null;
+  });
+  const [revision, setRevision] = useState(resolved?.revision ?? 0);
   const current = useRef({signer, client});
   current.current = {signer, client};
 
@@ -91,26 +103,32 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
 
   // Some connectors keep the signer object when the wallet changes accounts.
   // Subscribe again after each replacement, including switches back to the first account.
-  useEffect(() => signer?.onReplaced?.(() => setRevision(value => value + 1)), [signer, revision]);
+  useEffect(() => session ? undefined : signer?.onReplaced?.(() => setRevision(value => value + 1)), [session, signer, revision]);
 
   useEffect(() => {
     // Disconnect can be followed by the same CCC signer instance, now
     // representing another account. Never reuse the previous resolution.
-    setResolved(null);
+    if (!session || !signer) setResolved(null);
     if (!signer) return;
     let cancelled = false;
     signer.getRecommendedAddressObj().then(address => {
       const lockHash = normalizePermissionHash(address.script.hash());
       const fullAddress = address.toString();
       if (!lockHash || !fullAddress || fullAddress === "[object Object]") throw new Error("The current wallet address is unavailable.");
-      if (!cancelled) setResolved({signer, client, revision, address: fullAddress, lockHash: lockHash as ccc.Hex, lock: address.script, error: null});
+      if (!cancelled) setResolved({session, signer, client, revision, address: fullAddress, lockHash: lockHash as ccc.Hex, lock: address.script, error: null});
     }).catch(() => {
-      if (!cancelled) setResolved({signer, client, revision, address: null, lockHash: null, lock: null, error: "The current wallet address is unavailable."});
+      if (!cancelled) setResolved({session, signer, client, revision, address: null, lockHash: null, lock: null, error: "The current wallet address is unavailable."});
     });
     return () => {cancelled = true;};
-  }, [signer, client, revision]);
+  }, [session, signer, client, revision]);
 
-  const identity = signer && resolved?.signer === signer && resolved.client === client && resolved.revision === revision ? resolved : null;
+  const identity = signer && resolved?.signer === signer && resolved.client === client && resolved.session === session && resolved.revision === revision ? resolved : null;
+  useEffect(() => {
+    if (!session) return;
+    if (identity?.lockHash && protocolCell && !protocolLoading && !protocolError) {
+      adminHeaders.set(session, {cell: protocolCell, identity});
+    } else adminHeaders.delete(session);
+  }, [session, identity, protocolCell, protocolLoading, protocolError]);
   const enabled = Boolean(identity?.lock && identity.lockHash && protocol.hash && protocol.codeHash && !protocolLoading && !protocolError && !protocol.error);
   const scope = clientScope(client);
   const balance = useQuery({

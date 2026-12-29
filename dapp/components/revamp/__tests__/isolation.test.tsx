@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createPortal } from "react-dom";
+import { renderToString } from "react-dom/server.node";
 import { RevampThemeProvider, useRevampTheme } from "../theme";
 import { RevampButton } from "../ui";
 
@@ -18,6 +19,27 @@ describe("redesign isolation", () => {
     localStorage.clear();
     document.documentElement.className = "light";
     document.documentElement.style.setProperty("--background", "legacy-value");
+  });
+
+  it("uses the QA prepaint theme on the first render and keeps the SSR default deterministic", () => {
+    localStorage.setItem("ckboost-revamp-theme", "light");
+    const renders: string[] = [];
+    function Probe() {
+      renders.push(useRevampTheme().theme);
+      return null;
+    }
+    const app = <RevampThemeProvider><Probe /></RevampThemeProvider>;
+    const qa = render(app);
+    expect(renders[0]).toBe("light");
+    qa.unmount();
+    renders.length = 0;
+    const container = document.createElement("div");
+    container.innerHTML = renderToString(app);
+    expect(container.firstElementChild).toHaveAttribute("data-theme", "dark");
+    renders.length = 0;
+    render(app, {container, hydrate: true});
+    expect(renders[0]).toBe("dark");
+    expect(renders.at(-1)).toBe("light");
   });
 
   it("switches and persists the preview theme without changing the legacy theme or losing portal scope", async () => {

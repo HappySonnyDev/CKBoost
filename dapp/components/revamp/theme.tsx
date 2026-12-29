@@ -1,11 +1,18 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useContext, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { radii, spacing, themeColors, type RevampTheme } from "./tokens";
 import styles from "./revamp.module.css";
 import {SigningTray} from "./signing-tray";
 
 const STORAGE_KEY = "ckboost-revamp-theme";
+const subscribeToClient = () => () => {};
+function savedTheme(): RevampTheme {
+  try {
+    if (typeof window !== "undefined" && localStorage.getItem(STORAGE_KEY) === "light") return "light";
+  } catch { /* Storage is optional. */ }
+  return "dark";
+}
 const ThemeContext = createContext<{
   theme: RevampTheme;
   toggleTheme: () => void;
@@ -14,14 +21,12 @@ const ThemeContext = createContext<{
 
 /** Local theme only: never sets html classes or next-themes' legacy preference. */
 export function RevampThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = useState<RevampTheme>("dark");
+  // Match the server snapshot during Next hydration. Client-only QA can use
+  // the saved preference on its very first render.
+  const client = useSyncExternalStore(subscribeToClient, () => true, () => false);
+  const [preference, setTheme] = useState(savedTheme);
+  const theme = client ? preference : "dark";
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved === "light" || saved === "dark") setTheme(saved);
-    } catch { /* Storage may be unavailable; the default remains usable. */ }
-  }, []);
 
   function toggleTheme() {
     const next = theme === "dark" ? "light" : "dark";

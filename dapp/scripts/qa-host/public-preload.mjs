@@ -1,7 +1,15 @@
+// This small same-origin script runs before the first paint. Keep the public
+// RPCs asynchronous and independent of the saved QA theme, even on admin URLs.
+try {
+  if (localStorage.getItem("ckboost-revamp-theme") === "light") {
+    document.documentElement.dataset.qaInitialTheme = "light";
+  }
+} catch { /* Storage is optional. */ }
+
 // The build supplies only public, read-only requests for this deployment.
 // Each response is used once, by the matching discovery RPC. The normal
 // reader still validates the data, handles pagination and checks the tip.
-export function preloadPublicPage(url, pages) {
+function preloadPublicPage(url, pages) {
   const path = location.pathname.replace(/\/$/, "");
   const requests = pages[path];
   if (location.origin !== "https://ckboost-revamp-qa.netlify.app" || !requests) return;

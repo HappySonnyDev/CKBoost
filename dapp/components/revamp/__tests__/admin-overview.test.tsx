@@ -19,6 +19,49 @@ function fixture(): AdminOverviewProps {
 }
 
 describe("Admin Overview presentation", () => {
+  it("fills the panel slots on first load without premature empty or unavailable states", () => {
+    const props = fixture();
+    const pending = {data: null, loading: true, error: null};
+    const {rerender} = render(<AdminOverview {...props} metrics={pending} actions={{...pending, data: []}} funding={pending} activity={{...pending, data: []}} />);
+    for (const label of ["metrics", "actions", "funding", "activity"]) {
+      expect(screen.getByText(`Loading ${label}…`)).toHaveClass("statusLabel");
+    }
+    const health = screen.getByRole("region", {name: "Platform Health"});
+    expect(health.querySelectorAll('dd [aria-busy="true"]')).toHaveLength(3);
+    expect(within(health).queryByText("—")).toBeNull();
+    const table = screen.getByRole("table", {name: "Pending admin actions"});
+    expect(screen.getByLabelText("Pending action count unavailable")).toHaveTextContent("—");
+    expect(within(table).getAllByRole("row")).toHaveLength(1); // Only the header is exposed.
+    expect(screen.queryByText(/Balance history unavailable|No pending actions|No UDT assets|No recorded activity|UDT balances unavailable/)).toBeNull();
+    rerender(<AdminOverview {...props} />);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(within(table).getByRole("link", {name: "Approve"})).toBeVisible();
+    expect(within(health).getByText("2")).toBeVisible();
+    expect(screen.getByText("Campaign created")).toBeVisible();
+    rerender(<AdminOverview {...props} actions={resource([])} activity={resource([])} />);
+    expect(screen.getByLabelText("0 pending actions")).toHaveTextContent("0");
+    expect(screen.getByText("No pending actions.")).toBeVisible();
+    expect(screen.getByText("No recorded activity available.")).toBeVisible();
+  });
+
+  it("keeps loaded content in place during refresh and preserves activity when enrichment fails", () => {
+    const props = fixture();
+    const {rerender} = render(<AdminOverview {...props} />);
+    const campaign = screen.getByText("Campaign created");
+    rerender(<AdminOverview {...props}
+      metrics={{...props.metrics, loading: true}} actions={{...props.actions, loading: true}}
+      funding={{...props.funding, loading: true}} activity={{...props.activity, loading: true}} />);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("Campaign created")).toBe(campaign);
+    expect(screen.getByText("No UDT assets locked.")).toBeVisible();
+    expect(screen.getByRole("link", {name: "Approve"})).toBeVisible();
+    rerender(<AdminOverview {...props} activity={{...props.activity, error: "Registration and badge activity unavailable."}} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Registration and badge activity unavailable.");
+    expect(screen.getByText("Campaign created")).toBe(campaign);
+    fireEvent.click(screen.getByRole("button", {name: "Retry activity"}));
+    expect(props.onRetryActivity).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps funding amounts labelled by pool in compact rows", () => {
     const props = fixture();
     props.funding.data!.assets = [{id, symbol: "USDI", decimals: 0, campaignAmount: 125n, tippingAmount: 98n}];
