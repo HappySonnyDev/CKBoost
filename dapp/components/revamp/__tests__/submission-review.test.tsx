@@ -85,20 +85,54 @@ describe("embedded submission review", () => {
     expect(screen.queryByRole("navigation")).toBeNull();
     expect(screen.queryByRole("heading", {name: "Build on CKB"})).toBeNull();
 
-    mocked.mockReturnValue({...review, access: "denied"});
-    panel.rerender(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
+    const onViewDenied = jest.fn();
+    mocked.mockReturnValue({...review, access: "denied", deniedViewer: ada});
+    panel.rerender(<SubmissionReviewPanel campaignTypeId={campaignId} onViewDenied={onViewDenied}/>);
+    expect(onViewDenied).toHaveBeenCalledWith(ada);
     expect(screen.getByRole("heading", {level: 2, name: "Review access required"})).toBeVisible();
     expect(screen.queryByRole("region", {name: "Campaign submission review"})).toBeNull();
     expect(screen.queryByRole("link", {name: /Back to campaign/})).toBeNull();
     expect(screen.queryByRole("button", {name: /export|approve/i})).toBeNull();
   });
 
-  it("keeps checking, wallet connection, invitation and retry states inside the panel", () => {
+  it("keeps a single embedded skeleton through access, scan and navigation, even when the queue resolves first", () => {
+    const {review} = fixture();
+    mocked.mockReturnValue({...review, dataset:null, access:"loading"});
+    const panel = render(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
+    const status = screen.getByText("Loading submissions…");
+    for (const access of ["scanning","allowed"] as const) {
+      mocked.mockReturnValue({...review, access});
+      panel.rerender(<SubmissionReviewPanel campaignTypeId={campaignId} navigationPending={access==="allowed"}/>);
+      expect(screen.getByText("Loading submissions…")).toBe(status);
+      expect(screen.queryByText(/Checking .*access|Review access is checked/i)).toBeNull();
+      expect(screen.queryByRole("region", {name: "Campaign submission review"})).toBeNull();
+    }
+    panel.rerender(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("region", {name: "Campaign submission review"})).toBeVisible();
+    expect(status).not.toBeInTheDocument();
+  });
+
+  it("only announces access verification on the standalone page until the first check succeeds", () => {
+    const {review} = fixture();
+    mocked.mockReturnValue({...review, dataset:null, access:"loading"});
+    const page = render(<SubmissionReviewPage campaignTypeId={campaignId}/>);
+    expect(screen.getByRole("heading", {name:"Checking review access…"})).toBeVisible();
+    expect(screen.queryByText("Loading submissions…")).toBeNull();
+    const back = screen.getByRole("link", {name:/Back to campaign/});
+    mocked.mockReturnValue({...review, dataset:null, access:"scanning"});
+    page.rerender(<SubmissionReviewPage campaignTypeId={campaignId}/>);
+    expect(screen.queryByText(/Checking .*access/i)).toBeNull();
+    expect(screen.getByText("Loading submissions…")).toBeInTheDocument();
+    expect(screen.getByRole("link", {name:/Back to campaign/})).toBe(back);
+    expect(screen.queryByRole("button", {name:/export|approve/i})).toBeNull();
+  });
+
+  it("keeps wallet connection, invitation and retry states inside the panel", () => {
     const {review} = fixture();
     const unloaded = {...review, dataset: null};
     mocked.mockReturnValue({...unloaded, access: "loading"});
     const panel = render(<SubmissionReviewPanel campaignTypeId={campaignId}/>);
-    expect(screen.getByRole("heading", {level: 2, name: /Checking campaign review access/})).toBeVisible();
+    expect(screen.getByText("Loading submissions…")).toBeInTheDocument();
     expect(screen.queryByRole("link", {name: /Back to campaign/})).toBeNull();
     mocked.mockReturnValue({...unloaded, access: "disconnected"});
     panel.rerender(<SubmissionReviewPanel campaignTypeId={campaignId}/>);

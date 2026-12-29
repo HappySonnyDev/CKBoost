@@ -40,9 +40,12 @@ jest.mock("@/lib/utils/endorser-resolver", () => ({}));
 jest.mock("../site-shell", () => ({RevampSiteShell: ({children}: {children: React.ReactNode}) => <>{children}</>}));
 jest.mock("../contributor-transaction", () => ({ContributorTransactionDock: () => <div data-testid="transaction-dock"/>}));
 jest.mock("../submission-review", () => ({
-  SubmissionReviewPanel: ({campaignTypeId,onCampaignChanged}:{campaignTypeId:string;onCampaignChanged:()=>void}) =>
-    <section aria-label="Review panel" data-campaign={campaignTypeId}>
+  SubmissionReviewPanel: ({campaignTypeId,onCampaignChanged,navigationPending,onViewDenied}:{
+    campaignTypeId:string;onCampaignChanged:()=>void;navigationPending:boolean;onViewDenied:(hash:string)=>void
+  }) =>
+    <section aria-label="Review panel" data-campaign={campaignTypeId} aria-busy={navigationPending}>
       <button onClick={onCampaignChanged}>Confirm approval</button>
+      <button onClick={()=>onViewDenied("0x"+"a".repeat(64))}>Revoke access</button>
     </section>,
 }));
 jest.mock("../contributor-rich-text", () => ({ContributorRichText: () => null}));
@@ -466,6 +469,31 @@ it("switches only the content for Submissions, retains the standalone link and r
     expect(screen.getByRole("heading",{name:"Test"})).toBe(title);
     expect(screen.queryByText("Refreshing campaign…")).toBeNull();
     expect(reload).toHaveBeenCalledTimes(1);
+  } finally { jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false); }
+});
+
+it("keeps a deep-linked queue pending with the tabs, and drops a revoked shortcut only for that snapshot",async()=>{
+  mockSearch.set("tab","submissions");
+  const active={...organizerCampaign("active",REWARD_QA_PROTOCOL,"0x"+"a".repeat(64)),contentLoading:true};
+  const read=jest.mocked(useContributorCampaign);
+  jest.mocked(reviewerPermissionsEnabled).mockReturnValue(true);
+  try {
+    read.mockReturnValue({...active,accountLoading:true});
+    const view=render(page);
+    const nav=screen.getByRole("navigation",{name:"Campaign sections"});
+    const panel=await screen.findByRole("region",{name:"Review panel"});
+    expect(panel).toHaveAttribute("aria-busy","true");
+    expect(within(nav).queryByRole("link",{name:"Submissions"})).toBeNull();
+    read.mockReturnValue(active);
+    const rerender=()=>view.rerender(<ContributorCampaignPage campaignTypeId={campaignId}/>);
+    rerender();
+    expect(panel).toHaveAttribute("aria-busy","false");
+    expect(within(nav).getByRole("link",{name:"Submissions"})).toHaveAttribute("aria-current","page");
+    fireEvent.click(within(panel).getByText("Revoke access"));
+    expect(within(nav).queryByRole("link",{name:"Submissions"})).toBeNull();
+    read.mockReturnValue({...active,identity:{...active.identity!}});
+    rerender();
+    expect(within(nav).getByRole("link",{name:"Submissions"})).toBeVisible();
   } finally { jest.mocked(reviewerPermissionsEnabled).mockReturnValue(false); }
 });
 

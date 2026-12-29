@@ -6,6 +6,10 @@ import { assertCampaignMutable, assertReviewerInvitationAcceptable, needsConclus
 
 /** Supplementary UI gate only. Each write path rechecks independently. */
 export function useCampaignMutationBlock(snapshot?: CreationAuthorizationSnapshot | null, intent: "mutate" | "accept" = "mutate") {
+  return useCampaignMutationState(snapshot, intent).message;
+}
+
+export function useCampaignMutationState(snapshot?: CreationAuthorizationSnapshot | null, intent: "mutate" | "accept" = "mutate") {
   const [result, setResult] = useState<{ snapshot: CreationAuthorizationSnapshot; intent: typeof intent; message: string }>();
   const check = intent === "accept" || needsConclusionCheck(snapshot) ? snapshot : null;
   useEffect(() => {
@@ -24,5 +28,7 @@ export function useCampaignMutationBlock(snapshot?: CreationAuthorizationSnapsho
       active = false;
     };
   }, [check, intent]);
-  return !check ? "" : result?.snapshot === check && result.intent === intent ? result.message : "Checking campaign results…";
+  if (!check) return {checking: false, message: ""};
+  if (result?.snapshot === check && result.intent === intent) return {checking: false, message: result.message};
+  return {checking: true, message: "Checking campaign results…"};
 }

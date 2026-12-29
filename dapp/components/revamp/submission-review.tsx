@@ -34,6 +34,7 @@ import { FigmaIcon } from "./figma-icon";
 import { CampaignHero } from "./contributor-header";
 import { ProfileAvatar } from "./profile-avatar";
 import { SubmissionNostrEvidence, SubmissionResponseFields } from "./submission-evidence";
+import { SubmissionReviewLoading } from "./submission-review-loading";
 import {ReviewQueueList, nextQueueSort, type QueueSort} from "./review-queue-list";
 import styles from "./submission-review.module.css";
 
@@ -246,18 +247,30 @@ export function SubmissionReviewPage({campaignTypeId}: {campaignTypeId: string})
 }
 
 type ReviewPanelProps = {campaignTypeId: string; onCampaignChanged?: () => void};
+type ReviewEntryProps = ReviewPanelProps & {
+  navigationPending?: boolean;
+  onViewDenied?: (lockHash: string) => void;
+};
 
-export function SubmissionReviewPanel(props: ReviewPanelProps) {
+export function SubmissionReviewPanel(props: ReviewEntryProps) {
   return <div className={styles.panel}>
     <ReviewContent {...props} embedded/>
   </div>;
 }
 
 // Both entry points recheck access for the current wallet independently of tab visibility.
-function ReviewContent({campaignTypeId, embedded, onCampaignChanged}: ReviewPanelProps & {embedded: boolean}) {
+function ReviewContent({campaignTypeId, embedded, onCampaignChanged, navigationPending, onViewDenied}: ReviewEntryProps & {embedded: boolean}) {
   const {open} = ccc.useCcc();
   const review = useSubmissionReview(campaignTypeId);
   const data = review.dataset;
+  useEffect(() => {
+    if (review.deniedViewer) onViewDenied?.(review.deniedViewer);
+  }, [review.deniedViewer, onViewDenied]);
+  // The detail page already has navigation and an access placeholder. Don't
+  // flash a second access screen or reveal a queue under an unresolved tab.
+  const pending = review.access === "loading" || review.access === "scanning" ||
+    (review.access === "allowed" && (!data || navigationPending));
+  if (embedded && pending) return <SubmissionReviewLoading/>;
   if (data && review.access === "allowed") {
     return <SubmissionReviewWorkspace key={`${campaignTypeId}:${data.context.lockHash}`}
       campaignTypeId={campaignTypeId} review={review} campaign={data.campaignData} embedded={embedded} onCampaignChanged={onCampaignChanged}/>;
@@ -265,13 +278,16 @@ function ReviewContent({campaignTypeId, embedded, onCampaignChanged}: ReviewPane
   const Heading = embedded ? "h2" : "h1";
   return <div className={styles.accessState} aria-live="polite">
     {!embedded && <Link href={`/revamp/campaign/${campaignTypeId}`}>← Back to campaign</Link>}
-    {review.access === "invited" ? <>
+    {pending ? <>
+      <Heading>{review.access === "scanning" ? "Submissions" : "Checking review access…"}</Heading>
+      <SubmissionReviewLoading checking={review.access !== "scanning"}/>
+    </> : review.access === "invited" ? <>
       <Heading>Reviewer invitation pending</Heading>
       <p>Accept your invitation with this wallet before you can view or export submissions.</p>
       <RevampButton asChild><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View invitation</Link></RevampButton>
     </> : <>
-      <Heading>{review.access === "disconnected" ? "Connect your wallet to review submissions" : review.access === "denied" ? "Review access required" : review.access === "error" ? "Unable to load submissions" : "Checking campaign review access…"}</Heading>
-      <p>{review.access === "denied" ? "Only platform administrators, this campaign's current authorized Organizer owner, or currently assigned reviewers can review its submissions." : review.error ?? "Review access is checked for the currently connected wallet."}</p>
+      <Heading>{review.access === "disconnected" ? "Connect your wallet to review submissions" : review.access === "denied" ? "Review access required" : "Unable to load submissions"}</Heading>
+      <p>{review.access === "denied" ? "This wallet doesn’t have access to these submissions. Check your account or contact the campaign organizer." : review.error ?? "Review access is checked for the currently connected wallet."}</p>
     </>}
     {review.access === "disconnected" ? <RevampButton onClick={() => open()}>Connect wallet</RevampButton> : review.access === "error" ? <RevampButton onClick={() => void review.refresh(true)}>Try again</RevampButton> : null}
   </div>;

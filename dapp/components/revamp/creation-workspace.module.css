@@ -138,8 +138,21 @@ button.warning:hover u { text-decoration-thickness: 2px; }
 
 /* Figma 4919:31883. Editing an existing campaign keeps actions in the heading. */
 .main[data-qa-edit=true] .headingActions { gap:16px; }
+.editor > :is([role=alert],[role=status],.warning) { margin-bottom:16px; }
+.pendingActions {
+  display:grid;
+  grid-template-columns:77px 116px;
+  gap:16px;
+  height:40px;
+  font-size:40px;
+}
 .draftTools { display:flex; flex-wrap:wrap; gap:12px; }
 @media(min-width:560px){
+  /* Match the loaded tab widths while the campaign font is still arriving. */
+  .tabs[data-edit-route=true] button { padding-inline:8px; }
+  .tabs[data-edit-route=true] [aria-controls="creation-panel-overview"] { width:94px; }
+  .tabs[data-edit-route=true] [aria-controls="creation-panel-quests"] { width:72px; }
+  .tabs[data-edit-route=true] [aria-controls="creation-panel-permission"] { width:101px; }
   .main[data-qa-edit=true] .headingActions > button:first-child { min-width:77px; }
   .main[data-qa-edit=true] .headingActions > button:last-child { min-width:116px; }
 }
@@ -190,6 +203,7 @@ button.warning:hover u { text-decoration-thickness: 2px; }
 .main :is(input,textarea,button,[contenteditable],[data-field]) {scroll-margin-top:144px}
 @media(max-width:799px){
   .heading{display:contents}
+  .pendingActions { width:100%; grid-template-columns:1fr 40px; gap:8px; }
   .headingActions{
     position:sticky;
     top:56px;

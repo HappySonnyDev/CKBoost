@@ -3,7 +3,7 @@ import { moveItem } from "./reorder-handle";
 import { ThemeIcon } from "./theme-icon";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {RichTextEditor} from "./rich-text-editor";
-import {useCampaignMutationBlock} from "@/lib/revamp/use-campaign-mutation";
+import {useCampaignMutationState} from "@/lib/revamp/use-campaign-mutation";
 
 import { memo, type ComponentProps, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
@@ -111,7 +111,7 @@ export function CreationWorkspace(props: WorkspaceProps) {
   // QA feature checks validate the deployment manifest. Keep them and the
   // navigation outside the component that updates on each field change.
   return <RevampSiteShell>
-    <CampaignEditor key={props.manage ? props.campaignTypeId : undefined} {...props} rewardCreation={!props.campaignTypeId && creationRewardsEnabled()}
+    <CampaignEditor key={props.campaignTypeId} {...props} rewardCreation={!props.campaignTypeId && creationRewardsEnabled()}
       granularReviewers={reviewerPermissionsEnabled()} />
   </RevampSiteShell>;
 }
@@ -210,11 +210,16 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
   scopeRef.current=scope;
   const capabilities=authorization.snapshot?.capabilities??getCampaignCapabilities({signerLockHash:null,protocol:null});
   const allowed=campaignTypeId?capabilities.canEditCampaign:capabilities.canCreateCampaign;
-  const mutationBlock=useCampaignMutationBlock(campaignTypeId&&allowed?authorization.snapshot:null);
+  const {checking:checkingResults,message:mutationBlock}=useCampaignMutationState(campaignTypeId&&allowed?authorization.snapshot:null);
   const busy=Boolean(launch&&launch.stage!=="confirmed"&&
     (!launch.error||launch.txHash||launch.stage==="broadcast"||launch.stage==="confirming"));
   const readOnly=Boolean(campaignTypeId && (manage && (!scope || scope!==editScope) || !allowed || mutationBlock));
-  const loadingPanel=loading || (manage && (authorization.loading || (!!scope && loadedScope!==scope && !loadError)));
+  const editRoute=Boolean(campaignTypeId && !manage);
+  // The new wallet can be authorized one render before the content effect starts.
+  // Never mount a blank model, the previous wallet's model or a temporary read-only editor.
+  const loadingPanel=loading || Boolean(campaignTypeId && (authorization.loading ||
+    (scope && loadedScope!==scope && !loadError) || (editRoute && checkingResults)));
+  const waitingForEdit=editRoute && (loadingPanel || !scope || !!loadError);
   const canResumeDraft=allowed&&!mutationBlock&&!loading&&!loadError&&!busy&&launch?.stage!=="confirmed"&&Boolean(scope&&loadedScope===scope);
   const editable=canResumeDraft&&!readOnly;
   const canEditStaff=editable&&(!campaignTypeId||capabilities.canManageStaff);
@@ -280,7 +285,7 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
     const fundingErrors=Object.entries(validation).filter(([key])=>/^quest\.\d+\.reward(s$|\.)/.test(key));
     return fundingErrors.length ? {...errors,...Object.fromEntries(fundingErrors)} : errors;
   },[rewardCreation,validation,errors]);
-  const title=readOnly?"Manage campaign":campaignTypeId?"Edit campaign":"Create campaign";
+  const title=readOnly&&!waitingForEdit?"Manage campaign":campaignTypeId?"Edit campaign":"Create campaign";
 
   useEffect(()=>{
     wroteAutosave.current=false;
@@ -288,9 +293,9 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
     setDisplay(undefined);
     let cancelled=false;operationRef.current++;editorRef.current++;autosaveEnabled.current=false;setDirty(false);setAutosaved(false);setLoadedScope(null);setLaunch(null);setModal(null);setLoadError(null);setInspected([]);setStaffAdding(false);setStaffInput("");
     clear();setNotice(null);setError(null);setReplacement(null);setEditScope(null);setFocusError(undefined);setSelection("");
-    // The manage route is keyed by campaign. Resolving the wallet must not
+    // Both existing campaign routes are keyed by campaign. Resolving the wallet must not
     // undo a tab selection made while its permissions were loading.
-    if(!manage)setTab("overview");
+    if(!campaignTypeId)setTab("overview");
     const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
     const requestedAcceptance=scope&&allowed&&rewardCreation?new URLSearchParams(window.location.search).get("acceptance"):null;
     const acceptance=requestedAcceptance==="section1"||requestedAcceptance==="section3"||requestedAcceptance==="section4",acceptanceDraftId=requestedAcceptance==="section4"?"acceptance:reward-section4":requestedAcceptance==="section3"?"acceptance:reward-section3":"acceptance:reward-section1";
@@ -719,6 +724,26 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
     {!signer?<RevampButton onClick={()=>open()}>Connect wallet</RevampButton>:<RevampButton disabled={!editable||blocked} loading={busy} title={launchNotice} onClick={()=>void startLaunch()}>{needsFunding?"Fund & Launch":"Launch campaign"}</RevampButton>}
   </>;
 
+  const retryLoad=(label:string)=><RevampButton variant="secondary" size={editRoute?"default":"small"}
+    onClick={()=>setLoadAttempt(value=>value+1)}>{label}</RevampButton>;
+  const campaignNotices=<>
+    {(compactActions||qaEdit)&&issue}
+    {mutationBlock&&(!editRoute||!checkingResults)&&<RevampAlert tone="info">{mutationBlock}</RevampAlert>}
+    {pendingReviewerInvitation&&<RevampAlert tone="info">
+      This campaign is read-only. Accept your reviewer invitation with this wallet to view or export submissions.{" "}
+      <Link className={styles.textButton} href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View invitation</Link>
+    </RevampAlert>}
+    {submissionCheck.error&&<RevampAlert tone="error">{submissionCheck.error}<RevampButton variant="secondary" size="small" onClick={()=>setSubmissionAttempt(value=>value+1)}>Retry submission check</RevampButton></RevampAlert>}
+    {authorization.error&&<RevampAlert tone="error">{authorization.error}{!editRoute&&retryLoad("Retry access check")}</RevampAlert>}
+    {loadError&&<RevampAlert tone="error">{loadError}{!editRoute&&retryLoad("Retry loading")}</RevampAlert>}
+  </>;
+  const editFallback=loadingPanel ? <span className={styles.pendingActions} aria-hidden="true">
+    <LoadingSkeleton/><LoadingSkeleton/>
+  </span> : !signer ? actions : <>
+    {!readOnly&&cancelButton}
+    {retryLoad(authorization.error?"Retry access check":"Retry loading")}
+  </>;
+
   return <main id="revamp-main" className={styles.main} data-qa-edit={qaEdit} data-new-overview={creatingOverview} data-quest-setup={compactActions&&tab!=="overview"}>
     <Breadcrumb className={styles.breadcrumb} parents={[campaignTypeId
       ? {label:"Campaign",href:`/revamp/campaign/${campaignTypeId}`}
@@ -728,16 +753,11 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
         <div className={styles.titleRow}><h1>{title}</h1>{autosaved&&<span role="status">Autosaved</span>}</div>
       </div>
       <div className={styles.headingActions} data-compact={compactActions}>
-        {mobile ? <>{actions}{draftTools}</> : <>{qaEdit?actions:draftTools}{compactActions&&actions}</>}
+        {waitingForEdit ? editFallback : mobile ? <>{actions}{draftTools}</> : <>{qaEdit?actions:draftTools}{compactActions&&actions}</>}
       </div>
     </div>
-    {(compactActions||qaEdit)&&issue}
-    {mutationBlock&&<RevampAlert tone="info">{mutationBlock}</RevampAlert>}
+    {!editRoute&&campaignNotices}
     {launch&&<LaunchDock key={launch.scope ?? 'publish'} launch={launch} onCancel={cancelUpload} onMinimize={()=>setLaunch(value=>value?{...value,minimized:!value.minimized}:null)} onRetry={editable&&!blocked?()=>void startLaunch():undefined} onCheck={()=>void pending.refresh()} explorer={pending.explorerBaseUrl} editing={Boolean(campaignTypeId)} onContinue={()=>{if(scope){try{localStorage.removeItem(`${scope}:receipt`);}catch{}}setLaunch(null);setLoadAttempt(value=>value+1);}}/>}
-    {pendingReviewerInvitation&&<RevampAlert tone="info">
-      This campaign is read-only. Accept your reviewer invitation with this wallet to view or export submissions.{" "}
-      <Link className={styles.textButton} href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View invitation</Link>
-    </RevampAlert>}
     {error&&<RevampAlert tone="error">{error}</RevampAlert>}
     {scope && qaCampaign && confirmedDeadline===`${scope}:${qaCampaign}` &&
       <RevampAlert tone="info">Deadline update confirmed on Testnet.</RevampAlert>}
@@ -747,19 +767,19 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
     </RevampAlert>}
     {snackbar}
     {notice&&<RevampAlert tone="info">{notice}</RevampAlert>}
-    {submissionCheck.error&&<RevampAlert tone="error">{submissionCheck.error}<RevampButton variant="secondary" size="small" onClick={()=>setSubmissionAttempt(value=>value+1)}>Retry submission check</RevampButton></RevampAlert>}
     {!qaEdit&&storageNotice}
-    {authorization.error&&<RevampAlert tone="error">{authorization.error}<RevampButton variant="secondary" size="small" onClick={()=>setLoadAttempt(value=>value+1)}>Retry access check</RevampButton></RevampAlert>}
-    {loadError&&<RevampAlert tone="error">{loadError}<RevampButton variant="secondary" size="small" onClick={()=>setLoadAttempt(value=>value+1)}>Retry loading</RevampButton></RevampAlert>}
     <div className={styles.columns}><div className={styles.editor} data-tab={tab}>
-      <div className={styles.tabs} role="tablist" aria-label="Campaign setup">{(["overview","quests","permission"] as const).map(value=><button type="button" key={value} role="tab" id={`creation-tab-${value}`} aria-controls={`creation-panel-${value}`} aria-selected={tab===value} onClick={()=>{setFocusError(undefined);setTab(value);}}
+      <div className={styles.tabs} data-edit-route={editRoute} role="tablist" aria-label="Campaign setup">{(["overview","quests","permission"] as const).map(value=><button type="button" key={value} role="tab" id={`creation-tab-${value}`} aria-controls={`creation-panel-${value}`} aria-selected={tab===value} onClick={()=>{setFocusError(undefined);setTab(value);}}
         onKeyDown={event=>{
           const options:Tab[]=["overview","quests","permission"];
           const index=options.indexOf(value);
           const next=event.key==="ArrowRight"?options[(index+1)%3]:event.key==="ArrowLeft"?options[(index+2)%3]:event.key==="Home"?options[0]:event.key==="End"?options[2]:null;
           if(next){event.preventDefault();setFocusError(undefined);setTab(next);document.getElementById("creation-tab-"+next)?.focus();}
         }} tabIndex={tab===value?0:-1}>{value[0].toUpperCase()+value.slice(1)}</button>)}</div>
-      {loadingPanel?<div className={styles.panel}><LoadingSkeleton label="Loading campaign content…"/></div>:<div role="tabpanel" id={`creation-panel-${tab}`} aria-labelledby={`creation-tab-${tab}`} className={styles.form}>
+      {editRoute&&campaignNotices}
+      {loadingPanel?<div className={styles.panel}><LoadingSkeleton label="Loading campaign content…" lines={editRoute?10:1}/></div>:
+      waitingForEdit ? !signer&&<RevampAlert tone="info">{accessMessage}</RevampAlert> :
+      <div role="tabpanel" id={`creation-panel-${tab}`} aria-labelledby={`creation-tab-${tab}`} className={styles.form}>
       {tab==="overview"&&<>
         {!qaEdit&&detailsPanel}
         {configuration}
@@ -781,7 +801,9 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
         <Link className={styles.textButton} href={`/revamp/campaign/${campaignTypeId}/reviewers`}>View my permissions</Link>}
       {tab==="permission"&&!granularReviewers&&<section className={styles.panel}><h2>Campaign permission</h2>{model.staff.length>0&&<><h3>Current reviewers</h3><div className={styles.reviewers}>{model.staff.map(hash=><div className={styles.reviewer} key={hash}><div className={styles.reviewerIdentity}><code title={hash}>{hash.slice(0,14)}…{hash.slice(-8)}</code><button type="button" className={styles.iconButton} aria-label={`Copy reviewer ${hash}`} onClick={()=>{void (async()=>{try{if(!navigator.clipboard)throw new Error("Clipboard unavailable");await navigator.clipboard.writeText(hash);show("success","Reviewer lock hash copied.");}catch{setError("Unable to copy the reviewer lock hash.");}})();}}><CreationAsset name="copy"/></button></div><button type="button" className={styles.iconButton} disabled={!canEditStaff} aria-label={`Remove reviewer ${hash}`} onClick={()=>change({staff:model.staff.filter(value=>value!==hash)})}><CreationAsset name="remove"/></button></div>)}</div></>}<fieldset className={styles.staffEntry} disabled={!canEditStaff}><CreationField label="Input method"><RevampSelect label="Reviewer input method" value={staffMethod} options={[{value:"address",label:"CKB address"},{value:"hash",label:"Lock hash"}]} onValueChange={setStaffMethod} disabled={!canEditStaff}/></CreationField><CreationField label={staffMethod==="address"?"CKB address":"Lock hash"} error={errors.staff}><RevampInput aria-label="Reviewer address or lock hash" value={staffInput} onChange={event=>setStaffInput(event.target.value)} placeholder={staffMethod==="address"?"Enter CKB address":"0x…"}/></CreationField><RevampButton variant="secondary" onClick={()=>void addStaff()} loading={staffAdding} disabled={!staffInput.trim()||!canEditStaff}>Invite as reviewer</RevampButton></fieldset></section>}
       </div>}
-    </div><aside className={styles.preview}><h2>Campaign preview</h2><CreationPreview display={display} model={model} fundingAssets={rewardCreation?rewardAssets:undefined} underReview={Boolean((campaignTypeId||launch?.campaignId)&&!protocol.protocolData?.campaigns_approved.some(value=>ccc.hexFrom(value).toLowerCase()===(campaignTypeId||launch?.campaignId)?.toLowerCase()))}/>{needsFunding&&<><div className={styles.previewDivider}/><CreationFundingSummary model={model} assets={rewardAssets}/></>}{qaEdit&&<>
+    </div>{(!waitingForEdit||loadingPanel)&&<aside className={styles.preview}><h2>Campaign preview</h2>
+      {waitingForEdit ? <div className={styles.panel}><LoadingSkeleton lines={13}/></div> : <>
+      <CreationPreview display={display} model={model} fundingAssets={rewardCreation?rewardAssets:undefined} underReview={Boolean((campaignTypeId||launch?.campaignId)&&!protocol.protocolData?.campaigns_approved.some(value=>ccc.hexFrom(value).toLowerCase()===(campaignTypeId||launch?.campaignId)?.toLowerCase()))}/>{needsFunding&&<><div className={styles.previewDivider}/><CreationFundingSummary model={model} assets={rewardAssets}/></>}{qaEdit&&<>
       {storageNotice}
       {!mobile&&<div className={styles.draftTools}>{draftTools}</div>}
     </>}
@@ -793,7 +815,8 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
       {issue}
       {!mobile&&<div className={styles.draftLaunchButtons}>{actions}</div>}
       {!campaignTypeId&&<p className={styles.caption}>{launchNotice}</p>}
-    </div></>}</aside></div>
+    </div></>}
+    </>}</aside>}</div>
     {modal==="save-draft"&&<CreationModal open kind="save-template" title="Name this draft?" description="A draft name becomes the campaign title." onClose={()=>setModal(null)}>
       <CreationField label="Draft name"><RevampInput aria-label="Draft name" value={draftName} onChange={event=>setDraftName(event.target.value)}/></CreationField>
       {error&&<RevampAlert tone="error">{error}</RevampAlert>}

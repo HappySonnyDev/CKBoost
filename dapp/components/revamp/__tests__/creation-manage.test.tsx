@@ -1,10 +1,11 @@
 import "@testing-library/jest-dom";
-import {fireEvent, render, screen, within} from "@testing-library/react";
+import {act, fireEvent, render, screen, within} from "@testing-library/react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData} from "ssri-ckboost/types";
 import {adminCampaignsFixture} from "@/lib/revamp/__tests__/admin-campaigns-fixtures";
 import {userHash} from "@/lib/revamp/__tests__/admin-users-fixtures";
 import {getCampaignCapabilities} from "@/lib/revamp/campaign-permissions";
+import {assertCampaignMutable} from "@/lib/revamp/campaign-mutation";
 import {encodeCampaignReviewers, REVIEWER_QA_PROTOCOL} from "@/lib/revamp/reviewer-access";
 import {publishCreation} from "@/lib/revamp/creation-publish";
 import {reviewRewardQaDeadline, submitRewardQaDeadline} from "@/lib/revamp/reward-qa-deadline";
@@ -14,12 +15,17 @@ import {CreationWorkspace} from "../creation-workspace";
 import {RevampThemeProvider} from "../theme";
 
 const mockAuth = jest.fn();
-const mockSigner = {};
+const mockFetchSubmission = jest.fn();
+const mockOpen = jest.fn();
+let mockSigner: object | undefined;
 let mockReviewerEnabled = true;
 jest.mock("@ckb-ccc/connector-react", () => ({
-  ccc: {...jest.requireActual("@ckb-ccc/core"), useSigner: () => mockSigner, useCcc: () => ({client: {}})},
+  ccc: {...jest.requireActual("@ckb-ccc/core"), useSigner: () => mockSigner, useCcc: () => ({client: {}, open:mockOpen})},
 }));
 jest.mock("@/lib/revamp/creation-access", () => ({useCreationAuthorization: () => mockAuth()}));
+jest.mock("@/lib/revamp/campaign-mutation", () => ({
+  ...jest.requireActual("@/lib/revamp/campaign-mutation"), assertCampaignMutable: jest.fn(),
+}));
 jest.mock("@/lib/revamp/creation-submission-check", () => ({useCreationSubmissionCheck: () => ({loading: false})}));
 jest.mock("@/lib/revamp/creation-publish", () => ({publishCreation: jest.fn()}));
 jest.mock("@/lib/revamp/creation-reward-funding", () => ({creationRewardsEnabled: () => false}));
@@ -31,7 +37,7 @@ jest.mock("@/lib/revamp/reward-qa-receipt", () => ({
 jest.mock("@/lib/providers/pending-transaction-provider", () => ({usePendingTransactions: () => ({pendingTransactions: []})}));
 jest.mock("@/lib/ckb/deployment-manager", () => ({deploymentManager: {getCurrentNetwork: () => "testnet"}}));
 jest.mock("@/lib/services/udt-registry", () => ({udtRegistry: {}}));
-jest.mock("@/hooks/use-nostr-fetch", () => ({useNostrFetch: () => ({})}));
+jest.mock("@/hooks/use-nostr-fetch", () => ({useNostrFetch: () => ({fetchSubmission: mockFetchSubmission})}));
 jest.mock("@/hooks/use-nostr-storage", () => ({useNostrStorage: () => ({})}));
 jest.mock("@/hooks/use-campaign-cover-image", () => ({useCampaignCoverImage: () => ({src: null})}));
 jest.mock("next/navigation", () => ({useRouter: () => ({push: jest.fn()})}));
@@ -70,7 +76,7 @@ async function manage(role: Role, managePage = true, approved = false, qaDeadlin
   return screen.findByDisplayValue(campaign.data.metadata.title);
 }
 
-beforeEach(() => {localStorage.clear(); jest.clearAllMocks(); mockReviewerEnabled = true;});
+beforeEach(() => {localStorage.clear(); jest.clearAllMocks(); mockReviewerEnabled = true; mockSigner = {};});
 afterEach(() => expect(publishCreation).not.toHaveBeenCalled());
 
 async function reviewEndOnly() {
@@ -162,6 +168,99 @@ it("keeps an early Permission selection while the manager checks View access", a
   expect(await screen.findByRole("link",{name:"View my permissions"})).toHaveAttribute("href",`/revamp/campaign/${campaignId}/reviewers`);
   expect(permission).toHaveAttribute("aria-selected","true");
   expect(screen.getByRole("combobox",{name:"Permission for reviewer 1"})).toBeDisabled();
+});
+
+it("keeps the edit heading and selected tab through both wallet and content reads without an empty form", async () => {
+  const {campaignId,snapshot}=accessFixture("admin");
+  snapshot.campaignData.metadata.long_description="nevent1description";
+  snapshot.campaignCell.outputData=ccc.hexFrom(CampaignData.encode(snapshot.campaignData));
+  let resolve!: (value:{content:string})=>void;
+  mockFetchSubmission.mockReturnValueOnce(new Promise(done=>{resolve=done;}));
+  const workspace=()=> <RevampThemeProvider><CreationWorkspace campaignTypeId={campaignId}/></RevampThemeProvider>;
+  mockAuth.mockReturnValue({loading:true});
+  const view=render(workspace());
+  const heading=screen.getByRole("heading",{name:"Edit campaign"});
+  const loading=screen.getByText("Loading campaign content…");
+  const permission=screen.getByRole("tab",{name:"Permission"});
+  expect(screen.queryByLabelText("Campaign title")).toBeNull();
+  expect(screen.queryByRole("article",{name:"Live campaign preview"})).toBeNull();
+  fireEvent.click(permission);
+  mockAuth.mockReturnValue({snapshot,loading:false});
+  view.rerender(workspace());
+  expect(mockFetchSubmission).toHaveBeenCalledWith("nevent1description");
+  expect(loading).toBeInTheDocument();
+  expect(permission).toHaveAttribute("aria-selected","true");
+  expect(screen.queryByRole("region",{name:"Campaign permissions"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"Save changes"})).toBeNull();
+  await act(async()=>resolve({content:"Actual body"}));
+  expect(heading).toHaveTextContent("Edit campaign");
+  expect(permission).toHaveAttribute("aria-selected","true");
+  expect(loading).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox",{name:"Reviewer address or lock hash"})).toBeEnabled();
+  expect(button("Invite reviewer")).toBeDisabled();
+  expect(screen.getByRole("article",{name:"Live campaign preview"})).toHaveTextContent("Actual Campaign");
+  fireEvent.click(screen.getByRole("tab",{name:"Overview"}));
+  expect(screen.getByLabelText("Campaign title")).toHaveValue("Actual Campaign");
+  expect(mockFetchSubmission).toHaveBeenCalledTimes(1);
+});
+
+it("does not display another wallet's edit form during reauthorization, failure or disconnect", async () => {
+  const {campaignId,snapshot}=accessFixture("admin");
+  const workspace=()=> <RevampThemeProvider><CreationWorkspace campaignTypeId={campaignId}/></RevampThemeProvider>;
+  mockAuth.mockReturnValue({snapshot});
+  const view=render(workspace());
+  expect(await screen.findByDisplayValue("Actual Campaign")).toBeEnabled();
+  mockSigner={};
+  mockAuth.mockReturnValue({loading:true});
+  view.rerender(workspace());
+  expect(screen.queryByLabelText("Campaign title")).toBeNull();
+  expect(screen.queryByText("Actual Campaign")).toBeNull();
+  mockAuth.mockReturnValue({error:"Unable to check access."});
+  view.rerender(workspace());
+  expect(button("Retry access check")).toBeEnabled();
+  expect(screen.queryByRole("tabpanel")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Save changes"})).toBeNull();
+  mockSigner=undefined;
+  mockAuth.mockReturnValue({loading:false});
+  view.rerender(workspace());
+  expect(screen.queryByLabelText("Campaign title")).toBeNull();
+  fireEvent.click(button("Connect wallet"));
+  expect(mockOpen).toHaveBeenCalledTimes(1);
+});
+
+it("offers retry and cancel instead of an empty form if the campaign description fails to load", async () => {
+  const {campaignId,snapshot}=accessFixture("admin");
+  snapshot.campaignData.metadata.long_description="nevent1description";
+  snapshot.campaignCell.outputData=ccc.hexFrom(CampaignData.encode(snapshot.campaignData));
+  mockAuth.mockReturnValue({snapshot});
+  mockFetchSubmission.mockResolvedValueOnce(null).mockResolvedValueOnce({content:"Actual body"});
+  render(<RevampThemeProvider><CreationWorkspace campaignTypeId={campaignId}/></RevampThemeProvider>);
+  expect(await screen.findByRole("alert")).toHaveTextContent("The campaign description could not be loaded");
+  expect(button("Cancel")).toBeEnabled();
+  expect(screen.queryByLabelText("Campaign title")).toBeNull();
+  expect(screen.queryByRole("article",{name:"Live campaign preview"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"Save changes"})).toBeNull();
+  fireEvent.click(button("Retry loading"));
+  expect(await screen.findByDisplayValue("Actual Campaign")).toBeEnabled();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(mockFetchSubmission).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the edit form hidden until the result check resolves, then enforces the conclusion lock", async () => {
+  const {campaignId,snapshot}=accessFixture("admin",true,true);
+  const expired={...snapshot,client:{addressPrefix:"ckt"},campaignData:{...snapshot.campaignData,ending_time:1n}};
+  let reject!: (error:Error)=>void;
+  jest.mocked(assertCampaignMutable).mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+  mockAuth.mockReturnValue({snapshot:expired});
+  await act(async()=>{render(<RevampThemeProvider><CreationWorkspace campaignTypeId={campaignId}/></RevampThemeProvider>);});
+  expect(assertCampaignMutable).toHaveBeenCalledTimes(1);
+  expect(screen.queryByLabelText("Campaign title")).toBeNull();
+  expect(screen.queryByRole("button",{name:"Save changes"})).toBeNull();
+  expect(screen.getByText("Loading campaign content…")).toBeInTheDocument();
+  await act(async()=>reject(Error("Campaign concluded.")));
+  expect(screen.getByDisplayValue("Actual Campaign")).toBeDisabled();
+  expect(screen.getByText("Campaign concluded.")).toBeVisible();
+  expect(screen.queryByRole("button",{name:"Save changes"})).toBeNull();
 });
 
 it("allows a View reviewer to inspect quests without editing the campaign or its tasks", async () => {

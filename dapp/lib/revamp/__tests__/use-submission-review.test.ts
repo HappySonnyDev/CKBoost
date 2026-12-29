@@ -120,6 +120,26 @@ describe("live review authority and transaction lifecycle", () => {
     expect(mockProtocol.mock.invocationCallOrder[1]).toBeGreaterThan(scan);
   });
 
+  it("reports scan progress without exposing submissions before the final role check", async () => {
+    let finish!: () => void;
+    const scan = new Promise<void>(resolve => {finish = resolve;});
+    mockFetch.mockImplementationOnce(async () => {
+      await scan;
+      return {campaignData:campaign,submissions:new Map(),userDetails:new Map(),stats:{}};
+    });
+    const {result} = renderHook(() => useSubmissionReview(id));
+    expect(result.current.access).toBe("loading");
+    await waitFor(() => expect(result.current.access).toBe("scanning"));
+    expect(result.current.dataset).toBeNull();
+    expect(mockProtocol).toHaveBeenCalledTimes(1);
+    protocol.protocol_config.admin_lock_hash_vec = [];
+    await act(async () => finish());
+    await waitFor(() => expect(result.current.access).toBe("denied"));
+    expect(result.current.deniedViewer).toBe(reviewer);
+    expect(result.current.dataset).toBeNull();
+    expect(mockProtocol).toHaveBeenCalledTimes(2);
+  });
+
   it("drops the old queue and checks access again when a wallet reuses its signer", async () => {
     let replaced: () => void = () => {};
     const unsubscribe = jest.fn();

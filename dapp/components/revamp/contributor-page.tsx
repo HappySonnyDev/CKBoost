@@ -26,6 +26,7 @@ import { ContributorQuest } from "./contributor-quest";
 import { CampaignDescriptionError } from "./campaign-description-error";
 import { ContributorRichText } from "./contributor-rich-text";
 import { ContributorTransactionDock } from "./contributor-transaction";
+import { SubmissionReviewLoading } from "./submission-review-loading";
 import styles from "./contributor.module.css";
 
 const CampaignReopen = lazy(() => import("./campaign-reopen"));
@@ -102,6 +103,12 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   // Only a confirmed review mutation invalidates the contributor snapshot.
   // Keep the reviewer and their transaction receipt mounted until they leave.
   const {campaign, identity, reload}=data;
+  // The review scan can see a revocation newer than the campaign snapshot.
+  // Only invalidate the matching account; a fresh snapshot re-evaluates it.
+  const [deniedViewer,setDeniedViewer]=useState<typeof identity>(null);
+  const onViewDenied=useCallback((lockHash:string)=>{
+    if(identity?.lockHash===lockHash) setDeniedViewer(identity);
+  },[identity]);
   const [reviewedSnapshot,setReviewedSnapshot]=useState<typeof campaign>(null);
   const onCampaignChanged=useCallback(()=>setReviewedSnapshot(campaign),[campaign]);
   const refreshingReview=!!campaign && campaign===reviewedSnapshot && tab!=="submissions";
@@ -155,6 +162,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
   if(!data.error && (loadingPage || !campaign || !data.protocol)) return <CampaignDetailLoading/>;
   if(loadingPage || !campaign || !data.protocol || !capabilities) return <RevampSiteShell><main id="revamp-main" className={styles.empty}>{data.error?<><h1>Campaign unavailable</h1><p role="alert">{data.error}</p><RevampButton onClick={data.reload}>Retry</RevampButton><Link href="/revamp">Return to campaigns</Link></>:<p role="status">Loading campaign…</p>}</main></RevampSiteShell>;
   const accountReady=!data.accountLoading && !data.accountError && (!data.signer || identity!==null);
+  const canViewSubmissions=accountReady && capabilities.canViewSubmissions && identity!==deniedViewer;
   const canShowProgress=accountReady && capabilities.isApproved && capabilities.status!=="upcoming";
   // Only the isolated QA results hook can return these states. Its pool can
   // conclude before the scheduled end, independently of the campaign cell.
@@ -240,9 +248,9 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
         : checking && (expired || resultBanner) ? <strong>Checking campaign results…</strong>
         : failed && resultBanner ? <strong>Campaign results unavailable</strong> : undefined}
       editHref={canEditExpired || canEditOpen ? `/revamp/campaign/${campaignTypeId}/edit` : undefined} deadline={deadline} reopened={reopened} timeZone={data.timeZone}
-      actions={reviewTabs || !accountReady ? undefined : capabilities.canEditCampaign || capabilities.canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
+      actions={reviewTabs || !accountReady ? undefined : capabilities.canEditCampaign || canViewSubmissions || reviewerPermissionsEnabled()&&(capabilities.canManageStaff||capabilities.roles.reviewerPending) ? <>
       {!fixedSettings && (capabilities.canEditCampaign || capabilities.roles.reviewerView) && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/manage`}>Manage campaign</Link></RevampButton>}
-      {capabilities.canViewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview} aria-current={tab==="submissions"?"page":undefined}>{capabilities.canReviewSubmissions?"Review submissions":"View submissions"}</Link></RevampButton>}
+      {canViewSubmissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview} aria-current={tab==="submissions"?"page":undefined}>{capabilities.canReviewSubmissions?"Review submissions":"View submissions"}</Link></RevampButton>}
       {canShowPermissions && <RevampButton asChild variant="secondary" size="small"><Link href={`/revamp/campaign/${campaignTypeId}/reviewers`}>Campaign permissions</Link></RevampButton>}
     </> : undefined}/>
     <div className={[styles.layout,fullWidthTabs && styles.editorLayout,tab==="results" && styles.resultsLayout,tab==="submissions" && styles.reviewLayout].filter(Boolean).join(" ")}
@@ -257,15 +265,16 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
             <span className={shared.srOnly}>Checking campaign access…</span>
             <Placeholder width="72px" height={16}/>
           </span>}
-          {!checkingAccess && reviewTabs && accountReady && capabilities.canViewSubmissions && <Link className={`${styles.tab} ${tab==="submissions"?styles.tabActive:""}`}
+          {!checkingAccess && reviewTabs && canViewSubmissions && <Link className={`${styles.tab} ${tab==="submissions"?styles.tabActive:""}`}
             aria-current={tab==="submissions"?"page":undefined} href={`/revamp/campaign/${campaignTypeId}/review`} onClick={openReview}>Submissions</Link>}
           {!checkingAccess && results && <button className={`${styles.tab} ${tab==="results"?styles.tabActive:""}`} aria-current={tab==="results"?"page":undefined} onClick={()=>changeTab("results")}>Results</button>}
         </nav>
         {checking && tab==="results" && !resultBanner && <p role="status">Checking campaign results…</p>}
         {failed && <p role="alert" className={styles.resultsNotice}>Couldn’t confirm the latest campaign results. <button onClick={data.reload}>Retry</button></p>}
         {refreshingReview ? <RevampSkeleton label="Refreshing campaign…" lines={4}/> :
-        tab==="submissions" ? <Suspense fallback={<RevampSkeleton label="Checking campaign review access…" lines={4}/>}>
-          <SubmissionReviewPanel key={campaignTypeId} campaignTypeId={campaignTypeId} onCampaignChanged={onCampaignChanged}/>
+        tab==="submissions" ? <Suspense fallback={<SubmissionReviewLoading/>}>
+          <SubmissionReviewPanel key={campaignTypeId} campaignTypeId={campaignTypeId} navigationPending={checkingAccess}
+            onViewDenied={onViewDenied} onCampaignChanged={onCampaignChanged}/>
         </Suspense> : tab==="results" ? results && <>
           <div className={styles.resultMetrics}>
             <div><span>Total quests</span><strong>{campaign.quests.length}</strong></div>
@@ -274,7 +283,7 @@ export function ContributorCampaignPage({campaignTypeId}:{campaignTypeId:string}
           </div>
           <CampaignResultsPanel results={results} timeZone={data.timeZone} onRefresh={data.reload} me={accountReady ? identity?.userTypeId : undefined}
             meLock={accountReady ? identity?.lockHash : undefined}
-            reviewPath={capabilities.canViewSubmissions ? `/revamp/campaign/${campaignTypeId}/review` : undefined}/>
+            reviewPath={canViewSubmissions ? `/revamp/campaign/${campaignTypeId}/review` : undefined}/>
         </> : tab==="overview" ? <section className={styles.overview} aria-label="Campaign overview">
           <details className={styles.overviewSection} open><summary><ThemeIcon name="contributor-overview-caret" size={24}/>Description</summary><div className={styles.overviewBody}>
             {data.contentLoading?<RevampSkeleton label="Loading campaign details…" lines={4}/>:data.descriptionError?<CampaignDescriptionError error={data.descriptionError} summary={campaign.shortDescription} onRetry={data.reload} retryLabel="Retry content"/>:<ContributorRichText content={data.description || campaign.shortDescription}/>}

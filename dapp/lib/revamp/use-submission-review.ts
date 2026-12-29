@@ -31,6 +31,8 @@ type ReviewContext = {
 };
 type ServiceData = Awaited<ReturnType<CampaignAdminService["fetchCampaignSubmissions"]>>;
 export type ReviewDataset = ServiceData & {context: ReviewContext; signer: ccc.Signer; campaignTypeId: string; rewardDisplay?: CampaignRewardDisplay};
+type ReviewAccess = "loading" | "scanning" | "allowed" | "disconnected" | "error"
+  | {status: "invited" | "denied"; epoch: number; deniedViewer?: string};
 export type ReviewApprovalState = {
   phase: "checking" | "signing" | "submitting" | "confirming" | "pending" | "confirmed" | "error";
   questId: number;
@@ -212,7 +214,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
   const signer = ccc.useSigner();
   const {confirmationTarget, explorerBaseUrl} = usePendingTransactions();
   const [dataset, setDataset] = useState<ReviewDataset | null>(null);
-  const [access, setAccess] = useState<"loading" | "allowed" | "denied" | "disconnected" | "error" | {invitedAt: number}>("loading");
+  const [access, setAccess] = useState<ReviewAccess>("loading");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [approval, setApproval] = useState<ReviewApprovalState | null>(null);
@@ -257,8 +259,12 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
   const deny = useCallback((context: ReviewContext) => {
     dropQueue();
     // Only a verified pending invitation for this wallet and campaign has a next step.
-    setAccess(context.capabilities.roles.reviewerPending && reviewerPermissionsEnabled()
-      ? {invitedAt: current.current.epoch} : "denied");
+    setAccess({
+      status: context.capabilities.roles.reviewerPending && reviewerPermissionsEnabled() ? "invited" : "denied",
+      epoch: current.current.epoch,
+      // Losing approval permission alone must not remove the read-only tab.
+      deniedViewer: context.capabilities.canViewSubmissions ? undefined : context.lockHash,
+    });
   }, [dropQueue]);
 
   const refresh = useCallback(async (initial = false) => {
@@ -277,6 +283,9 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
       const context = await readReviewContext(signer, campaignTypeId, isCurrent);
       if (!isCurrent()) return;
       if (!context.capabilities.canViewSubmissions) return deny(context);
+      // Report progress without exposing the queue before the second check.
+      // A manual refresh keeps the already authorized workspace mounted.
+      if (initial) setAccess("scanning");
       const data = await withReviewDeadline(active => createReviewService(createReviewReadSigner(signer, active), context).fetchCampaignSubmissions(campaignTypeId.toLowerCase() as ccc.Hex,true), REVIEW_SCAN_TIMEOUT_MS, "Submission scan timed out after 30 seconds. Try again to reload this campaign's responses.", isCurrent);
       if (!isCurrent()) return;
       // Review membership and accepted IDs can change during the contributor scan.
@@ -663,7 +672,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     await readActionContext(dataset, "export", isCurrent);
     if (!isCurrent()) throw new Error("The submission queue changed during export.");
   }, [signer, dataset, campaignTypeId, readActionContext]);
-  const status = !signer ? "disconnected" : typeof access === "string" ? access
-    : access.invitedAt === current.current.epoch ? "invited" : "loading";
-  return {dataset: dataset && dataset.signer === signer && dataset.campaignTypeId === campaignTypeId ? dataset : null, access: status, refreshing, error, refresh, approval, approvalTimes, approve, authorizeExport, checkConfirmation: waitForApproval, explorerBaseUrl, busy: operationBusy};
+  const denial = signer && typeof access !== "string" && access.epoch === current.current.epoch ? access : null;
+  const status = !signer ? "disconnected" : typeof access === "string" ? access : denial?.status ?? "loading";
+  return {dataset: dataset && dataset.signer === signer && dataset.campaignTypeId === campaignTypeId ? dataset : null, access: status, deniedViewer: denial?.deniedViewer, refreshing, error, refresh, approval, approvalTimes, approve, authorizeExport, checkConfirmation: waitForApproval, explorerBaseUrl, busy: operationBusy};
 }
