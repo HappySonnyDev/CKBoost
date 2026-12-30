@@ -241,10 +241,13 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     const check = watchVerification(captured, initial, original, (result, reason) => {
       if (reader) logVerification(reader, "session-recheck", result, initial.protocolCell, undefined, reason);
     });
-    const update = (phase: "preparing" | "wallet" | "submitting" | "confirming") => {
-      setOperation({key, verification: true, phase: phase === "wallet" ? "signing" : phase});
+    // A previous wallet's late rejection must not replace the new Admin's action.
+    const publish = (next: Pick<NonNullable<typeof operation>, "phase" | "transactionHash" | "error">) => {
+      setOperation(previous => previous?.key === key ? {key, verification: true, ...next} : previous);
     };
-    update("preparing");
+    const update = (phase: "preparing" | "wallet" | "submitting" | "confirming") =>
+      publish({phase: phase === "wallet" ? "signing" : phase});
+    setOperation({key, verification: true, phase: "preparing"});
     let saving = false;
     try {
       await check();
@@ -259,14 +262,14 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
       saving = true;
       const result = await registry.save(fresh, original, makeAdminVerificationPayload(fresh, actual), check, update);
       await check();
-      setOperation({key, verification: true, phase:"confirmed", transactionHash: result.transactionHash});
+      publish({phase:"confirmed", transactionHash: result.transactionHash});
       // Refresh the active list/detail queries even if the original tab rekeyed.
       await queryClient.invalidateQueries({queryKey:["revamp-admin-users"], predicate: query =>
         query.queryKey[2] === initial.protocolHash && query.queryKey[3] === initial.lockHash &&
         (query.queryKey[4] === "manual" || query.queryKey[4] === "records")});
     } catch (failure) {
       if (reader && !saving) logVerification(reader, reviewed ? "preview-user" : "preview", "error", reviewed);
-      setOperation({key, verification: true, phase:"error", error: message(failure)});
+      publish({phase:"error", error: message(failure)});
       throw failure;
     } finally {verifying.current = null;}
   }

@@ -244,6 +244,33 @@ describe.each(["list", "detail"])("manual verification from the Users %s", view 
     }
   });
 
+  it("does not overwrite a new Admin's action when the previous signature returns", async () => {
+    const {result, rerender, signature, broadcast} = await openVerification();
+    let verification!: Promise<void>;
+    await act(async () => {verification = result.current.verifyIdentity(mockRow);});
+    replaceSigner(mockFixture.targetAddress);
+    rerender();
+    await waitFor(() => expect(result.current.viewerLockHash).toBe(mockFixture.targetLock.hash()));
+    expect(result.current.operation).toBeNull();
+    const plan = await result.current.previewAccess(mockRow.address, "member");
+    const pending = deferred<ccc.Cell>();
+    jest.mocked(readDiscoveryProtocol).mockReturnValueOnce(pending.promise);
+    let change!: Promise<void>;
+    await act(async () => {change = result.current.changeAccess(plan);});
+    const operation = result.current.operation;
+    expect(operation?.phase).toBe("preparing");
+    await act(async () => {
+      signature.resolve();
+      await expect(verification).rejects.toThrow(/wallet/i);
+    });
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(result.current.operation).toEqual(operation);
+    await act(async () => {
+      pending.resolve(ccc.Cell.from({...mockLatestCell, outPoint: {txHash: h("6"), index: 0}}));
+      await expect(change).rejects.toThrow(/changed after preview/);
+    });
+  });
+
   it("waits for the same protocol to finish reloading if the signature returns first", async () => {
     const {result, rerender, signature, broadcast, prompt} = await openVerification();
     let done!: Promise<void>;
