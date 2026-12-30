@@ -234,11 +234,11 @@ export function ContributorQuest({quest,index,expanded,onToggle,data,submission,
           aria-describedby={nameError ? `quest-${questId}-name-error` : undefined} disabled={busy}
           onChange={event=>{setName(event.target.value);if(nameError && event.target.value.trim())setMessage(null);}}/>
           {nameError && <p className={styles.error} id={`quest-${questId}-name-error`} role="alert">{message}</p>}</div>}
-        {resultGuard && <p role="status" className={styles.prerequisite}>
+        {resultGuard && !(resultGuard==="published" && state.accepted) && <div role="status" className={styles.message}>
           {resultGuard==="published" ? "Results are published. This quest is read-only."
             : resultGuard==="checking" ? "Checking campaign results. Responses are read-only for now."
             : "Responses are read-only until campaign results can be verified."}
-        </p>}
+        </div>}
         {message && !nameError && message!=="Complete all required fields." && <p className={styles.message} role="status">{message}</p>}
         <div className={`${styles.questFooter} ${responseStyles.footer}`} data-submitted={Boolean(state.submission) || undefined}>
         {submittedLabel && <p className={styles.submissionTime}>Last submitted on {submittedLabel}</p>}

@@ -353,6 +353,24 @@ it("requires a name for a new profile and clears the name when changing accounts
   expect(field()).toHaveValue("");
 });
 
+it("keeps the approved response and timestamps without repeating the published campaign notice",()=>{
+  mockPending=true;
+  mockAccepted=true;
+  mockOpen=false;
+  const setup=props();
+  render(<ContributorQuest {...setup} resultGuard="published"
+    data={{...setup.data,approvalTimes:{1:Date.parse("2026-11-06T09:30:00Z")}}}
+    submission={{...setup.submission,deleteEnabled:true}}/>);
+
+  expect(screen.getByText("Approved")).toBeVisible();
+  expect(screen.getByText("Original saved response")).toBeVisible();
+  expect(screen.getByText(/^Last submitted on /)).toBeVisible();
+  expect(screen.getByText(/^Approved on Nov /)).toBeVisible();
+  expect(screen.queryByText(/Results are published|read-only/i)).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("button",{name:/Edit submission|Delete submission|Submit quest/})).toBeNull();
+});
+
 it("shows only the accepted quest's proven time, separately from its submission",()=>{
   mockPending=true;
   const setup=props();
