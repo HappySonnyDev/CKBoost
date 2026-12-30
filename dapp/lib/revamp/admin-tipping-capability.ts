@@ -11,6 +11,8 @@ import type {AdminRegistrySnapshot} from "./admin-registry-service";
 import type {AdminTippingExecutionPolicy} from "@/lib/services/tipping-service";
 import {REVIEWER_ACCESS_RELEASE}from"@/lib/ckb/reviewer-access-release-pins.mjs";
 import {reviewedQaDeploymentReaders} from "./reviewed-qa-deployment";
+import {DISCOVERY_RPC_URLS} from "./discovery-read-client";
+import {logProtocolCheck} from "./admin-protocol-diagnostics";
 
 const TYPE_ID="0x00000000000000000000000000000000000000000000000000545950455f4944";
 const QA_LOCK="0xe91b5a78463c293318331c21d372e031eb9ffad87b379fbe0563222fcdd28815";
@@ -80,6 +82,16 @@ export function declaredAdminTipCapability(scope:ProfileReadScope,raw=process.en
   }
   return {available:true,unavailableReason:null,manifest};
 }
+// The hosted QA code proof downloads a ~1 MB deployment transaction. Give
+// just the deployment and its block header longer than the small protocol
+// lookup, on the same node. Never share proof results across wallet checks.
+function tipDeploymentScope(scope: ProfileReadScope): ProfileReadScope {
+  const url = DISCOVERY_RPC_URLS.testnet.find(endpoint =>
+    scope.client.url === endpoint || scope.client.url === endpoint.slice(0, -1));
+  if (!url || scope.network !== "testnet" || scope.client.addressPrefix !== "ckt") return scope;
+  return {...scope, client: new ccc.ClientPublicTestnet({url, fallbacks: [], timeout: 12_000})};
+}
+
 /** Full live code/data identity proof, independent of an environment flag. */
 export async function readAdminTipCapability(scope:ProfileReadScope,registry:AdminRegistrySnapshot,signal?:AbortSignal):Promise<AdminTipCapability> {
   const declared=declaredAdminTipCapability(scope);if(!declared.available||!declared.manifest)return declared;
@@ -89,17 +101,30 @@ export async function readAdminTipCapability(scope:ProfileReadScope,registry:Adm
   if(runtime?.schema==="ckboost-isolated-testnet-runtime/v6"){
     const deployment=runtime.communityAuthorization;
     if(!deployment)throw new Error("The reviewed QA tipping deployment proof is unavailable.");
-    const readers=reviewedQaDeploymentReaders(scope,signal);
+    const deploymentScope=tipDeploymentScope(scope);
+    const readers=reviewedQaDeploymentReaders(deploymentScope,signal);
+    async function readCode(stage: string, read: NonNullable<ReturnType<typeof readers.get>>) {
+      try {
+        return await read();
+      } catch (error) {
+        const aborted=error instanceof Error && ["AbortError","TimeoutError","DiscoveryTimeoutError"].includes(error.name);
+        logProtocolCheck({flow:"tipping", stage, endpoint:deploymentScope.client.url,
+          protocolTx:scope.protocolCell.outPoint.txHash, result:aborted?"unavailable":"error",
+          reason:signal?.aborted?"cancelled":aborted?"timeout-or-abort":"proof-failed"});
+        throw error;
+      }
+    }
     const read=readers.get(deployment.transactionHash as ccc.Hex);
     if(!read)throw new Error("The reviewed QA tipping deployment proof is unavailable.");
-    const {transaction:communityTransaction}=await read();
+    const {transaction:communityTransaction}=await readCode("community-deployment", read);
     const names={tippingType:"ckboostTippingType",fundingLock:"ckboostFundingLock",protocolLock:"ckboostProtocolLock"} as const;
     await Promise.all((["tippingType","fundingLock","protocolLock"] as const).map(async name=>{
       const code=runtime.current.testnet[names[name]],type=ccc.Script.from(manifest.scripts[name]);
       const replacement=name==="fundingLock"?runtime.fundingReclaim:undefined;
       if(!code||code.transactionHash!==(replacement??deployment).transactionHash)throw new Error(`The reviewed ${name} deployment outpoint is missing.`);
-      const transaction=replacement?(await readers.get(replacement.transactionHash as ccc.Hex)?.())?.transaction:communityTransaction;
-      if(!transaction)throw new Error("The reviewed QA funding deployment proof is unavailable.");
+      const fundingReader=replacement && readers.get(replacement.transactionHash as ccc.Hex);
+      if(replacement && !fundingReader)throw new Error("The reviewed QA funding deployment proof is unavailable.");
+      const transaction=fundingReader?(await readCode("funding-deployment", fundingReader)).transaction:communityTransaction;
       const outPoint=ccc.OutPoint.from({txHash:code.transactionHash,index:code.index}),index=Number(outPoint.index);
       const output=transaction.outputs[index],data=transaction.outputsData[index];
       if(!output?.type?.eq(type)||!data||ccc.bytesFrom(data).length!==code.contractSize||ccc.hashCkb(data)!==dataHashes[name])throw new Error(`The ${name} executable differs from the reviewed release.`);

@@ -5,11 +5,13 @@ import type {AdminTipReleasePin} from "@/lib/ckb/admin-tipping-release-pins";
 import {encodeAdminRegistry} from "../admin-registry-model";
 import {makeProfileReadScope} from "../profile-model";
 import {reviewedQaDeploymentReaders} from "../reviewed-qa-deployment";
+import {logProtocolCheck} from "../admin-protocol-diagnostics";
 import {adminUsersFixture,userHash as h} from "./admin-users-fixtures";
 
-let mockPins:AdminTipReleasePin[]=[],mockRuntime:any=null;
+let mockPins:AdminTipReleasePin[]=[],mockRuntime:unknown=null;
 let mockCommunityRelease:typeof import("@/lib/ckb/community-release-pins.mjs").COMMUNITY_RELEASE|undefined;
-jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
+jest.mock("@ckb-ccc/connector-react",()=>({ccc:{...jest.requireActual("@ckb-ccc/core"),ClientPublicTestnet:jest.fn(({url})=>({url,addressPrefix:"ckt"}))}}));
+jest.mock("../admin-protocol-diagnostics",()=>({logProtocolCheck:jest.fn()}));
 jest.mock("@/lib/ckb/reviewer-access-release-pins.mjs",()=>({REVIEWER_ACCESS_RELEASE:{...jest.requireActual("@/lib/ckb/reviewer-access-release-pins.mjs").REVIEWER_ACCESS_RELEASE,verified:true}}));
 jest.mock("@/lib/ckb/admin-tipping-release-pins",()=>({get ADMIN_TIP_RELEASE_PINS(){return mockPins;}}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs",()=>({getIsolatedRuntime:()=>mockRuntime,ISOLATED_QA_PINS:[]}));
@@ -60,8 +62,9 @@ test("spent indexed code cannot stand in for the actual live reviewed executable
   await expect(readAdminTipCapability(f.scope,f.registry)).rejects.toThrow(/no longer live|differs|changed|live/);
 });
 
-test("v6 uses the reviewed deployment with exact data-free indexed and live outputs", async () => {
+test.each(["https://testnet.ckbapp.dev/", "https://testnet.ckb.dev/"])("v6 pins large proofs to %s and checks exact indexed and live outputs", async url => {
   const f = fixture();
+  Object.assign(f.scope.client, {url});
   const actualRelease = jest.requireActual<typeof import("@/lib/ckb/community-release-pins.mjs")>("@/lib/ckb/community-release-pins.mjs").COMMUNITY_RELEASE;
   const names = ["ckboostProtocolLock", "ckboostTippingType", "ckboostFundingLock"] as const;
   const original = [f.cells[2], f.cells[0], f.cells[1]];
@@ -108,7 +111,13 @@ test("v6 uses the reviewed deployment with exact data-free indexed and live outp
   f.scope.client.findCellsPaged = indexed;
   f.scope.client.getCellLiveNoCache = live;
 
-  await expect(readAdminTipCapability(f.scope, f.registry)).resolves.toMatchObject({available: true});
+  const {signal} = new AbortController();
+  await expect(readAdminTipCapability(f.scope, f.registry, signal)).resolves.toMatchObject({available: true});
+  expect(ccc.ClientPublicTestnet).toHaveBeenLastCalledWith({url, fallbacks: [], timeout: 12_000});
+  const deploymentClient = jest.mocked(reviewedQaDeploymentReaders).mock.calls.at(-1)![0].client;
+  expect(deploymentClient).not.toBe(f.scope.client);
+  expect(deploymentClient.url).toBe(url);
+  expect(reviewedQaDeploymentReaders).toHaveBeenLastCalledWith(expect.objectContaining({client:deploymentClient}), signal);
   expect(readReviewed).toHaveBeenCalled();
   expect(indexed).toHaveBeenCalledTimes(3);
   for (const {cell} of profiles) {
@@ -116,6 +125,14 @@ test("v6 uses the reviewed deployment with exact data-free indexed and live outp
     expect(live).toHaveBeenCalledWith(cell.outPoint, false, true);
   }
   expect(f.scope.client.getCellLive).not.toHaveBeenCalled();
+
+  const timeout = new DOMException("Aborted", "AbortError");
+  readReviewed.mockRejectedValueOnce(timeout);
+  await expect(readAdminTipCapability(f.scope, f.registry)).rejects.toBe(timeout);
+  expect(logProtocolCheck).toHaveBeenCalledWith(expect.objectContaining({
+    flow:"tipping", stage:"community-deployment", result:"unavailable", endpoint:url,
+  }));
+  expect(indexed).toHaveBeenCalledTimes(3);
 
   changed = "index";
   await expect(readAdminTipCapability(f.scope, f.registry)).rejects.toThrow();
@@ -128,8 +145,9 @@ test("v4 keeps every original financial hash; a validated reviewer revision repl
  const f=fixture(),pin=mockPins[0];expect(reviewerCompatibleTipHashes(f.scope,pin)).toEqual(pin.dataHashes);
  const release=jest.requireActual("@/config/reviewer-access-release.json"),replacement=release.codes.ckboostProtocolLock,tx=h("7"),revision=h("8");
  const scope={...f.scope,protocolHash:release.protocolTypeHash},p={...pin,registryTypeHash:release.registryTypeHash};
- mockRuntime={schema:"ckboost-isolated-testnet-runtime/v5",profileHash:release.profileHash,revisionHash:revision,current:{testnet:{ckboostProtocolLock:{dataHash:replacement.dataHash,contractSize:replacement.byteLength,transactionHash:tx}}},reviewerAuthorization:{revisionHash:revision,transactionHash:tx,codes:[{name:"ckboostProtocolLock",dataHash:replacement.dataHash,transactionHash:tx}]}};
+ const runtime={schema:"ckboost-isolated-testnet-runtime/v5",profileHash:release.profileHash,revisionHash:revision,current:{testnet:{ckboostProtocolLock:{dataHash:replacement.dataHash,contractSize:replacement.byteLength,transactionHash:tx}}},reviewerAuthorization:{revisionHash:revision,transactionHash:tx,codes:[{name:"ckboostProtocolLock",dataHash:replacement.dataHash,transactionHash:tx}]}};
+ mockRuntime=runtime;
  expect(reviewerCompatibleTipHashes(scope,p)).toEqual({...pin.dataHashes,protocolLock:replacement.dataHash});
- for(const key of ["profileHash","revisionHash"]){const old=mockRuntime[key];mockRuntime[key]=h("f");expect(()=>reviewerCompatibleTipHashes(scope,p)).toThrow(/compatibility proof/);mockRuntime[key]=old;}
- mockRuntime.current.testnet.ckboostProtocolLock.dataHash=h("f");expect(()=>reviewerCompatibleTipHashes(scope,p)).toThrow(/compatibility proof/);
+ for(const key of ["profileHash","revisionHash"] as const){const old=runtime[key];runtime[key]=h("f");expect(()=>reviewerCompatibleTipHashes(scope,p)).toThrow(/compatibility proof/);runtime[key]=old;}
+ runtime.current.testnet.ckboostProtocolLock.dataHash=h("f");expect(()=>reviewerCompatibleTipHashes(scope,p)).toThrow(/compatibility proof/);
 });
