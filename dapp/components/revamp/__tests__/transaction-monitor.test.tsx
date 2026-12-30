@@ -89,8 +89,13 @@ it("keeps the avatar review expanded after the editor releases focus",async()=>{
   expect(register).not.toHaveBeenCalled();
 });
 
-it("returns focus to the avatar editor's opener on a normal close",async()=>{
+it.each(["directly","after returning from progress"])("restores the original opener when closing the avatar editor %s",async path=>{
   const {opener,show}=openAvatarEditor();
+  if (path==="after returning from progress") {
+    show("preparing");
+    await settleFocus();
+    show("edit");
+  }
   expect(screen.getByRole("heading",{name:"Edit avatar"})).toHaveFocus();
   show();
   await settleFocus();

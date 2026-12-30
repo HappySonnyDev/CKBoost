@@ -109,8 +109,11 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
       <Dialog.Overlay className={styles.overlay} />
       <Dialog.Content className={styles.modal} aria-busy={busy || applying}
         onOpenAutoFocus={event => {
-          // A restored co-signing request can open without an invoking button.
-          previous.current = document.activeElement === document.body ? null : document.activeElement as HTMLElement;
+          // Keep the original opener across Back and failed transaction previews.
+          const active = document.activeElement;
+          if (!previous.current?.isConnected && active instanceof HTMLElement && active !== document.body) {
+            previous.current = active;
+          }
           event.preventDefault();
           (returnFocus.current === "name" && input.current ? input.current : heading.current)?.focus();
         }}
