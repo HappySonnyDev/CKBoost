@@ -1,6 +1,7 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import { CampaignData, ConnectedTypeID, UserData } from "ssri-ckboost/types";
 import { encodeCampaignReviewers, REVIEWER_ACCESS_MARKER, REVIEWER_QA_PROTOCOL } from "../reviewer-access";
+import { DiscoveryTimeoutError } from "../discovery-loader";
 import { buildProfileCampaignData, profilePointsType, profileRoleLabel, profileTimestamp, readProfileCampaigns, readProfileIdentity, readProfilePages, readProfilePoints, readProfileRewards, withProfileDeadline, type ProfileIdentity, type ProfileReadScope } from "../profile-model";
 
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
@@ -27,6 +28,26 @@ function fixture() {
 }
 
 describe("current profile chain facts", () => {
+  it.each(["AbortError", "TimeoutError"])("recognizes the HTTP transport deadline (%s) before the profile deadline", async name => {
+    const {scope, client} = fixture();
+    jest.mocked(client.findCellsPaged).mockRejectedValueOnce(new DOMException("signal is aborted without reason", name));
+    const read = readProfileIdentity(scope);
+    await expect(read).rejects.toBeInstanceOf(DiscoveryTimeoutError);
+    await expect(read).rejects.toThrow("The profile request timed out. Please retry this section.");
+    await expect(readProfileIdentity(scope)).resolves.toMatchObject({userCell: null});
+  });
+
+  it("keeps a cancelled profile query and ordinary node failures distinct from timeouts", async () => {
+    const {scope, client} = fixture();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(readProfileIdentity(scope, controller.signal)).rejects.toMatchObject({name: "AbortError"});
+    expect(client.findCellsPaged).not.toHaveBeenCalled();
+    const failure = new Error("Invalid cell response");
+    jest.mocked(client.findCellsPaged).mockRejectedValueOnce(failure);
+    await expect(readProfileIdentity(scope)).rejects.toBe(failure);
+  });
+
   it("returns an unregistered empty identity without inventing a joined date or accrued Points", async () => {
     const {scope} = fixture();
     await expect(readProfileIdentity(scope)).resolves.toMatchObject({userCell: null, userTypeId: null, displayName: null, lastActiveAt: null});

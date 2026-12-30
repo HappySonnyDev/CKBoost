@@ -69,8 +69,20 @@ export function makeProfileReadScope(client: ccc.Client, protocolCell: ccc.Cell,
   return { client, protocolCell, protocol: ProtocolData.decode(protocolCell.outputData), protocolHash,
     walletLock: address.script, lockHash: address.script.hash(), address: address.toString(), network };
 }
+function profileTimeout(message = "The profile request timed out. Please retry this section.") {
+  const error = new DiscoveryTimeoutError();
+  error.message = message;
+  return error;
+}
 function request<T>(scope: ProfileReadScope, key: string, read: () => Promise<T>, signal?: AbortSignal) {
-  return runDiscoveryRequest(scope.client, () => coalesceDiscoveryRead(scope.client, `profile:${key}`, read), { signal });
+  return runDiscoveryRequest(scope.client, () => coalesceDiscoveryRead(scope.client, `profile:${key}`, read).catch(error => {
+    // CCC's HTTP transports abort their own fetches before the page deadline.
+    // A wallet switch or navigation cancels the caller separately.
+    if (!signal?.aborted && error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) {
+      throw profileTimeout();
+    }
+    throw error;
+  }), { signal });
 }
 /** Bounded, terminal pagination: never report a partial wallet balance/count as complete. */
 export async function readProfilePages(scope: ProfileReadScope, search: Parameters<ccc.Client["findCellsPaged"]>[0], key: string, signal?: AbortSignal): Promise<ccc.Cell[]> {
@@ -184,7 +196,7 @@ export function buildProfileCampaignData(scope: ProfileReadScope, identity: Prof
   activities.sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0));
   return {participated, created, activities, reviewerAssigned, approvedPoints};
 }
-export async function withProfileDeadline<T>(read: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal, milliseconds = 20_000, timeoutMessage = "The profile request timed out. Please retry this section."): Promise<T> {
+export async function withProfileDeadline<T>(read: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal, milliseconds = 20_000, timeoutMessage?: string): Promise<T> {
   if (signal?.aborted) throw discoveryAbortError();
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -194,7 +206,7 @@ export async function withProfileDeadline<T>(read: (signal: AbortSignal) => Prom
   const timer = setTimeout(() => {timedOut = true; controller.abort();}, milliseconds);
   try {
     return await Promise.race([read(controller.signal), new Promise<never>((_, reject) => {
-      const fail = () => { const error = timedOut ? new DiscoveryTimeoutError() : discoveryAbortError(); if (timedOut) error.message = timeoutMessage; reject(error); };
+      const fail = () => reject(timedOut ? profileTimeout(timeoutMessage) : discoveryAbortError());
       if (controller.signal.aborted) fail();
       else controller.signal.addEventListener("abort", fail, {once: true});
     })]);
