@@ -1,10 +1,11 @@
 import "@testing-library/jest-dom";
-import {fireEvent, render, screen, within} from "@testing-library/react";
+import {act, fireEvent, render, screen, within} from "@testing-library/react";
 import {usePendingTransactions, type PendingTransactionRecord} from "@/lib/providers/pending-transaction-provider";
 import {SigningTray} from "../signing-tray";
 import {ProgressDock, SigningProgress, type SigningStage} from "../signing-progress";
 import {TransactionMonitor} from "../transaction-monitor";
 import {CommunityModal} from "../community-shared";
+import {OnboardingDialog} from "../onboarding-dialog";
 import {ProposalProgress} from "../proposal-progress";
 import {RevampThemeProvider} from "../theme";
 
@@ -42,6 +43,59 @@ it("keeps history and wallet controls separate and returns keyboard focus on Esc
   fireEvent.click(trigger());
   fireEvent.pointerDown(screen.getByRole("main"));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+function openAvatarEditor(){
+  type Stage="edit"|"preparing"|"wallet";
+  const review=jest.fn();
+  const profile=(stage?:Stage)=><RevampThemeProvider>
+    <TransactionMonitor lockHash={actor}/>
+    <main id="revamp-main" tabIndex={-1}>
+      <button>Edit picture</button>
+      {stage && <OnboardingDialog initial={{name:"QA",avatar:"kai"}} avatarOnly busy={stage==="preparing"}
+        onReview={review} onClose={()=>{}} progress={stage!=="edit" &&
+          <SigningProgress title={stage==="preparing"?"Public profile":"Update profile"} stage={stage} paused={stage==="wallet"}>
+            {stage==="wallet" && <button>Sign and submit</button>}
+          </SigningProgress>}/>}
+    </main>
+  </RevampThemeProvider>;
+  const r=render(profile());
+  const opener=screen.getByRole("button",{name:"Edit picture"});
+  opener.focus();
+  r.rerender(profile("edit"));
+  return {opener,review,show:(stage?:Stage)=>r.rerender(profile(stage))};
+}
+
+// Radix restores focus on the next task after unmounting the dialog.
+const settleFocus=()=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,0));});
+
+it("keeps the avatar review expanded after the editor releases focus",async()=>{
+  const {opener,review,show}=openAvatarEditor();
+  fireEvent.click(screen.getByRole("button",{name:"Ren"}));
+  const proceed=screen.getByRole("button",{name:"Continue to wallet"});
+  proceed.focus();
+  fireEvent.click(proceed);
+  expect(review).toHaveBeenCalledTimes(1);
+  show("preparing");
+  await settleFocus();
+  expect(trigger()).toHaveAttribute("aria-expanded","true");
+  expect(within(dialog()).getByRole("region",{name:"Public profile progress"})).toHaveFocus();
+  show("wallet");
+  expect(within(dialog()).getByRole("button",{name:"Sign and submit"})).toBeVisible();
+  act(()=>opener.focus());
+  expect(trigger()).toHaveAttribute("aria-expanded","false");
+  show("edit");
+  expect(screen.getByRole("button",{name:"Ren"})).toHaveAttribute("aria-pressed","true");
+  expect(register).not.toHaveBeenCalled();
+});
+
+it("returns focus to the avatar editor's opener on a normal close",async()=>{
+  const {opener,show}=openAvatarEditor();
+  expect(screen.getByRole("heading",{name:"Edit avatar"})).toHaveFocus();
+  show();
+  await settleFocus();
+  expect(opener).toHaveFocus();
+  expect(trigger()).toHaveAttribute("aria-expanded","false");
 });
 
 it("opens once before upload and never registers an unbroadcast signed receipt",()=>{

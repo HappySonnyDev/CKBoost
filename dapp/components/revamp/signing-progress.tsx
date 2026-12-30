@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useId, useRef, useState, type ReactNode, type Ref} from "react";
+import {useCallback, useId, useState, type ReactNode, type Ref} from "react";
 import {SigningPortal, useProgressOutlet} from "./signing-tray";
 import {ThemeIcon} from "./theme-icon";
 import {LaunchSteps, ProgressWheel, type FourSteps} from "./publication-steps";
@@ -40,18 +40,18 @@ export function SigningProgress({title, stage, steps = transactionSteps, detail,
   txHash, flowId, hasReceipt, onCancel, onClose, children}: Props) {
   const [minimized, setMinimized] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  const panel = useRef<HTMLElement>(null);
   const done = stage === "confirmed";
   // Keep the receipt and follow-up actions reachable if confirmation arrives
   // while collapsed (for example, when claiming more than one reward).
   const canExpandReceipt = done && minimized && (txHash || children);
-  // Only take focus when the previous dialog or action has disappeared.
-  useEffect(() => {
-    if (!done && document.activeElement === document.body) panel.current?.focus({preventScroll:true});
+  // The header can mount the progress row after this component's effects run.
+  // Take focus only if the previous dialog or action has disappeared.
+  const focusPanel = useCallback((panel: HTMLElement | null) => {
+    if (panel && !done && document.activeElement === document.body) panel.focus({preventScroll:true});
   }, [done]);
   if (dismissed && done) return null;
   if (dismissed) setDismissed(false);
-  return <ProgressDock txHash={txHash} hasReceipt={hasReceipt} flowId={flowId} title={title} submitted={stage === "confirming" || done} label={title} controlsLabel="signing" panelRef={panel}
+  return <ProgressDock txHash={txHash} hasReceipt={hasReceipt} flowId={flowId} title={title} submitted={stage === "confirming" || done} label={title} controlsLabel="signing" panelRef={focusPanel}
     count={completed[stage]} steps={steps} paused={paused} error={error}
     status={detail || (error ? "Check the step below before continuing." : status[stage])}
     minimized={minimized} onMinimize={() => setMinimized(value => !value)}

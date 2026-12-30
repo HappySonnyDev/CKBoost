@@ -115,8 +115,12 @@ export function OnboardingDialog({initial, draft = initial, onClose, onReview, b
           (returnFocus.current === "name" && input.current ? input.current : heading.current)?.focus();
         }}
         onCloseAutoFocus={event => {
+          // A newly opened transaction panel can already own focus by the time
+          // Radix restores it. Focusing the editor's opener would dismiss it.
+          event.preventDefault();
+          if (document.activeElement !== document.body) return;
           const target = previous.current?.isConnected ? previous.current : page.current;
-          if (target?.isConnected) {event.preventDefault(); target.focus({preventScroll: true});}
+          if (target?.isConnected) target.focus({preventScroll: true});
         }}>
         <div className={styles.heading}>
           <div className={styles.row}>
