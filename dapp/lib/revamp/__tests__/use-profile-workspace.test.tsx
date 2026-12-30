@@ -1,6 +1,6 @@
 import React from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider, hashKey } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, focusManager, hashKey } from "@tanstack/react-query";
 import { useProfileWorkspace } from "../use-profile-workspace";
 import {readTaskClaimHistory} from "../profile-task-history";
 import {readWinnerClaimHistory} from "../profile-winner-history";
@@ -63,6 +63,146 @@ beforeEach(() => {
   mockUpdateName.mockResolvedValue(h("f"));
 });
 afterEach(() => {jest.restoreAllMocks();});
+
+describe("profile refresh timeouts", () => {
+  beforeEach(() => { jest.useFakeTimers(); focusManager.setFocused(true); });
+  afterEach(() => { focusManager.setFocused(undefined); jest.useRealTimers(); });
+  const advance = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+  async function returnToTab() {
+    act(() => focusManager.setFocused(false));
+    await advance(31_000);
+    act(() => focusManager.setFocused(true));
+  }
+  async function loaded() {
+    const wallet = actualAddressSigner();
+    const view = setup();
+    await waitFor(() => expect(view.result.current.campaigns.data).not.toBeNull());
+    const addressRead = jest.mocked(mockSigner!.getRecommendedAddressObj).mockClear();
+    return {...view, wallet, addressRead};
+  }
+
+  it("keeps the first wallet lookup failure visible without a background retry", async () => {
+    const read = jest.mocked(mockSigner!.getRecommendedAddressObj);
+    read.mockReturnValueOnce(deferred<ccc.Address>().promise);
+    const {result} = setup();
+    await advance(15_000);
+    expect(result.current.status).toBe("error");
+    expect(result.current.error).toMatch(/timed out/);
+    expect(result.current.identity).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports an initial profile timeout when only the wallet address is known", async () => {
+    jest.mocked(readProfileIdentity).mockReturnValueOnce(deferred<ProfileIdentity>().promise);
+    const {result} = setup();
+    await waitFor(() => expect(readProfileIdentity).toHaveBeenCalledTimes(1));
+    await advance(22_000);
+    expect(result.current.status).toBe("error");
+    expect(result.current.error).toMatch(/timed out/);
+    expect(result.current.identity).toBeNull();
+    expect(readProfileIdentity).toHaveBeenCalledTimes(1);
+  });
+
+  it("silently retries a stale wallet check once without reloading the same profile", async () => {
+    const {result, addressRead, wallet} = await loaded();
+    const previous = result.current.identity;
+    addressRead.mockReturnValueOnce(deferred<ccc.Address>().promise);
+    await returnToTab();
+    await advance(12_100);
+    expect(result.current.error).toBeNull();
+    expect(result.current.identity).toBe(previous);
+    await advance(2_000);
+    expect(addressRead).toHaveBeenCalledTimes(2);
+    expect(result.current.scope?.lockHash).toBe(wallet.address.script.hash());
+    expect(result.current.status).toBe("ready");
+    expect(readProfileIdentity).toHaveBeenCalledTimes(1);
+    expect(readProfileCampaigns).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps cached details after both deadlines but still checks the live wallet before writing", async () => {
+    const {result, addressRead, wallet} = await loaded();
+    addressRead.mockReturnValueOnce(deferred<ccc.Address>().promise).mockReturnValueOnce(deferred<ccc.Address>().promise);
+    await returnToTab();
+    await advance(60_000);
+    expect(addressRead).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({status: "ready", error: null, identity: {displayName: "Old name"}, points: {data: 3n}});
+    addressRead.mockResolvedValue(await signer("b").getRecommendedAddressObj());
+    await act(async () => { await expect(result.current.onSaveName("New name")).rejects.toThrow(/account changed/); });
+    expect(mockUpdateName).not.toHaveBeenCalled();
+    expect(wallet.sign).not.toHaveBeenCalled();
+    expect(wallet.send).not.toHaveBeenCalled();
+    expect(wallet.broadcast).not.toHaveBeenCalled();
+  });
+
+  it("discards the previous profile on an in-place account switch during a timed-out recheck", async () => {
+    const {address} = actualAddressSigner();
+    let replaced!: () => void;
+    Object.assign(mockSigner!, {onReplaced: (listener: () => void) => { replaced = listener; return () => {}; }});
+    const {result} = setup();
+    await waitFor(() => expect(result.current.campaigns.data).not.toBeNull());
+    const slow = deferred<ccc.Address>();
+    const read = jest.mocked(mockSigner!.getRecommendedAddressObj).mockClear()
+      .mockReturnValueOnce(deferred<ccc.Address>().promise).mockReturnValueOnce(slow.promise);
+    await returnToTab();
+    await advance(12_100);
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockResolvedValue(await signer("b").getRecommendedAddressObj());
+    act(() => replaced());
+    expect(result.current.identity).toBeNull();
+    expect(result.current.points.data).toBeNull();
+    await waitFor(() => expect(result.current.identity?.lockHash).toBe(h("b")));
+    slow.resolve(address);
+    await advance(5_000);
+    expect(result.current.identity?.lockHash).toBe(h("b"));
+    expect(result.current.error).toBeNull();
+  });
+
+  it("requires a fresh address when the same connector reconnects", async () => {
+    const {result, rerender, addressRead} = await loaded();
+    const signerBefore = mockSigner;
+    mockSigner = undefined;
+    rerender();
+    expect(result.current.status).toBe("disconnected");
+    mockSigner = signerBefore;
+    addressRead.mockReturnValueOnce(deferred<ccc.Address>().promise);
+    rerender();
+    expect(result.current.identity).toBeNull();
+    await advance(13_000);
+    expect(result.current.error).toMatch(/timed out/);
+    expect(addressRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the previous name during an identity timeout and catches up on the next focus", async () => {
+    const {client, result} = await loaded();
+    const identity = result.current.identity;
+    const query = client.getQueryCache().getAll().find(entry => entry.state.data === identity)!;
+    jest.mocked(readProfileIdentity).mockReturnValueOnce(deferred<ProfileIdentity>().promise)
+      .mockReturnValueOnce(deferred<ProfileIdentity>().promise)
+      .mockResolvedValueOnce({...identity!, displayName: "Updated name"});
+    await act(async () => { void client.invalidateQueries({queryKey: query.queryKey, exact: true}); });
+    await advance(45_000);
+    expect(readProfileIdentity).toHaveBeenCalledTimes(3);
+    expect(result.current.identity).toBe(identity);
+    expect(result.current.error).toBeNull();
+    await returnToTab();
+    await waitFor(() => expect(result.current.identity?.displayName).toBe("Updated name"));
+    expect(readProfileIdentity).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not restore a disconnected wallet's cached profile if its next check times out", async () => {
+    const {result, addressRead} = await loaded();
+    addressRead.mockRejectedValueOnce(new Error("Wallet disconnected"));
+    await returnToTab();
+    await advance(2_000);
+    expect(result.current.error).toBe("Wallet disconnected");
+    expect(result.current.identity).toBeNull();
+    addressRead.mockImplementation(() => deferred<ccc.Address>().promise);
+    await returnToTab();
+    await advance(30_000);
+    expect(result.current.error).toBe("Wallet disconnected");
+    expect(result.current.identity).toBeNull();
+  });
+});
 
 describe("scoped profile workspace queries", () => {
   it("keeps a claim review when a focus recheck returns an equivalent CCC address, but drops it on account change", async () => {

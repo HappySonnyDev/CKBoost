@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ccc } from "@ckb-ccc/connector-react";
 import { useProtocol } from "@/lib/providers/protocol-provider";
@@ -8,9 +8,9 @@ import { usePendingTransactions } from "@/lib/providers/pending-transaction-prov
 import { currentDeployment } from "@/lib/ckb/current-deployment";
 import { createContributorSigner } from "./contributor-transaction";
 import { getDiscoveryReadClient } from "./discovery-read-client";
-import { shouldRetryDiscovery } from "./discovery-loader";
+import { DiscoveryTimeoutError, shouldRetryDiscovery } from "./discovery-loader";
 import { makeProfileReadScope, profileRoleLabel, readProfileCampaigns, readProfileIdentity, readProfilePoints, readProfileRewards, withProfileDeadline,
-  type ProfileCampaignRow, type ProfileResource, type ProfileReadScope } from "./profile-model";
+  type ProfileCampaignRow, type ProfileIdentity, type ProfileResource, type ProfileReadScope } from "./profile-model";
 
 const objectIds = new WeakMap<object, number>();
 let nextId = 1;
@@ -21,6 +21,11 @@ const objectId = (value: object | undefined): number => {
 };
 const message = (error: unknown) => error instanceof Error ? error.message : "The profile could not be loaded. Please retry.";
 interface QueryState<T> {data: T | undefined; isPending: boolean; isFetching: boolean; error: Error | null}
+// A refetch can have both data and an error. Keep the last successful read
+// for this exact query on timeout, without marking it fresh or verified.
+function profileReadError(query: QueryState<unknown>) {
+  return query.data !== undefined && query.error instanceof DiscoveryTimeoutError ? null : query.error;
+}
 function resource<T>(query: QueryState<T>, enabled: boolean): ProfileResource<T> {
   return {data: enabled && !query.error ? query.data ?? null : null, loading: enabled && (query.isPending || query.isFetching), error: enabled && query.error ? message(query.error) : null};
 }
@@ -37,6 +42,9 @@ export function useProfileWorkspace() {
   const queryClient = useQueryClient();
   const [rewardsRequested, setRewardsRequested] = useState(false);
   const [revision, setRevision] = useState(0);
+  // Some connectors replace the account in place. Drop the old session even
+  // if its address recheck is still waiting for the wallet.
+  useEffect(() => signer?.onReplaced?.(() => setRevision(value => value + 1)), [signer, revision]);
   const [nameOperation, setNameOperation] = useState<{scopeKey: string;phase: ProfileNamePhase;txHash?: ccc.Hex;error?: string} | null>(null);
   const nameInFlight = useRef(new Set<string>());
   const pendingNames = useRef(new Map<string, {name: string;txHash: ccc.Hex}>());
@@ -49,15 +57,33 @@ export function useProfileWorkspace() {
   }, [walletClient]);
   const protocolKey = protocolCell ? `${protocolCell.cellOutput.type?.hash()}:${protocolCell.outPoint.txHash}:${protocolCell.outPoint.index}:${ccc.hashCkb(protocolCell.outputData)}` : "pending";
   const sessionKey = [objectId(signer), objectId(signerInfo), objectId(walletClient), objectId(configuration.client ?? undefined), configuration.network, protocolKey, revision].join(":");
-  const currentSession = useRef(sessionKey); currentSession.current = sessionKey;
+  // A reconnect may reuse all connector objects. Resolve the address again
+  // before reusing data keyed by the confirmed wallet and protocol below.
+  const session = useMemo(() => ({sessionKey}), [sessionKey]);
+  const currentSession = useRef(session); currentSession.current = session;
   const rootKey = ["revamp-profile", sessionKey] as const;
+  const retryRefresh = (key: readonly unknown[], failures: number, error: Error) =>
+    failures === 0 && error instanceof DiscoveryTimeoutError && queryClient.getQueryData(key) !== undefined;
+  async function readSnapshot<T>(key: readonly unknown[], read: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, timeout?: number) {
+    try {
+      return await withProfileDeadline(read, signal, timeout);
+    } catch (error) {
+      // A timeout cannot clear an earlier disconnect or invalid profile.
+      // Only a successful read can make that cached snapshot usable again.
+      const previous = queryClient.getQueryState(key)?.error;
+      if (error instanceof DiscoveryTimeoutError && previous) throw previous;
+      throw error;
+    }
+  }
+  const walletKey = [...rootKey, objectId(session), "scope"] as const;
   const scopeEnabled = Boolean(signer && protocolCell && !protocolLoading && !protocolError && configuration.client);
   const scopeQuery = useQuery<ProfileReadScope, Error>({
-    queryKey: [...rootKey, "scope"], enabled: scopeEnabled, staleTime: 30_000, retry: false, refetchOnWindowFocus: true,
-    queryFn: ({signal, queryKey}) => withProfileDeadline(async () => {
+    queryKey: walletKey, enabled: scopeEnabled, gcTime: 0, staleTime: 30_000, refetchOnWindowFocus: true,
+    retry: (count, error) => retryRefresh(walletKey, count, error),
+    queryFn: ({signal, queryKey}) => readSnapshot(queryKey, async () => {
       if (!signer || !protocolCell || !configuration.client || !configuration.network) throw new Error("Connect the wallet and load the current protocol.");
       const address = await signer.getRecommendedAddressObj();
-      if (currentSession.current !== sessionKey) throw new Error("The wallet or protocol changed.");
+      if (currentSession.current !== session) throw new Error("The wallet or protocol changed.");
       // Rechecking focus can return a fresh CCC Script for the same address.
       // Preserve an in-flight claim only within this signer and protocol session.
       const previous = queryClient.getQueryData<ProfileReadScope>(queryKey);
@@ -69,7 +95,8 @@ export function useProfileWorkspace() {
       return makeProfileReadScope(configuration.client, protocolCell, address, configuration.network);
     }, signal, 12_000),
   });
-  const scope = scopeEnabled ? scopeQuery.data ?? null : null;
+  const scopeError = profileReadError(scopeQuery);
+  const scope = scopeEnabled && !scopeError ? scopeQuery.data ?? null : null;
   const key = [...rootKey, scope?.protocolHash ?? null, scope?.lockHash ?? null] as const;
   const scopeKey = JSON.stringify(key);
   // Stable across refreshes, protocol outpoint updates and client replacement:
@@ -84,15 +111,27 @@ export function useProfileWorkspace() {
       throw new Error("The wallet account changed. Reload the current profile.");
     }
   }
-  const identityQuery = useQuery({
-    queryKey: [...key, "identity"], enabled: Boolean(scope), staleTime: 30_000, refetchOnWindowFocus: false, retry: shouldRetryDiscovery,
-    queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = currentScope.current; await assertCurrent(captured); const result = await readProfileIdentity(scope!, signal); await assertCurrent(captured); return result;}, signal),
+  const identityKey = [...key, "identity"] as const;
+  const identityQuery = useQuery<ProfileIdentity, Error>({
+    queryKey: identityKey, enabled: Boolean(scope), staleTime: 30_000,
+    // Catch up after a timed-out post-save refresh without rereading a
+    // healthy profile on every tab switch.
+    refetchOnWindowFocus: ({state}) => state.data !== undefined && state.error instanceof DiscoveryTimeoutError,
+    retry: (count, error) => shouldRetryDiscovery(count, error) || retryRefresh(identityKey, count, error),
+    queryFn: ({signal, queryKey}) => readSnapshot(queryKey, async signal => {
+      const captured = currentScope.current;
+      await assertCurrent(captured);
+      const result = await readProfileIdentity(scope!, signal);
+      await assertCurrent(captured);
+      return result;
+    }, signal),
   });
   const pointsQuery = useQuery({
     queryKey: [...key, "points"], enabled: Boolean(scope), staleTime: 30_000, refetchOnWindowFocus: false, retry: shouldRetryDiscovery,
     queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = currentScope.current; await assertCurrent(captured); const result = await readProfilePoints(scope!, signal); await assertCurrent(captured); return result;}, signal),
   });
-  const identity = scope && !identityQuery.error ? identityQuery.data ?? null : null;
+  const identityError = profileReadError(identityQuery);
+  const identity = scope && !identityError ? identityQuery.data ?? null : null;
   const campaignsEnabled = Boolean(scope && identity);
   const campaignsQuery = useQuery({
     queryKey: [...key, "campaigns", identity?.userCell?.outPoint.txHash ?? "no-user", identity?.userCell ? ccc.numToHex(identity.userCell.outPoint.index) : null], enabled: campaignsEnabled,
@@ -178,7 +217,7 @@ export function useProfileWorkspace() {
       const updated = await withProfileDeadline(signal => readProfileIdentity(captured.scope!, signal));
       if (updated.displayName !== trimmed) throw new Error("The transaction committed, but the updated name is not indexed yet. Refresh before resubmitting.");
       await assertCurrent(captured);
-      queryClient.setQueryData([...key, "identity"], updated);
+      queryClient.setQueryData(identityKey, updated);
       void queryClient.invalidateQueries({queryKey: [...key, "campaigns"]});
       pendingNames.current.delete(operationKey);
       setNameOperation({scopeKey: operationKey, phase: "confirmed", txHash});
@@ -187,7 +226,7 @@ export function useProfileWorkspace() {
       throw error;
     } finally {nameInFlight.current.delete(operationKey);}
   }
-  const error = protocolError ?? configuration.error ?? (scopeQuery.error ? message(scopeQuery.error) : null) ?? (identityQuery.error ? message(identityQuery.error) : null);
+  const error = protocolError ?? configuration.error ?? (scopeError ? message(scopeError) : null) ?? (identityError ? message(identityError) : null);
   const status: ProfileStatus = !signer ? "disconnected" : error ? "error" : !scope || !identity ? "loading" : !identity.userCell ? "no-user" : "ready";
   return {status, error, identity, scope, roleLabel: scope ? profileRoleLabel(scope, campaignResource.data?.reviewerAssigned) : null,
     points, campaigns, activities, rewards, taskClaimHistory, winnerClaimHistory, approvedPoints: campaignResource.data?.approvedPoints ?? null,
