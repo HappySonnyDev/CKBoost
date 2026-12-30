@@ -58,6 +58,29 @@ export function drawAvatar(canvas: HTMLCanvasElement, { image, x, y, size }: Ava
   ctx.drawImage(image, left, top, width, height);
 }
 
+// Chrome can add an ICC profile even to a fresh sRGB canvas. Remove optional
+// metadata before preview, hashing and publication. Keep the JFIF header and
+// stop at the first scan so the compressed pixels are never reinterpreted.
+function canvasJpeg(url: string) {
+  const data = atob(url.slice(JPEG_PREFIX.length));
+  if (!data.startsWith("\xff\xd8") || !data.endsWith("\xff\xd9")) throw new Error(EXPORT_ERROR);
+  let kept = "", start = 0;
+  for (let at = 2; at < data.length - 2;) {
+    if (data.charCodeAt(at) !== 0xff) throw new Error(EXPORT_ERROR);
+    const marker = data.charCodeAt(at + 1);
+    if (marker === 0xda) break;
+    const size = data.charCodeAt(at + 2) * 256 + data.charCodeAt(at + 3);
+    const end = at + 2 + size;
+    if (!(size >= 2 && end <= data.length - 2)) throw new Error(EXPORT_ERROR);
+    if ((marker >= 0xe1 && marker <= 0xef) || marker === 0xfe) {
+      kept += data.slice(start, at);
+      start = end;
+    }
+    at = end;
+  }
+  return start ? JPEG_PREFIX + btoa(kept + data.slice(start)) : url;
+}
+
 export function exportAvatar(frame: AvatarFrame) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 256;
@@ -67,7 +90,7 @@ export function exportAvatar(frame: AvatarFrame) {
     const url = canvas.toDataURL("image/jpeg", quality);
     if (!url.startsWith(JPEG_PREFIX)) break;
     const bytes = Math.floor(url.slice(JPEG_PREFIX.length).replace(/=+$/, "").length * 3 / 4);
-    if (bytes > 0 && bytes <= 64 * 1024) return url;
+    if (bytes > 0 && bytes <= 64 * 1024) return canvasJpeg(url);
   }
   throw new Error(EXPORT_ERROR);
 }

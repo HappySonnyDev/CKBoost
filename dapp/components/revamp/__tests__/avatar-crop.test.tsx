@@ -163,6 +163,20 @@ it.each([[8193, 10], [10, 8193], [5000, 5000], [1, 0]])("rejects a decoded %i ×
   expect(image.close).toHaveBeenCalledTimes(1);
 });
 
+it("removes browser-added ICC segments before the preview is hashed, without touching scan data", () => {
+  const jfif = "\xff\xd8\xff\xe0\x00\x10JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00";
+  const icc = "\xff\xe2\x01\xd8ICC_PROFILE\0\x01\x01" + "\0".repeat(456);
+  const scan = "\xff\xdb\x00\x04\x00\x04\xff\xda\x00\x02\xff\x00\xe2ICC_PROFILE\0\xff\xd9";
+  const data = (body: string) => "data:image/jpeg;base64," + btoa(body);
+  const frame = avatarFrame(bitmap());
+  encode.mockReturnValueOnce(data(jfif + icc + scan));
+  expect(exportAvatar(frame)).toBe(data(jfif + scan));
+  encode.mockReturnValueOnce(data(jfif + scan));
+  expect(exportAvatar(frame)).toBe(data(jfif + scan));
+  encode.mockReturnValueOnce(data(jfif + "\xff\xe2\xff\xff" + scan));
+  expect(() => exportAvatar(frame)).toThrow("could not be saved");
+});
+
 it("re-encodes to meet the 64 KiB limit and rejects an unexpected encoding", () => {
   const frame = avatarFrame(bitmap());
   const large = "data:image/jpeg;base64," + "A".repeat(87384);
