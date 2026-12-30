@@ -1,7 +1,22 @@
 import {test} from "node:test";
 import {createHash} from "node:crypto";
+import {fileURLToPath} from "node:url";
 import assert from "node:assert/strict";
 import {serveAvatar} from "./avatar.mjs";
+import {setupOnboarding} from "../onboarding.mjs";
+
+test("hosted avatar publication starts the upload deadline only after consent", async () => {
+  const component = fileURLToPath(new URL("../../../components/revamp/qa-onboarding.tsx", import.meta.url));
+  let load;
+  setupOnboarding({onLoad({filter}, handler) { if (filter.test(component)) load = handler; }});
+  const {contents} = await load({path:component});
+  const consent = contents.indexOf("if (upload && !window.confirm(");
+  const deadline = contents.indexOf("const signal = AbortSignal.timeout(");
+  const request = contents.indexOf("await fetch(avatarUrl(avatar)");
+  assert.ok(consent >= 0 && consent < deadline && deadline < request);
+  assert.match(contents.slice(consent, deadline), /throw new Error\("Upload cancelled/);
+  assert.match(contents.slice(request), /"X-QA-Publish-Avatar":"public-crop-v1"/);
+});
 
 // Synthetic 256x256 white baseline JPEG, no actual profile photograph.
 const image = Buffer.concat([

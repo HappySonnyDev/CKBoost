@@ -22,10 +22,11 @@ const changes = {
     ['process.env.NODE_ENV === "development" && qaClaims', "qaClaims"],
   ],
   "qa-onboarding.tsx": [
-    ['const response = await fetch(avatarUrl(avatar), {',
+    // Time only the request. The public upload prompt can stay open indefinitely.
+    ['const signal = AbortSignal.timeout(',
       `if (upload && !window.confirm("Publish this cropped test image to QA? Anyone with its ID can view it, even if you cancel signing. Do not upload personal photos. For privacy, use a preset avatar."))
-      throw new Error("Upload cancelled. Go back to choose a preset avatar. No signature was requested.");
-    const response = await fetch(avatarUrl(avatar), {`],
+    throw new Error("Upload cancelled. Go back to choose a preset avatar. No signature was requested.");
+  const signal = AbortSignal.timeout(`],
     ['headers:{"Content-Type":"image/jpeg"}',
       'headers:{"Content-Type":"image/jpeg","X-QA-Publish-Avatar":"public-crop-v1"}'],
     ['The local QA server saves the cropped photo before the wallet opens, even if you cancel.',
