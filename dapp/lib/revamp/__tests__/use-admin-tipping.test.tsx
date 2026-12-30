@@ -82,12 +82,22 @@ beforeEach(()=>{jest.clearAllMocks();localStorage.clear();mockFixture=adminUsers
   jest.mocked(readAdminTipProtocolFresh).mockImplementation(async()=>({cell:mockFixture.protocolCell,client:mockFixture.client}));
   jest.mocked(resolveProtocolTipRecipient).mockImplementation(async()=>mockFixture.targetLock);
   jest.mocked(inspectInvalidAdminTipReceipt).mockImplementation(jest.requireActual<typeof import("../admin-tipping-confirmation")>("../admin-tipping-confirmation").inspectInvalidAdminTipReceipt);
-  const native=ccc.Cell.from({outPoint:{txHash:h("c"),index:0},cellOutput:{capacity:100000000000n,lock:mockFixture.lock},outputData:"0x"});mockFixture.client.getCell=jest.fn(async()=>native);mockFixture.client.waitTransaction=jest.fn().mockResolvedValue({});
-  mockFixture.client.getTransaction=jest.fn(async()=>mockTransaction?{transaction:mockTransaction,status:"committed",blockNumber:10n} as Awaited<ReturnType<ccc.Client["getTransaction"]>>:undefined);
+  // New proposals and restored receipts use the same parent, header and live output proofs.
+  const source=ccc.Transaction.from({inputs:[{previousOutput:{txHash:h("c"),index:0}}],outputs:[{capacity:120000000000n,lock:mockFixture.lock}],outputsData:["0x"]});
+  const native=ccc.Cell.from({outPoint:{txHash:source.hash(),index:0},cellOutput:source.outputs[0],outputData:"0x"});
+  mockFixture.client.getCell=jest.fn(async()=>native);
+  mockFixture.client.waitTransaction=jest.fn().mockResolvedValue({});
+  mockFixture.client.getTransaction=jest.fn(async hash=>{
+    const transaction=hash===source.hash()?source:mockTransaction;
+    return transaction?{transaction,status:"committed",blockNumber:10n,blockHash:h("e")} as Awaited<ReturnType<ccc.Client["getTransaction"]>>:undefined;
+  });
+  mockFixture.client.getTransactionNoCache=jest.fn(hash=>mockFixture.client.getTransaction(hash));
+  mockFixture.client.getHeaderByNumberNoCache=jest.fn(async number=>({number:ccc.numFrom(number),hash:h("e")} as ccc.ClientBlockHeader));
+  mockFixture.client.getCellLive=jest.fn(async point=>mockCurrent.find(row=>row.cell.outPoint.eq(point))?.cell);
   mockFixture.client.sendTransaction=jest.fn(async value=>{mockTransaction=ccc.Transaction.from(value);const cell=ccc.Cell.from({outPoint:{txHash:mockTransaction.hash(),index:0},cellOutput:mockTransaction.outputs[0],outputData:mockTransaction.outputsData[0]});const data=TippingData.decode(cell.outputData),id=ccc.hexFrom(ConnectedTypeID.decode(cell.cellOutput.type!.args).type_id);mockCurrent=[{id,cell,data}];return mockTransaction.hash();});
   mockSigner={client:mockFixture.client,getRecommendedAddressObj:jest.fn().mockResolvedValue(mockFixture.address),sendTransaction:jest.fn(async function(this:ccc.Signer,tx:ccc.TransactionLike){return this.client.sendTransaction(tx);})} as unknown as ccc.Signer;mockInfo={signer:mockSigner};
   jest.mocked(readAdminTips).mockImplementation(async()=>mockCurrent);jest.mocked(readProtocolTip).mockImplementation(async()=>mockCurrent);jest.mocked(readProtocolTipPool).mockResolvedValue({ckb:100000000000n,udts:[],cells:[]});jest.mocked(readProtocolTipHistory).mockResolvedValue([]);jest.mocked(readProtocolAdminRegistry).mockImplementation(async scope=>readAdminRegistry(scope));jest.mocked(readAdminTipCapability).mockImplementation(async()=>mockCapability);jest.mocked(makeAdminTipExecutionPolicy).mockImplementation(async(scope,registry)=>mockCapability.available?{protocolTypeHash:scope.protocolHash,registryTypeHash:mockCapability.manifest!.registryTypeHash,registryCell:registry.cell!,declaredAtMs:BigInt(Date.now())}:null);jest.mocked(readAdminTipPool).mockResolvedValue({ckb:0n,udts:[],cells:[]});jest.mocked(readAdminTipHistory).mockResolvedValue([]);jest.mocked(readAdminUsers).mockResolvedValue([]);jest.mocked(readAdminRegistry).mockResolvedValue({available:false,unavailableReason:"Registry upgrade pending",cell:null,data:null,transactionHash:null});
-  mockPublish.mockImplementation(async(signer:ccc.Signer,data:Parameters<typeof TippingData.encode>[0])=>{const input=ccc.CellInput.from({previousOutput:native.outPoint}),id=ccc.hashTypeId(input,0),type={codeHash:h("7"),hashType:"type" as const,args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:mockFixture.scope.protocolHash}))};const tx=ccc.Transaction.from({cellDeps:data.metadata.contribution_type_tags.length?[{depType:"code",outPoint:{txHash:h("d"),index:0}}]:[],inputs:[input],outputs:[{capacity:50000000000n,lock:mockFixture.protocolCell.cellOutput.lock,type},{capacity:49900000000n,lock:mockFixture.lock}],outputsData:[ccc.hexFrom(TippingData.encode(data)),"0x"]});return signer.sendTransaction(tx);});
+  mockPublish.mockImplementation(async(signer:ccc.Signer,data:Parameters<typeof TippingData.encode>[0])=>{const input=ccc.CellInput.from({previousOutput:native.outPoint}),id=ccc.hashTypeId(input,0),type={codeHash:h("7"),hashType:"type" as const,args:ccc.hexFrom(ConnectedTypeID.encode({type_id:id,connected_key:mockFixture.scope.protocolHash}))};const tx=ccc.Transaction.from({cellDeps:data.metadata.contribution_type_tags.length?[{depType:"code",outPoint:{txHash:h("d"),index:0}}]:[],inputs:[input],outputs:[{capacity:50000000000n,lock:{codeHash:h("2"),hashType:"type",args:ccc.hexFrom(ConnectedTypeID.encode({type_id:mockFixture.scope.lockHash,connected_key:mockFixture.scope.protocolHash}))},type},{capacity:49900000000n,lock:mockFixture.lock}],outputsData:[ccc.hexFrom(TippingData.encode(data)),"0x"]});return signer.sendTransaction(tx);});
 });
 /** Actual public016c receipt/proof identity, with offline mocked RPC/scope. The
  * independent backend suite replays the complete raw body with connector CCC;
@@ -228,6 +238,97 @@ describe("Admin proposal expiration on the verified community deployment",()=>{
     } finally {clock.mockRestore();}
   });
 });
+describe("Read-only verification of created proposals",()=>{
+  it("waits for the block and the exact indexed proposal without asking the wallet again",async()=>{
+    const {result}=setup();
+    await waitFor(()=>expect(result.current.access).toBe("allowed"));
+    const header=jest.mocked(mockFixture.client.getHeaderByNumberNoCache);
+    header.mockResolvedValueOnce(undefined);
+    jest.mocked(readProtocolTip).mockResolvedValueOnce([]);
+    jest.useFakeTimers();
+    try {
+      let creation!:Promise<string>;
+      await act(async()=>{ creation=result.current.createProposal(draft()); await jest.advanceTimersByTimeAsync(0); });
+      expect(result.current.operation).toMatchObject({phase:"confirming",waiting:"block"});
+      expect(result.current.pendingReceipt?.transactionHash).toBe(mockTransaction!.hash());
+      await act(async()=>{await jest.advanceTimersByTimeAsync(1500);});
+      expect(result.current.operation).toMatchObject({phase:"confirming",waiting:"proposal"});
+      await act(async()=>{await jest.advanceTimersByTimeAsync(3000);await expect(creation).resolves.toBe(mockCurrent[0].id);});
+      expect(result.current.operation?.phase).toBe("confirmed");
+      expect(result.current.pendingReceipt).toBeNull();
+      expect(header).toHaveBeenCalledTimes(3);
+      expect(mockSigner!.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(mockFixture.client.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(mockRegister).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+  });
+  it("stops automatic reads after three retries, then recovers the saved proposal without resubmitting",async()=>{
+    const {result}=setup();
+    await waitFor(()=>expect(result.current.access).toBe("allowed"));
+    const read=jest.mocked(readProtocolTip);
+    read.mockResolvedValue([]);
+    jest.useFakeTimers();
+    try {
+      await act(async()=>{
+        const stopped=expect(result.current.createProposal(draft())).rejects.toMatchObject({stage:"proposal"});
+        await jest.advanceTimersByTimeAsync(12000);
+        await stopped;
+      });
+      expect(read).toHaveBeenCalledTimes(4);
+      expect(result.current.operation).toMatchObject({phase:"waiting",waiting:"proposal"});
+      expect(result.current.operation?.error).toBeUndefined();
+      const saved=result.current.pendingReceipt!;
+      expect(saved.transactionHash).toBe(mockTransaction!.hash());
+      read.mockImplementation(async()=>mockCurrent);
+      await act(async()=>{await expect(result.current.checkPendingConfirmation(saved)).resolves.toBe(mockCurrent[0].id);});
+      expect(result.current.pendingReceipt).toBeNull();
+      expect(result.current.operation?.proposalId).toBe(mockCurrent[0].id);
+      expect(mockSigner!.sendTransaction).toHaveBeenCalledTimes(1);
+      expect(mockFixture.client.sendTransaction).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+  });
+  it("stops a delayed recheck if another tab replaced the receipt",async()=>{
+    const {result}=setup();
+    await waitFor(()=>expect(result.current.access).toBe("allowed"));
+    const {protocolHash,lockHash}=mockFixture.scope;
+    const key=`ckboost:admin-tip-pending:testnet:${protocolHash}:${lockHash}`;
+    jest.mocked(readProtocolTip).mockResolvedValueOnce([]);
+    jest.useFakeTimers();
+    try {
+      let creation!:Promise<string>;
+      await act(async()=>{creation=result.current.createProposal(draft());await jest.advanceTimersByTimeAsync(0);});
+      const saved=localStorage.getItem(key)!;
+      const replacement=JSON.stringify({schema:"ckboost-admin-tip-pending/v1",action:JSON.parse(saved).action,transactionHash:h("3")});
+      localStorage.setItem(key,replacement);
+      await act(async()=>{
+        const stopped=expect(creation).rejects.toThrow(/Conflicting tipping receipts/);
+        await jest.advanceTimersByTimeAsync(1500);
+        await stopped;
+      });
+      expect(localStorage.getItem(key)).toBe(replacement);
+      expect(readProtocolTip).toHaveBeenCalledTimes(1);
+      localStorage.setItem(key,saved);
+      await act(async()=>{await result.current.checkPendingConfirmation();});
+      expect(mockFixture.client.sendTransaction).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+  });
+  it("retains a conflicting block proof for inspection instead of retrying it",async()=>{
+    const {result}=setup();
+    await waitFor(()=>expect(result.current.access).toBe("allowed"));
+    const header=jest.mocked(mockFixture.client.getHeaderByNumberNoCache);
+    header.mockResolvedValueOnce({number:10n,hash:h("b")} as ccc.ClientBlockHeader);
+    await act(async()=>{await expect(result.current.createProposal(draft())).rejects.toThrow(/block could not be independently verified/);});
+    expect(header).toHaveBeenCalledTimes(1);
+    expect(result.current.operation?.waiting).toBeUndefined();
+    const saved=result.current.pendingReceipt!;
+    expect(saved.transactionHash).toBe(mockTransaction!.hash());
+    await act(async()=>{await expect(result.current.checkPendingConfirmation({...saved,transactionHash:h("3")})).rejects.toThrow(/receipt changed/);});
+    expect(header).toHaveBeenCalledTimes(1);
+    await act(async()=>{await result.current.checkPendingConfirmation(saved);});
+    expect(mockFixture.client.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(result.current.pendingReceipt).toBeNull();
+  });
+});
 describe("Durable public Tip diagnostics and explicit invalid-capacity recovery",()=>{
   it("stops a failed uncached protocol proof before any wallet send, transaction construction or receipt",async()=>{
     const abort=new DOMException("signal is aborted without reason","AbortError");jest.mocked(readAdminTipProtocolFresh).mockRejectedValueOnce(abort);
@@ -285,7 +386,7 @@ describe("Durable public Tip diagnostics and explicit invalid-capacity recovery"
     const capacity=jest.spyOn(ccc.CellOutput,"from").mockImplementation((output,data)=>{
       const actual=from(output,data);
       if(reason==="capacity"&&saved&&output.capacity===undefined&&output.type&&data)
-        actual.capacity=50000000001n;
+        actual.capacity=100000000000n;
       return actual;
     });
     const set=Storage.prototype.setItem;

@@ -645,18 +645,65 @@ test("read-only pending confirmation remains available when the current wallet's
   const model=state({access:"denied",detailMode:true,isAdmin:false,canManage:false,canApprove:false,selected:null,pendingReceipt:{schema:"ckboost-admin-tip-pending/v1",action:`support:${hash(3)}:${hash(4)}:0`,transactionHash:hash(5)}});
   mount(<TipProposalDetail state={model}/>);fireEvent.click(screen.getByRole("button",{name:"Check pending confirmation"}));await waitFor(()=>expect(model.checkPendingConfirmation).toHaveBeenCalledTimes(1));expect(model.approve).not.toHaveBeenCalled();expect(model.fund).not.toHaveBeenCalled();expect(screen.queryByRole("button",{name:"Confirm & sign"})).not.toBeInTheDocument();
 });
+test("reopening a proposal checks only its saved receipt once and keeps technical tools collapsed",async()=>{
+  const saved=actualCapacityProof.diagnosticReceipt as NonNullable<AdminTippingState["pendingReceipt"]>;
+  const model=state({pendingReceipt:saved});
+  jest.useFakeTimers();
+  try {
+    const view=mount(<TipProposalForm state={model}/>);
+    expect(screen.getByText("Transaction details").closest("details")).not.toHaveAttribute("open");
+    await act(async()=>{await jest.advanceTimersByTimeAsync(500);});
+    expect(model.checkPendingConfirmation).toHaveBeenCalledWith(saved);
+    view.rerender(<RevampThemeProvider><TipProposalForm state={{...model}}/></RevampThemeProvider>);
+    await act(async()=>{await jest.advanceTimersByTimeAsync(5000);});
+    expect(model.checkPendingConfirmation).toHaveBeenCalledTimes(1);
+    expect(model.archiveInvalidPending).not.toHaveBeenCalled();
+    expect(model.createProposal).not.toHaveBeenCalled();
+    expect(screen.getByRole("button",{name:"Submit for review"})).toBeDisabled();
+    view.rerender(<RevampThemeProvider><TipProposalForm state={{...model,pendingReceipt:null,
+      operation:{key:model.scopeKey,phase:"confirmed",proposalId:hash(6),transactionHash:saved.transactionHash}}}/></RevampThemeProvider>);
+    expect(screen.getByRole("link",{name:"View proposal"})).toHaveAttribute("href",`/revamp/admin/tipping/${hash(6)}`);
+    expect(screen.queryByText("Transaction details")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally { jest.useRealTimers(); }
+});
+test("index lag is one status, conflicting proof is one alert and a recovered draft cannot be resubmitted unchanged",async()=>{
+  const saved=actualCapacityProof.diagnosticReceipt as NonNullable<AdminTippingState["pendingReceipt"]>;
+  const error="Transaction confirmed. The proposal is still being indexed.";
+  const model=state({createProposal:jest.fn().mockRejectedValue(new Error(error))});
+  const view=mount(<TipProposalForm state={model}/>);
+  for(const [name,value] of [["Proposal title","Help Bob"],["Recipient CKB address","ckt1qa-recipient"],["Contribution summary","Test"],["Reward 1 amount","1000"]])
+    fireEvent.change(screen.getByLabelText(name),{target:{value}});
+  fireEvent.click(screen.getByRole("button",{name:"Submit for review"}));
+  await act(async()=>fireEvent.click(screen.getByRole("button",{name:"Confirm & sign"})));
+  const pending={...model,pendingReceipt:saved};
+  view.rerender(<RevampThemeProvider><TipProposalForm state={{...pending,operation:{key:model.scopeKey,phase:"waiting",waiting:"proposal",notice:error}}}/></RevampThemeProvider>);
+  expect(screen.getAllByText(error)).toHaveLength(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  view.rerender(<RevampThemeProvider><TipProposalForm state={{...pending,operation:{key:model.scopeKey,phase:"error",error:"Block mismatch"}}}/></RevampThemeProvider>);
+  expect(screen.getByRole("alert")).toHaveTextContent("Block mismatch");
+  expect(screen.queryByText(error)).toBeNull();
+  view.rerender(<RevampThemeProvider><TipProposalForm state={{...model,operation:{key:model.scopeKey,phase:"confirmed",proposalId:hash(6)}}}/></RevampThemeProvider>);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button",{name:"Submit for review"})).toBeDisabled();
+  expect(model.createProposal).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText("Proposal title"),{target:{value:"Second proposal"}});
+  expect(screen.getByRole("button",{name:"Submit for review"})).toBeEnabled();
+});
 test("the real legacy016c recovery entry requires a public body and preserves the creation draft",async()=>{
   const proof=actualCapacityProof as unknown as NonNullable<AdminTippingState["archivedCapacityDiagnostic"]>,archiveInvalidPending=jest.fn().mockResolvedValue(proof),saved={schema:"ckboost-admin-tip-pending/v1" as const,action:proof.action,transactionHash:proof.transactionHash},model=state({pendingReceipt:saved,archiveInvalidPending}),view=mount(<TipProposalForm state={model}/>);
+  fireEvent.click(screen.getByText("Transaction details"));
   const archive=screen.getByRole("button",{name:"Verify capacity & archive · no signing"});expect(archive).toBeDisabled();expect(archiveInvalidPending).not.toHaveBeenCalled();fireEvent.change(screen.getByLabelText("Proposal title"),{target:{value:"Keep this filled draft"}});fireEvent.change(screen.getByLabelText("Public transaction JSON or canonical hex"),{target:{value:JSON.stringify(actualPublicTransaction)}});expect(archive).toBeEnabled();fireEvent.click(archive);await waitFor(()=>expect(archiveInvalidPending).toHaveBeenCalledTimes(1));expect(archiveInvalidPending).toHaveBeenCalledWith(JSON.stringify(actualPublicTransaction));expect(model.createProposal).not.toHaveBeenCalled();
   const updated=state({...model,pendingReceipt:null,archivedCapacityDiagnostic:proof,operation:{key:"offline-ui-scope",phase:"invalid",transactionHash:proof.transactionHash}});view.rerender(<RevampThemeProvider><TipProposalForm state={updated}/></RevampThemeProvider>);expect(await screen.findByText(/This invalid transaction was archived locally/)).toBeInTheDocument();expect(screen.getByText(/576 CKB provided; 630 CKB required \(54 CKB short\)/)).toBeInTheDocument();expect(screen.getByLabelText("Proposal title")).toHaveValue("Keep this filled draft");expect(screen.queryByText(/Transaction confirmed/)).not.toBeInTheDocument();expect(model.approve).not.toHaveBeenCalled();expect(model.fund).not.toHaveBeenCalled();
   const old=Object.getOwnPropertyDescriptor(URL,"createObjectURL"),revoke=Object.getOwnPropertyDescriptor(URL,"revokeObjectURL"),create=jest.fn(()=>"blob:public-diagnostic"),click=jest.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{});Object.defineProperty(URL,"createObjectURL",{configurable:true,value:create});Object.defineProperty(URL,"revokeObjectURL",{configurable:true,value:jest.fn()});
   try{fireEvent.click(screen.getByRole("button",{name:"Download archived public diagnostic"}));expect(create).toHaveBeenCalledWith(expect.any(Blob));expect(click).toHaveBeenCalledTimes(1);}finally{click.mockRestore();if(old)Object.defineProperty(URL,"createObjectURL",old);else delete (URL as unknown as Record<string,unknown>).createObjectURL;if(revoke)Object.defineProperty(URL,"revokeObjectURL",revoke);}
 });
 test("a captured V2 public body needs no manual import and never archives automatically",()=>{
-  const proof=actualCapacityProof as unknown as NonNullable<AdminTippingState["archivedCapacityDiagnostic"]>,model=state({pendingReceipt:proof.diagnosticReceipt});mount(<TipPendingConfirmation state={model}/>);expect(screen.queryByLabelText("Public transaction JSON or canonical hex")).not.toBeInTheDocument();expect(screen.getByRole("button",{name:"Verify capacity & archive · no signing"})).toBeEnabled();expect(screen.getByRole("button",{name:"Download saved public receipt"})).toBeInTheDocument();expect(model.archiveInvalidPending).not.toHaveBeenCalled();expect(model.checkPendingConfirmation).not.toHaveBeenCalled();expect(model.createProposal).not.toHaveBeenCalled();
+  const proof=actualCapacityProof as unknown as NonNullable<AdminTippingState["archivedCapacityDiagnostic"]>,model=state({pendingReceipt:proof.diagnosticReceipt});mount(<TipPendingConfirmation state={model}/>);fireEvent.click(screen.getByText("Transaction details"));expect(screen.queryByLabelText("Public transaction JSON or canonical hex")).not.toBeInTheDocument();expect(screen.getByRole("button",{name:"Verify capacity & archive · no signing"})).toBeEnabled();expect(screen.getByRole("button",{name:"Download saved public receipt"})).toBeInTheDocument();expect(model.archiveInvalidPending).not.toHaveBeenCalled();expect(model.checkPendingConfirmation).not.toHaveBeenCalled();expect(model.createProposal).not.toHaveBeenCalled();
 });
 test("a pending node response keeps the saved recovery UI and never claims invalid or confirmed",async()=>{
-  const proof=actualCapacityProof as unknown as NonNullable<AdminTippingState["archivedCapacityDiagnostic"]>,model=state({pendingReceipt:proof.diagnosticReceipt,archiveInvalidPending:jest.fn().mockRejectedValue(new Error("The transaction is still pending. Keep its receipt."))});mount(<TipPendingConfirmation state={model}/>);fireEvent.click(screen.getByRole("button",{name:"Verify capacity & archive · no signing"}));expect(await screen.findByRole("alert")).toHaveTextContent("still pending");expect(screen.getByRole("button",{name:"Check pending confirmation"})).toBeInTheDocument();expect(screen.queryByText(/was archived locally/)).not.toBeInTheDocument();expect(screen.queryByText(/Transaction confirmed/)).not.toBeInTheDocument();expect(model.createProposal).not.toHaveBeenCalled();expect(model.approve).not.toHaveBeenCalled();
+  const proof=actualCapacityProof as unknown as NonNullable<AdminTippingState["archivedCapacityDiagnostic"]>,model=state({pendingReceipt:proof.diagnosticReceipt,archiveInvalidPending:jest.fn().mockRejectedValue(new Error("The transaction is still pending. Keep its receipt."))});mount(<TipPendingConfirmation state={model}/>);fireEvent.click(screen.getByText("Transaction details"));fireEvent.click(screen.getByRole("button",{name:"Verify capacity & archive · no signing"}));expect(await screen.findByRole("alert")).toHaveTextContent("still pending");expect(screen.getByRole("button",{name:"Check pending confirmation"})).toBeInTheDocument();expect(screen.queryByText(/was archived locally/)).not.toBeInTheDocument();expect(screen.queryByText(/Transaction confirmed/)).not.toBeInTheDocument();expect(model.createProposal).not.toHaveBeenCalled();expect(model.approve).not.toHaveBeenCalled();
 });
 
 test.each(["wallet", "transaction"])("pending recovery clears the pasted body and ignores late errors on a new %s", async (change) => {

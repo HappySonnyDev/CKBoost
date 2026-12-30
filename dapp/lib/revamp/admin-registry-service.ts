@@ -11,6 +11,7 @@ import {campaignRejectionFor, decodeAdminRegistry, encodeAdminRegistry, registry
 import type {AdminUsersRegistryAdapter, AdminUserVerificationPayload} from "./admin-users-model";
 import type {AdminRewardPeriod} from "./admin-rewards-model";
 import {rewardPeriodPools} from "./reward-period-pools";
+import {assertVerificationSuccessor, logVerification, PROTOCOL_CHANGED, sameCellVersion, verificationClient} from "./admin-verification-protocol";
 
 const MISSING = "This protocol's Admin registry has not been deployed. Manual verification, reward periods and independent tip settings await the final reviewed QA upgrade batch.";
 export interface AdminRegistryPin {
@@ -297,6 +298,8 @@ export async function checkAdminTipSettings(scope:ProfileReadScope,signer:ccc.Si
 async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action: RegistryAction, update: (data: AdminRegistryData, fresh: ProfileReadScope) => Promise<void> | void, isCurrent: () => Promise<void>, verifiesAction: (data: AdminRegistryData) => boolean, validateTarget?: (fresh: ProfileReadScope) => Promise<void>, options?: PeriodWriteOptions): Promise<{transactionHash:string}> {
   const {pin,script,key,checkCurrent}=registryScope(scope,signer,isCurrent);
   if (busy.has(key)) throw new Error("An Admin registry update is already in progress."); busy.add(key);
+  const verification = "schema" in action && action.schema === "ckboost-admin-user-verification/v1";
+  let stage = "registry", version: ccc.Cell | undefined;
   try {
     const actionHash = ccc.hashCkb(ccc.bytesFrom(registryCanonical(action),"utf8"));
     const tipSettings="kind" in action && action.kind==="tip-settings";
@@ -314,7 +317,13 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
       const label = "kind" in action && action.kind === "campaign-rejection" ? "campaign rejection" : "reward period";
       throw new Error(`The original ${label} receipt is missing or changed. No transaction was signed or sent.`);
     }
+    // Keep registryScope's guard bound to the original wallet, client and
+    // deployment even when a direct adapter call needs its own pinned reader.
+    const reader = verification ? await verificationClient(scope.client) : scope.client;
+    const preview = verification && reader === scope.client ? scope.protocolCell : undefined;
+    if (reader !== scope.client) scope = {...scope, client:reader};
     if (saved) {
+      stage = "confirmation";
       const sameAction = saved.actionHash === actionHash;
       if (sameAction) options?.onPending?.(saved.transactionHash);
       options?.onStage?.("confirming");
@@ -328,10 +337,25 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
         ? equivalentPeriod(current.periods, action.period) : undefined;
       throw new AdminRegistryPreviousUpdateConfirmedError(saved.transactionHash, existing?.id);
     }
-    if (!saved) {
-      const fresh = await freshAdmin(scope,signer,checkCurrent), previous = await withProfileDeadline(signal => readAdminRegistry(fresh,signal));
+    let retry: {protocol: ccc.Cell; registry?: ccc.Cell} | undefined;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      stage = "prepare-protocol";
+      const fresh = await freshAdmin(scope,signer,checkCurrent);
+      version = fresh.protocolCell;
+      if (verification) logVerification(scope.client, stage, "ok", version, attempt);
+      if (retry && !sameCellVersion(retry.protocol, version)) throw new Error(PROTOCOL_CHANGED);
+      if (!retry && preview && !sameCellVersion(preview, version)) {
+        await assertVerificationSuccessor(scope.client, preview, version);
+        retry = {protocol:version};
+        continue;
+      }
+      stage = "prepare-registry";
+      const previous = await withProfileDeadline(signal => readAdminRegistry(fresh,signal));
       if (!previous.cell || !previous.data) throw new Error(MISSING);
+      if (retry?.registry && !sameCellVersion(retry.registry, previous.cell)) throw new Error("The registry changed during preview. Reload before signing.");
+      stage = "prepare-user";
       const next = decodeAdminRegistry(encodeAdminRegistry(previous.data)); await update(next,fresh); next.revision = (BigInt(next.revision)+1n).toString();
+      stage = "registry-code";
       const encoded = encodeAdminRegistry(next);
       const codeType = ccc.Script.from(pin.codeTypeScript);
       const codeCells = (await readProfilePages(fresh,{script:codeType,scriptType:"type",scriptSearchMode:"exact",withData:true},`admin-registry-code:${codeType.hash()}`)).filter(cell => cell.cellOutput.type?.eq(codeType));
@@ -351,10 +375,13 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
       const validateRejection = decision && target
         ? (body:ccc.Transaction) => assertQaRejectionBody(body, fresh, registry, decision, output, encoded, target) : undefined;
       const initialPoint = point(registry), initialData = ccc.hashCkb(registry.outputData);
-      const protectReceipt = tipSettings || Boolean(decision);
-      const check = async () => {
-        const current = await freshAdmin(scope,signer,checkCurrent);
-        if (point(current.protocolCell) !== point(fresh.protocolCell) || ccc.hashCkb(current.protocolCell.outputData) !== ccc.hashCkb(fresh.protocolCell.outputData)) throw new Error("Protocol permissions changed while preparing this update.");
+      const protectReceipt = verification || tipSettings || Boolean(decision);
+      const check = async (current?: ProfileReadScope) => {
+        current ??= await freshAdmin(scope,signer,checkCurrent);
+        if (!sameCellVersion(current.protocolCell, fresh.protocolCell)) {
+          if (verification) logVerification(scope.client, stage, "conflict", current.protocolCell);
+          throw new Error(PROTOCOL_CHANGED);
+        }
         const [live, currentDecision] = await Promise.all([
           scope.client.getCellLive(registry.outPoint),
           decision && readQaDecisionCell(current, registry.outPoint),
@@ -387,6 +414,7 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
       };
       let reviewedBody: ccc.Hex | undefined;
       const observed = observeAdminTransactionAttempt(signer,async actual => {
+        stage = "submission";
         options?.onStage?.("submitting");
         await check(); await assertActorNetCapacitySpend(signer,actual,scope.lockHash);
         if (validateRejection) {
@@ -404,7 +432,18 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
         if (!actual.outputs[0]?.type?.eq(script) || !actual.outputs[0].lock.eq(script) || ccc.hashCkb(actual.outputsData[0]) !== expectedResultHash) throw new Error("The registry transaction changed before submission. Rebuild it before signing.");
         remember(actual.hash());
       }, () => options?.onStage?.("wallet"));
-      await check();
+      stage = "before-wallet";
+      const current = await freshAdmin(scope,signer,checkCurrent);
+      // Only a first-attempt change before wallet review can rebuild all
+      // dependencies. Discard this unsigned body and recheck the target.
+      if (verification && !retry && !sameCellVersion(current.protocolCell, fresh.protocolCell)) {
+        await assertVerificationSuccessor(scope.client, fresh.protocolCell, current.protocolCell);
+        retry = {protocol:current.protocolCell, registry};
+        continue;
+      }
+      await check(current);
+      if (verification) logVerification(scope.client, stage, "ok", current.protocolCell, attempt);
+      stage = "wallet";
       const guarded = guardPrivilegedActorSigner(createContributorSigner(observed,check,() => {}),scope.lockHash);
       // The registry size and fee are known only after CCC completes funding.
       // Check the final body before the wallet and again at submission.
@@ -424,13 +463,16 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
         preserveOutputCapacityIndices:new Set(decision ? [0,1] : [0]), allowFeeRetry:false,
       });
       saved = remember(transactionHash);
+      break;
     }
     if (!saved) throw new Error("The registry transaction receipt is unavailable. Inspect the attempted update before signing again.");
+    stage = "confirmation";
     options?.onStage?.("confirming");
     await confirmRegistryWrite(scope,signer,saved,script,checkCurrent,verifiesAction,true);
     clearPending(key,saved);
     return {transactionHash:saved.transactionHash};
   } catch (error) {
+    if (verification) logVerification(scope.client, stage, "error", version);
     const attempted = pendingInMemory.get(key);
     if (attempted) throw new Error(`${error instanceof Error ? error.message : "Registry update could not be verified."} Pending transaction: ${attempted.transactionHash}. Retry confirmation before signing again.`);
     throw error;

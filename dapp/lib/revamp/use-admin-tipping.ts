@@ -22,9 +22,9 @@ import {readAdminUsers} from "./admin-users-model";
 import {readAdminTipCapability,makeAdminTipExecutionPolicy} from "./admin-tipping-capability";
 import type {AdminTippingExecutionPolicy} from "@/lib/services/tipping-service";
 import {resolveProtocolTipRecipient,TipRecipientUserNotFoundError} from "./admin-tip-recipient";
-import {adminTipAssets,adminTipId,assertTippingAdmin,assertTippingProtocolScope,assertProtocolTipSupport,isProtocolTipApprover,buildProtocolTipRows,buildAdminTipRows,canonicalAdminTipAsset,readAdminTipDepositDelta,legacyTipSettings,makeAdminTipData,canChooseAdminTipExpiration,adminTipExpirationTag,type AdminTipAuthorization,readAdminTipHistory,readAdminTipPool,readAdminTips,readProtocolTip,readProtocolTipPool,readProtocolTipHistory,tipShortfalls,tipRewardLabel,minimumTipDeposit,validateTipSettingsDraft,type AdminTipDraft,type AdminTipRow,type AdminTipSettingsDraft} from "./admin-tipping-model";
+import {adminTipAssets,assertTippingAdmin,assertTippingProtocolScope,assertProtocolTipSupport,isProtocolTipApprover,buildProtocolTipRows,buildAdminTipRows,canonicalAdminTipAsset,readAdminTipDepositDelta,legacyTipSettings,makeAdminTipData,canChooseAdminTipExpiration,adminTipExpirationTag,type AdminTipAuthorization,readAdminTipHistory,readAdminTipPool,readAdminTips,readProtocolTip,readProtocolTipPool,readProtocolTipHistory,tipShortfalls,tipRewardLabel,minimumTipDeposit,validateTipSettingsDraft,type AdminTipDraft,type AdminTipRow,type AdminTipSettingsDraft} from "./admin-tipping-model";
 import {parseRewardAmount,formatRewardAmount,type AdminRewardsAsset} from "./admin-rewards-model";
-import {confirmAdminTipReceipt,parseAdminTipReceipt,makeAdminTipReceipt,inspectInvalidAdminTipReceipt,type AdminTipPendingReceipt,type AdminTipInvalidCapacityProof} from "./admin-tipping-confirmation";
+import {confirmAdminTipReceipt,TipConfirmationPending,type TipReadStage,parseAdminTipReceipt,makeAdminTipReceipt,inspectInvalidAdminTipReceipt,type AdminTipPendingReceipt,type AdminTipInvalidCapacityProof} from "./admin-tipping-confirmation";
 
 const ids=new WeakMap<object,number>();let next=0;
 function identity(value:object|null|undefined){if(!value)return 0;const old=ids.get(value);if(old)return old;const id=++next;ids.set(value,id);return id;}
@@ -52,7 +52,7 @@ type TipWriteStep=<T>(stage:TipWriteStage,read:()=>Promise<T>)=>Promise<T>;
 const directWriteStep:TipWriteStep=(_stage,read)=>read();
 function writeError(stage:TipWriteStage,error:unknown):Error {
   const detail=message(error),cancelled=error instanceof Error&&["AbortError","TimeoutError","DiscoveryTimeoutError"].includes(error.name)||/signal is aborted|operation was aborted|timed out/i.test(detail);
-  return new Error(cancelled?`${stage} did not finish because a request timed out or was cancelled. No automatic retry was made.`:`${stage}: ${detail}`,{cause:error});
+  return new Error(cancelled?`${stage} did not finish because a request timed out or was cancelled. No transaction was automatically resent.`:`${stage}: ${detail}`,{cause:error});
 }
 const pendingInMemory=new Map<string,Receipt>();
 const tipLabel=(action:string)=>action.startsWith("fund:")?"Add funds":
@@ -78,7 +78,15 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
   // A saved diagnostic may have failed before dispatch. Checking it must not
   // create a submitted entry in the shared monitor.
   const trackedHash=(hash:string)=>pendingTransactions?.find(tx=>tx.txHash===hash)?.txHash;
-  const [revision,setRevision]=useState(0),[operation,setOperation]=useState<{key:string;phase:"preparing"|"signing"|"validating"|"submitting"|"confirming"|"confirmed"|"invalid"|"error";transactionHash?:string;error?:string}|null>(null);
+  const [revision,setRevision]=useState(0),[operation,setOperation]=useState<{
+    key:string;
+    phase:"preparing"|"signing"|"validating"|"submitting"|"confirming"|"waiting"|"confirmed"|"invalid"|"error";
+    transactionHash?:string;
+    error?:string;
+    waiting?:TipReadStage;
+    notice?:string;
+    proposalId?:string;
+  }|null>(null);
   const [pending,setPending]=useState<{key:string;receipt:Receipt|null;error:string|null}>({key:"",receipt:null,error:null});
   const [capacityArchive,setCapacityArchive]=useState<{key:string;proof:AdminTipInvalidCapacityProof}|null>(null);
   const busy=useRef(false);
@@ -158,7 +166,23 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
       }),
     ]);
   }
-  async function write<T>(action:string,send:(fresh:ProfileReadScope,safe:ccc.Signer,authorization:AdminTipAuthorization|null,step:TipWriteStep)=>Promise<string>,verify:(fresh:ProfileReadScope,transaction:ccc.Transaction)=>Promise<T>,review:TipWriteReview={purpose:"manage"}):Promise<T>{
+  // Both the original submission and a saved receipt go through the same
+  // read-only proof. Only this read is eligible for automatic retries.
+  async function verifySaved(captured:typeof current.current, fresh:ProfileReadScope, key:string, saved:Receipt, afterConfirmation=false) {
+    return withProfileDeadline(signal=>confirmAdminTipReceipt(fresh,saved,{
+      confirmationTarget,signal,afterConfirmation,
+      assertCurrent:async()=>{await guard(captured);},
+      beforeAttempt:()=>{
+        const latest=readPendingTip(key);
+        if(!latest||!sameReceipt(latest,saved))throw new Error("The saved tipping receipt changed. Nothing was cleared.");
+      },
+      onWaiting:waiting=>{
+        if(current.current.session===captured.session)
+          setOperation(previous=>previous?.key===captured.session && previous.phase==="confirming" ? {...previous,waiting} : previous);
+      },
+    }),undefined,25_000,"Confirmation check timed out. Your receipt is saved. Check again without resubmitting.");
+  }
+  async function write(action:string,send:(fresh:ProfileReadScope,safe:ccc.Signer,authorization:AdminTipAuthorization|null,step:TipWriteStep)=>Promise<string>,verify:"create"|((fresh:ProfileReadScope,transaction:ccc.Transaction)=>Promise<ccc.Hex>),review:TipWriteReview={purpose:"manage"}):Promise<ccc.Hex>{
     const {purpose}=review,expiry=review.purpose==="manage"?review.expiry:undefined;
     function assertSupportOpen(){
       if(review.purpose==="support"&&review.expiresAt!==null&&Date.now()>=review.expiresAt)
@@ -228,27 +252,54 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
       setOperation({key:captured.session,phase:"confirming",transactionHash:monitored});
       const confirmation=await captured.signer!.client.waitTransaction(receipt.transactionHash,confirmationTarget,300_000,2000);if(!confirmation)throw new Error("The tipping transaction is awaiting confirmation. Retry confirmation before signing again.");
       stage="Confirmed transaction verification";
-      await guard(captured);const response=await captured.scope!.client.getTransaction(receipt.transactionHash);if(!response||response.status!=="committed"||response.blockNumber==null||response.transaction.hash()!==receipt.transactionHash)throw new Error("The confirmed tipping transaction has not been independently verified yet.");
-      const fresh=await freshScope(captured),result=await verify(fresh,response.transaction);await guard(captured);
+      await guard(captured);
+      let result:ccc.Hex;
+      let fresh:ProfileReadScope;
+      if(verify==="create"){
+        fresh=await freshScope(captured);
+        assertTippingAdmin(fresh);
+        result=(await verifySaved(captured,fresh,receiptKey,receipt,true)).result;
+      }else{
+        const response=await captured.scope!.client.getTransaction(receipt.transactionHash);
+        if(!response||response.status!=="committed"||response.blockNumber==null||response.transaction.hash()!==receipt.transactionHash)
+          throw new Error("The confirmed tipping transaction has not been independently verified yet.");
+        fresh=await freshScope(captured);
+        result=await verify(fresh,response.transaction);
+      }
+      await guard(captured);
       if(!monitored)register(receipt.transactionHash,{label:tipLabel(action)});
       clearPendingTip(receiptKey,receipt);setPending({key:receiptKey,receipt:null,error:null});setOperation({key:captured.session,phase:"confirmed",transactionHash:receipt.transactionHash});
       await refreshConfirmedTip(fresh);return result;
-    }catch(error){const failure=writeError(stage,error),attempted=pendingInMemory.get(receiptKey);const detail=attempted?`${failure.message} Pending transaction: ${attempted.transactionHash}. Retry confirmation before signing again.`:failure.message;if(current.current.session===captured.session)setOperation(previous=>({key:captured.session,phase:"error",transactionHash:attempted?.transactionHash??previous?.transactionHash,error:detail}));throw new Error(detail,{cause:error});}finally{busy.current=false;}
+    }catch(error){
+      if(error instanceof TipConfirmationPending && verify==="create"){
+        if(current.current.session===captured.session)setOperation({key:captured.session,phase:"waiting",waiting:error.stage,transactionHash:pendingInMemory.get(receiptKey)?.transactionHash,notice:error.message});
+        throw error;
+      }
+      const failure=writeError(stage,error),attempted=pendingInMemory.get(receiptKey);const detail=attempted?`${failure.message} Pending transaction: ${attempted.transactionHash}. Retry confirmation before signing again.`:failure.message;if(current.current.session===captured.session)setOperation(previous=>({key:captured.session,phase:"error",transactionHash:attempted?.transactionHash??previous?.transactionHash,error:detail}));throw new Error(detail,{cause:error});}finally{busy.current=false;}
   }
-  async function checkPendingConfirmation():Promise<string>{
+  async function checkPendingConfirmation(expected?:Receipt):Promise<string>{
     const captured=current.current;await guard(captured);if(busy.current)throw new Error("A tipping operation is already in progress.");busy.current=true;
     const key=`ckboost:admin-tip-pending:${captured.scope!.network}:${captured.scope!.protocolHash}:${captured.scope!.lockHash}`;let receipt:Receipt|null=null;
     try{
       receipt=readPendingTip(key);if(!receipt)throw new Error("No saved tipping transaction is awaiting confirmation.");
+      if(expected&&!sameReceipt(receipt,expected))throw new Error("The saved tipping receipt changed. Nothing was cleared.");
       const monitored=trackedHash(receipt.transactionHash);
       setPending({key,receipt,error:null});setOperation({key:captured.session,phase:"confirming",transactionHash:monitored});
       const fresh=await freshScope(captured),saved=receipt;
-      const confirmed=await withProfileDeadline(signal=>confirmAdminTipReceipt(fresh,saved,{confirmationTarget,signal,assertCurrent:async()=>{await guard(captured);}}),undefined,25_000);
+      const confirmed=await verifySaved(captured,fresh,key,saved);
       await guard(captured);
       if(!monitored)register(saved.transactionHash,{label:tipLabel(saved.action)});
-      clearPendingTip(key,saved);setPending({key,receipt:null,error:null});setOperation({key:captured.session,phase:"confirmed",transactionHash:saved.transactionHash});
+      clearPendingTip(key,saved);setPending({key,receipt:null,error:null});setOperation({key:captured.session,phase:"confirmed",transactionHash:saved.transactionHash,proposalId:confirmed.kind==="create"?confirmed.result:undefined});
       await refreshConfirmedTip(fresh);return confirmed.result;
-    }catch(error){if(current.current.session===captured.session)setOperation({key:captured.session,phase:"error",transactionHash:receipt?.transactionHash,error:message(error)});throw error;}finally{busy.current=false;}
+    }catch(error){
+      if(current.current.session===captured.session){
+        const key=captured.session,transactionHash=receipt?.transactionHash;
+        setOperation(error instanceof TipConfirmationPending && receipt?.action.startsWith("create:")
+          ? {key,phase:"waiting",transactionHash,waiting:error.stage,notice:error.message}
+          : {key,phase:"error",transactionHash,error:message(error)});
+      }
+      throw error;
+    }finally{busy.current=false;}
   }
   async function archiveInvalidPending(publicTransactionText?:string):Promise<AdminTipInvalidCapacityProof>{
     const captured=current.current;await guard(captured);if(busy.current)throw new Error("A tipping operation is already in progress.");busy.current=true;
@@ -310,10 +361,7 @@ export function useAdminTipping({tipId,historyRequested=false}:{tipId?:string;hi
       }
       if(actual.rewards.udt_assets.length&&!policy)throw new Error("UDT proposals require the reviewed tipping contract upgrade before publication.");
       return (await service(fresh,safe,undefined,policy)).updateTipping(actual);
-    },async(fresh,tx)=>{
-      const candidates=tx.outputs.map((output,index)=>ccc.Cell.from({outPoint:{txHash:tx.hash(),index},cellOutput:output,outputData:tx.outputsData[index]})).filter(cell=>adminTipId(fresh,cell));
-      if(candidates.length!==1||ccc.hashCkb(TippingData.encode({...TippingData.decode(candidates[0].outputData),metadata:{...TippingData.decode(candidates[0].outputData).metadata,creation_timestamp:0n}}))!==fingerprint)throw new Error("The confirmed proposal does not match this creation preview.");const id=adminTipId(fresh,candidates[0])!;if(!tx.inputs[0]||ccc.hashTypeId(tx.inputs[0],candidates[0].outPoint.index)!==id)throw new Error("The confirmed transaction does not prove a fresh proposal TypeID.");const actual=(await readAdminTips(fresh,id))[0];if(!actual)throw new Error("The new proposal is not indexed yet. Retry confirmation.");return id;
-    },{purpose:"manage",expiry});}
+    },"create",{purpose:"manage",expiry});}
   async function fund(inputAsset:AdminRewardsAsset,amount:string){
     const captured=current.current;
     await guard(captured,true);

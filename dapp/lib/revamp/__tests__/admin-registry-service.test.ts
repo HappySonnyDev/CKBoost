@@ -1,6 +1,7 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID, ProtocolData} from "ssri-ckboost/types";
 import publicRuntime from "../../../scripts/qa-host/public-runtime.json";
+import {logProtocolCheck} from "../admin-protocol-diagnostics";
 import {QA_DECISION_TYPE} from "../qa-campaign-decision";
 import {adminUsersRegistryAdapter, readAdminRegistry, readProtocolAdminRegistry, saveAdminTipSettings,saveAdminRewardPeriod,AdminRegistryPreviousUpdateConfirmedError} from "../admin-registry-service";
 import {decodeAdminRegistry, encodeAdminRegistry, registryCanonical, rejectionTarget, type AdminRegistryData} from "../admin-registry-model";
@@ -14,7 +15,8 @@ import {adminCampaignRows, parseAdminCampaignQuery, readCampaignReviewRegistry, 
 
 let mockRuntime: {protocol: {typeHash: string}} | null, mockBeforeSend: (() => void) | null;
 const mockSend = jest.fn(); let count = 0;
-jest.mock("@ckb-ccc/connector-react", () => ({ccc: jest.requireActual("@ckb-ccc/core")}));
+jest.mock("@ckb-ccc/connector-react", () => ({ccc: {...jest.requireActual("@ckb-ccc/core"), ClientPublicTestnet:jest.fn()}}));
+jest.mock("../admin-protocol-diagnostics", () => ({logProtocolCheck:jest.fn()}));
 jest.mock("@/lib/ckb/isolated-runtime.mjs", () => ({getIsolatedRuntime: () => mockRuntime}));
 jest.mock("../discovery-cells", () => ({...jest.requireActual("../discovery-cells"), readDiscoveryProtocol: jest.fn(), readDiscoveryCampaignExact:jest.fn()}));
 jest.mock("../admin-users-model", () => ({...jest.requireActual("../admin-users-model"), readAdminUser: jest.fn()}));
@@ -41,6 +43,7 @@ function fixture(qa?: ReturnType<typeof qaApprovalFixture>) {
   f.client.getHeaderByNumberNoCache = jest.fn().mockResolvedValue({number: 10n, hash: h("b")});
   f.client.getTipHeader = jest.fn().mockResolvedValue({number: 16n, hash: h("c")});
   f.client.getTransactionNoCache = jest.fn(async () => captured ? ({transaction: captured, status: "committed", blockNumber: 10n, blockHash: h("b")} as Awaited<ReturnType<ccc.Client["getTransaction"]>>) : undefined);
+  jest.mocked(ccc.ClientPublicTestnet).mockReset().mockImplementation(() => f.client as ccc.ClientPublicTestnet);
   const signer = {client: f.client, getRecommendedAddressObj: jest.fn().mockResolvedValue(f.address), sendTransaction: jest.fn(async function(this: ccc.Signer, tx: ccc.TransactionLike) {return this.client.sendTransaction(tx);})} as unknown as ccc.Signer;
   jest.mocked(readDiscoveryProtocol).mockResolvedValue(f.protocolCell); jest.mocked(readAdminUser).mockResolvedValue(row);
   mockSend.mockImplementation(async (guarded: ccc.Signer, tx: ccc.Transaction) => {tx.inputs.push(ccc.CellInput.from({previousOutput:actorCapacity.outPoint})); tx.outputs.push(ccc.CellOutput.from({capacity:9900000000n,lock:f.lock})); tx.outputsData.push("0x"); mockBeforeSend?.(); return guarded.sendTransaction(tx);});
@@ -265,6 +268,73 @@ describe("Admin registry deployment and manual proof", () => {
     expect(result.transactionHash).toBe(f.captured()!.hash()); expect(f.client.waitTransaction).toHaveBeenCalledWith(result.transactionHash, 6, 300000, 2000); expect(localStorage.getItem(f.receiptKey)).toBeNull();
     const entry = decodeAdminRegistry(f.current().outputData).attestations[0]; expect(entry.userOutPoint.index).toBe("0x0"); expect(entry.walletLockHash).toBe(f.row.lockHash); expect(entry.userTypeHash).toBe(f.row.typeHash); expect(jest.mocked(readAdminUser).mock.calls.length).toBeGreaterThanOrEqual(3); expect(check).toHaveBeenCalled();
     const state = await adminUsersRegistryAdapter.read(f.scope); expect(state.attestations[0].transactionHash).toBe(f.current().outPoint.txHash); expect(state.attestations[0]).toHaveProperty("userOutPoint", entry.userOutPoint);
+  });
+  it("pins a verification to a single available node, including every wallet and profile check", async () => {
+    const f = fixture();
+    const reader = {...f.client} as ccc.ClientPublicTestnet;
+    const unavailable = {...reader, getTipHeader:jest.fn().mockRejectedValue(new Error("offline"))};
+    jest.mocked(ccc.ClientPublicTestnet).mockImplementationOnce(() => unavailable as unknown as ccc.ClientPublicTestnet).mockImplementationOnce(() => reader);
+    await adminUsersRegistryAdapter.save(f.scope, f.signer, f.payload, async () => {});
+    expect(ccc.ClientPublicTestnet).toHaveBeenNthCalledWith(1, {url:"https://testnet.ckbapp.dev/", fallbacks:[], timeout:4_000});
+    expect(ccc.ClientPublicTestnet).toHaveBeenNthCalledWith(2, {url:"https://testnet.ckb.dev/", fallbacks:[], timeout:4_000});
+    expect(ccc.ClientPublicTestnet).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(readDiscoveryProtocol).mock.calls.every(([client]) => client === reader)).toBe(true);
+    expect(jest.mocked(readAdminUser).mock.calls.every(([scope]) => scope.client === reader)).toBe(true);
+    expect(logProtocolCheck).toHaveBeenCalledWith(expect.objectContaining({flow:"verification", stage:"before-wallet", result:"ok", endpoint:"https://testnet.ckb.dev/", protocolTx:f.protocolCell.outPoint.txHash, blockNumber:16n}));
+    expect(f.signer.client).toBe(f.client);
+  });
+  it.each(["forward", "preview changed", "peer disagrees", "changed again", "spent", "uncommitted", "unrelated", "admin removed", "user changed", "registry changed", "receipt appeared", "same outpoint"])(
+    "only rebuilds verification on a proved forward change before wallet review (%s)", async mode => {
+      const f = fixture(), old = f.protocolCell;
+      const data = ProtocolData.decode(old.outputData);
+      data.endorsers_whitelist.push({endorser_lock_hash:f.targetLock.hash(), endorser_name:"", endorser_description:"", website:"", social_links:[], verified:0});
+      if (mode === "admin removed") data.protocol_config.admin_lock_hash_vec = [];
+      const tx = ccc.Transaction.from({
+        inputs:[{previousOutput:mode === "unrelated" ? f.code.outPoint : old.outPoint}],
+        outputs:[old.cellOutput], outputsData:[ProtocolData.encode(data)],
+      });
+      const next = ccc.Cell.from({...old, outPoint:mode === "same outpoint" ? old.outPoint : {txHash:tx.hash(),index:0}, outputData:tx.outputsData[0]});
+      const primary = {...f.client, getCellLiveNoCache:jest.fn().mockResolvedValue(mode === "spent" ? undefined : next),
+        getTransactionNoCache:jest.fn().mockResolvedValueOnce({transaction:tx, status:mode === "uncommitted" ? "pending" : "committed", blockNumber:13n}).mockImplementation(f.client.getTransactionNoCache),
+      } as unknown as ccc.ClientPublicTestnet;
+      const peer = {addressPrefix:"ckt"} as ccc.ClientPublicTestnet;
+      jest.mocked(ccc.ClientPublicTestnet).mockImplementationOnce(() => primary).mockImplementationOnce(() => peer);
+      let reads = 0;
+      jest.mocked(readDiscoveryProtocol).mockImplementation(async client => {
+        if (client === peer) return mode === "peer disagrees" ? old : next;
+        expect(client).toBe(primary);
+        reads++;
+        if (reads === 3 && mode === "registry changed") f.setCurrent(ccc.Cell.from({...f.current(), outPoint:{txHash:h("3"),index:0}}));
+        if (reads === 3 && mode === "user changed") jest.mocked(readAdminUser).mockResolvedValue(null);
+        if (reads === 3 && mode === "receipt appeared") localStorage.setItem(f.receiptKey, JSON.stringify({
+          schema:"ckboost-admin-registry-pending/v1",transactionHash:h("8"),actionHash:h("7"),resultHash:h("6"),
+        }));
+        return (reads === 1 && mode !== "preview changed") || (reads === 4 && mode === "changed again") ? old : next;
+      });
+      const input = mode === "preview changed" ? {...f.scope,client:primary} : f.scope;
+      const save = adminUsersRegistryAdapter.save(input, f.signer, f.payload, async () => {});
+      if (mode === "forward" || mode === "preview changed") {
+        await expect(save).resolves.toHaveProperty("transactionHash");
+        expect(f.captured()!.cellDeps.some(dep => dep.outPoint.eq(next.outPoint))).toBe(true);
+        expect(f.captured()!.cellDeps.some(dep => dep.outPoint.eq(old.outPoint))).toBe(false);
+        expect(jest.mocked(readAdminUser).mock.calls.length).toBeGreaterThanOrEqual(4);
+        expect(logProtocolCheck).toHaveBeenCalledWith(expect.objectContaining({stage:"protocol-transition", result:"retry", attempt:2, blockNumber:13n}));
+        expect(mockSend).toHaveBeenCalledTimes(1);
+        expect(f.client.sendTransaction).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(save).rejects.toThrow(/Protocol permissions changed|administrator|target profile changed|registry changed|receipt appeared/);
+        expect(mockSend).not.toHaveBeenCalled();
+        expect(f.client.sendTransaction).not.toHaveBeenCalled();
+      }
+    });
+  it("never switches dependencies or reopens the wallet after wallet preparation starts", async () => {
+    const f = fixture();
+    mockBeforeSend = () => jest.mocked(readDiscoveryProtocol).mockResolvedValue(ccc.Cell.from({...f.protocolCell, outPoint:{txHash:h("6"),index:0}}));
+    await expect(adminUsersRegistryAdapter.save(f.scope, f.signer, f.payload, async () => {})).rejects.toThrow(/Protocol permissions changed/);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(ccc.ClientPublicTestnet).toHaveBeenCalledTimes(1);
+    expect(f.client.sendTransaction).not.toHaveBeenCalled();
+    expect(logProtocolCheck).toHaveBeenCalledWith(expect.objectContaining({stage:"wallet", result:"conflict", protocolTx:h("6")}));
   });
   it("rechecks a changed target at wallet send and does not broadcast stale verification", async () => {
     const f = fixture(); mockBeforeSend = () => jest.mocked(readAdminUser).mockResolvedValue({...f.row, cell: ccc.Cell.from({...f.row.cell, outPoint: {txHash: h("c"), index: 0}})});

@@ -1,4 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
+import {cccA} from "@ckb-ccc/core/advanced";
+import {logProtocolCheck} from "../admin-protocol-diagnostics";
 import {createAdminTipProtocolFreshReader,readAdminTipProtocolFresh} from "../admin-tipping-protocol";
 import {makeProfileReadScope} from "../profile-model";
 import {runDiscoveryRequest} from "../discovery-loader";
@@ -6,6 +8,7 @@ import {adminUsersFixture,userHash as h} from "./admin-users-fixtures";
 
 jest.mock("@ckb-ccc/connector-react",()=>({ccc:{...jest.requireActual("@ckb-ccc/core"),ClientPublicTestnet:jest.fn()}}));
 jest.mock("@/lib/services/udt-registry",()=>({udtRegistry:{getTokenByScriptHash:()=>null}}));
+jest.mock("../admin-protocol-diagnostics",()=>({logProtocolCheck:jest.fn()}));
 
 const URLS=["https://testnet.ckbapp.dev/","https://testnet.ckb.dev/"];
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(yes=>{resolve=yes;});return {promise,resolve};}
@@ -16,10 +19,11 @@ function fixture(){
   const response={status:"committed",transaction:parent,blockNumber:123n} as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>;
   const live=jest.fn().mockImplementation(async()=>copy(cell)),transaction=jest.fn().mockResolvedValue(response);
   Object.assign(f.client,{getCellLiveNoCache:live,getTransactionNoCache:transaction,getCellLive:jest.fn(()=>{throw Error("Cached live reads are forbidden");}),getTransaction:jest.fn(()=>{throw Error("Cached parents are forbidden");}),findCellsPaged:jest.fn(()=>{throw Error("No indexer or discovery reads");}),sendTransaction:jest.fn(()=>{throw Error("No broadcasts");})});
-  const scope=makeProfileReadScope(f.client,cell,f.address,"testnet"),factory=jest.fn((_url:string)=>f.client),read=createAdminTipProtocolFreshReader(factory);
+  const scope=makeProfileReadScope(f.client,cell,f.address,"testnet"),factory=jest.fn<ccc.Client,[string]>(()=>f.client),read=createAdminTipProtocolFreshReader(factory);
   return {...f,scope,cell,parent,response,live,transaction,factory,read};
 }
 describe("independent Tip write protocol freshness",()=>{
+  beforeEach(()=>jest.mocked(logProtocolCheck).mockClear());
   it("proves exact current live bytes and the committed raw parent without indexer or cached reads",async()=>{
     const f=fixture(),result=await f.read(f.scope);
     expect(result.client).toBe(f.client);expect(result.cell.outPoint.eq(f.cell.outPoint)).toBe(true);expect(result.cell.cellOutput.toBytes()).toEqual(f.cell.cellOutput.toBytes());expect(result.cell.outputData).toBe(f.cell.outputData);expect(result.cell).not.toBe(f.cell);
@@ -46,9 +50,79 @@ describe("independent Tip write protocol freshness",()=>{
     const f=fixture(),live=copy(f.cell);if(mode==="point")live.outPoint=ccc.OutPoint.from({txHash:h("d"),index:0});if(mode==="lock")live.cellOutput.lock=f.targetLock;if(mode==="type")live.cellOutput.type=ccc.Script.from({...live.cellOutput.type!,args:h("d")});if(mode==="capacity")live.cellOutput.capacity++;if(mode==="data")live.outputData="0x";
     f.live.mockResolvedValue(mode==="absent"?undefined:live);await expect(f.read(f.scope)).rejects.toThrow(/no longer live|changed/);expect(f.factory).toHaveBeenCalledTimes(1);
   });
-  it.each(["absent","pending","block","hash","output-bytes"])("rejects %s canonical parent proof without transport fallback",async mode=>{
-    const f=fixture();let response:unknown=f.response;if(mode==="absent")response=undefined;if(mode==="pending")response={...f.response,status:"pending"};if(mode==="block")response={...f.response,blockNumber:undefined};if(mode==="hash"){const tx=f.parent.clone();tx.outputs[0].capacity++;response={...f.response,transaction:tx};}if(mode==="output-bytes"){f.cell.cellOutput.capacity++;f.live.mockResolvedValue(copy(f.cell));}
+  it.each(["pending","rejected","negative-height","hash","output-bytes","hash-no-height","bytes-no-height"])("rejects %s canonical parent proof without transport fallback",async mode=>{
+    const f=fixture(),response={...f.response};
+    if(mode==="pending"||mode==="rejected")response.status=mode;
+    if(mode==="negative-height")response.blockNumber=-1n;
+    if(mode.endsWith("no-height"))response.blockNumber=undefined;
+    if(mode.startsWith("hash")){const tx=f.parent.clone();tx.outputs[0].capacity++;response.transaction=tx;}
+    if(mode.includes("bytes")){f.cell.cellOutput.capacity++;f.live.mockResolvedValue(copy(f.cell));}
     f.transaction.mockResolvedValue(response);await expect(f.read(f.scope)).rejects.toThrow(/parent/);expect(f.factory).toHaveBeenCalledTimes(1);
+    expect(logProtocolCheck).toHaveBeenCalledWith(expect.objectContaining({endpoint:URLS[0],stage:"parent",result:"conflict"}));
+  });
+  it.each(["missing-parent","missing-height"])("rechecks the full pair independently for %s and records both attempts",async reason=>{
+    const f=fixture(),second=fixture();f.factory.mockImplementation(url=>url===URLS[0]?f.client:second.client);
+    f.transaction.mockResolvedValue(reason==="missing-parent"?undefined:{...f.response,blockNumber:undefined});
+    const result=await f.read(f.scope);
+    expect(result.client).toBe(second.client);expect(f.factory.mock.calls.map(([url])=>url)).toEqual(URLS);
+    for(const node of [f,second]){
+      expect(node.live).toHaveBeenCalledWith(f.cell.outPoint,true,true);expect(node.transaction).toHaveBeenCalledWith(f.cell.outPoint.txHash);
+      expect(node.client.sendTransaction).not.toHaveBeenCalled();
+    }
+    expect(logProtocolCheck).toHaveBeenNthCalledWith(1,expect.objectContaining({endpoint:URLS[0],attempt:1,stage:"parent",protocolTx:f.cell.outPoint.txHash,result:"retry",reason}));
+    expect(logProtocolCheck).toHaveBeenNthCalledWith(2,expect.objectContaining({endpoint:URLS[1],attempt:2,blockNumber:123n,result:"ok"}));
+  });
+  it.each(["unknown","missing-height"])("uses the same pinned RPC to decode a raw %s and repeat the proof",async mode=>{
+    const f=fixture(),second=fixture();f.factory.mockImplementation(url=>url===URLS[0]?f.client:second.client);
+    const transaction={...cccA.JsonRpcTransformers.transactionFrom(f.parent),hash:f.parent.hash()};
+    const request=jest.fn().mockResolvedValue(mode==="unknown"?{tx_status:{status:"unknown"},transaction:null}:{tx_status:{status:"committed",block_number:null},transaction});
+    Object.assign(f.client,{requestor:{request}});
+    const alternate=jest.fn().mockResolvedValue({tx_status:{status:"committed",block_number:"0x7b"},transaction});
+    Object.assign(second.client,{requestor:{request:alternate}});
+    const result=await f.read(f.scope);expect(result.client).toBe(second.client);
+    for(const rpc of [request,alternate])expect(rpc).toHaveBeenCalledWith("get_transaction",[f.parent.hash()]);
+    expect(f.transaction).not.toHaveBeenCalled();expect(second.transaction).not.toHaveBeenCalled();
+  });
+  it("does not retry a partial result with a rejection reason even when the body matches",async()=>{
+    const f=fixture();
+    const transaction={...cccA.JsonRpcTransformers.transactionFrom(f.parent),hash:f.parent.hash()};
+    Object.assign(f.client,{requestor:{request:jest.fn().mockResolvedValue({tx_status:{status:"committed",reason:"rejected"},transaction})}});
+    await expect(f.read(f.scope)).rejects.toThrow(/parent/);expect(f.factory).toHaveBeenCalledTimes(1);
+  });
+  it("fails closed on a malformed raw unknown carrying contradictory block information",async()=>{
+    const f=fixture();
+    Object.assign(f.client,{requestor:{request:jest.fn().mockResolvedValue({tx_status:{status:"unknown",block_number:"0x7b"},transaction:null})}});
+    await expect(f.read(f.scope)).rejects.toThrow(/parent/);expect(f.factory).toHaveBeenCalledTimes(1);
+  });
+  it.each(["pending","rejected","proposed","committed",undefined])("stops on raw %s with null transaction even if live lookup also times out",async status=>{
+    const f=fixture();f.live.mockRejectedValue(new TypeError("fetch failed"));
+    Object.assign(f.client,{requestor:{request:jest.fn().mockResolvedValue({tx_status:{status},transaction:null})}});
+    await expect(f.read(f.scope)).rejects.toThrow(/parent/);expect(f.factory).toHaveBeenCalledTimes(1);
+  });
+  it("rejects explicitly mismatched raw transaction hashes even when the height is missing",async()=>{
+    const f=fixture();const transaction={...cccA.JsonRpcTransformers.transactionFrom(f.parent),hash:h("d")};
+    Object.assign(f.client,{requestor:{request:jest.fn().mockResolvedValue({tx_status:{status:"committed"},transaction})}});
+    await expect(f.read(f.scope)).rejects.toThrow(/parent/);expect(f.factory).toHaveBeenCalledTimes(1);
+  });
+  it.each(["missing","incomplete","unreachable","spent"])("does not combine primary live evidence with an alternate that is %s",async mode=>{
+    const f=fixture(),second=fixture();f.factory.mockImplementation(url=>url===URLS[0]?f.client:second.client);
+    f.transaction.mockResolvedValue(undefined);
+    if(mode==="missing")second.transaction.mockResolvedValue(undefined);
+    if(mode==="incomplete")second.transaction.mockResolvedValue({...second.response,blockNumber:null});
+    if(mode==="unreachable")second.live.mockRejectedValue(new TypeError("fetch failed"));
+    if(mode==="spent")second.live.mockResolvedValue(undefined);
+    await expect(f.read(f.scope)).rejects.toThrow(mode==="spent"?/no longer live/:/Both official/);
+    expect(f.factory).toHaveBeenCalledTimes(2);expect(second.client.sendTransaction).not.toHaveBeenCalled();
+  });
+  it.each(["height","block-hash"])("rejects differing %s evidence across retries",async mode=>{
+    const f=fixture(),second=fixture();f.factory.mockImplementation(url=>url===URLS[0]?f.client:second.client);
+    if(mode==="height"){f.live.mockRejectedValue(new TypeError("fetch failed"));f.transaction.mockResolvedValue({...f.response,blockNumber:124n});}
+    else {f.transaction.mockResolvedValue({...f.response,blockNumber:null,blockHash:h("a")});second.transaction.mockResolvedValue({...second.response,blockHash:h("b")});}
+    await expect(f.read(f.scope)).rejects.toThrow(/disagree/);expect(f.factory).toHaveBeenCalledTimes(2);
+  });
+  it("does not retry a missing parent if the live lookup failed decoding",async()=>{
+    const f=fixture();f.transaction.mockResolvedValue(undefined);f.live.mockRejectedValue(new Error("Malformed cell"));
+    await expect(f.read(f.scope)).rejects.toThrow(/Malformed cell/);expect(f.factory).toHaveBeenCalledTimes(1);
   });
   it("never discards conflicting available evidence because the other read failed in transport",async()=>{
     const f=fixture();f.live.mockResolvedValue(undefined);f.transaction.mockRejectedValue(new TypeError("fetch failed"));await expect(f.read(f.scope)).rejects.toThrow(/no longer live/);expect(f.factory).toHaveBeenCalledTimes(1);

@@ -22,6 +22,7 @@ import {minimumTipDeposit,tipRewardLabel,tipShortfalls,validateAdminTipDraft,val
 import {formatRewardAmount,parseRewardAmount,type AdminRewardsAsset} from "@/lib/revamp/admin-rewards-model";
 import {AdminSectionShell} from "./admin-section-shell";
 import {RevampSiteShell} from "./site-shell";
+import {TipConfirmationPending} from "@/lib/revamp/admin-tipping-confirmation";
 import {TipWriteProgress} from "./tip-write-progress";
 import {useRevampTheme} from "./theme";
 import {FigmaIcon} from "./figma-icon";
@@ -82,6 +83,7 @@ function Modal({title,description,children,onClose,busy=false,interactive=false}
 function Operation({state}:{state:AdminTippingState}) {
   const operation=state.operation;
   if(!operation)return null;
+  if(operation.phase==="waiting")return <p role="status">{operation.notice}</p>;
   if(operation.phase==="error")return <Alert>{operation.error}</Alert>;
   if(operation.phase!=="confirmed"&&operation.phase!=="invalid")
     return <TipWriteProgress title="Tip transaction" operation={operation}/>;
@@ -90,23 +92,97 @@ function Operation({state}:{state:AdminTippingState}) {
     {operation.transactionHash&&<> <a href={`https://pudge.explorer.nervos.org/transaction/${operation.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a></>}
   </p>;
 }
-function OperationFeedback({state,error}:{state:AdminTippingState;error:string|null}){return <>{error&&!(state.operation?.phase==="error"&&state.operation.error===error)&&<Alert>{error}</Alert>}<Operation state={state}/></>;}
+function OperationFeedback({state,error}:{state:AdminTippingState;error:string|null}) {
+  const operation=state.operation;
+  if (state.pendingReceipt?.action.startsWith("create:") || operation?.proposalId ||
+      (state.archivedCapacityDiagnostic && operation?.phase==="invalid")) return error ? <Alert>{error}</Alert> : null;
+  return <>{error&&!(operation?.phase==="error"&&operation.error===error)&&<Alert>{error}</Alert>}<Operation state={state}/></>;
+}
+
 export function TipPendingConfirmation({state}:{state:AdminTippingState}) {
+  if (!state.pendingReceipt && !state.pendingReceiptError && state.operation?.proposalId) {
+    return <section className={styles.receipt} role="status">
+      <strong>Proposal confirmed.</strong>
+      {state.access==="allowed" && <Link href={`/revamp/admin/tipping/${state.operation.proposalId}`}>View proposal</Link>}
+    </section>;
+  }
   if(!state.pendingReceipt&&!state.pendingReceiptError&&!state.archivedCapacityDiagnostic)return state.access!=="allowed"&&state.operation?.phase==="confirmed"?<Operation state={state}/>:null;
   // Keep the parent proposal draft intact, but never reuse a pasted body for another wallet or transaction.
   return <PendingReceiptPanel key={`${state.scopeKey}:${state.pendingReceipt?.transactionHash ?? ""}`} state={state}/>;
 }
+
 function PendingReceiptPanel({state}:{state:AdminTippingState}) {
   const [checking,setChecking]=useState(false),[publicRaw,setPublicRaw]=useState(""),[error,setError]=useState<string|null>(null),run=useRef(0);
-  useEffect(()=>()=>{run.current=0;},[]);
   const saved=state.pendingReceipt,archive=state.archivedCapacityDiagnostic,legacy=saved?.schema==="ckboost-admin-tip-pending/v1",canInspect=saved?.action.startsWith("create:");
+  const operation=canInspect ? state.operation : null;
+  const waiting=operation?.waiting;
+  const failure=error ?? state.pendingReceiptError ?? operation?.error;
+  const status=checking
+    ? waiting==="proposal" ? "Transaction confirmed. Waiting for the proposal to appear in the review queue…"
+      : waiting==="block" ? "Checking the confirmation block on CKB…" : "Checking the saved transaction…"
+    : operation?.notice ?? "A saved tipping transaction needs confirmation.";
+
+  async function check() {
+    if(checking || !saved) return;
+    const id=++run.current;
+    setChecking(true);
+    setError(null);
+    try {
+      await state.checkPendingConfirmation(saved);
+    } catch (reason) {
+      if(run.current===id && !(canInspect && reason instanceof TipConfirmationPending)) setError(errorText(reason));
+    } finally {
+      if(run.current===id) setChecking(false);
+    }
+  }
+  // Resume only a previously saved creation. A new send already owns its verification.
+  const resume=useEffectEvent(()=>{
+    if (!run.current && !state.operation && !state.pendingReceiptError && canInspect) void check();
+  });
+  const resumable=Boolean(canInspect && state.access==="allowed" && !state.operation && !state.pendingReceiptError);
+  useEffect(()=>{
+    if (!resumable) return;
+    const timer=setTimeout(()=>resume(),350);
+    return ()=>clearTimeout(timer);
+  },[resumable]);
+  useEffect(()=>()=>{run.current=0;},[]);
+
   function exportValue(value:unknown,hash:string){try{downloadDiagnostic(value,hash);setError(null);}catch{setError("The public diagnostic could not be downloaded. Its local archive and pending state were kept.");}}
-  return <section className={styles.note} aria-label="Saved tipping transaction">
-    {saved&&<><p>A saved tipping transaction needs confirmation. This check only reads the chain and never signs or sends again. <a href={`https://pudge.explorer.nervos.org/transaction/${saved.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a></p><div className={styles.formActions}><RevampButton variant="secondary" loading={checking} onClick={()=>{if(checking)return;const id=++run.current;setChecking(true);setError(null);void state.checkPendingConfirmation().catch(error=>{if(run.current===id)setError(errorText(error));}).finally(()=>{if(run.current===id)setChecking(false);});}}>Check pending confirmation</RevampButton><RevampButton variant="secondary" disabled={checking} onClick={()=>exportValue(saved,saved.transactionHash)}>Download saved public receipt</RevampButton></div>
-      {canInspect&&<><p>An unknown result alone cannot clear this receipt. A read-only inspection can archive this exact creation only when its saved body proves an occupied-capacity deficit and the node has no pending or committed transaction. It preserves the diagnostic before removing this one pending entry; it never resubmits.</p>{legacy&&<label className={styles.field}><span>Public transaction JSON or canonical hex</span><RevampTextarea aria-label="Public transaction JSON or canonical hex" value={publicRaw} maxLength={1100000} disabled={checking} onChange={event=>setPublicRaw(event.target.value)} placeholder="Paste only the public transaction for this saved hash. Do not paste wallet keys or private exports."/><small>This legacy receipt has no body. The exact public transaction is required; a hash or error message is insufficient.</small></label>}<RevampButton variant="secondary" loading={checking} disabled={legacy&&!publicRaw.trim()} onClick={()=>{if(checking)return;const id=++run.current;setChecking(true);setError(null);void state.archiveInvalidPending(publicRaw||undefined).then(()=>{if(run.current===id)setPublicRaw("");},error=>{if(run.current===id)setError(errorText(error));}).finally(()=>{if(run.current===id)setChecking(false);});}}>Verify capacity &amp; archive · no signing</RevampButton></>}
+  return <section className={styles.receipt} aria-label="Saved tipping transaction">
+    {saved&&<>
+      <div className={styles.receiptSummary}>
+        <div>
+          {!failure&&<p role="status">{status}</p>}
+          <span className={styles.note}>Checking never signs or sends again. <a href={`https://pudge.explorer.nervos.org/transaction/${saved.transactionHash}`} target="_blank" rel="noopener noreferrer">View transaction</a></span>
+        </div>
+        <RevampButton variant="secondary" loading={checking} onClick={()=>void check()}>Check pending confirmation</RevampButton>
+      </div>
+      <details>
+        <summary>Transaction details</summary>
+        <div className={styles.diagnostics}>
+          <RevampButton variant="secondary" disabled={checking} onClick={()=>exportValue(saved,saved.transactionHash)}>Download saved public receipt</RevampButton>
+          {canInspect&&<>
+            <p className={styles.note}>Archive only if the saved transaction has insufficient storage capacity and the node finds no pending or committed transaction. A missing result alone cannot clear the receipt.</p>
+            {legacy&&<label className={styles.field}>
+              <span>Public transaction JSON or canonical hex</span>
+              <RevampTextarea aria-label="Public transaction JSON or canonical hex" value={publicRaw} maxLength={1100000} disabled={checking} onChange={event=>setPublicRaw(event.target.value)} placeholder="Paste only the public transaction for this saved hash. Do not paste wallet keys or private exports."/>
+              <small>This legacy receipt has no body. The exact public transaction is required; a hash or error message is insufficient.</small>
+            </label>}
+            <RevampButton variant="secondary" loading={checking} disabled={legacy&&!publicRaw.trim()} onClick={()=>{
+              if(checking)return;
+              const id=++run.current;
+              setChecking(true);
+              setError(null);
+              void state.archiveInvalidPending(publicRaw||undefined).then(()=>{
+                if(run.current===id)setPublicRaw("");
+              },reason=>{if(run.current===id)setError(errorText(reason));}).finally(()=>{if(run.current===id)setChecking(false);});
+            }}>Verify capacity &amp; archive · no signing</RevampButton>
+          </>}
+        </div>
+      </details>
     </>}
     {archive&&<><p role="status">This invalid transaction was archived locally. No new signature, send or approval occurred. Submit a new proposal only through a separate explicit review.</p><ul>{archive.deficits.map(value=><li key={value.outputIndex}>Output {value.outputIndex}: {displayAmount(value.providedCapacityShannons,8)} CKB provided; {displayAmount(value.requiredCapacityShannons,8)} CKB required ({displayAmount(value.deficitShannons,8)} CKB short).</li>)}</ul><RevampButton variant="secondary" disabled={checking} onClick={()=>exportValue(archive,archive.transactionHash)}>Download archived public diagnostic</RevampButton></>}
-    {(error||state.pendingReceiptError)&&<Alert>{error??state.pendingReceiptError}</Alert>}
+    {failure&&<Alert>{failure}</Alert>}
   </section>;
 }
 function fundingAmountError(amount: string, asset: AdminRewardsAsset, minimum: bigint | null, balance: bigint | null) {
@@ -225,6 +301,7 @@ export function TipProposalForm({state, recipient = ""}: {state: AdminTippingSta
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [snapshot, setReview] = useState<{proposal: AdminTipDraft; max: bigint; durationLabel?: string} | null>(null);
+  const [submittedDraft,setSubmittedDraft]=useState<AdminTipDraft|null>(null);
   const review = snapshot?.proposal;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -240,6 +317,8 @@ export function TipProposalForm({state, recipient = ""}: {state: AdminTippingSta
   const policyPending = Boolean(state.settingsChecking || state.settingsReadError);
   const pendingWrite = Boolean(state.pendingReceipt || state.pendingReceiptError);
   if (pendingWrite && review && !busy) setReview(null);
+  if (pendingWrite && error && !busy) setError(null);
+  const alreadyConfirmed = Boolean(state.operation?.proposalId && submittedDraft === draft);
   const available = state.assets.filter(asset => !draft.rewards.some(reward => reward.assetId === asset.id));
   const incomplete = !draft.title.trim() || !draft.recipient.trim() || !draft.summary.trim() ||
     !draft.rewards.length || draft.rewards.some(item => !item.amount.trim());
@@ -252,10 +331,10 @@ export function TipProposalForm({state, recipient = ""}: {state: AdminTippingSta
     setError(null);
   }
 
-  return <><TipPendingConfirmation state={state}/><Access state={state}>
+  return <>{!busy && <TipPendingConfirmation state={state}/>}<Access state={state}>
     <form className={styles.proposalForm} onSubmit={event => {
       event.preventDefault();
-      if (busy || review || expiredChoice || policyPending || pendingWrite) return;
+      if (busy || review || expiredChoice || policyPending || pendingWrite || alreadyConfirmed) return;
       const validation = validateAdminTipDraft(draft, state.assets);
       setErrors(validation);
       if (incomplete || Object.keys(validation).length) return;
@@ -320,7 +399,7 @@ export function TipProposalForm({state, recipient = ""}: {state: AdminTippingSta
         <RevampButton asChild variant="secondary" disabled={busy}>
           <Link href="/revamp/admin/tipping" prefetch={false} aria-disabled={busy || undefined} onClick={event => {if (busy) event.preventDefault();}}>Cancel</Link>
         </RevampButton>
-        <RevampButton type="submit" disabled={busy || incomplete || policyPending || expiredChoice || pendingWrite}>Submit for review</RevampButton>
+        <RevampButton type="submit" disabled={busy || incomplete || policyPending || expiredChoice || pendingWrite || alreadyConfirmed}>Submit for review</RevampButton>
       </div>
       {busy && <TipWriteProgress title="Submit tip proposal" operation={state.operation}/>}
       {review && !busy && <Modal title="Review tip proposal" description={reviewTipMessage}
@@ -340,6 +419,7 @@ export function TipProposalForm({state, recipient = ""}: {state: AdminTippingSta
             const id = ++run.current;
             setBusy(true);
             setError(null);
+            setSubmittedDraft(draft);
             void state.createProposal(review).then(created => {
               if (run.current !== id) return;
               setReview(null);

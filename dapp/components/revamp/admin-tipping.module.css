@@ -38,6 +38,23 @@
 .poolToken+div { padding-right:112px; }
 .historyUnavailable { display:flex;align-items:center;justify-content:center;text-align:center;min-height:88px;color:var(--ckb-text-muted);font-size:12px;line-height:16px; }
 .note { color:var(--ckb-text-muted);font-size:12px;line-height:16px;margin:0;overflow-wrap:anywhere; }
+.receipt {
+  display: grid;
+  gap: 12px;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  border: 1px solid var(--ckb-border-subtle);
+  border-radius: 8px;
+  background: var(--ckb-background-surface);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.receipt p { margin: 0; }
+.receiptSummary { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.receipt summary { cursor:pointer; color:var(--ckb-text-muted); width:fit-content; }
+.diagnostics { display:flex; flex-direction:column; gap:12px; margin-top:12px; }
+.diagnostics > button, .receipt > button { align-self:flex-start; justify-self:start; max-width:100%; }
 .alert { display:flex;gap:8px;flex-wrap:wrap;color:var(--ckb-status-error-text);background:var(--ckb-status-error-surface);padding:8px;border-radius:4px;overflow-wrap:anywhere;font-size:14px;line-height:20px; }
 .alert button { background:none;color:inherit;border:0;padding:0;text-decoration:underline;cursor:pointer; }
 .empty { color:var(--ckb-text-muted);font-size:14px;line-height:20px;text-align:center;padding:32px 16px;margin:0; }

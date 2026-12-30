@@ -4,6 +4,7 @@ import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import {ProtocolData} from "ssri-ckboost/types";
 import {useAdminUsers} from "../use-admin-users";
+import {readDiscoveryProtocol} from "../discovery-cells";
 import {adminUserFromCell, readAdminUser, readAdminUserJoinDates, readAdminUsers, type AdminUserRecord, type AdminUsersRegistryAdapter} from "../admin-users-model";
 import {readProfileCampaigns, readProfilePoints, readProfileRewards} from "../profile-model";
 import {readProfileBadges} from "../profile-badges";
@@ -13,7 +14,7 @@ let mockFixture: ReturnType<typeof adminUsersFixture>, mockSigner: ccc.Signer | 
 let mockRow: AdminUserRecord;
 let mockQaRuntime: {network: string;protocol: {typeHash: string}} | null;
 const mockRefresh = jest.fn().mockResolvedValue(undefined), mockOpen = jest.fn(), mockUpdate = jest.fn(), mockGetProtocolCell = jest.fn();
-jest.mock("@ckb-ccc/connector-react", () => ({ccc: {...jest.requireActual("@ckb-ccc/core"), useSigner: () => mockSigner, useCcc: () => ({client: mockFixture.client, signerInfo: mockSignerInfo, open: mockOpen})}}));
+jest.mock("@ckb-ccc/connector-react", () => ({ccc: {...jest.requireActual("@ckb-ccc/core"), ClientPublicTestnet:jest.fn(), useSigner: () => mockSigner, useCcc: () => ({client: mockFixture.client, signerInfo: mockSignerInfo, open: mockOpen})}}));
 jest.mock("@/lib/providers/protocol-provider", () => ({useProtocol: () => ({protocolCell: mockProtocolCell, isLoading: false, error: null, refreshProtocolData: mockRefresh})}));
 jest.mock("@/lib/providers/pending-transaction-provider", () => ({usePendingTransactions: () => ({confirmationTarget: 0})}));
 jest.mock("@/lib/ckb/current-deployment", () => ({currentDeployment: {getCurrentNetwork: () => "testnet"}}));
@@ -90,6 +91,21 @@ describe("Admin Users access and query scope", () => {
   it("keeps manual status unknown until a protocol-matching registry is available", async () => {
     const adapter: AdminUsersRegistryAdapter = {read: jest.fn().mockResolvedValue({protocolTypeHash: h("f"), available: true, unavailableReason: null, attestations: []}), save: jest.fn()};
     const {result} = setup({registry: adapter}); await waitFor(() => expect(result.current.users.error).toMatch(/another protocol/)); expect(result.current.users.data).toBeNull(); expect(adapter.save).not.toHaveBeenCalled();
+  });
+  it("uses the same isolated client from the verification preview through the registry handoff", async () => {
+    const reader = {addressPrefix:"ckt", getTipHeader:jest.fn().mockResolvedValue({number:42n})} as unknown as ccc.ClientPublicTestnet;
+    jest.mocked(ccc.ClientPublicTestnet).mockImplementationOnce(() => reader);
+    const adapter: AdminUsersRegistryAdapter = {
+      read:jest.fn().mockResolvedValue({protocolTypeHash:mockFixture.scope.protocolHash, available:true, unavailableReason:null, attestations:[]}),
+      save:jest.fn().mockResolvedValue({transactionHash:h("e")}),
+    };
+    const {result} = setup({registry:adapter});
+    await waitFor(() => expect(result.current.manualAvailable).toBe(true));
+    await act(async () => result.current.verifyIdentity(mockRow));
+    expect(jest.mocked(readDiscoveryProtocol).mock.calls[0][0]).toBe(reader);
+    expect(jest.mocked(readAdminUser).mock.calls[0][0].client).toBe(reader);
+    expect(jest.mocked(adapter.save).mock.calls[0][0].client).toBe(reader);
+    expect(result.current.operation?.phase).toBe("confirmed");
   });
   it("blocks manual saves on an unavailable deployment and never calls legacy User mutation", async () => {
     const {result} = setup(); await waitFor(() => expect(result.current.visible).toHaveLength(1)); expect(result.current.visible[0].manual).toBeNull();

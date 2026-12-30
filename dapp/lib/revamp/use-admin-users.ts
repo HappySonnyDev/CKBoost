@@ -9,6 +9,7 @@ import {usePendingTransactions} from "@/lib/providers/pending-transaction-provid
 import {currentDeployment} from "@/lib/ckb/current-deployment";
 import {getDiscoveryReadClient} from "./discovery-read-client";
 import {readDiscoveryProtocol} from "./discovery-cells";
+import {logVerification, verificationClient} from "./admin-verification-protocol";
 import {shouldRetryDiscovery} from "./discovery-loader";
 import {isOverviewAdmin, type AdminResource} from "./admin-overview-model";
 import {makeProfileReadScope, readProfileCampaigns, readProfilePoints, readProfileRewards, withProfileDeadline, type ProfileReadScope} from "./profile-model";
@@ -105,7 +106,16 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
   const verifiedBadges = useVerifiedWinBadges(badges.loading ? null : badges.data, scope?.client, scope?.protocolCell, target);
   const rewardsQuery = useQuery({queryKey: [...key, "rewards", targetKey], enabled: Boolean(allowed && target && rewardsRequested === rewardsKey), retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => guarded(active => readProfileRewards(adminTargetProfile(scope!, target!).scope, active), signal)});
-  async function freshScope(captured = current.current): Promise<ProfileReadScope> {await guard(captured); const latest = await withProfileDeadline(signal => readDiscoveryProtocol(captured.scope!.client, captured.scope!.protocolCell.cellOutput.type!, signal)); await guard(captured); const address = await captured.signer!.getRecommendedAddressObj(); const fresh = makeProfileReadScope(captured.scope!.client, latest, address, captured.scope!.network); if (!isOverviewAdmin(fresh) || fresh.protocolHash !== captured.scope!.protocolHash) throw new Error("Admin access is no longer granted in this protocol."); return fresh;}
+  async function freshScope(captured = current.current, reader?: ccc.Client): Promise<ProfileReadScope> {
+    await guard(captured);
+    const client = reader ?? captured.scope!.client;
+    const latest = await withProfileDeadline(signal => readDiscoveryProtocol(client, captured.scope!.protocolCell.cellOutput.type!, signal));
+    await guard(captured);
+    const address = await captured.signer!.getRecommendedAddressObj();
+    const fresh = makeProfileReadScope(client, latest, address, captured.scope!.network);
+    if (!isOverviewAdmin(fresh) || fresh.protocolHash !== captured.scope!.protocolHash || (reader && fresh.lockHash !== captured.scope!.lockHash)) throw new Error("Admin access is no longer granted in this protocol.");
+    return fresh;
+  }
   async function assertQaWrite(fresh: ProfileReadScope) {const {getIsolatedRuntime} = await import("@/lib/ckb/isolated-runtime.mjs"); const runtime = getIsolatedRuntime(); if (!runtime || fresh.network !== "testnet" || runtime.network !== "testnet" || runtime.protocol.typeHash !== fresh.protocolHash) throw new Error("Access changes are enabled only for the explicitly configured isolated Testnet QA protocol. Production access is unchanged.");}
   async function previewAccess(walletAddress: string, selectedRole: AdminUserRole): Promise<AdminAccessPlan> {
     const fresh = await freshScope(); await assertQaWrite(fresh); const wallet = await ccc.Address.fromString(walletAddress.trim(), fresh.client);
@@ -164,15 +174,24 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
       if (current.current.session === captured.session) setOperation({key, session: captured.session, verification: true, phase: phase === "wallet" ? "signing" : phase});
     };
     update("preparing");
+    let reader: ccc.Client | undefined, reviewed: ccc.Cell | undefined;
     try {
-      const fresh = await freshScope(captured), actual = await withProfileDeadline(signal => readAdminUser(fresh, record.id, signal));
+      await guard(captured);
+      await assertQaWrite(captured.scope);
+      reader = await verificationClient(captured.scope.client);
+      const fresh = await freshScope(captured, reader);
+      logVerification(reader, "preview", "ok", fresh.protocolCell);
+      reviewed = fresh.protocolCell;
+      const actual = await withProfileDeadline(signal => readAdminUser(fresh, record.id, signal));
       if (!actual || actual.typeHash !== record.typeHash || actual.lockHash !== record.lockHash || actual.cell.outPoint.txHash !== record.cell.outPoint.txHash || actual.cell.outPoint.index !== record.cell.outPoint.index || ccc.hashCkb(actual.cell.outputData) !== ccc.hashCkb(record.cell.outputData)) throw new Error("The user changed after this verification preview. Reopen it before saving.");
+      reader = undefined; // The registry logs its own stages from this point.
       const result = await registry.save(fresh, captured.signer!, makeAdminVerificationPayload(fresh, actual), () => guard(captured), update);
       await guard(captured);
       setOperation({key, verification: true, phase:"confirmed", transactionHash: result.transactionHash});
       await registryQuery.refetch();
       await recordsQuery.refetch();
     } catch (failure) {
+      if (reader) logVerification(reader, reviewed ? "preview-user" : "preview", "error", reviewed);
       if (current.current.session === captured.session) setOperation({key, verification: true, phase:"error", error: message(failure)});
       throw failure;
     }

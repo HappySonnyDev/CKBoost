@@ -1,5 +1,6 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID,TippingData} from "ssri-ckboost/types";
+import {logProtocolCheck} from "./admin-protocol-diagnostics";
 import {withProfileDeadline,type ProfileReadScope} from "./profile-model";
 import {adminTipAssets,adminTipId,assertTippingProtocolScope,assertProtocolTipActorSpend,readProtocolTip,readProtocolTipDepositDelta,readProtocolTipTransactionInputs} from "./admin-tipping-model";
 
@@ -129,18 +130,83 @@ export async function inspectInvalidAdminTipReceipt(scope:ProfileReadScope,recei
   return {schema:"ckboost-admin-tip-invalid-capacity/v1",network:scope.network,protocolTypeHash:scope.protocolHash,walletLockHash:scope.lockHash,action:saved.action,transactionHash:saved.transactionHash,tipId,tipOutputIndex:index,nodeStatus:response?.status==="rejected"?"rejected":"unknown",deficits,diagnosticReceipt:makeAdminTipReceipt(saved.action,tx),didSign:false,didBroadcast:false,didClear:false};
 }
 const immutable=(next:ReturnType<typeof TippingData.decode>,before:ReturnType<typeof TippingData.decode>)=>ccc.hexFrom(TippingData.encode({...next,supporter_lock_hashes:before.supporter_lock_hashes,status:before.status,granted_at:before.granted_at}));
-/** Bounded by the caller's AbortSignal/deadline. This performs only public reads:
- * no signer, wallet, send, retry-broadcast or privilege requirement exists here. */
-export async function confirmAdminTipReceipt(scope:ProfileReadScope,receipt:AdminTipPendingReceipt,options:{confirmationTarget:number;signal?:AbortSignal;assertCurrent?:()=>Promise<void>}):Promise<{kind:Action["kind"];result:string}> {
+export type TipReadStage = "transaction" | "block" | "proposal";
+export class TipConfirmationPending extends Error {
+  constructor(readonly stage: TipReadStage, message: string) { super(message); }
+}
+type ConfirmationOptions = {
+  confirmationTarget: number;
+  signal?: AbortSignal;
+  assertCurrent?: () => Promise<void>;
+  afterConfirmation?: boolean;
+  beforeAttempt?: () => void;
+  onWaiting?: (stage: TipReadStage) => void;
+};
+
+function waitForNode(delay: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(new Error("Confirmation check cancelled.")); };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, {once:true});
+  });
+}
+
+// Retry only a missing read, on the same client. A rejection or conflicting
+// proof must stop immediately. No wallet or broadcast callback enters this loop.
+export async function confirmAdminTipReceipt(scope:ProfileReadScope,receipt:AdminTipPendingReceipt,options:ConfirmationOptions) {
+  const delays = [1500, 3000, 6000];
+  for (let attempt = 0; ; attempt++) {
+    let stage: TipReadStage = "transaction";
+    let blockNumber: bigint | undefined;
+    const report = (result: "ok" | "retry" | "unavailable" | "error") => {
+      if (receipt.action.startsWith("create:")) logProtocolCheck({
+        flow: "tipping", stage: `receipt-${stage}`, result, attempt: attempt + 1,
+        endpoint: scope.client.url, blockNumber,
+        protocolTx: scope.protocolCell.outPoint.txHash, index: scope.protocolCell.outPoint.index,
+      });
+    };
+    try {
+      options.beforeAttempt?.();
+      const verified = await verifyReceipt(scope, receipt, options, (next, height) => {
+        stage = next;
+        blockNumber = height;
+      });
+      report("ok");
+      return verified;
+    } catch (error) {
+      if (!(error instanceof TipConfirmationPending) || !receipt.action.startsWith("create:") ||
+          attempt >= delays.length || options.signal?.aborted) {
+        report(error instanceof TipConfirmationPending ? "unavailable" : "error");
+        throw error;
+      }
+      report("retry");
+      options.onWaiting?.(error.stage);
+      await waitForNode(delays[attempt], options.signal);
+    }
+  }
+}
+
+async function verifyReceipt(scope:ProfileReadScope,receipt:AdminTipPendingReceipt,options:ConfirmationOptions,
+  onStage:(stage:TipReadStage, height:bigint)=>void):Promise<{kind:Action["kind"];result:ccc.Hex}> {
   if(!Number.isSafeInteger(options.confirmationTarget)||options.confirmationTarget<0)throw new Error("Invalid tipping confirmation depth.");
   assertTippingProtocolScope(scope);parseAdminTipReceipt(JSON.stringify(receipt));const action=parseAdminTipAction(receipt.action),signal=options.signal;
   async function read<T>(operation:()=>Promise<T>):Promise<T>{if(signal?.aborted)throw new Error("The confirmation check expired.");await options.assertCurrent?.();if(signal?.aborted)throw new Error("The confirmation check expired.");const result=await operation();if(signal?.aborted)throw new Error("The confirmation check expired.");await options.assertCurrent?.();return result;}
-  const response=await read(()=>scope.client.getTransaction(receipt.transactionHash));
+  const creating=action.kind==="create";
+  const response=await read(()=>creating ? scope.client.getTransactionNoCache(receipt.transactionHash) : scope.client.getTransaction(receipt.transactionHash));
+  if(creating && ((!response && options.afterConfirmation) || response?.status==="pending" || response?.status==="proposed"))
+    throw new TipConfirmationPending("transaction", "Waiting for CKB to confirm this transaction.");
   if(!response||response.status!=="committed")throw new Error(response?.status==="rejected"?"The node rejected this transaction. Its saved receipt is retained; nothing was sent again.":"The transaction is pending or unavailable. Its receipt is retained; nothing was sent again.");
   if(response.transaction.hash()!==receipt.transactionHash||response.blockNumber==null)throw new Error("The saved transaction body or committed block cannot be verified.");
-  const tx=response.transaction,header=await read(()=>scope.client.getHeaderByNumber(response.blockNumber!));
-  if(!header||header.number!==response.blockNumber||response.blockHash&&response.blockHash!==header.hash)throw new Error("The committed transaction's block could not be independently verified.");
-  if(options.confirmationTarget>0){const tip=await read(()=>scope.client.getTipHeader());if(!tip||tip.number<response.blockNumber||tip.number-response.blockNumber+1n<BigInt(options.confirmationTarget))throw new Error("The transaction is committed but still awaiting the configured confirmation depth.");}
+  onStage("block",response.blockNumber);
+  const tx=response.transaction,header=await read(()=>creating ? scope.client.getHeaderByNumberNoCache(response.blockNumber!) : scope.client.getHeaderByNumber(response.blockNumber!));
+  if(!header)throw new TipConfirmationPending("block","The node reports a committed transaction. Its block is not available for verification yet.");
+  if(header.number!==response.blockNumber||response.blockHash&&response.blockHash!==header.hash)throw new Error("The committed transaction's block could not be independently verified.");
+  if(options.confirmationTarget>0){const tip=await read(()=>scope.client.getTipHeader());if(!tip||tip.number<response.blockNumber||tip.number-response.blockNumber+1n<BigInt(options.confirmationTarget))throw new TipConfirmationPending("block","The transaction is committed but still awaiting the configured confirmation depth.");}
+  onStage("proposal",response.blockNumber);
   const inputs=await read(()=>readProtocolTipTransactionInputs(scope,tx,signal));assertProtocolTipActorSpend(scope,tx,inputs);
   if(action.kind==="fund"){
     const asset=adminTipAssets(scope).find(value=>value.id===action.assetId&&value.kind!=="points");if(!asset)throw new Error("The saved funding asset is not configured in this protocol.");
@@ -163,6 +229,7 @@ export async function confirmAdminTipReceipt(scope:ProfileReadScope,receipt:Admi
   const owner=ConnectedTypeID.decode(lock.args);
   if(lock.hashType!=="type"||lock.codeHash!==ccc.hexFrom(scope.protocol.protocol_config.script_code_hashes.ckb_boost_protocol_lock_code_hash)||ccc.hexFrom(owner.connected_key)!==scope.protocolHash||ccc.hexFrom(owner.type_id)!==ccc.hexFrom(before.proposer_lock_hash))throw new Error("The proposal's full owner lock is not bound to this protocol.");
   const current=(await read(()=>readProtocolTip(scope,id,signal)))[0];
+  if(!current && creating)throw new TipConfirmationPending("proposal","Transaction confirmed. The proposal is still being indexed.");
   if(!current||!current.cell.cellOutput.type?.eq(type)||!current.cell.cellOutput.lock.eq(lock)||immutable(current.data,before)!==ccc.hexFrom(TippingData.encode(before))||next.supporter_lock_hashes.some((hash,index)=>ccc.hexFrom(current.data.supporter_lock_hashes[index]??"0x")!==ccc.hexFrom(hash)))throw new Error("The current exact proposal does not retain the confirmed action.");
   const live=await read(()=>scope.client.getCellLive(current.cell.outPoint,true));
   if(!live||!live.outPoint.eq(current.cell.outPoint)||!live.cellOutput.type?.eq(type)||!live.cellOutput.lock.eq(lock)||live.cellOutput.capacity!==current.cell.cellOutput.capacity||live.outputData!==current.cell.outputData)throw new Error("The current confirmed proposal is no longer live. Retry the read-only check.");
