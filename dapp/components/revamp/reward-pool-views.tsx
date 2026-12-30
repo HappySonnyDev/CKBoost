@@ -119,7 +119,7 @@ function Contributors({pool, labels}: {pool: ManagedPool; labels?: ManagedPool})
     <div>
       <div className={styles.line}><strong>Contributors by claim status</strong>
         <span>{pool.claimed}/{pool.total} claimed</span></div>
-      <ul className={styles.members} aria-label="Contributors by claim status">
+      <ul className={styles.members} data-scroll-inset tabIndex={0} aria-label="Contributors by claim status">
         {members.map(member => <li key={member.lockHash} className={styles.line}>
           <div className={styles.source}>
             {member.name && <strong>{member.name}</strong>}

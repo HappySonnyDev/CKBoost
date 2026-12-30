@@ -92,7 +92,7 @@ function PendingActionRows() {
 }
 
 function PendingActivity() {
-  return <div className={styles.activityList} aria-hidden="true">
+  return <div className={styles.activityList} data-scroll-inset aria-hidden="true">
     {Array.from({length: 5}, (_, i) => <div key={i} className={styles.activityRow}>
       <span className={styles.eventIcon} />
       <span className={styles.eventDetails}><strong><LoadingSkeleton /></strong><span><LoadingSkeleton /></span></span>
@@ -167,7 +167,7 @@ export function AdminOverview(input: AdminOverviewProps) {
         </div>
         <section className={`${styles.panel} ${styles.activityPanel}`} aria-labelledby="admin-activity-heading" aria-busy={props.activity.loading}>
           <div className={styles.activityHeading}><h2 id="admin-activity-heading">Recent activity</h2></div><Notice resource={props.activity} label="activity" retry={props.onRetryActivity} />
-          {needsPlaceholder(props.activity) ? <PendingActivity /> : props.activity.data && props.activity.data.length > 0 ? <ul className={styles.activityList}>{props.activity.data.map(item => {const body = <><ActivityIcon kind={item.kind} /><span className={styles.eventDetails}><strong>{item.title}</strong><span>{item.description}</span></span><time className={styles.activityTime} title={item.at != null && mounted ? `${dateLabel(item.at, mounted, true)} (${utcOffset(item.at)})` : undefined}>{dateLabel(item.at, mounted)}</time></>; const href = localHref(item.href);return <li key={item.id}>{href ? <Link href={href} prefetch={false} className={styles.activityRow}>{body}</Link> : <div className={styles.activityRow}>{body}</div>}</li>;})}</ul> : props.activity.data && !props.activity.loading && !props.activity.error ? <Empty>No recorded activity available.</Empty> : !props.activity.loading && !props.activity.error && <Empty retry={props.onRetryActivity}>Activity history unavailable.</Empty>}
+          {needsPlaceholder(props.activity) ? <PendingActivity /> : props.activity.data && props.activity.data.length > 0 ? <ul className={styles.activityList} data-scroll-inset>{props.activity.data.map(item => {const body = <><ActivityIcon kind={item.kind} /><span className={styles.eventDetails}><strong>{item.title}</strong><span>{item.description}</span></span><time className={styles.activityTime} title={item.at != null && mounted ? `${dateLabel(item.at, mounted, true)} (${utcOffset(item.at)})` : undefined}>{dateLabel(item.at, mounted)}</time></>; const href = localHref(item.href);return <li key={item.id}>{href ? <Link href={href} prefetch={false} className={styles.activityRow}>{body}</Link> : <div className={styles.activityRow}>{body}</div>}</li>;})}</ul> : props.activity.data && !props.activity.loading && !props.activity.error ? <Empty>No recorded activity available.</Empty> : !props.activity.loading && !props.activity.error && <Empty retry={props.onRetryActivity}>Activity history unavailable.</Empty>}
         </section>
       </div>}
   </AdminFrame>;

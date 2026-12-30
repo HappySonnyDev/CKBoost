@@ -61,7 +61,7 @@
 .list:not([data-searching]) [role=status] {
   position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
 }
-.list [data-candidates] { border-top: 0; scrollbar-width: thin; }
+.list [data-candidates] { border-top: 0; }
 .list [data-candidates] label {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;

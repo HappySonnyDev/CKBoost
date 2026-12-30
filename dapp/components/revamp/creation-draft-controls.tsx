@@ -69,7 +69,7 @@ export function CreationDraftDialog({drafts, disabled, onClose, onResume}: Draft
   const [selection, setSelection] = useState(drafts[0]?.id);
   const selected = drafts.find(draft => draft.id === selection);
   return <CreationModal open title="Campaign drafts" onClose={onClose}>
-    {drafts.length ? <div role="radiogroup" aria-label="Saved drafts" className={workspace.choiceList}>
+    {drafts.length ? <div role="radiogroup" aria-label="Saved drafts" className={workspace.choiceList} data-scroll-inset>
       {drafts.map(record => <label key={record.id}>
         <input type="radio" name="draft" checked={selection === record.id} onChange={() => setSelection(record.id)}/>
         <span><strong>{record.title}</strong><small>{lastSaved(record)}</small></span>

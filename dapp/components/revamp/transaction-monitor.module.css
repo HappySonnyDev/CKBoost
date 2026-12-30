@@ -35,7 +35,7 @@
 .filter { display: flex; gap: 8px; border-bottom: 1px solid var(--ckb-border-subtle); }
 .anchor .filter button { gap: 4px; color: var(--ckb-text-secondary); border-bottom: 2px solid transparent; padding: 8px 16px; min-height: 40px; }
 .anchor .filter button[aria-pressed=true] { border-color: var(--ckb-brand-text); color: var(--ckb-brand-text); }
-.activity { max-height: 360px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; min-height: 0; }
+.activity { max-height: 360px; overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 0; min-height: 168px; text-align: center; }
 .empty > span { color: var(--ckb-brand-text); margin-bottom: 12px; }
 .empty strong { font-size: 16px; font-weight: 500; line-height: 24px; }

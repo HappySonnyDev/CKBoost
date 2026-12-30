@@ -275,7 +275,7 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
         <button type="button" aria-pressed={onlyActive} onClick={()=>select(true)}>In progress
           {active.length>0 && <span>{active.length}</span>}</button>
       </div>
-      <div className={styles.activity} ref={list}>
+      <div className={styles.activity} ref={list} data-scroll-inset>
         {shown.length===0 && <div className={styles.empty}>
           <ThemeIcon name="transaction-history" size={24}/>
           <strong>{onlyActive ? "No transactions in progress" : "No recent transactions"}</strong>

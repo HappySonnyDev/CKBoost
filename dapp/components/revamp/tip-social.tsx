@@ -78,7 +78,7 @@ export function ProposalLikes({state,social,disabled,connect}:Props) {
         onCloseAutoFocus={e=>e.preventDefault()} onEscapeKeyDown={()=>countButton.current?.focus()}
         onPointerEnter={clear} onPointerLeave={dismiss}>
         <strong>Liked by ({likes.length})</strong>
-        <ul tabIndex={0}>{likes.map(({actor})=>{
+        <ul tabIndex={0} data-scroll-inset>{likes.map(({actor})=>{
           const {avatar,name,address}=author(state,actor);
           return <li key={actor}>{avatar}<span>{name}<small title={address}>{shortWallet(address)}</small></span></li>;
         })}</ul>

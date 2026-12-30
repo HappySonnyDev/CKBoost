@@ -23,6 +23,26 @@
 }
 
 .root *, .root *::before, .root *::after { box-sizing: border-box; }
+
+/* Keep native scrolling. Zero specificity lets tabs and custom viewports hide their own bars. */
+@media (forced-colors: none) {
+  :where(.root *) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ckb-border-strong) transparent;
+  }
+  @media (hover: hover) and (prefers-contrast: no-preference) {
+    :where(.root *:not(:hover):not(:focus-within)) {
+      scrollbar-color: var(--ckb-border-subtle) transparent;
+    }
+  }
+}
+
+/* Only lists inside padded panels can move the bar out without narrowing their rows. */
+.root [data-scroll-inset] {
+  margin-inline-end: calc(-1 * var(--ckb-space-8));
+  padding-inline-end: var(--ckb-space-8);
+}
+
 .root a { color: inherit; text-decoration: none; cursor: pointer; }
 .root button, .root input, .root textarea { font-family: inherit; }
 .root :where(a, button, [role='button'], input[type='checkbox'], input[type='radio'], input[type='file'], [role='switch']):focus-visible {
@@ -160,7 +180,7 @@
 .requiredHint[data-pinned]:not([hidden]) { display: block; }
 .selectTrigger { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; overflow: hidden; }
 .selectContent { z-index: 60; min-width: var(--radix-select-trigger-width); max-height: min(var(--radix-select-content-available-height), 320px); overflow: hidden; border: 1px solid var(--ckb-border-subtle); border-radius: 8px; background: var(--ckb-background-raised); color: var(--ckb-text-primary); box-shadow: 0 8px 24px #0003; max-width: min(360px, calc(100vw - 32px)); }
-.selectViewport { padding: 4px; max-height: min(var(--radix-select-content-available-height), 320px); overflow-y: auto; scrollbar-width: thin; }
+.selectViewport { padding: 4px; max-height: min(var(--radix-select-content-available-height), 320px); overflow-y: auto; }
 .selectItem { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; border-radius: 4px; padding: 8px 16px; cursor: pointer; outline: none; min-width: 0; }
 .selectItem[data-highlighted] { background: var(--ckb-background-hover); }
 .selectItem[data-state='checked'] { color: var(--ckb-brand-text); }

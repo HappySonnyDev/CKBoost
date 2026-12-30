@@ -19,7 +19,7 @@
   color: var(--ckb-text-secondary, var(--muted-foreground));
 }
 .toolbar { height: 40px; justify-content: space-between; }
-.tools { overflow-x: auto; scrollbar-width: thin; gap: 8px; min-width: 0; }
+.tools { overflow-x: auto; gap: 8px; min-width: 0; }
 .group { flex: none; }
 .group + .group::before {
   content: "";
