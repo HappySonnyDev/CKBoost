@@ -150,7 +150,19 @@ a.activityRow:hover .eventDetails strong, a.activityRow:focus-visible .eventDeta
 @media (min-width: 960px) {
   /* Let the three left panels determine the row height, even with a long feed. */
   .activityPanel { align-self: stretch; contain: size; min-height: 0; }
-  .activityList { overflow-y: auto; }
+  .activityList {
+    overflow-y: auto;
+    /* Put the scrollbar in the panel padding, clear of the timestamps. */
+    margin-inline-end: -8px;
+    padding-inline-end: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ckb-border-strong) transparent;
+  }
+  @media (hover: hover) and (prefers-contrast: no-preference) {
+    .activityList:not(:hover):not(:focus-within) {
+      scrollbar-color: var(--ckb-border-subtle) transparent;
+    }
+  }
 }
 @media (max-width: 767px) { .heroContent, .container { padding-inline: 16px; } }
 @media (max-width: 767px) {
