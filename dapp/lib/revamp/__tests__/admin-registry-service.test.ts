@@ -340,6 +340,25 @@ describe("Admin registry deployment and manual proof", () => {
     const f = fixture(); mockBeforeSend = () => jest.mocked(readAdminUser).mockResolvedValue({...f.row, cell: ccc.Cell.from({...f.row.cell, outPoint: {txHash: h("c"), index: 0}})});
     await expect(adminUsersRegistryAdapter.save(f.scope, f.signer, f.payload, async () => {})).rejects.toThrow(/target profile changed/); expect(f.client.sendTransaction).not.toHaveBeenCalled(); expect(localStorage.getItem(f.receiptKey)).toBeNull();
   });
+  it("stops a signed verification if the wallet changes during the final registry read, before recording or broadcasting", async () => {
+    const f = fixture();
+    let activeLock = f.scope.lockHash;
+    const checkCurrent = async () => {
+      if (activeLock !== f.scope.lockHash) throw new Error("Admin wallet changed");
+    };
+    const save = adminUsersRegistryAdapter.save(f.scope, f.signer, f.payload, checkCurrent, stage => {
+      if (stage !== "submitting") return;
+      // The captured signer is still valid, but the UI now has another wallet.
+      jest.mocked(f.client.getCellLive).mockImplementationOnce(async () => {
+        activeLock = h("9");
+        return f.current();
+      });
+    });
+    await expect(save).rejects.toThrow(/Admin wallet changed/);
+    expect(f.signer.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(f.client.sendTransaction).not.toHaveBeenCalled();
+    expect(localStorage.getItem(f.receiptKey)).toBeNull();
+  });
   it("rejects Admin revocation between preview and send without broadcasting", async () => {
     const f = fixture(); mockBeforeSend = () => {const {ProtocolData} = jest.requireActual("ssri-ckboost/types"); const data = ProtocolData.decode(f.protocolCell.outputData); data.protocol_config.admin_lock_hash_vec = []; jest.mocked(readDiscoveryProtocol).mockResolvedValue(ccc.Cell.from({...f.protocolCell, outputData: ccc.hexFrom(ProtocolData.encode(data))}));};
     await expect(adminUsersRegistryAdapter.save(f.scope, f.signer, f.payload, async () => {})).rejects.toThrow(/no longer an administrator/); expect(f.client.sendTransaction).not.toHaveBeenCalled();

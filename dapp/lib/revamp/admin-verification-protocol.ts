@@ -28,9 +28,9 @@ export async function verificationClient(client: ccc.Client): Promise<ccc.Client
   throw new Error("Neither Testnet node is available for manual verification. Please try again.");
 }
 
-export function logVerification(client: ccc.Client, stage: string, result: Parameters<typeof logProtocolCheck>[0]["result"], cell?: ccc.Cell, attempt?: number) {
+export function logVerification(client: ccc.Client, stage: string, result: Parameters<typeof logProtocolCheck>[0]["result"], cell?: ccc.Cell, attempt?: number, reason?: string) {
   const node = pinned.get(client);
-  if (node) logProtocolCheck({flow:"verification", ...node, stage, result, protocolTx:cell?.outPoint.txHash, index:cell?.outPoint.index, attempt});
+  if (node) logProtocolCheck({flow:"verification", ...node, stage, result, protocolTx:cell?.outPoint.txHash, index:cell?.outPoint.index, attempt, reason});
 }
 
 export function sameCellVersion(a: ccc.Cell, b: ccc.Cell) {

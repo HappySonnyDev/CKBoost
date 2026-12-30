@@ -1,6 +1,6 @@
 "use client";
 
-import {useMemo, useRef, useState} from "react";
+import {useEffect, useMemo, useRef, useState} from "react";
 import {useQuery, useQueryClient} from "@tanstack/react-query";
 import {useAdminTabSession} from "./admin-tab-session";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -9,7 +9,7 @@ import {usePendingTransactions} from "@/lib/providers/pending-transaction-provid
 import {currentDeployment} from "@/lib/ckb/current-deployment";
 import {getDiscoveryReadClient} from "./discovery-read-client";
 import {readDiscoveryProtocol} from "./discovery-cells";
-import {logVerification, verificationClient} from "./admin-verification-protocol";
+import {logVerification, sameCellVersion, verificationClient} from "./admin-verification-protocol";
 import {shouldRetryDiscovery} from "./discovery-loader";
 import {isOverviewAdmin, type AdminResource} from "./admin-overview-model";
 import {makeProfileReadScope, readProfileCampaigns, readProfilePoints, readProfileRewards, withProfileDeadline, type ProfileReadScope} from "./profile-model";
@@ -26,12 +26,13 @@ const id = (value: object | null | undefined) => {if (!value) return 0; const pr
 const message = (error: unknown) => error instanceof Error ? error.message : "The user request could not be completed.";
 const pendingAccess = new Map<string, {plan: AdminAccessPlan; transactionHash: ccc.Hex}>();
 const busyAccess = new Set<string>();
+const signerProvider = (signer: ccc.Signer) => "provider" in signer ? signer.provider : undefined;
 function resource<T>(query: {data: T | undefined;isPending: boolean;isFetching: boolean;error: Error | null}, enabled: boolean): AdminResource<T> {
   return {data: enabled && !query.error ? query.data ?? null : null, loading: enabled && (query.isPending || query.isFetching), error: enabled && query.error ? message(query.error) : null};
 }
 export type AdminUsersAccess = "disconnected" | "checking" | "allowed" | "denied" | "error";
 export function useAdminUsers({userId, registry}: {userId?: string; registry?: AdminUsersRegistryAdapter} = {}) {
-  const signer = ccc.useSigner(), {client: walletClient, signerInfo, open} = ccc.useCcc();
+  const signer = ccc.useSigner(), {client: walletClient, wallet, signerInfo, open} = ccc.useCcc();
   const protocol = useProtocol(), {confirmationTarget} = usePendingTransactions(), queryClient = useQueryClient();
   const [revision, setRevision] = useState(0), [search, setSearch] = useState(""), [role, setRole] = useState<AdminUserRole | "all">("all"), [verification, setVerification] = useState<AdminUserVerification>("all"), [page, setPage] = useState(0), [rewardsRequested, setRewardsRequested] = useState<string | null>(null);
   const [sort, setSort] = useState(DEFAULT_USER_SORT);
@@ -57,7 +58,11 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
   const error = protocol.error ?? configuration.error ?? (scopeQuery.error ? message(scopeQuery.error) : null);
   const access: AdminUsersAccess = !signer ? "disconnected" : error ? "error" : !scope ? "checking" : allowed ? "allowed" : "denied";
   const key = [...rootKey, scope?.protocolHash, scope?.lockHash] as const;
-  const current = useRef({session, signer, scope}); current.current = {session, signer, scope};
+  const snapshot = {session, signer, scope, access, cell, signerInfo, wallet, walletClient, configuration, userId, revision, loading: protocol.isLoading};
+  const current = useRef(snapshot); current.current = snapshot;
+  const verifying = useRef<{observe: () => void; cancel: () => void} | null>(null);
+  useEffect(() => {verifying.current?.observe();});
+  useEffect(() => () => verifying.current?.cancel(), []);
   async function guard(captured = current.current) {
     if (!captured.scope || !captured.signer || current.current.session !== captured.session || current.current.signer !== captured.signer || !isOverviewAdmin(captured.scope)) throw new Error("The Admin wallet or protocol changed.");
     const actual = (await captured.signer.getRecommendedAddressObj()).script.hash();
@@ -106,11 +111,11 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
   const verifiedBadges = useVerifiedWinBadges(badges.loading ? null : badges.data, scope?.client, scope?.protocolCell, target);
   const rewardsQuery = useQuery({queryKey: [...key, "rewards", targetKey], enabled: Boolean(allowed && target && rewardsRequested === rewardsKey), retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => guarded(active => readProfileRewards(adminTargetProfile(scope!, target!).scope, active), signal)});
-  async function freshScope(captured = current.current, reader?: ccc.Client): Promise<ProfileReadScope> {
-    await guard(captured);
+  async function freshScope(captured = current.current, reader?: ccc.Client, check = () => guard(captured)): Promise<ProfileReadScope> {
+    await check();
     const client = reader ?? captured.scope!.client;
     const latest = await withProfileDeadline(signal => readDiscoveryProtocol(client, captured.scope!.protocolCell.cellOutput.type!, signal));
-    await guard(captured);
+    await check();
     const address = await captured.signer!.getRecommendedAddressObj();
     const fresh = makeProfileReadScope(client, latest, address, captured.scope!.network);
     if (!isOverviewAdmin(fresh) || fresh.protocolHash !== captured.scope!.protocolHash || (reader && fresh.lockHash !== captured.scope!.lockHash)) throw new Error("Admin access is no longer granted in this protocol.");
@@ -166,35 +171,104 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
       await queryClient.invalidateQueries({queryKey: ["revamp-admin-users"]}); await protocol.refreshProtocolData();
     } catch (error) {const attempted = pending.current.get(operationKey); const detail = attempted ? `${message(error)} Pending transaction: ${attempted.transactionHash}. Retry confirmation before signing again.` : message(error); if (current.current.session === captured.session) setOperation(previous => ({key: operationKey, phase: "error", transactionHash: attempted?.transactionHash ?? previous?.transactionHash, error: detail})); throw new Error(detail);} finally {busy.current.delete(operationKey);}
   }
+  function watchVerification(captured: typeof snapshot, initial: ProfileReadScope, original: ccc.Signer,
+    report: (result: "ok" | "conflict", reason: string) => void) {
+    const signerClient = original.client, provider = signerProvider(original);
+    let invalid: string | undefined, checkedSession = captured.session;
+    // Keep read caches tied to the tab session. A signed verification may survive
+    // a connector refresh, but never a known change followed by a switch back.
+    function observe() {
+      const live = current.current;
+      if (!live.signer) invalid ??= "wallet-disconnected";
+      // CCC can recreate the wallet descriptor and EIP-6963 signer together.
+      // Only accept a new descriptor backed by the same provider instance.
+      else if (signerProvider(live.signer) !== provider || signerProvider(original) !== provider ||
+        live.signerInfo?.name !== captured.signerInfo?.name ||
+        (live.wallet !== captured.wallet && (!provider || live.wallet?.name !== captured.wallet?.name))) invalid ??= "wallet-provider";
+      else if (live.walletClient !== captured.walletClient || live.signer.client !== signerClient || original.client !== signerClient ||
+        live.configuration.client !== initial.client || live.configuration.network !== initial.network) invalid ??= "wallet-client";
+      else if (live.revision !== captured.revision || live.userId !== captured.userId) invalid ??= "view-changed";
+      else if (live.cell && !sameCellVersion(live.cell, initial.protocolCell)) invalid ??= "protocol-changed";
+      else if (live.access === "error" || live.access === "denied" || (!live.loading && !live.cell)) invalid ??= "access-unavailable";
+      else if (live.scope && (live.scope.lockHash !== initial.lockHash || live.scope.protocolHash !== initial.protocolHash ||
+        !isOverviewAdmin(live.scope))) invalid ??= "account-changed";
+    }
+    verifying.current = {observe, cancel: () => {invalid ??= "view-closed";}};
+    return () => withProfileDeadline(async signal => {
+      while (!signal.aborted) {
+        observe();
+        if (invalid) {
+          report("conflict", invalid);
+          throw new Error("The Admin wallet or protocol changed. Reopen Users to review the verification.");
+        }
+        const live = current.current;
+        // ProtocolProvider clears its cell while reloading a replacement signer.
+        // Wait for that read, never authorize from the old cell alone.
+        if (!live.cell || live.loading) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          continue;
+        }
+        const address = await original.getRecommendedAddressObj();
+        const active = live.signer === original ? address : await live.signer!.getRecommendedAddressObj();
+        if (signal.aborted) return;
+        if (address.script.hash() !== initial.lockHash || active.script.hash() !== initial.lockHash) {
+          invalid = "account-changed";
+          setRevision(value => value + 1);
+        }
+        observe();
+        if (invalid || live.session !== current.current.session || current.current.loading) continue;
+        if (live.session !== checkedSession) {
+          const refreshed = makeProfileReadScope(initial.client, live.cell, active, initial.network);
+          if (!isOverviewAdmin(refreshed) || refreshed.protocolHash !== initial.protocolHash) {
+            invalid = "admin-changed";
+            continue;
+          }
+          const reason = live.signer !== original ? "signer-refresh" : live.signerInfo !== captured.signerInfo ? "connector-refresh" : "tab-refresh";
+          report("ok", reason);
+          checkedSession = live.session;
+        }
+        return;
+      }
+    }, undefined, 12_000, "The Admin wallet or protocol could not be rechecked. Review the verification again.");
+  }
   async function verifyIdentity(record: AdminUserRecord): Promise<void> {
     const captured = current.current; if (!registry || !registryQuery.data?.available) throw new Error(registryQuery.data?.unavailableReason ?? "Manual verification requires the scoped Admin registry capability. This deployment is not ready yet.");
-    if (!captured.scope) throw new Error("The Admin wallet or protocol changed.");
-    const key = `${captured.scope.network}:${captured.scope.protocolHash}:${captured.scope.lockHash}:verify:${record.id}`;
+    const initial = captured.scope, original = captured.signer;
+    if (!initial || !original || captured.access !== "allowed" || !isOverviewAdmin(initial) || (captured.userId && captured.userId !== record.id)) throw new Error("The Admin wallet or protocol changed.");
+    if (verifying.current) throw new Error("A manual verification is already in progress.");
+    const key = `${initial.network}:${initial.protocolHash}:${initial.lockHash}:verify:${record.id}`;
+    let reader: ccc.Client | undefined, reviewed: ccc.Cell | undefined;
+    const check = watchVerification(captured, initial, original, (result, reason) => {
+      if (reader) logVerification(reader, "session-recheck", result, initial.protocolCell, undefined, reason);
+    });
     const update = (phase: "preparing" | "wallet" | "submitting" | "confirming") => {
-      if (current.current.session === captured.session) setOperation({key, session: captured.session, verification: true, phase: phase === "wallet" ? "signing" : phase});
+      setOperation({key, verification: true, phase: phase === "wallet" ? "signing" : phase});
     };
     update("preparing");
-    let reader: ccc.Client | undefined, reviewed: ccc.Cell | undefined;
+    let saving = false;
     try {
-      await guard(captured);
-      await assertQaWrite(captured.scope);
-      reader = await verificationClient(captured.scope.client);
-      const fresh = await freshScope(captured, reader);
+      await check();
+      await assertQaWrite(initial);
+      reader = await verificationClient(initial.client);
+      const fresh = await freshScope(captured, reader, check);
       logVerification(reader, "preview", "ok", fresh.protocolCell);
       reviewed = fresh.protocolCell;
       const actual = await withProfileDeadline(signal => readAdminUser(fresh, record.id, signal));
       if (!actual || actual.typeHash !== record.typeHash || actual.lockHash !== record.lockHash || actual.cell.outPoint.txHash !== record.cell.outPoint.txHash || actual.cell.outPoint.index !== record.cell.outPoint.index || ccc.hashCkb(actual.cell.outputData) !== ccc.hashCkb(record.cell.outputData)) throw new Error("The user changed after this verification preview. Reopen it before saving.");
-      reader = undefined; // The registry logs its own stages from this point.
-      const result = await registry.save(fresh, captured.signer!, makeAdminVerificationPayload(fresh, actual), () => guard(captured), update);
-      await guard(captured);
+      await check();
+      saving = true;
+      const result = await registry.save(fresh, original, makeAdminVerificationPayload(fresh, actual), check, update);
+      await check();
       setOperation({key, verification: true, phase:"confirmed", transactionHash: result.transactionHash});
-      await registryQuery.refetch();
-      await recordsQuery.refetch();
+      // Refresh the active list/detail queries even if the original tab rekeyed.
+      await queryClient.invalidateQueries({queryKey:["revamp-admin-users"], predicate: query =>
+        query.queryKey[2] === initial.protocolHash && query.queryKey[3] === initial.lockHash &&
+        (query.queryKey[4] === "manual" || query.queryKey[4] === "records")});
     } catch (failure) {
-      if (reader) logVerification(reader, reviewed ? "preview-user" : "preview", "error", reviewed);
-      if (current.current.session === captured.session) setOperation({key, verification: true, phase:"error", error: message(failure)});
+      if (reader && !saving) logVerification(reader, reviewed ? "preview-user" : "preview", "error", reviewed);
+      setOperation({key, verification: true, phase:"error", error: message(failure)});
       throw failure;
-    }
+    } finally {verifying.current = null;}
   }
   return {access, error, viewerLockHash: scope?.lockHash ?? null, protocolTypeHash: scope?.protocolHash ?? null,
     users: {data: rows, loading: allowed && (recordsQuery.isPending || recordsQuery.isFetching), error: allowed ? recordsError : null} as AdminResource<AdminUserRecord[]>,
@@ -205,7 +279,8 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     campaigns: resource(campaignsQuery, Boolean(allowed && target)), points: resource(pointsQuery, Boolean(allowed && target)), badges: {...badges, data:verifiedBadges ?? null}, rewards: resource(rewardsQuery, Boolean(allowed && target && rewardsRequested === rewardsKey)),
     manualAvailable: Boolean(allowed && registryQuery.data?.available), manualLoading: allowed && Boolean(registry) && (registryQuery.isPending || registryQuery.isFetching),
     manualUnavailableReason: registryQuery.error ? message(registryQuery.error) : registryQuery.data?.unavailableReason ?? "Manual verification requires the scoped Admin registry capability. It is not deployed for this protocol yet.",
-    operation: (!operation?.session || operation.session === session) && operation?.key.startsWith(`${scope?.network}:${scope?.protocolHash}:${scope?.lockHash}:`) ? operation : null,
+    operation: (!operation?.session || operation.session === session) && operation?.key.startsWith(`${scope?.network}:${scope?.protocolHash}:${scope?.lockHash}:`) &&
+      (!operation.verification || (access === "allowed" && (!userId || operation.key.endsWith(`:verify:${userId}`)))) ? operation : null,
     previewAccess, changeAccess, verifyIdentity, onConnect: open,
     onRetry: () => {setRevision(value => value + 1); void protocol.refreshProtocolData().catch(() => {});},
     onRetryDates: () => {void datesQuery.refetch();}, onRetryCampaigns: () => {void campaignsQuery.refetch();}, onRetryPoints: () => {void pointsQuery.refetch();}, onRetryBadges: () => {void badgesQuery.refetch();}, onRetryRewards: () => {setRewardsRequested(rewardsKey); void rewardsQuery.refetch();},

@@ -198,6 +198,56 @@ describe("Admin Users working presentation", () => {
     const workspace = adminUsersPresentationFixture(); mount(<AdminUserProfile workspace={workspace} />); fireEvent.click(screen.getByRole("button", {name: "Verify identity"})); const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(workspace.target!.address)).toBeInTheDocument(); expect(within(dialog).getByText(workspace.target!.id)).toBeInTheDocument(); expect(within(dialog).getByText("Manual verification awaits the final scoped Admin registry deployment.")).toBeInTheDocument(); expect(within(dialog).getByRole("button", {name: "Verify identity"})).toBeDisabled();
   });
+  describe.each([["directory", AdminUsersWorkspace], ["profile", AdminUserProfile]] as const)("%s identity verification", (view, Page) => {
+    function prepare() {
+      const workspace = adminUsersPresentationFixture();
+      workspace.manualAvailable = true;
+      let fail!: (error: Error) => void;
+      workspace.verifyIdentity = jest.fn(() => new Promise<void>((_, reject) => {fail = reject;}));
+      const renderPage = (state: typeof workspace) => <RevampThemeProvider><Page workspace={state} /></RevampThemeProvider>;
+      const {rerender} = render(renderPage(workspace));
+      if (view === "directory") {
+        fireEvent.keyDown(screen.getByRole("button", {name: "Actions for Fiber Builder"}), {key: "ArrowDown"});
+        fireEvent.click(screen.getByRole("menuitem", {name: "Verify identity"}));
+      } else {
+        fireEvent.click(screen.getByRole("button", {name: "Verify identity"}));
+      }
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", {name: "Verify identity"}));
+      const key = `testnet:${workspace.protocolTypeHash}:${workspace.viewerLockHash}:verify:${workspace.target!.id}`;
+      const signing = {key, verification: true, phase: "signing"} as const;
+      const error = "The Admin wallet or protocol changed.";
+      const failure = {...signing, phase: "error", error} as const;
+      const show = (props: Partial<typeof workspace>) => rerender(renderPage({...workspace, ...props}));
+      show({operation: signing});
+      return {workspace, show, signing, failure, reject: () => act(async () => fail(new Error(error)))};
+    }
+    it("restores one signing progress and reports failure after a scoped recheck removed the dialog", async () => {
+      const {workspace, show, signing, failure, reject} = prepare();
+      expect(screen.getByRole("progressbar", {name: "Verify identity steps"})).toHaveAttribute("aria-valuenow", "1");
+      show({access: "checking", protocolTypeHash: null, viewerLockHash: null, target: null, operation: null});
+      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+      show({operation: signing});
+      expect(screen.getByRole("progressbar", {name: "Verify identity steps"})).toHaveAttribute("aria-valuenow", "1");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await reject();
+      show({operation: failure});
+      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent(failure.error);
+      expect(workspace.verifyIdentity).toHaveBeenCalledTimes(1);
+      show({access: "denied", operation: failure});
+      expect(screen.queryByText(failure.error)).not.toBeInTheDocument();
+      show({viewerLockHash: workspace.visible[1].lockHash, operation: null});
+      expect(screen.queryByText(failure.error)).not.toBeInTheDocument();
+    });
+    it("keeps a normal error inside the existing dialog without a second alert", async () => {
+      const {show, failure, reject} = prepare();
+      await reject();
+      show({operation: failure});
+      expect(within(screen.getByRole("dialog")).getByRole("alert")).toHaveTextContent(failure.error);
+      expect(screen.getAllByText(failure.error)).toHaveLength(1);
+    });
+  });
   it("uses actual target resources for Created/Activities/Rewards and does not imply direct claim actions", () => {
     const workspace = adminUsersPresentationFixture(); workspace.onTabChange = jest.fn(); mount(<AdminUserProfile workspace={workspace} />);
     expect(screen.getByText("Spendable Points")).toBeInTheDocument(); fireEvent.click(screen.getByRole("button", {name: "Created (1)"})); expect(screen.getByRole("link", {name: "Build your first CKB script"})).toBeInTheDocument();

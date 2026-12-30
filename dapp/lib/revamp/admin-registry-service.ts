@@ -430,6 +430,9 @@ async function saveRegistry(scope: ProfileReadScope, signer: ccc.Signer, action:
           throw new Error("The campaign or protocol dependency changed before submission.");
         }
         if (!actual.outputs[0]?.type?.eq(script) || !actual.outputs[0].lock.eq(script) || ccc.hashCkb(actual.outputsData[0]) !== expectedResultHash) throw new Error("The registry transaction changed before submission. Rebuild it before signing.");
+        // The wallet can change during the async target and capacity checks.
+        // Reject it before recording a send attempt or forwarding signed bytes.
+        if (verification) await checkCurrent();
         remember(actual.hash());
       }, () => options?.onStage?.("wallet"));
       stage = "before-wallet";
