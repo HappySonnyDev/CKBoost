@@ -6,6 +6,8 @@ import { ccc } from "@ckb-ccc/connector-react";
 import { ProtocolData } from "ssri-ckboost/types";
 import { normalizePermissionHash } from "./campaign-permissions";
 import { useAdminTabSession } from "./admin-tab-session";
+import { walletProfileIdentityKey, walletReadId } from "./wallet-profile-cache";
+import { tippingVerificationHref } from "./qa-telegram";
 
 export interface HeaderAccountScope {
   /** Home passes Discovery's cell; details pass the authoritative protocol cell.
@@ -16,16 +18,6 @@ export interface HeaderAccountScope {
 }
 
 export type HeaderPointsStatus = "disconnected" | "loading" | "ready" | "unavailable" | "error";
-
-const clientIds = new WeakMap<ccc.Client, number>();
-let nextClientId = 1;
-function clientScope(client: ccc.Client): number {
-  const existing = clientIds.get(client);
-  if (existing) return existing;
-  const id = nextClientId++;
-  clientIds.set(client, id);
-  return id;
-}
 
 /** Spendable Points only. Never scan transactions, profile history or claims.
  * Unlike the legacy helper, RPC/malformed-data failures reject rather than
@@ -130,7 +122,7 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
     } else adminHeaders.delete(session);
   }, [session, identity, protocolCell, protocolLoading, protocolError]);
   const enabled = Boolean(identity?.lock && identity.lockHash && protocol.hash && protocol.codeHash && !protocolLoading && !protocolError && !protocol.error);
-  const scope = clientScope(client);
+  const scope = walletReadId(client);
   const balance = useQuery({
     queryKey: ["revamp-header-points", scope, protocol.hash, protocol.codeHash, identity?.lockHash ?? null],
     enabled,
@@ -160,26 +152,35 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
   const menuScope = [scope, protocol.hash, identity?.lockHash, revision];
   // Verification does not depend on the Points token being configured.
   const profileEnabled = Boolean(detailsMode && identity?.lock && protocolCell && !protocolLoading && !protocolError);
+  // The verification page and explicit account changes require independent
+  // reads. An ordinary menu can reuse the exact same wallet's display data.
+  const sharedProfile = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" &&
+    detailsMode === true && revision === 0 && signer && identity?.lockHash && protocolCell?.outPoint
+    ? walletProfileIdentityKey(signer, client, protocolCell, identity.lockHash) : null;
   const profile = useQuery({
-    queryKey: ["revamp-wallet-profile", ...menuScope, protocolCell?.outPoint?.txHash, protocolCell?.outPoint?.index?.toString()],
+    queryKey: sharedProfile ?? ["revamp-wallet-profile", ...menuScope, protocolCell?.outPoint?.txHash, protocolCell?.outPoint?.index?.toString()],
     enabled: profileEnabled,
+    ...(sharedProfile ? {staleTime: 30_000} : {}),
     retry: false,
     queryFn: async ({signal}) => {
       const prefix = client.addressPrefix;
       const lock = identity?.lock;
       if (!protocolCell || !lock || (prefix !== "ckt" && prefix !== "ckb")) throw Error("Wallet unavailable");
-      const [model, {tippingVerificationHref}] = await Promise.all([import("./profile-model"), import("./qa-telegram")]);
+      const model = await import("./profile-model");
       return model.withProfileDeadline(async active => {
         const address = ccc.Address.fromScript(lock, client);
         const current = model.makeProfileReadScope(client, protocolCell, address, prefix === "ckt" ? "testnet" : "mainnet");
         if (current.lockHash !== identity.lockHash || active.aborted) throw Error("Wallet changed");
-        const {verifiedTelegram:verified, displayName, avatar} = await model.readProfileIdentity(current, active);
-        const href = verified ? null : tippingVerificationHref(window.location.origin, current.lockHash, current);
-        return {verified, displayName, avatar, href};
+        return model.readProfileIdentity(current, active);
       }, signal);
     },
   });
   const details = profileEnabled && profile.isSuccess ? profile.data : undefined;
+  const verificationHref = details && !details.verifiedTelegram && identity && typeof window !== "undefined"
+    ? tippingVerificationHref(window.location.origin, identity.lockHash, {
+        network: client.addressPrefix === "ckt" ? "testnet" : "mainnet",
+        protocolHash: protocolCell?.cellOutput.type?.hash() ?? "",
+      }) : null;
   const claims = useQuery({
     queryKey: ["revamp-wallet-claims", ...menuScope],
     enabled: detailsMode === true && enabled,
@@ -206,8 +207,8 @@ export function useHeaderAccount({protocolCell, protocolLoading = false, protoco
 
   return {
     ...(detailsMode ? {
-      verified: details?.verified,
-      verificationHref: details?.href,
+      verified: details?.verifiedTelegram,
+      verificationHref,
       refreshVerification: profileEnabled ? profile.refetch : refresh,
       profileName: details?.displayName,
       profileAvatar: details?.avatar,

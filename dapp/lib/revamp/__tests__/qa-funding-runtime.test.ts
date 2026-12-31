@@ -14,7 +14,7 @@ import {workflowCellJson, workflowOperatorLock, workflowWalletDeps} from "../rew
 import type {ProfileReadScope} from "../profile-model";
 import v5 from "./fixtures/community-base-v5.json";
 
-jest.mock("@ckb-ccc/connector-react",()=>({ccc:jest.requireActual("@ckb-ccc/core")}));
+jest.mock("@ckb-ccc/connector-react",()=>({ccc:{...jest.requireActual("@ckb-ccc/core"),ClientPublicTestnet:jest.fn()}}));
 jest.mock("../../ckb/isolated-runtime.mjs",()=>({...jest.requireActual("../../ckb/isolated-runtime.mjs"),getIsolatedRuntime:jest.fn()}));
 // Pin only the synthetic parent produced below. All executable bytes and all
 // ancestors, including the complete V5 fixture, pass the real validators.
@@ -177,6 +177,7 @@ test("reject non-owner or token-bearing funding cells",()=>{
 function mockScope(){
   const codes=child.current.testnet;
   return {network:"testnet",protocolHash:child.protocol.typeHash,client:{addressPrefix:"ckt",url:child.rpcUrl},
+    protocolCell:{outPoint:ccc.OutPoint.from(child.adminActivation!.protocolOutPoint)},
     protocol:{protocol_config:{script_code_hashes:{
       ckb_boost_funding_lock_code_hash:codes.ckboostFundingLock!.typeHash,
       ckb_boost_protocol_lock_code_hash:codes.ckboostProtocolLock!.typeHash,
@@ -213,25 +214,36 @@ test("admin capability authenticates the two deployments and checks the new outp
   const indexed=jest.fn(async (search:Parameters<ccc.Client["findCellsPaged"]>[0])=>({
     cells:all.filter(cell=>cell.cellOutput.type?.eq(search.script)),lastCursor:"done"}));
   const live=jest.fn(async (point:ccc.OutPointLike)=>all.find(c=>c.outPoint.eq(point)));
-  const blockHash=hash("f");
-  Object.assign(scope.client,{findCellsPaged:indexed,getCellLiveNoCache:live,getHeaderByNumberNoCache:jest.fn(async()=>({hash:blockHash}))});
+  const headers=new Map([[BigInt(proof.blockNumber),hash("a")],[BigInt(newProof.blockNumber),hash("f")]]);
+  const header=jest.fn(async (number:bigint)=>headers.has(number)?{number,hash:headers.get(number)}:undefined);
+  Object.assign(scope.client,{findCellsPaged:indexed,getCellLiveNoCache:live,getHeaderByNumberNoCache:header});
+  // The deployment proof uses its own longer-timeout client on the same node.
+  // Keep the actual proof and pin checks while serving both header reads offline.
+  jest.mocked(ccc.ClientPublicTestnet).mockImplementation(config=>({
+    url:config?.url,addressPrefix:"ckt",getHeaderByNumberNoCache:header,
+  } as unknown as ccc.ClientPublicTestnet));
   let corrupted=false;
   const original=global.fetch;
   const env=process.env.NEXT_PUBLIC_CKBOOST_ADMIN_TIPPING;
   process.env.NEXT_PUBLIC_CKBOOST_ADMIN_TIPPING=JSON.stringify(child.adminTipping);
-  global.fetch=jest.fn(async (url,options)=>{
+  global.fetch=Object.assign(jest.fn(async (url:RequestInfo|URL,options?:RequestInit)=>{
     if(url===child.rpcUrl){
-      const id=JSON.parse(String(options?.body)).params[0];
+      const {method,params:[id]}=JSON.parse(String(options?.body));
+      if(method!=="get_transaction")throw Error("unexpected deployment RPC");
       const deployment=[proof,newProof].find(c=>c.transactionHash===id);
       if(!deployment)throw Error("unexpected deployment");
+      const blockHash=headers.get(BigInt(deployment.blockNumber));
       return {ok:true,json:async()=>({id:1,result:{tx_status:{status:"committed",block_number:deployment.blockNumber,block_hash:blockHash}}})} as Response;
     }
     const data=asset(String(url));
     if(corrupted&&url===release.path)data[25]^=1;
     return {ok:true,arrayBuffer:async()=>data.buffer} as Response;
-  });
+  }),{preconnect:jest.fn()});
   try{
     await expect(readAdminTipCapability(scope,registry)).resolves.toMatchObject({available:true});
+    expect(ccc.ClientPublicTestnet).toHaveBeenCalledWith({url:child.rpcUrl,fallbacks:[],timeout:12_000});
+    expect(header).toHaveBeenCalledWith(BigInt(proof.blockNumber));
+    expect(header).toHaveBeenCalledWith(BigInt(newProof.blockNumber));
     expect(indexed).toHaveBeenCalledTimes(3);
     expect(live).toHaveBeenCalledWith(all[2].outPoint,false,true);
     const readers=reviewedQaDeploymentReaders(scope);

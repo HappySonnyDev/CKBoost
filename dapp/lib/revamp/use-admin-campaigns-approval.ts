@@ -1,4 +1,7 @@
 "use client";
+import {useContext} from "react";
+import {QueryClientContext} from "@tanstack/react-query";
+import {invalidateCampaignReads} from "@/lib/revamp/campaign-read-cache";
 import {useEffect,useRef,useState} from "react";
 import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData} from "ssri-ckboost/types";
@@ -31,6 +34,7 @@ function matchesCurrentReview(data: CampaignSource, plan: AdminCampaignApprovalP
  }
 }
 export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaigns>){
+  const campaignCache = useContext(QueryClientContext);
  const[plan,setPlan]=useState<AdminCampaignApprovalPlan|null>(null),[active,setOperation]=useState<AdminCampaignApprovalOperation|null>(null),[receipts,setReceipts]=useState<PendingAdminCampaignApproval[]>(saved);
  const {confirmationTarget, scopeKey, pendingTransactions} = usePendingTransactions();
  const busy=useRef(false),current=useRef(data);current.current=data;
@@ -209,6 +213,7 @@ export function useAdminCampaignsApproval(data:ReturnType<typeof useAdminCampaig
   setPlan(null);
   setOperation(null);
   setConfirmed({receipt, viewer:captured.scope!.lockHash});
+  invalidateCampaignReads(campaignCache, receipt.protocolHash, {id: campaignId, membership: true});
   captured.reload();
  }
  async function approve(selected?:AdminCampaignApprovalPlan){

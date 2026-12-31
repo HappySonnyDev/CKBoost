@@ -1,4 +1,5 @@
 "use client";
+import {publicTippingKey} from "./public-read-keys";
 import {useMemo,useEffect,useState} from "react";
 import {useQuery} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -7,7 +8,8 @@ import {useHeaderAccount} from "./use-header-account";
 import {readPublicContributors} from "./public-leaderboard-model";
 import {readPublicTips,readProtocolTip,readProtocolTipPool,readProtocolTipHistory,buildProtocolTipRows,legacyTipSettings} from "./admin-tipping-model";
 import {readProtocolAdminRegistry} from "./admin-registry-service";
-import {readPersonalTipHistory,personalTipAssets} from "./personal-tip-transactions";
+import {personalTipAssets} from "./personal-tip-transactions";
+import {usePersonalTipHistory} from "./use-personal-tip-history";
 import {resolvePublicWallet} from "./public-wallet";
 import {withProfileDeadline} from "./profile-model";
 import {useTippingDescription} from "./use-tipping-description";
@@ -21,7 +23,7 @@ export function usePublicTipping(tipId?:string){
  const protocol=usePublicProtocol(),scope=protocol.scope,account=useHeaderAccount({protocolCell:scope?.protocolCell??null}),[clock,setNow]=useState(Date.now);
  // Only the detail page renders a countdown. Lists refresh at the actual deadline.
  useEffect(()=>{if(!tipId)return;const timer=setInterval(()=>setNow(Date.now()),30_000);return()=>clearInterval(timer);},[tipId]);
- const key=["revamp-public-tipping",scope?.network,scope?.protocolHash,scope?.protocolCell.outPoint.txHash],enabled=Boolean(scope);
+ const key=publicTippingKey(scope),enabled=Boolean(scope);
  const records=useQuery({queryKey:[...key,"records",tipId??"all"],enabled,retry:false,staleTime:30_000,refetchOnWindowFocus:true,
   queryFn:context=>tipId?readProtocolTip(scope!,tipId,context.signal):withProfileDeadline(active=>readPublicTips(scope!,active),undefined,60_000)});
  const registry=useQuery({queryKey:[...key,"registry"],enabled,retry:false,staleTime:30_000,refetchOnWindowFocus:true,
@@ -51,7 +53,7 @@ export function usePublicTipping(tipId?:string){
  const recipient=selected?contributors.get(selected.recipient.lockHash)??null:null;
  const description=useTippingDescription(selected?.data.metadata.long_description);
  const history=useQuery({queryKey:[...key,"history",selected?.id,selected?.cell.outPoint.txHash],enabled:Boolean(scope&&selected),retry:false,staleTime:60_000,refetchOnWindowFocus:false,queryFn:({signal})=>withProfileDeadline(active=>readProtocolTipHistory(scope!,selected!,active),signal,60_000)});
- const personal=useQuery({queryKey:[...key,"personal",recipient?.lockHash,tipId],enabled:Boolean(scope&&recipient&&tipId),retry:false,staleTime:30_000,refetchOnWindowFocus:false,queryFn:({signal})=>withProfileDeadline(active=>readPersonalTipHistory(scope!,recipient!.lock,active),signal,120_000)});
+ const personal=usePersonalTipHistory(scope,recipient);
  // Cached names remain useful for public rows, but a failed or incomplete
  // profile check is neither evidence of verification nor a reason to enrol.
  const verificationStatus: VerificationStatus = !account.isConnected ? "disconnected"

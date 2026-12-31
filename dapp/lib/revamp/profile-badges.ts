@@ -2,7 +2,7 @@ import { ccc } from "@ckb-ccc/connector-react";
 import { AchievementDataVec, ConnectedTypeID, ProtocolData } from "ssri-ckboost/types";
 import { toAchievementEntries } from "@/lib/ckb/achievement-cells";
 import { normalizePermissionHash } from "./campaign-permissions";
-import { runDiscoveryRequest } from "./discovery-loader";
+import { coalesceDiscoveryRead, runDiscoveryRequest } from "./discovery-loader";
 import { classifyBadge, type BadgeClassification } from "./badge-presentation";
 
 export interface ProfileBadgeIdentity {
@@ -109,30 +109,46 @@ export async function readProfileBadges({ client, protocolCell, identity, isCurr
     return { definitionsStatus: "not-configured", badges: [], eligibilityUnavailableReason: null };
   }
 
-  const definitions = new Map<string, ccc.Cell>(), definitionPoints = new Set<string>();
-  let definitionCursor: string | undefined, definitionsComplete = false;
-  for (let page = 0; page < 20; page++) {
-    assertCurrent();
-    const result = await runDiscoveryRequest(client, () => client.findCellsPaged({
-      script: { codeHash: scope.achievementCodeHash, hashType: "type", args: "0x" },
-      scriptType: "type", scriptSearchMode: "prefix", withData: true,
-    }, "asc", 100, definitionCursor));
-    assertCurrent();
-    for (const cell of result.cells) {
-      const point = `${cell.outPoint.txHash}:${cell.outPoint.index}`;
-      if (definitionPoints.has(point)) throw new Error("The badge definitions query repeated a cell. Please retry.");
-      definitionPoints.add(point);
-      if (!hasProtocolType(cell, scope.achievementCodeHash, scope.protocolTypeHash)) continue;
-      const typeHash = cell.cellOutput.type!.hash().toLowerCase();
-      if (!scope.registeredTypeHashes.has(typeHash)) continue;
-      if (definitions.has(typeHash)) throw new Error("Multiple live cells identify the same published badge registry.");
-      definitions.set(typeHash, cell);
+  // Scope data is part of the definitions key. Only the matching wallet can
+  // share an in-flight receiver page. Each caller checks its own cancellation.
+  async function scan(
+    name: "definitions" | "receiver", query: Parameters<ccc.Client["findCellsPaged"]>[0],
+    visit: (cell: ccc.Cell) => void,
+  ) {
+    const key = `badges:${scope.key}:${name === "receiver" ? lockHash : name}`;
+    const points = new Set<string>(), cursors = new Set<string>();
+    let after: string | undefined;
+    while (true) {
+      assertCurrent();
+      const cursor = after;
+      const result = await coalesceDiscoveryRead(client, `${key}:${cursor}`, () =>
+        runDiscoveryRequest(client, () => client.findCellsPaged(query, "asc", 100, cursor)));
+      assertCurrent();
+      for (const cell of result.cells) {
+        const point = `${cell.outPoint.txHash}:${cell.outPoint.index}`;
+        if (points.has(point)) throw new Error(`The badge ${name} query repeated a cell. Please retry.`);
+        points.add(point);
+        visit(cell);
+      }
+      if (result.cells.length < 100) return;
+      if (!result.lastCursor || cursors.has(result.lastCursor))
+        throw new Error(`The badge ${name} query did not finish. Please retry.`);
+      cursors.add(result.lastCursor);
+      after = result.lastCursor;
     }
-    if (result.cells.length < 100) { definitionsComplete = true; break; }
-    if (!result.lastCursor || result.lastCursor === definitionCursor) throw new Error("The badge definitions query did not finish. Please retry.");
-    definitionCursor = result.lastCursor;
   }
-  if (!definitionsComplete) throw new Error("The badge definitions query exceeds the current limit. Its status is unavailable.");
+
+  const definitions = new Map<string, ccc.Cell>();
+  await scan("definitions", {
+    script: { codeHash: scope.achievementCodeHash, hashType: "type", args: "0x" },
+    scriptType: "type", scriptSearchMode: "prefix", withData: true,
+  }, cell => {
+    if (!hasProtocolType(cell, scope.achievementCodeHash, scope.protocolTypeHash)) return;
+    const typeHash = cell.cellOutput.type!.hash().toLowerCase();
+    if (!scope.registeredTypeHashes.has(typeHash)) return;
+    if (definitions.has(typeHash)) throw new Error("Multiple live cells identify the same published badge registry.");
+    definitions.set(typeHash, cell);
+  });
   if (definitions.size !== scope.registeredTypeHashes.size) throw new Error("Some registered badge definitions are unavailable. Please retry.");
   const entries = [...definitions].flatMap(([typeHash, cell]) => {
     const decoded = AchievementDataVec.decode(cell.outputData);
@@ -148,26 +164,13 @@ export async function readProfileBadges({ client, protocolCell, identity, isCurr
 
   // Only this wallet's canonical User type connected to this protocol can match a receiver.
   // Avoid the legacy latest-user helper's fallback to an arbitrary first cell on RPC failure.
-  const userCells: ccc.Cell[] = [], seen = new Set<string>();
-  let cursor: string | undefined, complete = false;
-  for (let page = 0; page < 20; page++) {
-    assertCurrent();
-    const result = await runDiscoveryRequest(client, () => client.findCellsPaged({
-      script: address.script, scriptType: "lock", scriptSearchMode: "exact", withData: true,
-      filter: { script: { codeHash: scope.userCodeHash, hashType: "type", args: "0x" } },
-    }, "asc", 100, cursor));
-    assertCurrent();
-    for (const cell of result.cells) {
-      const point = `${cell.outPoint.txHash}:${cell.outPoint.index}`;
-      if (seen.has(point)) throw new Error("The badge receiver query repeated a cell. Please retry.");
-      seen.add(point);
-      if (cell.cellOutput.lock.hash().toLowerCase() === lockHash && hasProtocolType(cell, scope.userCodeHash, scope.protocolTypeHash)) userCells.push(cell);
-    }
-    if (result.cells.length < 100) { complete = true; break; }
-    if (!result.lastCursor || result.lastCursor === cursor) throw new Error("The badge receiver query did not finish. Please retry.");
-    cursor = result.lastCursor;
-  }
-  if (!complete) throw new Error("The badge receiver query exceeds the current limit. Its status is unavailable.");
+  const userCells: ccc.Cell[] = [];
+  await scan("receiver", {
+    script: address.script, scriptType: "lock", scriptSearchMode: "exact", withData: true,
+    filter: { script: { codeHash: scope.userCodeHash, hashType: "type", args: "0x" } },
+  }, cell => {
+    if (cell.cellOutput.lock.hash().toLowerCase() === lockHash && hasProtocolType(cell, scope.userCodeHash, scope.protocolTypeHash)) userCells.push(cell);
+  });
   assertCurrent();
   let userCell = userCells[0];
   if (userCells.length > 1) {

@@ -73,6 +73,35 @@ function historyFixture() {
   return {scope, snapshot, funding, indexes, a, getHeaderByNumberNoCache, getTransactionNoCache, findTransactionsPaged};
 }
 describe("confirmed admin funding observations", () => {
+  it("follows 31 full pages and still requires transaction evidence", async () => {
+    const f = historyFixture();
+    for (let page = 0; page < 31; page++) {
+      const result = {
+        transactions: Array.from({length: 100}, (_, i) => ({
+          txHash: ccc.hexFrom(ccc.numToBytes(page * 100 + i, 32)), blockNumber: 1n, txIndex: BigInt(page * 100 + i),
+          cells: [{isInput: false, cellIndex: 0n}],
+        })), lastCursor: String(page + 1),
+      };
+      f.findTransactionsPaged.mockResolvedValueOnce(result);
+    }
+    f.getTransactionNoCache.mockRejectedValue(new Error("Missing transaction body"));
+    await expect(readAdminFundingSeries(f.scope, f.snapshot, f.funding, "tipping")).rejects.toThrow("Missing transaction body");
+    expect(f.findTransactionsPaged).toHaveBeenCalledTimes(32);
+  });
+
+  it("stops a funding index cursor cycle before replay", async () => {
+    const f = historyFixture();
+    for (const [page, lastCursor] of ["A","B","A"].entries()) {
+      const result = {lastCursor, transactions: Array.from({length:100}, (_, i) => ({
+        txHash: ccc.hexFrom(ccc.numToBytes(page * 100 + i, 32)), blockNumber: 1n, txIndex: BigInt(page * 100 + i),
+        cells: [{isInput: false, cellIndex: 0n}],
+      }))};
+      f.findTransactionsPaged.mockResolvedValueOnce(result);
+    }
+    await expect(readAdminFundingSeries(f.scope, f.snapshot, f.funding, "tipping")).rejects.toThrow(/incomplete history index/i);
+    expect(f.getTransactionNoCache).not.toHaveBeenCalled();
+  });
+
   it("counts a transfer between campaigns once, ignores typed capacity and verifies current native cells", async () => {
     const f = historyFixture();
     await expect(readAdminFundingSeries(f.scope,f.snapshot,f.funding,"campaign")).resolves.toEqual([
@@ -105,7 +134,7 @@ describe("confirmed admin funding observations", () => {
 });
 function birthFixture(seed = "1") {
   const f = fixture();
-  const parent = ccc.Transaction.from({inputs: [{previousOutput: {txHash: h(seed), index: 0}}], outputs: [{capacity: 100000000000n, lock: f.lock}], outputsData: ["0x"]});
+  const parent = ccc.Transaction.from({inputs: [{previousOutput: {txHash: seed.startsWith("0x") ? seed : h(seed), index: 0}}], outputs: [{capacity: 100000000000n, lock: f.lock}], outputsData: ["0x"]});
   const input = ccc.CellInput.from({previousOutput: {txHash: parent.hash(), index: 0}}), id = ccc.hashTypeId(input, 0);
   const type = ccc.Script.from({codeHash: h("6"), hashType: "type", args: ccc.hexFrom(ConnectedTypeID.encode({type_id: id, connected_key: f.scope.protocolHash}))});
   const creation = ccc.Transaction.from({inputs: [input], outputs: [{capacity: 100000000000n, lock: f.lock, type}], outputsData: [ccc.hexFrom(UserData.encode(userData))]});
@@ -208,7 +237,7 @@ function participantFixture(updates: {daysAgo: number; answer?: string}[], seed 
     }));
   }
   const headers = [birthDaysAgo, ...updates.map(item => item.daysAgo)].map((days, i) => ({
-    number: BigInt(10 + i), hash: h(String(i + 1)), timestamp: BigInt(NOW - days * DAY),
+    number: BigInt(10 + i), hash: ccc.hexFrom(ccc.numToBytes(i + 1, 32)), timestamp: BigInt(NOW - days * DAY),
   }));
   const rows = txs.map((tx, i) => ({
     txHash: tx.hash(), txIndex: 0n, blockNumber: headers[i].number,
@@ -216,19 +245,22 @@ function participantFixture(updates: {daysAgo: number; answer?: string}[], seed 
   }));
   const last = txs.at(-1)!;
   const cell = ccc.Cell.from({outPoint: {txHash: last.hash(), index: 0}, cellOutput: last.outputs[0], outputData: last.outputsData[0]});
-  const anchor = jest.fn(() => ({number: 95n, hash: h("f")}));
-  Object.assign(f.client, {getTipHeader: async () => ({number: 100n})});
+  const height = BigInt(Math.max(95, 10 + txs.length));
+  const anchor = jest.fn(() => ({number: height, hash: h("f")}));
+  Object.assign(f.client, {getTipHeader: async () => ({number: height + 5n})});
   jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells:[cell], lastCursor: "done"});
-  jest.mocked(f.client.findTransactionsPaged).mockImplementation(async (_, __, limit) => ({
-    transactions: rows.slice(0, Number(limit)), lastCursor: "done",
-  }));
+  jest.mocked(f.client.findTransactionsPaged).mockImplementation(async (_, __, limit, cursor) => {
+    const start = Number(cursor ?? 0), end = start + Number(limit);
+    return {transactions: rows.slice(start, end), lastCursor: String(end)};
+  });
+  const orderedHashes = txs.map(tx => tx.hash());
   jest.mocked(f.client.getTransactionNoCache).mockImplementation(async id => {
-    const i = txs.findIndex(tx => tx.hash() === id);
+    const i = orderedHashes.findIndex(hash => hash === id);
     return (i < 0 ? {transaction: f.parent, status: "committed"} : {
       transaction: txs[i], status: "committed", blockNumber: headers[i].number, blockHash: headers[i].hash,
     }) as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>;
   });
-  jest.mocked(f.client.getHeaderByNumberNoCache).mockImplementation(async n => (n === 95n ? anchor() :
+  jest.mocked(f.client.getHeaderByNumberNoCache).mockImplementation(async n => (n === height ? anchor() :
     headers.find(header => header.number === n)) as Awaited<ReturnType<ccc.Client["getHeaderByNumberNoCache"]>>);
   const readAll = (signal?: AbortSignal) => readAdminOverviewMetrics(f.scope, f.snapshot, signal, NOW);
   return {rows, cell, parent: f.parent, anchor, client: f.client, readAll, read: async () => (await readAll()).weekly};
@@ -274,7 +306,7 @@ describe("Admin overview quest participation history", () => {
     const f = participantFixture([{daysAgo: 14, answer: "A"}, {daysAgo: 7, answer: "B"}, {daysAgo: 5}, {daysAgo: 3, answer: "B"}, {daysAgo: 1}]);
     expect((await f.read()).questParticipants).toEqual({value: 1, deltaPercent: 0});
     expect(f.client.findTransactionsPaged).toHaveBeenCalledWith(
-      expect.objectContaining({scriptSearchMode: "exact", groupByTransaction: true, filter: {blockRange: [0, 96n]}}), "asc", 121,
+      expect.objectContaining({scriptSearchMode: "exact", groupByTransaction: true, filter: {blockRange: [0, 96n]}}), "asc", 100, undefined,
     );
   });
   it("deduplicates multiple live User types for the same wallet", async () => {
@@ -305,12 +337,17 @@ describe("Admin overview quest participation history", () => {
     const f = participantFixture([{daysAgo: 8, answer: "A"}, {daysAgo: 4, answer: "A"}, {daysAgo: 1}]);
     expect((await f.read()).questParticipants).toEqual({value: 0, deltaPercent: -100});
   });
-  it.each(["gap", "stale", "reorg", "budget"])("leaves %s evidence unknown and retryable without losing other verified metrics", async mode => {
+  it("checks a participant's history through the final page beyond 120 transactions", async () => {
+    const f = participantFixture([...Array.from({length: 120}, () => ({daysAgo: 9})), {daysAgo: 1, answer:"last"}]);
+    expect((await f.read()).questParticipants).toEqual({value: 1, deltaPercent: null});
+    expect(f.client.findTransactionsPaged).toHaveBeenCalledTimes(3);
+  });
+  it.each(["gap", "stale", "reorg", "duplicate"])("leaves %s evidence unknown and retryable without losing other verified metrics", async mode => {
     const f = participantFixture([{daysAgo: 8, answer: "A"}, {daysAgo: 4, answer: "B"}, {daysAgo: 1}]);
     if (mode === "gap") f.rows.splice(1, 1);
     if (mode === "stale") f.rows.pop();
     if (mode === "reorg") f.anchor.mockReturnValueOnce({number: 95n, hash: h("e")});
-    if (mode === "budget") f.rows.push(...Array(120).fill(f.rows[0]));
+    if (mode === "duplicate") f.rows.push(...Array(120).fill(f.rows[0]));
     const data = await f.read();
     expect(data.questParticipants).toMatchObject({value: null, deltaPercent: null, retryable: true});
     expect(data.newUsers.value).toBe(0);
@@ -382,15 +419,28 @@ describe("Admin overview selected period registration proofs", () => {
     expect(weekly.newUsers).toEqual({value:0,deltaPercent:-100});
     expect(quarterly.newUsers).toEqual({value:1,deltaPercent:null});
   });
-  it("does not report a sample as a complete registration count beyond the profile limit", async () => {
-    const f = fixture();
-    const data = ccc.hexFrom(UserData.encode(userData));
-    const cells = Array.from({length:41},(_,i) => f.typedCell(h("6"),ccc.hexFrom(ccc.numToBytes(i+1,32)),data));
-    jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells,lastCursor:"done"});
-    const {yearly: result} = await readAdminOverviewMetrics(f.scope,f.snapshot,undefined,NOW);
-    expect(result.newUsers).toMatchObject({value:null,unavailableReason:expect.stringMatching(/40-profile/)});
-    expect(result.registrations).toBeUndefined();
-    expect(f.client.findTransactionsPaged).not.toHaveBeenCalled();
+  it("verifies all 41 profiles and never reports a partial sample on failure", async () => {
+    const people = Array.from({length:41}, (_, i) => birthFixture(ccc.hexFrom(ccc.numToBytes(i + 1, 32))));
+    const {scope, snapshot, client} = people[0];
+    const byType = new Map(people.map(person => [person.userCell.cellOutput.type!.hash(), person]));
+    const bodies = new Map(people.flatMap(person => [person.creation, person.parent]).map(tx => [tx.hash(), tx]));
+    jest.mocked(client.findCellsPaged).mockResolvedValue({cells: people.map(p => p.userCell), lastCursor: "done"});
+    jest.mocked(client.findTransactionsPaged).mockImplementation(async query => {
+      const person = byType.get(ccc.Script.from(query.script).hash())!;
+      return {transactions: [{txHash: person.creation.hash(), blockNumber: 10n, txIndex: 0n,
+        cells: [{isInput:false, cellIndex:0n}]}], lastCursor: "done"};
+    });
+    jest.mocked(client.getTransactionNoCache).mockImplementation(async id => {
+      const transaction = bodies.get(ccc.hexFrom(id));
+      return transaction && {transaction, status: "committed", blockNumber: 10n, blockHash: h("1")} as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>;
+    });
+    const first = (await readAdminOverviewMetrics(scope, snapshot, undefined, NOW)).weekly;
+    expect(first.registrations).toHaveLength(41);
+    expect(first.newUsers.value).toBe(1); // Distinct live profiles of the same wallet.
+    bodies.delete(people[40].parent.hash());
+    const second = (await readAdminOverviewMetrics(scope, snapshot, undefined, NOW)).weekly;
+    expect(second.newUsers).toMatchObject({value:null, retryable:true, unavailableReason:expect.stringMatching(/input parent/i)});
+    expect(second.registrations).toBeUndefined();
   });
   it("rejects a transaction body/hash mismatch, unavailable parents and a wrong block header", async () => {
     const wrongBody = birthFixture(); jest.mocked(wrongBody.client.getTransactionNoCache).mockResolvedValue({transaction: wrongBody.parent, status: "committed", blockNumber: 10n, blockHash:h("1")} as Awaited<ReturnType<ccc.Client["getTransactionNoCache"]>>);

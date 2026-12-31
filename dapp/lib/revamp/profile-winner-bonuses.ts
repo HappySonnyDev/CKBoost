@@ -1,7 +1,7 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {readPublishedPool, verifiedClaimRoute} from "./campaign-results";
 import {getCreationCapabilities} from "./creation-authorization";
-import {PROFILE_MAX_CAMPAIGNS, withProfileDeadline, type ProfileReadScope} from "./profile-model";
+import {withProfileDeadline, type ProfileReadScope} from "./profile-model";
 import {assertRewardQaScope, REWARD_QA_PROTOCOL} from "./reward-qa-scope";
 import {sameWorkflowCell} from "./reward-workflow-code";
 import {loadWorkflowWinnerUser} from "./reward-workflow-conclusion";
@@ -106,7 +106,6 @@ export async function readProfileWinnerBonuses(
     capabilities: getCreationCapabilities(lockHash, protocolCell, protocol)});
   const approved = new Set(scope.protocol.campaigns_approved.map(id => ccc.hexFrom(id)));
   const ids = [...new Set(campaignIds)].filter(id => /^0x[0-9a-f]{64}$/.test(id) && approved.has(id as ccc.Hex));
-  if (ids.length > PROFILE_MAX_CAMPAIGNS) return unavailable;
   if (!ids.length) return {bonuses: [], incomplete: false};
   const user = ccc.hexFrom(userId);
   const scanUntil = Date.now() + DISCOVERY_MS - FINAL_WALLET_CHECK_MS;

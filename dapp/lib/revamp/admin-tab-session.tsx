@@ -7,10 +7,12 @@ import {ADMIN_NAVIGATION} from "./admin-navigation";
 
 // Overview reads can outlive an individual tab, but never belong to the
 // next wallet session. React Strict Mode reattaches effects in the same tick.
+let sessionId = 0;
 function createSession() {
   const reads = new AbortController();
   let active = false;
   return {
+    id: ++sessionId,
     signal: reads.signal,
     attach() {
       active = true;

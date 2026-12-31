@@ -6,6 +6,7 @@ import {createTipPoolCheckpoint} from "@/lib/revamp/tipping-pool-history";
 import type {AdminRegistryPin} from "@/lib/revamp/admin-registry-service";
 import {readDiscoveryProtocol} from "@/lib/revamp/discovery-cells";
 import {createPointsCheckpoint} from "@/lib/revamp/public-leaderboard-model";
+import {pointsCheckpointDigest,pointsCheckpointFile} from "@/lib/revamp/leaderboard-checkpoint";
 import {REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "@/lib/revamp/reward-qa-scope";
 import {poolCodesFor} from "@/lib/revamp/reward-pool-deployment";
 import {getLeaderboardClaimPin} from "@/lib/revamp/leaderboard-claims";
@@ -22,8 +23,14 @@ export async function buildPointsIndex() {
   const signal = AbortSignal.timeout(120_000);
   const cell = await readDiscoveryProtocol(client, runtime.protocol.typeScript, signal);
   const scope = makeProfileReadScope(client, cell, ccc.Address.fromScript(cell.cellOutput.lock,client), "testnet");
-  const [index,tipPool] = await Promise.all([
-    createPointsCheckpoint(scope, signal),
+  const [checkpoint,tipPool] = await Promise.all([
+    // Only the build walks all old Points transactions. Give that walk its
+    // own deadline without extending the other readers or shipping a prefix
+    // from an interrupted scan.
+    createPointsCheckpoint(scope, AbortSignal.timeout(360_000)).catch(() => {
+      console.error("QA Points checkpoint unavailable. Using the full live reader.");
+      return undefined;
+    }),
     // Recent deposits can leave the live balance ahead of the six-confirmation
     // chart. Ship the usual live reader when no verified checkpoint is ready.
     createTipPoolCheckpoint(scope, signal).catch(error => {
@@ -32,7 +39,13 @@ export async function buildPointsIndex() {
     }),
   ]);
   if (tipPool) console.error("Verified QA tipping pool",tipPool.count,"transactions at block",tipPool.height);
-  console.error("Verified QA Points index",index.count,"transactions,",index.mints.length,"credits at block",index.height);
+  let index;
+  if (checkpoint) {
+    const body = JSON.stringify(checkpoint);
+    const digest = pointsCheckpointDigest(body);
+    index = {body,digest,file:pointsCheckpointFile(digest)};
+    console.error("Verified QA Points index",checkpoint.count,"transactions,",checkpoint.mints.length,"credits at block",checkpoint.height);
+  }
   // Only the RPC parameters ship with the early loader. Fetch fresh data in
   // the browser, and let the normal SDK consume matching responses.
   const claim = getLeaderboardClaimPin(scope);

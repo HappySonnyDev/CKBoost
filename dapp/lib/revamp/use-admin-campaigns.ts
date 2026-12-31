@@ -37,11 +37,11 @@ export function useAdminCampaigns(){
  const access=!signer?"disconnected":error?"error":!scope?"checking":allowed?"allowed":"denied";
  const records=useQuery({
    queryKey:["revamp-admin-campaigns",session,scope?.protocolHash,scope?.lockHash],enabled:allowed,retry:false,staleTime:tabSession?15_000:0,refetchOnWindowFocus:false,
-   queryFn:({signal})=>withProfileDeadline(async active=>{
+   queryFn:({signal,client})=>withProfileDeadline(async active=>{
      if(!scope||!signer)throw Error("Current Admin access is required.");
      const address=await signer.getRecommendedAddressObj();
      if(current.current!==session||address.script.hash()!==scope.lockHash)throw Error("The wallet changed. Reopen Campaigns.");
-     const [campaigns,reviews]=await Promise.all([readAdminCampaigns(scope,active),readCampaignReviewRegistry(scope,active,true)]);
+     const [campaigns,reviews]=await Promise.all([readAdminCampaigns(scope,active,tabSession && !revision ? {cache:client,session:tabSession} : undefined),readCampaignReviewRegistry(scope,active,true)]);
      if(current.current!==session||(await signer.getRecommendedAddressObj()).script.hash()!==scope.lockHash)throw Error("The wallet changed. Reopen Campaigns.");
      return {campaigns,reviews};
    },signal,20_000,"Loading campaigns timed out. Please retry the campaign list."),

@@ -1,6 +1,8 @@
 "use client";
+import {QueryClientContext} from "@tanstack/react-query";
+import {freshCampaign, invalidateCampaignReads} from "@/lib/revamp/campaign-read-cache";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import { ProtocolData,type QuestDataLike } from "ssri-ckboost/types";
 import { useProtocol } from "@/lib/providers/protocol-provider";
@@ -25,6 +27,7 @@ import { campaignEventContent as eventContent, decodeCreationDescription } from 
 import { buildContributorSubmission, contributorTasks, validateContributorResponses, type ContributorResponses } from "./contributor-model";
 
 export function useContributorCampaign(campaignId: string) {
+  const campaignCache = useContext(QueryClientContext);
   const { client } = ccc.useCcc();
   const signer = ccc.useSigner();
   const protocolContext = useProtocol();
@@ -58,14 +61,24 @@ export function useContributorCampaign(campaignId: string) {
     if (!protocolCell || !protocolData) return;
     if (!/^0x[0-9a-f]{64}$/i.test(campaignId)) { setError("This campaign link is invalid."); return; }
     setLoading(true);
-    fetchCampaignByTypeId(campaignId as ccc.Hex,ccc.hexFrom(protocolData.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash),client,protocolCell).then(async cell => {
+    const code = ccc.hexFrom(protocolData.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash);
+    const protocolTypeHash = protocolCell.cellOutput?.type?.hash();
+    const id = campaignId.toLowerCase();
+    const network = client.addressPrefix === "ckt" ? "testnet" : client.addressPrefix === "ckb" ? "mainnet" : null;
+    const source = network && protocolTypeHash && protocolData.campaigns_approved.some(value => ccc.hexFrom(value) === id)
+      ? {network, protocolTypeHash, campaignCodeHash: code} : null;
+    // A user-triggered reload or confirmed submission must reach the chain.
+    const prior = source && campaignCache && !revision
+      ? freshCampaign(campaignCache, source, id, 30_000) : undefined;
+    (prior ? Promise.resolve(prior) : fetchCampaignByTypeId(campaignId as ccc.Hex,code,client,protocolCell)).then(async cell => {
       if (!cell) throw new Error("The campaign was not found or could not be loaded.");
       const campaign = decodeContributorCampaign(cell,protocolData);
+      // Wallet reads can include pending outputs. Never publish them to the shared list.
       const rewardDisplay = await contributorRewardDisplay(protocolCell,cell,protocolData.protocol_config.script_code_hashes.accepted_udt_type_scripts).catch(()=>undefined);
       if (!cancelled) setLoaded({request,campaign,rewardDisplay});
     }).catch(error => { if (!cancelled) {setLoaded(null);setError(error instanceof Error ? error.message : "Unable to load campaign.");} }).finally(() => {if (!cancelled) setLoading(false);});
     return () => {cancelled=true;};
-  },[request,protocolData,revision]);
+  },[request,protocolData,revision,campaignCache]);
   const campaign = loaded?.request === request ? loaded.campaign : null;
   useEffect(()=>{if(!campaign || !protocolCell || !protocolData)return;let cancelled=false;loadContributorStats(client,protocolCell,protocolData,campaignId,campaign.quests.map(quest=>Number(quest.quest_id)),()=>cancelled).then(counts=>{if(!cancelled)setStats({campaign,...counts,error:false});}).catch(()=>{if(!cancelled)setStats({campaign,participants:0,submissions:0,error:true});});return()=>{cancelled=true;};},[client,campaign,protocolCell,protocolData,campaignId]);
   useEffect(() => {
@@ -153,6 +166,12 @@ export type ContributorSubmissionStage = "uploading" | "signing" | "broadcasting
 export interface ContributorTransaction {operation?:"delete";signatureReceived?:boolean;receiptChanged?:boolean;checking?:boolean;unknown?:boolean;cancelling?:boolean;message?:string;stage:ContributorSubmissionStage;questId:number;txHash?:ccc.Hex;neventId?:string;verifiedCopies?:number;error?:string;minimized:boolean;walletStarted:boolean}
 const pausedDeletion="Submissions, edits and deletions for this campaign are paused. Check this transaction again before signing anything else.";
 export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDeleteScope) {
+  const campaignCache = useContext(QueryClientContext);
+  function submissionConfirmed() {
+    invalidateCampaignReads(campaignCache, scope?.identity?.protocolHash,
+      {id: scope?.campaign?.typeId ?? undefined, actor: scope?.identity?.lockHash});
+    onConfirmed();
+  }
   const signer = ccc.useSigner();
   const currentSigner = useRef(signer); currentSigner.current=signer;
   const {storeSubmission} = useNostrStorage();
@@ -205,7 +224,7 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
       return;
     }
     setTransaction({stage:"confirmed",walletStarted:true,questId:saved.questId,txHash:saved.txHash,minimized:false,neventId});
-    onConfirmed();
+    submissionConfirmed();
   }
   function showDeleteError(error:unknown,questId:number,txHash?:ccc.Hex,signatureReceived=false) {
     if(current())setTransaction({operation:"delete",stage:"error",walletStarted:signatureReceived || Boolean(txHash),signatureReceived,minimized:false,
@@ -230,7 +249,7 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
         if(verified)verifiedDeletion.current={key,receipt:{...saved,confirmed:true}};
         setTransaction(previous=>({...pending,stage:verified?"confirmed":"submitted",minimized:previous?.minimized??false,
           unknown:status==="unknown",message:verified?undefined:message+pausedDeletion}));
-        if(verified && !saved.confirmed) onConfirmed();
+        if(verified && !saved.confirmed) submissionConfirmed();
       }
     } catch(error){showDeleteError(error,questId,txHash);}
     finally {if(deletionFlight.current===session)deletionFlight.current=null;}
@@ -412,7 +431,7 @@ export function useContributorSubmit(onConfirmed:()=>void, scope?:ContributorDel
         if (!committed) throw new Error("The transaction has not been confirmed yet. Check its status before retrying confirmation.");
         unresolved.current=null;
         setTransaction(current=>({...current!,stage:"confirmed",txHash,error:undefined,walletStarted:true}));
-        if (currentSigner.current===capturedSigner) onConfirmed();
+        if (currentSigner.current===capturedSigner) submissionConfirmed();
       };
       retryConfirmation.current=confirm;
       await confirm();

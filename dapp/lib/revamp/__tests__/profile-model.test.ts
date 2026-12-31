@@ -1,3 +1,7 @@
+import {QueryClient} from "@tanstack/react-query";
+import {campaignKey, freshCampaign, invalidateCampaignReads, readCampaignList} from "../campaign-read-cache";
+import {readAdminCurrentSnapshot} from "../admin-overview-model";
+import {readAdminCampaigns} from "../admin-campaigns-model";
 import { ccc } from "@ckb-ccc/connector-react";
 import { CampaignData, ConnectedTypeID, UserData } from "ssri-ckboost/types";
 import { encodeCampaignReviewers, REVIEWER_ACCESS_MARKER, REVIEWER_QA_PROTOCOL } from "../reviewer-access";
@@ -282,5 +286,138 @@ describe("current profile chain facts", () => {
     await expect(withProfileDeadline(() => new Promise(() => {}), undefined, 5)).rejects.toThrow(/timed out/);
     const controller = new AbortController(); controller.abort();
     await expect(withProfileDeadline(async () => {throw new Error("late");}, controller.signal)).rejects.toHaveProperty("name", "AbortError");
+  });
+});
+
+describe("shared campaign display reads", () => {
+  function prepare() {
+    const f = fixture();
+    const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+    const id = h("b"), pending = h("c");
+    const cells = [f.campaign(id), f.campaign(pending)];
+    const scope = {...f.scope, campaignCache: cache};
+    scope.protocol.campaigns_approved = [id];
+    const source = {network: scope.network, protocolTypeHash: scope.protocolHash, campaignCodeHash: h("7")};
+    const rpc = jest.mocked(f.client.findCellsPaged).mockResolvedValue({cells, lastCursor:"done"});
+    const home = () => readCampaignList({client: f.client, cache, scope: source, ids:[id], approvedIds:[id]});
+    return {...f, scope, source, cache, id, pending, cells, rpc, home};
+  }
+
+  it("uses a warm home list but still queries the viewer's own unpublished campaigns", async () => {
+    const {scope, identity, home, rpc, cache, source, pending} = prepare();
+    await home();
+    rpc.mockClear();
+    const own = await readProfileCampaigns(scope, identity);
+    expect(own.created).toHaveLength(2);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc.mock.calls[0][0].scriptType).toBe("lock");
+    const publicView = await readProfileCampaigns(scope, identity, undefined, "public");
+    expect(publicView.created).toHaveLength(1);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(cache.getQueryData(campaignKey(source, pending))).toBeUndefined();
+    cache.clear();
+  });
+
+  it("warms home from a direct profile visit and keeps approval membership and network separate", async () => {
+    const {scope, identity, home, rpc, cache, source, id} = prepare();
+    await readProfileCampaigns(scope, identity);
+    rpc.mockClear();
+    expect((await home()).records.map(row => row.id)).toEqual([id]);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(freshCampaign(cache, {...source, network:"mainnet"}, id, 60_000)).toBeUndefined();
+    expect(freshCampaign(cache, {...source, protocolTypeHash:h("e")}, id, 60_000)).toBeUndefined();
+    scope.protocol.campaigns_approved = [];
+    expect((await readProfileCampaigns(scope, identity, undefined, "public")).created).toHaveLength(0);
+    cache.clear();
+  });
+
+  it("retries a malformed cached card immediately without repeating the full list", async () => {
+    const {scope, source, identity, rpc, id, cache, pending, campaign} = prepare();
+    scope.protocol.campaigns_approved.push(pending);
+    const malformed = campaign(id);
+    malformed.outputData = "0x";
+    cache.setQueryData(campaignKey(source, id), malformed);
+    cache.setQueryData(campaignKey(source, pending), campaign(pending));
+    const read = () => readProfileCampaigns(scope, identity, undefined, "public");
+    await expect(read()).rejects.toThrow(/could not be decoded/);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(freshCampaign(cache, source, id, 30_000)).toBeUndefined();
+    expect(freshCampaign(cache, source, pending, 30_000)).toBeDefined();
+    expect((await read()).participated).toHaveLength(2);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc.mock.calls[0][0].scriptSearchMode).toBe("exact");
+    cache.clear();
+  });
+
+  it("rechecks just the changed ID on confirmation and never reports stale data as a complete refresh", async () => {
+    const {scope, source, identity, home, rpc, id, cache, pending} = prepare();
+    scope.protocol.campaigns_approved.push(pending);
+    await home();
+    await readProfileCampaigns(scope, identity, undefined, "public");
+    const key = ["revamp-profile","session",scope.protocolHash,scope.lockHash,"campaigns","user","0"];
+    cache.setQueryData(key, {});
+    invalidateCampaignReads(cache, scope.protocolHash, {id});
+    expect(cache.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(freshCampaign(cache, source, pending, 60_000)).toBeDefined();
+    rpc.mockClear().mockResolvedValue({cells:[],lastCursor:"done"});
+    await expect(readProfileCampaigns(scope, identity, undefined, "public")).rejects.toThrow(/totals are unavailable/);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc.mock.calls[0][0].scriptSearchMode).toBe("exact");
+    cache.clear();
+  });
+
+  it("keeps all 1,001 campaigns, totals and claims while fetching 11 pages and no per-ID lookups", async () => {
+    const {scope, identity, campaign, rpc, cache} = prepare();
+    const ids = Array.from({length: 1001}, (_, i) => `0x${(i+1).toString(16).padStart(64,"0")}` as ccc.Hex);
+    scope.protocol.campaigns_approved = ids;
+    const records = ids.map(id => campaign(id));
+    rpc.mockImplementation(async (_query, _order, _limit, cursor) => {
+      const start = Number(cursor ?? 0);
+      return {cells: records.slice(start, start + 100), lastCursor: String(start+100)};
+    });
+    const data = await readProfileCampaigns(scope, identity, undefined, "public");
+    expect(data.participated.map(row => row.id)).toEqual(ids);
+    expect(data.created).toHaveLength(1001);
+    expect(data.approvedPoints).toBe(5005n);
+    expect(rpc).toHaveBeenCalledTimes(11);
+    await readProfileCampaigns(scope, identity, undefined, "public");
+    expect(rpc).toHaveBeenCalledTimes(11);
+    cache.clear();
+  });
+
+  it("reads beyond page twenty and rejects looping cursors even if each cell is different", async () => {
+    const {scope, lock, rpc} = prepare();
+    let page = 0;
+    rpc.mockImplementation(async () => {
+      const start = page++ * 100;
+      return {cells: Array.from({length: page === 21 ? 1 : 100}, (_, i) => ({
+        outPoint: {txHash: h("e"), index: BigInt(start+i)},
+      } as ccc.Cell)), lastCursor: String(page <= 21 ? page : page % 2)};
+    });
+    const load = () => readProfilePages(scope, {script: lock, scriptType:"lock", scriptSearchMode:"exact"}, "large-wallet");
+    await expect(load()).resolves.toHaveLength(2001);
+    await expect(load()).rejects.toThrow(/did not finish/);
+  });
+
+  it("shares the authorized admin scan across tabs but publishes only approved IDs", async () => {
+    const {scope, cache, source, rpc, pending, id} = prepare();
+    const shared = {cache, session: {signal: new AbortController().signal, id: 1}};
+    const codes = scope.protocol.protocol_config.script_code_hashes;
+    codes.ckb_boost_tipping_type_code_hash = h("d");
+    scope.protocol.protocol_config.admin_lock_hash_vec = [scope.lockHash];
+    rpc.mockImplementation(async search => ({cells:search.script.codeHash === h("7")
+      ? [fixture().campaign(id),fixture().campaign(pending)] : [], lastCursor:"done"}));
+    const overview = await readAdminCurrentSnapshot(scope, undefined, shared);
+    const list = await readAdminCampaigns(scope, undefined, shared);
+    expect(list.map(row => row.id)).toEqual(overview.campaigns.map(row => row.id));
+    expect(list).toHaveLength(2);
+    expect(rpc).toHaveBeenCalledTimes(2); // campaigns and tips
+    expect(freshCampaign(cache, source, id, 30_000)).toBeDefined();
+    expect(freshCampaign(cache, source, pending, 30_000)).toBeUndefined();
+    await readAdminCampaigns(scope, undefined, {...shared,session:{...shared.session,id:2}});
+    expect(rpc).toHaveBeenCalledTimes(3);
+    scope.protocol.protocol_config.admin_lock_hash_vec = [];
+    await expect(readAdminCampaigns(scope, undefined, shared)).rejects.toThrow(/Admin access/);
+    cache.clear();
   });
 });

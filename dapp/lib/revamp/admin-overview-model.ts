@@ -1,3 +1,4 @@
+import {readAdminCampaignCells, type AdminCampaignRead} from "./admin-campaign-read";
 import { ccc } from "@ckb-ccc/connector-react";
 import { getLatestDisplayName } from "@/lib/profile/profile-data";
 import type { AdminRegistration } from "./admin-activity";
@@ -29,7 +30,6 @@ export interface AdminOverviewFunding {
 export interface AdminCampaignRecord {id: ccc.Hex;cell: ccc.Cell;data: ReturnType<typeof CampaignData.decode>}
 export interface AdminTippingRecord {id: ccc.Hex;cell: ccc.Cell;data: ReturnType<typeof TippingData.decode>}
 export interface AdminCurrentSnapshot {protocolTypeHash: ccc.Hex;campaigns: AdminCampaignRecord[];tippings: AdminTippingRecord[]}
-export const ADMIN_BIRTH_MAX_PROFILES = 40;
 export const ADMIN_PERIOD_DAYS = {weekly: 7, quarterly: 90, yearly: 365} as const;
 const hash = (value: ccc.BytesLike): ccc.Hex => {
   const result = ccc.hexFrom(value).toLowerCase();
@@ -66,11 +66,12 @@ async function typedCells(scope: ProfileReadScope, code: ccc.Hex, signal?: Abort
   assertAdmin(scope);
   return (await readProfilePages(scope, {script: {codeHash: code, hashType: "type", args: "0x"}, scriptType: "type", scriptSearchMode: "prefix", withData: true}, `admin:${scope.protocolHash}:${code}`, signal)).filter(cell => scopedId(cell, code, scope));
 }
-export async function readAdminCurrentSnapshot(scope: ProfileReadScope, signal?: AbortSignal): Promise<AdminCurrentSnapshot> {
+export async function readAdminCurrentSnapshot(scope: ProfileReadScope, signal?: AbortSignal, shared?: AdminCampaignRead): Promise<AdminCurrentSnapshot> {
   assertAdmin(scope);
   const codes = scope.protocol.protocol_config.script_code_hashes;
   const [campaignCells, tippingCells] = await Promise.all([
-    typedCells(scope, hash(codes.ckb_boost_campaign_type_code_hash), signal), typedCells(scope, hash(codes.ckb_boost_tipping_type_code_hash), signal),
+    readAdminCampaignCells(scope, signal, shared).then(cells => cells.filter(cell => scopedId(cell, hash(codes.ckb_boost_campaign_type_code_hash), scope))),
+    typedCells(scope, hash(codes.ckb_boost_tipping_type_code_hash), signal),
   ]);
   const campaigns = campaignCells.map(cell => ({id: scopedId(cell, hash(codes.ckb_boost_campaign_type_code_hash), scope)!, cell, data: CampaignData.decode(cell.outputData)}));
   const tippings = tippingCells.map(cell => ({id: scopedId(cell, hash(codes.ckb_boost_tipping_type_code_hash), scope)!, cell, data: TippingData.decode(cell.outputData)}));
@@ -139,6 +140,35 @@ export async function readAdminFunding(scope: ProfileReadScope, snapshot: AdminC
   return {campaignCkbShannons, tippingCkbShannons, assets: [...assets.values()], nativeOutpoints, campaignHistory: null, tippingHistory: null,
     historyUnavailableReason: "Current untyped CKB capacity and configured UDT balances only. Historical balance series are unavailable; typed-cell storage capacity is not spendable CKB funding."};
 }
+/** Stream grouped transactions at the same six-confirmation anchor. A repeated
+ * transaction for one script is invalid. Transfers across scripts are merged
+ * by the funding replay, with each script's cells checked independently. */
+async function* historyTransactions(
+  scope: ProfileReadScope, script: ccc.Script, scriptType: "type" | "lock",
+  anchor: ccc.ClientBlockHeader, signal?: AbortSignal,
+) {
+  const cursors = new Set<string>(), hashes = new Set<ccc.Hex>();
+  const key = `history:${anchor.hash}:${scriptType}:${script.hash()}`, limit = 100;
+  let after: string | undefined;
+  while (true) {
+    if (signal?.aborted) throw discoveryAbortError();
+    const cursor = after;
+    const page = await request(scope, `${key}:${cursor}`, () => scope.client.findTransactionsPaged({
+      script, scriptType, scriptSearchMode: "exact", groupByTransaction: true, filter: {blockRange: [0, anchor.number + 1n]},
+    }, "asc", limit, cursor), signal);
+    for (const row of page.transactions) {
+      if (signal?.aborted) throw discoveryAbortError();
+      if (hashes.has(row.txHash)) throw new Error("Repeated transaction in the history index.");
+      hashes.add(row.txHash);
+      yield row;
+    }
+    if (page.transactions.length < limit) return;
+    if (!page.lastCursor || cursors.has(page.lastCursor)) throw new Error("Incomplete history index.");
+    cursors.add(page.lastCursor);
+    after = page.lastCursor;
+  }
+}
+
 /** Replay the exact locks represented by the overview's live balance. A transfer
  * between campaigns appears in both indexes but only changes the total once.
  * Typed cells are tracked for continuity, never counted as native funding. */
@@ -160,25 +190,12 @@ export async function readAdminFundingSeries(
   const indexed = new Map<ccc.Hex, {height: bigint; index: bigint; cells: Set<string>}>();
   for (const args of argsSet) {
     const lock = ccc.Script.from({codeHash, hashType:"type", args});
-    const cursors = new Set<string>();
-    let cursor: string | undefined;
-    for (;;) {
-      active();
-      const page = await request(scope, `funding:${anchor.hash}:${lock.hash()}:${cursor}`, () => client.findTransactionsPaged({
-        script:lock, scriptType:"lock", scriptSearchMode:"exact", groupByTransaction:true, filter:{blockRange:[0, height + 1n]},
-      }, "asc", 100, cursor), signal);
-      for (const tx of page.transactions) {
-        const row = indexed.get(tx.txHash) ?? {height:tx.blockNumber, index:tx.txIndex, cells:new Set<string>()};
-        if (row.height !== tx.blockNumber || row.index !== tx.txIndex || row.height > height || !tx.cells.length)
-          throw new Error("Inconsistent funding index.");
-        for (const cell of tx.cells) row.cells.add(`${args}:${cell.isInput}:${cell.cellIndex}`);
-        indexed.set(tx.txHash, row);
-      }
-      if (indexed.size > 3000) throw new Error("Funding history exceeds the complete-read limit.");
-      if (page.transactions.length < 100) break;
-      if (!page.lastCursor || cursors.has(page.lastCursor) || cursors.size >= 30) throw new Error("Incomplete funding index.");
-      cursor = page.lastCursor;
-      cursors.add(cursor);
+    for await (const tx of historyTransactions(scope, lock, "lock", anchor, signal)) {
+      const row = indexed.get(tx.txHash) ?? {height:tx.blockNumber, index:tx.txIndex, cells:new Set<string>()};
+      if (row.height !== tx.blockNumber || row.index !== tx.txIndex || row.height > height || !tx.cells.length)
+        throw new Error("Inconsistent funding index.");
+      for (const cell of tx.cells) row.cells.add(`${args}:${cell.isInput}:${cell.cellIndex}`);
+      indexed.set(tx.txHash, row);
     }
   }
   const rows = [...indexed].sort(([, a], [, b]) => Number(a.height - b.height || a.index - b.index));
@@ -247,6 +264,8 @@ function userTransactions(scope: ProfileReadScope) {
     if (cached) return cached;
     const result = await request(scope, `transaction:${id}`, () => scope.client.getTransactionNoCache(id), signal);
     if (result?.status === "committed" && result.blockHash && result.blockNumber != null && result.transaction.hash() === id) {
+      // Evict old bodies rather than retaining every update of every user.
+      if (completed.size >= 128) completed.delete(completed.keys().next().value!);
       completed.set(id, result);
     }
     return result;
@@ -307,6 +326,29 @@ function participantMetric(events: Participation[], now: number, days: number): 
   return comparedCounts(current.size, previous.size);
 }
 
+/** Stop sibling workers on any failed proof. Each metric has a separate
+ * deadline so incomplete evidence never becomes a partial count. */
+async function forProfiles(
+  cells: ccc.Cell[], signal: AbortSignal, read: (cell: ccc.Cell, active: AbortSignal) => Promise<void>,
+) {
+  if (signal.aborted) throw discoveryAbortError();
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal.addEventListener("abort", cancel, {once: true});
+  let index = 0;
+  try {
+    await Promise.all(Array.from({length: Math.min(4, cells.length)}, async () => {
+      while (index < cells.length) {
+        if (controller.signal.aborted) throw discoveryAbortError();
+        await read(cells[index++], controller.signal);
+      }
+    }));
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+  }
+}
+
 /** User cells hold mutable submissions. Replay every transition for each live
  * type from Type ID creation to the exact current outpoint. Block times place
  * submissions and edits in their windows; withdrawal is not a new submission. */
@@ -319,61 +361,50 @@ async function readQuestParticipants(scope: ProfileReadScope, cells: ccc.Cell[],
   if (!anchor?.hash || anchor.number !== height) throw new Error("Missing participation history anchor.");
   const code = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
   const events: Participation[] = [];
-  const maxTransactions = 120;
-  let remaining = maxTransactions, index = 0;
-  await Promise.all(Array.from({length: Math.min(4, cells.length)}, async () => {
-    while (index < cells.length) {
-      if (signal.aborted) throw discoveryAbortError();
-      const cell = cells[index++], type = cell.cellOutput.type!, lock = cell.cellOutput.lock;
-      const {transactions} = await request(scope, `participant-index:${anchor.hash}:${type.hash()}`, () => client.findTransactionsPaged({
-        script: type, scriptType: "type", scriptSearchMode: "exact", groupByTransaction: true, filter: {blockRange: [0, height + 1n]},
-      }, "asc", maxTransactions + 1), signal);
-      remaining -= transactions.length;
-      if (remaining < 0 || !transactions.length) throw new Error("Incomplete participation history.");
-      let last: ccc.OutPoint | undefined, lastData: ccc.Hex | undefined;
-      let answers = new Map<string, {at: number; content: string}>();
-      for (const row of transactions) {
-        if (signal.aborted) throw discoveryAbortError();
-        const [response, header] = await Promise.all([
-          transaction(row.txHash, signal),
-          request(scope, `header:${row.blockNumber}`, () => client.getHeaderByNumberNoCache(row.blockNumber), signal),
-        ]);
-        const time = Number(header?.timestamp);
-        if (!header?.hash || header.number !== row.blockNumber || header.number > height || !Number.isSafeInteger(time) ||
-            time <= 0 || time > 8_640_000_000_000_000 || response?.status !== "committed" || response.blockHash !== header.hash ||
-            response.blockNumber !== row.blockNumber || response.transaction.hash() !== row.txHash)
-          throw new Error("Unconfirmed submission block.");
-        const tx = response.transaction, parent = last;
-        const outputs = tx.outputs.flatMap((out, i) => out.type?.eq(type) ? [i] : []);
-        const output = outputs[0];
-        if (outputs.length !== 1 || !tx.outputs[output].lock.eq(lock) ||
-            !row.cells.some(c => !c.isInput && c.cellIndex === BigInt(output))) throw new Error("Unexpected User output.");
-        if (!parent) {
-          if (!tx.inputs.length || row.cells.some(c => c.isInput) || ccc.hashTypeId(tx.inputs[0], output) !== scopedId(cell, code, scope))
-            throw new Error("Missing User creation.");
-        } else {
-          const inputs = tx.inputs.flatMap((input, i) => input.previousOutput.eq(parent) ? [i] : []);
-          if (inputs.length !== 1 || !row.cells.some(c => c.isInput && c.cellIndex === BigInt(inputs[0])))
-            throw new Error("Missing User transition.");
-        }
-        last = ccc.OutPoint.from({txHash: row.txHash, index: output});
-        lastData = tx.outputsData[output];
-        const updated = new Map<string, {at: number; content: string}>();
-        let participated = false;
-        for (const record of UserData.decode(lastData).submission_records) {
-          const key = `${hash(record.campaign_type_id)}:${record.quest_id}`;
-          const at = profileTimestamp(record.submission_timestamp), content = record.submission_content;
-          if (!at || updated.has(key)) throw new Error("Unverifiable submission record.");
-          updated.set(key, {at, content});
-          const old = answers.get(key);
-          if (old?.at !== at || old.content !== content) participated = true;
-        }
-        if (participated) events.push({at: time, wallet: lock.hash()});
-        answers = updated;
+  await forProfiles(cells, signal, async (cell, active) => {
+    const type = cell.cellOutput.type!, lock = cell.cellOutput.lock;
+    let last: ccc.OutPoint | undefined, lastData: ccc.Hex | undefined;
+    let answers = new Map<string, {at: number; content: string}>();
+    for await (const row of historyTransactions(scope, type, "type", anchor, active)) {
+      const [response, header] = await Promise.all([
+        transaction(row.txHash, active),
+        request(scope, `header:${row.blockNumber}`, () => client.getHeaderByNumberNoCache(row.blockNumber), active),
+      ]);
+      const time = Number(header?.timestamp);
+      if (!header?.hash || header.number !== row.blockNumber || header.number > height || !Number.isSafeInteger(time) ||
+          time <= 0 || time > 8_640_000_000_000_000 || response?.status !== "committed" || response.blockHash !== header.hash ||
+          response.blockNumber !== row.blockNumber || response.transaction.hash() !== row.txHash)
+        throw new Error("Unconfirmed submission block.");
+      const tx = response.transaction, parent = last;
+      const outputs = tx.outputs.flatMap((out, i) => out.type?.eq(type) ? [i] : []);
+      const output = outputs[0];
+      if (outputs.length !== 1 || !tx.outputs[output].lock.eq(lock) ||
+          !row.cells.some(c => !c.isInput && c.cellIndex === BigInt(output))) throw new Error("Unexpected User output.");
+      if (!parent) {
+        if (!tx.inputs.length || row.cells.some(c => c.isInput) || ccc.hashTypeId(tx.inputs[0], output) !== scopedId(cell, code, scope))
+          throw new Error("Missing User creation.");
+      } else {
+        const inputs = tx.inputs.flatMap((input, i) => input.previousOutput.eq(parent) ? [i] : []);
+        if (inputs.length !== 1 || !row.cells.some(c => c.isInput && c.cellIndex === BigInt(inputs[0])))
+          throw new Error("Missing User transition.");
       }
-      if (!last?.eq(cell.outPoint) || lastData !== cell.outputData) throw new Error("Participation history is stale or incomplete.");
+      last = ccc.OutPoint.from({txHash: row.txHash, index: output});
+      lastData = tx.outputsData[output];
+      const updated = new Map<string, {at: number; content: string}>();
+      let participated = false;
+      for (const record of UserData.decode(lastData).submission_records) {
+        const key = `${hash(record.campaign_type_id)}:${record.quest_id}`;
+        const at = profileTimestamp(record.submission_timestamp), content = record.submission_content;
+        if (!at || updated.has(key)) throw new Error("Unverifiable submission record.");
+        updated.set(key, {at, content});
+        const old = answers.get(key);
+        if (old?.at !== at || old.content !== content) participated = true;
+      }
+      if (participated) events.push({at: time, wallet: lock.hash()});
+      answers = updated;
     }
-  }));
+    if (!last?.eq(cell.outPoint) || lastData !== cell.outputData) throw new Error("Participation history is stale or incomplete.");
+  });
   const verified = await request(scope, `verify-participants:${height}`, () => client.getHeaderByNumberNoCache(height), signal);
   if (verified?.number !== height || verified.hash !== anchor.hash) throw new Error("Participation history changed during the read.");
   return events;
@@ -383,16 +414,12 @@ async function readRegistrations(scope: ProfileReadScope, cells: ccc.Cell[], tra
   const userCode = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
   const births = new Map<string, number>();
   const profiles: AdminRegistration[] = [];
-  let index = 0;
-  await Promise.all(Array.from({length: Math.min(4, cells.length)}, async () => {
-    while (index < cells.length) {
-      if (signal.aborted) throw discoveryAbortError();
-      const cell = cells[index++], at = await verifyUserBirth(scope, cell, transaction, signal), lockHash = cell.cellOutput.lock.hash();
-      births.set(lockHash, Math.min(births.get(lockHash) ?? Infinity, at));
-      profiles.push({userId: scopedId(cell, userCode, scope)!, typeHash: cell.cellOutput.type!.hash(), at,
-        name: getLatestDisplayName(UserData.decode(cell.outputData).profile_data) ?? null});
-    }
-  }));
+  await forProfiles(cells, signal, async (cell, active) => {
+    const at = await verifyUserBirth(scope, cell, transaction, active), lockHash = cell.cellOutput.lock.hash();
+    births.set(lockHash, Math.min(births.get(lockHash) ?? Infinity, at));
+    profiles.push({userId: scopedId(cell, userCode, scope)!, typeHash: cell.cellOutput.type!.hash(), at,
+      name: getLatestDisplayName(UserData.decode(cell.outputData).profile_data) ?? null});
+  });
   return {profiles, births: [...births.values()]};
 }
 
@@ -412,7 +439,6 @@ export async function readAdminOverviewMetrics(scope: ProfileReadScope, snapshot
   try {
     const userCode = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_user_type_code_hash);
     const cells = await withProfileDeadline(active => typedCells(scope, userCode, active), signal, 10_000);
-    if (cells.length > ADMIN_BIRTH_MAX_PROFILES) throw new Error("Registration proof exceeds the current 40-profile request budget.");
     if (new Set(cells.map(cell => cell.cellOutput.type!.hash())).size !== cells.length) throw new Error("The current registration query contains duplicate User type identities.");
     const transaction = userTransactions(scope);
     // Both branches share four RPC slots with funding history. Allow the same

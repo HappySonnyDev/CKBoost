@@ -1,6 +1,7 @@
 import {ccc} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID} from "ssri-ckboost/types";
-import {buildLeaderboardRows,createPointsCheckpoint,leaderboardEligibility,orderedRewardPeriods,readLeaderboardEvidence,type LeaderboardEvidence,type LeaderboardRow,type PublicContributor} from "../public-leaderboard-model";
+import {buildLeaderboardRows,createPointsCheckpoint,leaderboardEligibility,orderedRewardPeriods,readLeaderboardEvidence,readProfileMintEvidence,type LeaderboardEvidence,type LeaderboardRow,type PublicContributor} from "../public-leaderboard-model";
+import {pointsCheckpointDigest,pointsCheckpointFile,type PointsCheckpoint} from "../leaderboard-checkpoint";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
 import {readProfilePages,type ProfileReadScope} from "../profile-model";
 import {REWARD_QA_PROFILE,REWARD_QA_PROTOCOL} from "../reward-qa-scope";
@@ -102,10 +103,26 @@ it.each(["timestamp","submission","quest"])("ambiguous %s evidence cannot establ
 });
 
 describe("canonical Points history",()=>{
+  const oldFetch = global.fetch;
+  const oldDigest = process.env.NEXT_PUBLIC_CKBOOST_QA_POINTS_DIGEST;
+  afterEach(() => {
+    global.fetch=oldFetch;
+    if (oldDigest === undefined) delete process.env.NEXT_PUBLIC_CKBOOST_QA_POINTS_DIGEST;
+    else process.env.NEXT_PUBLIC_CKBOOST_QA_POINTS_DIGEST=oldDigest;
+  });
+
+  function host(checkpoint:PointsCheckpoint, body=JSON.stringify(checkpoint)) {
+    const digest=pointsCheckpointDigest(JSON.stringify(checkpoint));
+    process.env.NEXT_PUBLIC_CKBOOST_QA_POINTS_DIGEST=digest;
+    global.fetch=jest.fn(async()=>({ok:true,text:async()=>body} as Response)) as unknown as typeof fetch;
+    return "/"+pointsCheckpointFile(digest);
+  }
+
   function history() {
     jest.mocked(readProfilePages).mockClear();
-    const runtime={network:"testnet",profileHash:REWARD_QA_PROFILE,protocol:{typeHash:REWARD_QA_PROTOCOL}};
-    jest.mocked(getIsolatedRuntime).mockReturnValue(runtime as ReturnType<typeof getIsolatedRuntime>);
+    const runtime={network:"testnet",revisionHash:h("8"),profileHash:REWARD_QA_PROFILE,protocol:{typeHash:REWARD_QA_PROTOCOL},
+      current:{testnet:{ckboostPointsUdt:{typeHash:h("3")}}}};
+    jest.mocked(getIsolatedRuntime).mockReturnValue(runtime as unknown as ReturnType<typeof getIsolatedRuntime>);
     const lock=person("f").lock,points=ccc.Script.from({codeHash:h("3"),hashType:"type",args:REWARD_QA_PROTOCOL});
     const tip={number:10n,timestamp:1000n,hash:h("f")};
     const funding=["a","b","c","d","e"].map(h),ids=["1","2","3","4","5","6"].map(h);
@@ -128,6 +145,7 @@ describe("canonical Points history",()=>{
     }
     const client={
       addressPrefix:"ckt",getTipHeader:async()=>tip,
+      requestor:{request:jest.fn(async()=>({block_number:"0xa",block_hash:tip.hash}))},
       findTransactionsPaged:jest.fn(async()=>({transactions,lastCursor:""})),
       getTransactionNoCache:jest.fn(async (id:ccc.Hex)=>{
         await wait(id);
@@ -145,7 +163,21 @@ describe("canonical Points history",()=>{
       client,protocol:{campaigns_approved:[],protocol_config:{script_code_hashes:{
         ckb_boost_points_udt_type_code_hash:points.codeHash,ckb_boost_user_type_code_hash:h("4"),ckb_boost_campaign_type_code_hash:h("5"),
       }}}} as unknown as ProfileReadScope;
-    return {scope,runtime,client,ids,funding,transactions,completed,tip,peak:()=>peak,indexPeak:()=>indexPeak};
+    const build=async()=>{
+      const head={number:16n,timestamp:1600n,hash:h("9")};
+      client.getTipHeader=async()=>head;
+      const previous=client.getHeaderByNumberNoCache.getMockImplementation()!;
+      client.getHeaderByNumberNoCache.mockImplementation(async n=>n===head.number?head:previous(n));
+      const checkpoint=await createPointsCheckpoint(scope);
+      expect(client.requestor.request).toHaveBeenCalledWith("get_indexer_tip",[]);
+      expect(client.findTransactionsPaged).toHaveBeenCalledWith(expect.objectContaining({filter:{blockRange:[0n,11n]}}),"asc",100,undefined);
+      client.findTransactionsPaged.mockClear();
+      client.getTransactionNoCache.mockClear();
+      client.getHeaderByNumberNoCache.mockClear();
+      peak=indexPeak=0;
+      return checkpoint;
+    };
+    return {scope,runtime,client,ids,funding,transactions,completed,tip,build,peak:()=>peak,indexPeak:()=>indexPeak};
   }
 
   it("limits both proof stages to four, preserving order, cache reuse, transfers and the original anchor",async()=>{
@@ -161,55 +193,159 @@ describe("canonical Points history",()=>{
     expect(e.anchor).toBe(s.tip.number);expect(e.at).toBe(1000);
   });
 
-  it("reuses a verified prefix, checks its block and verifies only the new transaction",async()=>{
+  it("checks a confirmed prefix and scans only the suffix, including a spend of an older mint",async()=>{
     const s=history();
     const last=s.transactions.pop()!;
-    const checkpoint=await createPointsCheckpoint(s.scope);
-    expect(checkpoint.count).toBe(5);
+    const checkpoint=await s.build();
+    expect(checkpoint).toMatchObject({height:"10",count:5});
     expect(checkpoint.mints).toHaveLength(5);
-    s.client.getTransactionNoCache.mockClear();
-    s.client.getHeaderByNumberNoCache.mockClear();
+    const path=host(checkpoint);
     last.blockNumber=11n;
-    s.transactions.push(last);
+    s.client.findTransactionsPaged.mockResolvedValue({transactions:[last,last],lastCursor:""});
     const read=s.client.getTransactionNoCache.getMockImplementation()!;
     s.client.getTransactionNoCache.mockImplementation(async id=>{
       const tx=await read(id);
       return id===last.txHash ? {...tx,blockNumber:11n,blockHash:h("e")} : tx;
     });
-    const tip={number:11n,timestamp:1100n,hash:h("e")};
-    s.client.getTipHeader=async()=>tip;
     const previous=s.client.getHeaderByNumberNoCache.getMockImplementation()!;
-    s.client.getHeaderByNumberNoCache.mockImplementation(async n=>n===tip.number?tip:previous(n));
-    const result=await readLeaderboardEvidence(s.scope,undefined,checkpoint);
+    s.client.getHeaderByNumberNoCache.mockImplementation(async n=>n===11n?{number:n,timestamp:1100n,hash:h("e")}:previous(n));
+    const result=await readLeaderboardEvidence(s.scope);
+    expect(global.fetch).toHaveBeenCalledWith(path,expect.objectContaining({credentials:"omit",mode:"same-origin",redirect:"error"}));
+    expect(s.client.findTransactionsPaged).toHaveBeenCalledTimes(1);
+    expect(s.client.findTransactionsPaged).toHaveBeenCalledWith(expect.objectContaining({filter:{blockRange:[11n,17n]}}),"asc",100,undefined);
     expect(result.mints.map(m=>m.amount)).toEqual([1n,2n,3n,4n,5n]);
     expect(result.mints[0].lock?.hash()).toBe(result.mints[0].lockHash);
-    expect(result.anchor).toBe(tip.number);
+    expect(result.anchor).toBe(16n);
     expect(s.client.getHeaderByNumberNoCache).toHaveBeenCalledWith(s.tip.number);
     expect(s.client.getTransactionNoCache.mock.calls.map(([id])=>id)).toEqual([last.txHash,s.ids[0]]);
   });
 
-  it.each(["block","prefix","recipient","scope"])("falls back to the full proof on a changed %s",async cause=>{
+  it("merges a new mint once, and never needs an approved campaign scan on a profile",async()=>{
     const s=history();
-    const checkpoint=await createPointsCheckpoint(s.scope);
-    s.client.getTransactionNoCache.mockClear();
+    const fresh=s.transactions.splice(4,2)[0];
+    const checkpoint=await s.build();
+    host(checkpoint);
+    s.scope.protocol.campaigns_approved=[h("a")] as typeof s.scope.protocol.campaigns_approved;
+    fresh.blockNumber=11n;
+    s.client.findTransactionsPaged.mockResolvedValue({transactions:[fresh,fresh],lastCursor:""});
+    const get=s.client.getTransactionNoCache.getMockImplementation()!;
+    s.client.getTransactionNoCache.mockImplementation(async id=>({...await get(id),blockNumber:11n,blockHash:h("b")}));
+    const previous=s.client.getHeaderByNumberNoCache.getMockImplementation()!;
+    s.client.getHeaderByNumberNoCache.mockImplementation(async n=>n===11n?{number:n,timestamp:1111n,hash:h("b")}:previous(n));
+    const result=await readProfileMintEvidence(s.scope);
+    expect(result.mints.map(m=>m.amount)).toEqual([1n,2n,3n,4n,5n]);
+    expect(result.mints.at(-1)).toMatchObject({transactionHash:fresh.txHash,at:1111});
+    expect(s.client.getTransactionNoCache).toHaveBeenCalledTimes(1);
+    expect(readProfilePages).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(readProfilePages).mock.calls[0][1]).toMatchObject({script:{codeHash:h("4")}});
+  });
+
+  it.each(["block","prefix","recipient","scope","revision","version","duplicate","missing","height","lag","network","profile","protocol"])("falls back to the full proof on a changed %s",async cause=>{
+    const s=history();
+    const checkpoint=await s.build();
     if(cause==="block")checkpoint.block=h("b");
-    if(cause==="prefix")checkpoint.digest=h("b");
     if(cause==="recipient")checkpoint.mints[0].recipient=h("b");
     if(cause==="scope")checkpoint.points=h("b");
-    const result=await readLeaderboardEvidence(s.scope,undefined,checkpoint);
+    if(cause==="revision")checkpoint.revision=h("a");
+    if(cause==="network")Object.assign(checkpoint,{network:"mainnet"});
+    if(cause==="profile")checkpoint.profile=h("a");
+    if(cause==="protocol")checkpoint.protocol=h("a");
+    if(cause==="version")Object.assign(checkpoint,{schema:"old"});
+    if(cause==="duplicate")checkpoint.mints.push(checkpoint.mints[0]);
+    if(cause==="height")checkpoint.height="0x0a";
+    if(cause==="lag")checkpoint.height="11";
+    host(checkpoint,cause==="prefix"?JSON.stringify({...checkpoint,mints:[]}):undefined);
+    if(cause==="missing")jest.mocked(global.fetch).mockRejectedValue(new Error("not found"));
+    const result=await readLeaderboardEvidence(s.scope);
     expect(result.mints.map(m=>m.amount)).toEqual([1n,2n,3n,4n,5n]);
+    expect(s.client.findTransactionsPaged).toHaveBeenCalledWith(expect.objectContaining({filter:{blockRange:[0n,17n]}}),"asc",100,undefined);
     expect(s.client.getTransactionNoCache).toHaveBeenCalledTimes(s.ids.length+s.funding.length);
+  });
+
+  it.each(["lagging","forked"])("never publishes a checkpoint from a %s indexer",async mode=>{
+    const s=history();
+    s.client.requestor.request.mockResolvedValueOnce({block_number:mode==="lagging"?"0x9":"0xa",block_hash:h("e")});
+    await expect(s.build()).rejects.toThrow("indexer");
+    expect(s.client.findTransactionsPaged).not.toHaveBeenCalled();
+  });
+
+  it("does not mistake cancellation for a checkpoint miss",async()=>{
+    const s=history(),abort=new AbortController();
+    host(await s.build());
+    jest.mocked(global.fetch).mockImplementation(async()=>{abort.abort();throw Error("cancelled");});
+    await expect(readLeaderboardEvidence(s.scope,abort.signal)).rejects.toMatchObject({name:"AbortError"});
+    expect(s.client.findTransactionsPaged).not.toHaveBeenCalled();
+  });
+
+  it("rejects a head reorganization after verifying a cached prefix",async()=>{
+    const s=history();
+    host(await s.build());
+    s.client.findTransactionsPaged.mockResolvedValue({transactions:[],lastCursor:""});
+    const previous=s.client.getHeaderByNumberNoCache.getMockImplementation()!;
+    s.client.getHeaderByNumberNoCache.mockImplementation(async n=>n===16n?{number:n,timestamp:1600n,hash:h("b")}:previous(n));
+    await expect(readProfileMintEvidence(s.scope)).rejects.toThrow("chain reorganized");
+  });
+
+  it("does not score the same mint from the checkpoint and an inconsistent live index",async()=>{
+    const s=history();
+    host(await s.build());
+    s.client.findTransactionsPaged.mockResolvedValue({transactions:[{txHash:s.ids[0],blockNumber:11n}],lastCursor:""});
+    await expect(readLeaderboardEvidence(s.scope)).rejects.toThrow("both sides");
+    expect(s.client.getTransactionNoCache).not.toHaveBeenCalled();
+  });
+
+  it("reuses a same-scope contributor map without any campaign or profile lookup",async()=>{
+    const s=history(),people=new Map<string,PublicContributor>();
+    host(await s.build());
+    s.client.findTransactionsPaged.mockResolvedValue({transactions:[],lastCursor:""});
+    const result=await readProfileMintEvidence(s.scope,undefined,people);
+    expect(result.people).toBe(people);
+    expect(result.mints).toHaveLength(5);
+    expect(readProfilePages).not.toHaveBeenCalled();
+    expect(s.client.getTransactionNoCache).not.toHaveBeenCalled();
+  });
+
+  it("reaches the terminal page and proves every mint beyond 3,000 transactions and 100 pages",async()=>{
+    const s=history();
+    const txs=Array.from({length:10_001},(_,i)=>({txHash:("0x"+i.toString(16).padStart(64,"0")) as ccc.Hex,blockNumber:4n}));
+    let offset=0;
+    s.client.findTransactionsPaged.mockImplementation(async()=>{
+      const transactions=txs.slice(offset,offset+100);
+      offset+=100;
+      return {transactions,lastCursor:String(offset)};
+    });
+    const tx=await s.client.getTransactionNoCache(s.ids[2]);
+    s.client.getTransactionNoCache.mockClear().mockImplementation(async id=>({
+      ...tx,transaction:{...tx.transaction,hash:()=>id},
+    }));
+    const result=await readLeaderboardEvidence(s.scope);
+    expect(s.client.findTransactionsPaged).toHaveBeenCalledTimes(101);
+    expect(s.client.getTransactionNoCache).toHaveBeenCalledTimes(txs.length);
+    expect(result.mints).toHaveLength(txs.length);
+    expect(result.mints.at(-1)?.transactionHash).toBe(txs.at(-1)?.txHash);
+  },15_000);
+
+  it("rejects a cursor cycle before attempting any transaction proofs",async()=>{
+    const s=history();
+    for (const [i,cursor] of ["A","B","A"].entries()) {
+      s.client.findTransactionsPaged.mockResolvedValueOnce({transactions:Array(100).fill(s.transactions[i]),lastCursor:cursor});
+    }
+    await expect(readLeaderboardEvidence(s.scope)).rejects.toThrow("pagination");
+    expect(s.client.getTransactionNoCache).not.toHaveBeenCalled();
   });
 
   it.each(["profile","protocol","network","prefix","outside QA"])("keeps indexed reads serial for another %s",async other=>{
     const s=history();
+    host(await s.build());
     if(other==="profile")s.runtime.profileHash=h("7");
     if(other==="protocol")s.runtime.protocol.typeHash=h("8");
     if(other==="network")s.scope.network="mainnet";
     if(other==="prefix")s.client.addressPrefix="ckb";
     if(other==="outside QA")jest.mocked(getIsolatedRuntime).mockReturnValue(null);
     const e=await readLeaderboardEvidence(s.scope);
+    expect(global.fetch).not.toHaveBeenCalled();
     expect(s.indexPeak()).toBe(1);
+    expect(s.client.getTransactionNoCache).toHaveBeenCalledTimes(11);
     expect(e.mints.map(m=>m.transactionHash)).toEqual(s.ids.slice(0,5));
   });
 
@@ -252,7 +388,7 @@ describe("canonical Points history",()=>{
     const get=s.client.getHeaderByNumberNoCache.getMockImplementation()!;
     s.client.getHeaderByNumberNoCache.mockImplementation(async height=>height===s.tip.number?{...s.tip,hash:h("0")}:get(height));
     await expect(readLeaderboardEvidence(s.scope)).rejects.toThrow("chain reorganized");
-    expect(s.client.findTransactionsPaged).toHaveBeenLastCalledWith(expect.objectContaining({filter:{blockRange:[0,11n]}}),"asc",100,"page2");
+    expect(s.client.findTransactionsPaged).toHaveBeenLastCalledWith(expect.objectContaining({filter:{blockRange:[0n,11n]}}),"asc",100,"page2");
     expect(s.completed.sort()).toEqual([...s.ids,...s.funding].sort());
     s.transactions[0].blockNumber=4n;
     await expect(readLeaderboardEvidence(s.scope)).rejects.toThrow("Points index height differs");

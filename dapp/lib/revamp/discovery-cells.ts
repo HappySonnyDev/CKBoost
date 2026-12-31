@@ -69,9 +69,14 @@ export async function readDiscoveryCampaignBatch({client, scope, ids, signal, on
   if (!missing.size) return;
   const started = Date.now();
   let after: string | undefined;
-  for (let index = 0; index < DISCOVERY_BATCH_MAX_PAGES && missing.size; index++) {
+  const seen = new Set<string>();
+  // Scale with the target set. Do not turn every record beyond row 300
+  // into an individual RPC. Still bound work for sparse/foreign results.
+  const expectedPages = Math.ceil(missing.size / DISCOVERY_BATCH_PAGE_SIZE);
+  const pageBudget = DISCOVERY_BATCH_MAX_PAGES + expectedPages - 1;
+  for (let index = 0; index < pageBudget && missing.size; index++) {
     if (signal?.aborted) throw discoveryAbortError();
-    if (index > 0 && Date.now() - started >= DISCOVERY_BATCH_BUDGET_MS) break;
+    if (index >= expectedPages && Date.now() - started >= DISCOVERY_BATCH_BUDGET_MS) break;
     const cursor = after;
     const page = await request(client, `campaign-page:${scope.campaignCodeHash}:${cursor ?? "first"}`, () => client.findCellsPaged({
       script: {codeHash: scope.campaignCodeHash, hashType: "type", args: "0x"},
@@ -82,7 +87,8 @@ export async function readDiscoveryCampaignBatch({client, scope, ids, signal, on
       const id = discoveryCampaignId(cell, scope);
       if (id && missing.delete(id)) onRecord({id, cell});
     }
-    if (page.cells.length < DISCOVERY_BATCH_PAGE_SIZE || !page.lastCursor || page.lastCursor === after) break;
+    if (page.cells.length < DISCOVERY_BATCH_PAGE_SIZE || !page.lastCursor || seen.has(page.lastCursor)) break;
+    seen.add(page.lastCursor);
     after = page.lastCursor;
   }
 }

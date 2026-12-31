@@ -2,14 +2,13 @@
 import { ThemeIcon } from "./theme-icon";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {useMemo,useState} from "react";
-import {useQuery} from "@tanstack/react-query";
 import type {ProfileReadScope,ProfileActivityRow} from "@/lib/revamp/profile-model";
-import {withProfileDeadline} from "@/lib/revamp/profile-model";
+import {usePersonalTipHistory} from "@/lib/revamp/use-personal-tip-history";
 import type {ProfileTipHistory} from "@/lib/revamp/use-profile-tip-grants";
 import type {ProfileBadge} from "@/lib/revamp/profile-badges";
 import {useProfileMintHistory} from "@/lib/revamp/use-profile-mint-history";
 import type {LeaderboardMint,PublicContributor} from "@/lib/revamp/public-leaderboard-model";
-import {readPersonalTipHistory,personalTipAssets,type PersonalTipEvent} from "@/lib/revamp/personal-tip-transactions";
+import {personalTipAssets,type PersonalTipEvent} from "@/lib/revamp/personal-tip-transactions";
 import {formatRewardAmount} from "@/lib/revamp/admin-rewards-model";
 import {CommunityModal,shortWallet} from "./community-shared";
 import {PersonalTipReceiptView} from "./personal-tip-receipt";
@@ -28,7 +27,7 @@ function ActivityHistory({scope,submissions,badges=[],mints,people,tipHistory}: 
  const evidence=useProfileMintHistory(scope,mints===undefined);
  const minted=mints??evidence.data?.mints??[],contributors=people??evidence.data?.people??new Map<string,PublicContributor>();
  const [selectedId,setSelectedId]=useState<string|null>(null),assets=personalTipAssets(scope);
- const personal=useQuery({queryKey:["profile-personal-tips",scope.network,scope.protocolHash,scope.lockHash],retry:false,staleTime:30_000,refetchOnWindowFocus:false,queryFn:({signal})=>withProfileDeadline(active=>readPersonalTipHistory(scope,scope.walletLock,active),signal,120_000)});
+ const personal=usePersonalTipHistory(scope,{lock:scope.walletLock,lockHash:scope.lockHash});
  const events=useMemo(()=>{
   const rows:Activity[]=submissions.filter(s=>s.submittedAt!==null).map(s=>({id:`quest:${s.id}`,at:s.submittedAt!,title:"Quest submitted",detail:`${s.campaignTitle} · ${s.questTitle??`Quest ${s.questId}`}`,kind:"quest"}));
   for(const b of badges)if(b.claimed&&b.claimedAt!==null)rows.push({id:`badge:${b.id}`,at:b.claimedAt,title:"Badge claimed",detail:b.title,kind:"badge"});

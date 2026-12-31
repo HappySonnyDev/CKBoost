@@ -1,4 +1,7 @@
 "use client";
+import {useContext} from "react";
+import {QueryClientContext} from "@tanstack/react-query";
+import {invalidateCampaignReads} from "@/lib/revamp/campaign-read-cache";
 import { moveItem } from "./reorder-handle";
 import { ThemeIcon } from "./theme-icon";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
@@ -138,6 +141,7 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
   rewardCreation: boolean;
   granularReviewers: boolean;
 }) {
+  const campaignCache = useContext(QueryClientContext);
   const {client,open}=ccc.useCcc();
   const signer=ccc.useSigner();
   const {fetchSubmission}=useNostrFetch();
@@ -416,6 +420,7 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
     if(!launch?.txHash||launch.stage==="confirmed"||(launch.scope&&launch.scope!==scope))return;
     const record=pending.pendingTransactions.find(item=>item.txHash===launch.txHash);
     if(record?.status==="finalized"){
+      invalidateCampaignReads(campaignCache, protocolHash, {id: campaignTypeId});
       setLaunch(value=>value?{...value,error:undefined,stage:"confirmed",detail:"The transaction reached the configured on-chain confirmation target."}:null);
       setDirty(false);setError(null);autosaveEnabled.current=false;
       const publishedScope=launch.scope??scope,publishedDraft=launch.draftId??draftId;
@@ -423,7 +428,7 @@ function CampaignEditor({campaignTypeId, manage=false, rewardCreation, granularR
       setDrafts(previous=>previous.filter(record=>record.id!==publishedDraft));setModal(previous=>previous==="drafts"?null:previous);
       setBase(cloneCreation(modelRef.current));
     }
-  },[pending.pendingTransactions,launch?.txHash,launch?.stage,launch?.scope,launch?.draftId,scope,draftId]);
+  },[pending.pendingTransactions,launch?.txHash,launch?.stage,launch?.scope,launch?.draftId,scope,draftId,campaignCache,protocolHash,campaignTypeId]);
 
   useEffect(()=>{
     if(!client||launch?.stage!=="confirmed"||!launch.txHash||launch.campaignId||!protocol.protocolData||!protocolHash)return;

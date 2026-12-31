@@ -1,5 +1,6 @@
 "use client";
 
+import {publicTippingKey} from "./public-read-keys";
 import {useMemo, useState} from "react";
 import {useQuery} from "@tanstack/react-query";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
@@ -47,7 +48,7 @@ export function useProfileTipGrants(scope: ProfileReadScope | null | undefined) 
     return Boolean(runtime?.communityAuthorization && runtime.protocol.typeHash === scope.protocolHash);
   }, [scope?.network, scope?.protocolHash]);
   const enabled = supported && active;
-  const key = ["revamp-public-tipping", scope?.network, scope?.protocolHash, scope?.protocolCell.outPoint.txHash];
+  const key = publicTippingKey(scope);
   const options = {retry: false, refetchOnWindowFocus: false};
   const records = useQuery({
     ...options, queryKey: [...key, "records", "all"], enabled,

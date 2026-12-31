@@ -9,6 +9,7 @@ import { currentDeployment } from "@/lib/ckb/current-deployment";
 import { createContributorSigner } from "./contributor-transaction";
 import { getDiscoveryReadClient } from "./discovery-read-client";
 import { DiscoveryTimeoutError, shouldRetryDiscovery } from "./discovery-loader";
+import {walletProfileIdentityKey} from "./wallet-profile-cache";
 import { makeProfileReadScope, profileRoleLabel, readProfileCampaigns, readProfileIdentity, readProfilePoints, readProfileRewards, withProfileDeadline,
   type ProfileCampaignRow, type ProfileIdentity, type ProfileResource, type ProfileReadScope } from "./profile-model";
 
@@ -111,7 +112,9 @@ export function useProfileWorkspace() {
       throw new Error("The wallet account changed. Reload the current profile.");
     }
   }
-  const identityKey = [...key, "identity"] as const;
+  const identityKey = scope && signer && revision === 0
+    ? walletProfileIdentityKey(signer, walletClient, scope.protocolCell, scope.lockHash)
+    : [...key, "identity"] as const;
   const identityQuery = useQuery<ProfileIdentity, Error>({
     queryKey: identityKey, enabled: Boolean(scope), staleTime: 30_000,
     // Catch up after a timed-out post-save refresh without rereading a
@@ -136,7 +139,7 @@ export function useProfileWorkspace() {
   const campaignsQuery = useQuery({
     queryKey: [...key, "campaigns", identity?.userCell?.outPoint.txHash ?? "no-user", identity?.userCell ? ccc.numToHex(identity.userCell.outPoint.index) : null], enabled: campaignsEnabled,
     staleTime: 30_000, refetchOnWindowFocus: false, retry: shouldRetryDiscovery,
-    queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = currentScope.current; await assertCurrent(captured); const result = await readProfileCampaigns(scope!, identity!, signal); await assertCurrent(captured); return result;}, signal, 25_000),
+    queryFn: ({signal}) => withProfileDeadline(async signal => {const captured = currentScope.current; await assertCurrent(captured); const result = await readProfileCampaigns({...scope!, campaignCache: queryClient}, identity!, signal); await assertCurrent(captured); return result;}, signal, 25_000),
   });
   const includeTaskClaims = process.env.NEXT_PUBLIC_CKBOOST_ISOLATED_QA === "1" && scope?.network === "testnet" && rewardsRequested;
   const rewardsQuery = useQuery({
@@ -218,6 +221,12 @@ export function useProfileWorkspace() {
       if (updated.displayName !== trimmed) throw new Error("The transaction committed, but the updated name is not indexed yet. Refresh before resubmitting.");
       await assertCurrent(captured);
       queryClient.setQueryData(identityKey, updated);
+      if (revision > 0) {
+        // The retry session used a separate key. Reopening the wallet menu
+        // or remounting the profile should see the confirmed name as well.
+        queryClient.setQueryData(walletProfileIdentityKey(captured.signer!, walletClient,
+          captured.scope!.protocolCell, captured.scope!.lockHash), updated);
+      }
       void queryClient.invalidateQueries({queryKey: [...key, "campaigns"]});
       pendingNames.current.delete(operationKey);
       setNameOperation({scopeKey: operationKey, phase: "confirmed", txHash});

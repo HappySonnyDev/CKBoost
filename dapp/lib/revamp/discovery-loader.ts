@@ -154,12 +154,18 @@ export async function loadDiscoveryCampaigns<T>({
   if (signal?.aborted) throw discoveryAbortError();
   publish();
 
+  // The RPC returns a page synchronously. Publish once per burst, rather
+  // than rebuilding and diffing the entire grid once for every record.
+  let queued = false;
   const accept = ({id: rawId, cell}: {id: string; cell: T}) => {
     const id = rawId.toLowerCase();
     if (signal?.aborted || !approved.has(id)) return;
     cells.set(id, cell);
     settled.add(id);
-    publish();
+    if (!queued && onProgress) {
+      queued = true;
+      queueMicrotask(() => { queued = false; publish(); });
+    }
   };
   const staleIds = approvedIds.filter(id => !settled.has(id));
   if (fetchBatch && staleIds.length) {

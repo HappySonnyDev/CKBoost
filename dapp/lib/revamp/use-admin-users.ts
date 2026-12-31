@@ -102,7 +102,7 @@ export function useAdminUsers({userId, registry}: {userId?: string; registry?: A
     staleTime: 120_000, retry: false, refetchOnWindowFocus: false,
     queryFn: ({signal}) => guarded(active => readAdminTelegramVerifiedAt(scope!, target!, active), signal)});
   const campaignsQuery = useQuery({queryKey: [...key, "campaigns", targetKey], enabled: Boolean(allowed && target), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
-    queryFn: ({signal}) => guarded(active => {const subject = adminTargetProfile(scope!, target!); return readProfileCampaigns(subject.scope, subject.identity, active);}, signal)});
+    queryFn: ({signal}) => guarded(active => {const subject = adminTargetProfile(scope!, target!); return readProfileCampaigns({...subject.scope, campaignCache: queryClient}, subject.identity, active);}, signal)});
   const pointsQuery = useQuery({queryKey: [...key, "wallet-points", targetKey], enabled: Boolean(allowed && target), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => guarded(active => readProfilePoints(adminTargetProfile(scope!, target!).scope, active), signal)});
   const badgesQuery = useQuery({queryKey: [...key, "badges", targetKey], enabled: Boolean(allowed && target), retry: false, staleTime: 30_000, refetchOnWindowFocus: false,

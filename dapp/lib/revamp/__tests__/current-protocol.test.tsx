@@ -1,6 +1,9 @@
 import "@testing-library/jest-dom";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ccc } from "@ckb-ccc/connector-react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { publicProtocolKey } from "../protocol-read-cache";
+import { DISCOVERY_FRESHNESS_MS } from "../discovery-loader";
 import { ProtocolService } from "@/lib/services/protocol-service";
 import { ProtocolProvider, useProtocol } from "@/lib/providers/protocol-provider";
 
@@ -8,6 +11,10 @@ jest.mock("@ckb-ccc/connector-react", () => ({ccc:{useCcc:jest.fn(),useSigner:je
 jest.mock("@/lib/services/protocol-service", () => ({ProtocolService:jest.fn()}));
 jest.mock("@/lib/services/achievement-service", () => ({AchievementService:jest.fn()}));
 jest.mock("@/lib/ckb/deployment-manager", () => ({deploymentManager:{getCurrentNetwork:()=>"testnet",getContractCodeHash:()=>"0xcode"}}));
+jest.mock("@/lib/ckb/current-deployment", () => ({
+  currentDeployment: {getCurrentNetwork: () => "testnet"},
+  getCurrentProtocolTypeScript: () => ({codeHash:"0xCODE", hashType:"type", args:"0xARGS"}),
+}));
 jest.mock("../../../../packages/ssri-ckboost/dist/index.js", () => ({createScopedLogger:()=>({error:jest.fn()})}));
 jest.mock("@/lib/utils/endorser-resolver", () => ({createEndorserResolver:()=>({has:()=>false,resolve:()=>undefined,list:()=>[]})}));
 
@@ -29,6 +36,57 @@ beforeEach(()=>{
   jest.mocked(ProtocolService).mockImplementation(()=>service as unknown as ProtocolService);
 });
 afterEach(()=>jest.useRealTimers());
+
+describe("public display snapshot", () => {
+  const key = publicProtocolKey(["testnet", "0xcode", "type", "0xargs"]);
+  const cached = {outputData:"public", cellOutput:{type:{eq:()=>true}}, clone:() => ({outputData:"public"})};
+  function display(cache: QueryClient, reuse = true) {
+    return <QueryClientProvider client={cache}>
+      <ProtocolProvider readMode="current" reusePublicProtocol={reuse}><Probe/></ProtocolProvider>
+    </QueryClientProvider>;
+  }
+  const connect = (addressPrefix = "ckt") => {
+    jest.mocked(ccc.useCcc).mockReturnValue({client:{addressPrefix}} as ReturnType<typeof ccc.useCcc>);
+  };
+  it("uses a fresh matching cell only for display and never carries it into an admin route", async () => {
+    connect();
+    const cache = new QueryClient();
+    cache.setQueryData(key, {cell:cached});
+    const view = render(display(cache));
+    await waitFor(() => expect(state().cell).toBe("public"));
+    expect(service.getProtocolCell).not.toHaveBeenCalled();
+    expect(service.getProtocolData).toHaveBeenCalledWith({outputData:"public"});
+    view.rerender(display(cache, false));
+    expect(state().cell).toBeUndefined();
+    await waitFor(() => expect(state().cell).toBe("v1"));
+    expect(service.getProtocolCell).toHaveBeenCalledTimes(1);
+    cache.clear();
+  });
+  it("bypasses and invalidates the discovery result when a user explicitly retries", async () => {
+    connect();
+    const cache = new QueryClient();
+    cache.setQueryData(key, {cell:cached});
+    render(display(cache));
+    await waitFor(() => expect(state().cell).toBe("public"));
+    await act(async () => {await latestRefresh();});
+    expect(state().cell).toBe("v1");
+    expect(service.getProtocolCell).toHaveBeenCalledTimes(1);
+    expect(cache.getQueryState(key)?.isInvalidated).toBe(true);
+    cache.clear();
+  });
+  it.each(["expired", "invalidated", "other network", "wrong type"])("ignores an %s snapshot", async scenario => {
+    connect(scenario === "other network" ? "ckb" : "ckt");
+    const cache = new QueryClient();
+    const candidate = scenario === "wrong type" ? {...cached,cellOutput:{type:{eq:()=>false}}} : cached;
+    cache.setQueryData(key, {cell:candidate},
+      {updatedAt: Date.now() - (scenario === "expired" ? DISCOVERY_FRESHNESS_MS : 0)});
+    if (scenario === "invalidated") await cache.invalidateQueries({queryKey:key});
+    render(display(cache));
+    await waitFor(() => expect(state().cell).toBe("v1"));
+    expect(service.getProtocolCell).toHaveBeenCalledTimes(1);
+    cache.clear();
+  });
+});
 
 it("publishes the current cell without starting metrics or transaction history", async()=>{
   render(tree("current"));

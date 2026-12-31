@@ -1,6 +1,9 @@
 import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
 import {act,renderHook,waitFor} from "@testing-library/react";
 import {adminUsersFixture,userHash} from "./admin-users-fixtures";
+import {adminCampaignsFixture} from "./admin-campaigns-fixtures";
+import {freshCampaign} from "../campaign-read-cache";
+import {publicTippingKey} from "../public-read-keys";
 import {usePublicProtocol} from "../use-public-protocol";
 import {readProtocolAdminRegistry} from "../admin-registry-service";
 import {readPublicLeaderboardSettlement, type PublicLeaderboardSettlement} from "../leaderboard-claims";
@@ -28,7 +31,7 @@ function setup(){
   const result={record:{periodId:period.id},claims:[{recipient:lock,claimed:false}],finalPreview:{period,
     ranking:[{rank:1,lockScript:lock,lockHash,points:"1",eligible:true,approvedQuests:2,
       userTypeId:userHash("b"),userTypeHash:userHash("d"),telegram:true,manual:false}]}} as unknown as PublicLeaderboardSettlement;
-  return {wrapper,result,lockHash,registry};
+  return {client,wrapper,result,lockHash,registry};
 }
 function withHistory(){
   const fixtures=setup();
@@ -38,6 +41,26 @@ function withHistory(){
   return fixtures;
 }
 beforeEach(()=>jest.resetAllMocks());
+
+test("the verified ranking warms approved cards and contributor names for profile navigation",async()=>{
+  const {client,wrapper}=withHistory();
+  const {scope,campaignId,campaignCell}=adminCampaignsFixture();
+  scope.protocol.campaigns_approved=[campaignId];
+  jest.mocked(usePublicProtocol).mockReturnValue({scope,loading:false,error:null,refresh:jest.fn()});
+  const people=new Map();
+  jest.mocked(readLeaderboardEvidence).mockImplementationOnce(async (_scope,_signal,onVerified)=>{
+    await Promise.resolve();
+    onVerified!([campaignCell],people);
+    return {mints:[],people,accepted:new Set(),anchor:1n,at:1};
+  });
+  const view=renderHook(()=>usePublicLeaderboard("all"),{wrapper});
+  await waitFor(()=>expect(view.result.current.evidence).not.toBeNull());
+  expect(client.getQueryData([...publicTippingKey(scope),"people"])).toBe(people);
+  const source={network:scope.network,protocolTypeHash:scope.protocolHash,campaignCodeHash:campaignCell.cellOutput.type!.codeHash};
+  expect(freshCampaign(client,source,campaignId,30_000)).toBe(campaignCell);
+  view.unmount();
+  client.clear();
+});
 
 test("returning to the same public leaderboard joins an in-flight history scan",async()=>{
   const {wrapper}=withHistory();

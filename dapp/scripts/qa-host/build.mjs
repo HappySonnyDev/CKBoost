@@ -89,11 +89,19 @@ await build({
   plugins:[isolated],
 });
 const {index,tipPool,pages} = await require(helper).buildPointsIndex();
+// Keep historical credits out of the main JS bundle. Only readers that need
+// public Points history fetch this same-origin, content-addressed asset.
+if (index) {
+  if (!/^0x[0-9a-f]{64}$/.test(index.digest) || index.file !== "qa-points-"+index.digest+".json") {
+    throw Error("Invalid QA Points asset identity.");
+  }
+  writeFileSync(join(web,index.file), index.body);
+}
 const app = await build({
   ...shared, entryPoints:[hosted("app.jsx")],
   format:"iife",write:false,minify:true,legalComments:"eof",metafile:true,
   outfile:"app.js",external:["/assets/*","/placeholder*"],
-  define:{...shared.define,"process.env.NEXT_PUBLIC_CKBOOST_QA_POINTS_INDEX":JSON.stringify(index),
+  define:{...shared.define,"process.env.NEXT_PUBLIC_CKBOOST_QA_POINTS_DIGEST":JSON.stringify(index?.digest ?? null),
     "process.env.NEXT_PUBLIC_CKBOOST_QA_TIP_POOL_INDEX":JSON.stringify(tipPool ?? null)},
   plugins:[isolated,{name:"hosted-qa", setup(b){
     setupOnboarding(b);

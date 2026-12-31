@@ -8,13 +8,13 @@ import { currentDeployment as deploymentManager, getCurrentProtocolTypeScript as
 import { createEndorserResolver, type EndorserResolver } from "@/lib/utils/endorser-resolver";
 import {
   DISCOVERY_FRESHNESS_MS,
-  DiscoveryCampaignUnavailableError,
-  loadDiscoveryCampaigns,
   shouldRetryDiscovery,
   type DiscoveryCampaignSnapshot,
 } from "./discovery-loader";
 import { getDiscoveryReadClient } from "./discovery-read-client";
-import { readDiscoveryCampaignBatch, readDiscoveryCampaignExact, readDiscoveryProtocol } from "./discovery-cells";
+import { readDiscoveryProtocol } from "./discovery-cells";
+import { publicProtocolKey } from "./protocol-read-cache";
+import {cachedCampaigns, campaignRootKey, readCampaignList} from "./campaign-read-cache";
 
 type DecodedProtocol = ReturnType<typeof ProtocolData.decode>;
 interface ProtocolSnapshot { cell: ccc.Cell; data: DecodedProtocol }
@@ -55,7 +55,7 @@ export function useDiscoveryProtocol() {
     }
   }, []);
   const client = configuration.client;
-  const protocolKey = ["revamp-discovery", "protocol", ...configuration.scope] as const;
+  const protocolKey = publicProtocolKey(configuration.scope);
   const protocol = useQuery<ProtocolSnapshot, Error>({
     queryKey: protocolKey,
     enabled: Boolean(client && !configuration.error),
@@ -91,12 +91,11 @@ export function DiscoveryProvider({ children }: { children: ReactNode }) {
   // Membership belongs to the protocol snapshot, while each activity's content
   // belongs to its actual protocol/type/ID. Unrelated protocol edits must not
   // invalidate every already-loaded campaign.
-  const campaignRootKey = ["revamp-discovery", "campaign", ...configuration.scope, protocolTypeHash, codeHash] as const;
-  const campaignKey = (id: string) => [...campaignRootKey, id] as const;
-  const cachedRecords = approvedIds.flatMap(id => {
-    const cell = queryClient.getQueryData<ccc.Cell>(campaignKey(id));
-    return cell ? [{id, cell}] : [];
-  });
+  const campaignScope = useMemo(() => configuration.network && protocolTypeHash && codeHash
+    ? {network: configuration.network, protocolTypeHash, campaignCodeHash: codeHash} : null,
+    [configuration.network, protocolTypeHash, codeHash]);
+  const cachedRecords = campaignScope
+    ? cachedCampaigns(queryClient, campaignScope, approvedIds, DISCOVERY_FRESHNESS_MS).initialRecords : [];
 
   const campaigns = useQuery<DiscoveryCampaignSnapshot<ccc.Cell>, Error>({
     queryKey: groupKey,
@@ -107,39 +106,9 @@ export function DiscoveryProvider({ children }: { children: ReactNode }) {
     refetchOnWindowFocus: false,
     placeholderData: cachedRecords.length ? {records: cachedRecords, errors: {}, pendingCount: approvedIds.length - cachedRecords.length} : undefined,
     queryFn: async ({ signal }) => {
-      if (!current || !client || !protocolTypeHash || !codeHash) throw new Error("Protocol is not ready.");
-      const initialRecords = approvedIds.flatMap(id => {
-        const cell = queryClient.getQueryData<ccc.Cell>(campaignKey(id));
-        return cell ? [{id, cell}] : [];
-      });
-      const freshIds = initialRecords.filter(({id}) => {
-        const state = queryClient.getQueryState(campaignKey(id));
-        return state?.status === "success" && !state.isInvalidated && state.dataUpdatedAt > Date.now() - DISCOVERY_FRESHNESS_MS;
-      }).map(({id}) => id);
-      const scope = {protocolTypeHash, campaignCodeHash: codeHash};
-      return loadDiscoveryCampaigns({
-        ids: approvedIds,
-        initialRecords,
-        freshIds,
-        signal,
-        fetchBatch: (ids, onRecord) => readDiscoveryCampaignBatch({client, scope, ids, signal, onRecord: record => {
-          if (!signal.aborted) {
-            queryClient.setQueryData(campaignKey(record.id), record.cell);
-            onRecord(record);
-          }
-        }}),
-        fetchCampaign: id => queryClient.fetchQuery({
-          queryKey: campaignKey(id),
-          staleTime: DISCOVERY_FRESHNESS_MS,
-          gcTime: 5 * 60_000,
-          retry: shouldRetryDiscovery,
-          retryDelay: 300,
-          queryFn: async ({ signal: requestSignal }) => {
-            const cell = await readDiscoveryCampaignExact(client, scope, id, requestSignal);
-            if (!cell) throw new DiscoveryCampaignUnavailableError();
-            return cell;
-          },
-        }),
+      if (!current || !client || !campaignScope) throw new Error("Protocol is not ready.");
+      return readCampaignList({
+        client, scope: campaignScope, cache: queryClient, ids: approvedIds, approvedIds, signal,
         onProgress: snapshot => {
           if (!signal.aborted) {
             // Keep in-flight refreshes stale across unmounts, even when seeded
@@ -174,9 +143,9 @@ export function DiscoveryProvider({ children }: { children: ReactNode }) {
     if (!result.data) return;
     const updatedOutpoint = `${result.data.cell.outPoint.txHash}:${result.data.cell.outPoint.index.toString()}`;
     const updatedIds = [...new Set(result.data.data.campaigns_approved.map(id => ccc.hexFrom(id).toLowerCase()))].sort();
-    if (updatedOutpoint === outpoint && JSON.stringify(updatedIds) === JSON.stringify(approvedIds)) {
+    if (campaignScope && updatedOutpoint === outpoint && JSON.stringify(updatedIds) === JSON.stringify(approvedIds)) {
       await queryClient.invalidateQueries({
-        queryKey: campaignRootKey,
+        queryKey: campaignRootKey(campaignScope),
         refetchType: "none",
       });
       await campaigns.refetch({ throwOnError: true });

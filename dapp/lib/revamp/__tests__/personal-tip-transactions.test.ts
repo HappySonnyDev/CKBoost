@@ -28,7 +28,8 @@ test.each([
   const {blockNumber, transactionHash} = reviewerRuntime.reviewerAuthorization;
   const blockHash = `0x${'ab'.repeat(32)}`;
   const client = Object.assign(scope.client, {
-    findTransactionsPaged: jest.fn(async () => ({transactions: [{txHash: transactionHash}]})),
+    getTipHeader: jest.fn(async () => ({number: BigInt(blockNumber), hash: blockHash})),
+    findTransactionsPaged: jest.fn(async () => ({transactions: [{txHash: transactionHash, blockNumber: BigInt(blockNumber), txIndex: 1n}]})),
     getTransactionNoCache: jest.fn(async () => { throw new Error('Full reviewer transaction was requested'); }),
     getHeaderByNumberNoCache: jest.fn(async () => ({hash: blockHash})),
   });
@@ -67,6 +68,87 @@ test.each([
     globalThis.fetch = originalFetch;
     jest.mocked(getIsolatedRuntime).mockReturnValue(null);
   }
+});
+
+describe("personal tip history", () => {
+  function indexed() {
+    const f = fixture();
+    const tip = {number: 20n, hash: userHash("d"), timestamp: 2000n};
+    const row = {txHash: f.tx.hash(), blockNumber: 10n, txIndex: 1n};
+    const rows = [row];
+    const findTransactionsPaged = jest.fn(async (_query, _order, size: number, cursor?: string) => {
+      const start = Number(cursor ?? 0);
+      return {transactions: rows.slice(start, start + size), lastCursor: String(start + size)};
+    });
+    const getHeaderByNumberNoCache = jest.fn(async (height: bigint) =>
+      height === tip.number ? {...tip} : {number: height, hash: userHash("e"), timestamp: 1000n});
+    const getTransactionNoCache = jest.fn(async (hash: string) => ({
+      status: "committed", blockNumber: hash === row.txHash ? 10n : 11n, blockHash: userHash("e"),
+      transaction: hash === row.txHash ? f.tx : {hash: () => hash, inputs: [], witnesses: []},
+    }));
+    Object.assign(f.client, {findTransactionsPaged, getTransactionNoCache, getHeaderByNumberNoCache,
+      getTipHeader: async () => ({...tip})});
+    return {...f, tip, rows, row, findTransactionsPaged, getTransactionNoCache, getHeaderByNumberNoCache};
+  }
+  const unrelated = (index: number) => ({
+    txHash: ccc.hexFrom(ccc.numLeToBytes(index, 32)), blockNumber: 11n, txIndex: BigInt(index),
+  });
+
+  it("finds a tip beyond 30 full pages and inspects overlapping transactions only once", async () => {
+    const f = indexed();
+    f.rows.unshift(...Array.from({length: 3000}, (_, i) => unrelated(i)));
+    f.rows.push(f.row);
+    await expect(readPersonalTipHistory(f.scope, f.lock)).resolves.toEqual([
+      expect.objectContaining({transactionHash: f.tx.hash(), memo: f.memo}),
+    ]);
+    expect(f.findTransactionsPaged).toHaveBeenCalledTimes(31);
+    expect(f.getTransactionNoCache).toHaveBeenCalledTimes(3001);
+  });
+
+  it("checks positions and the old block before reusing a wallet's history and reads only new bodies", async () => {
+    const f = indexed();
+    const history = await readPersonalTipHistory(f.scope, f.lock);
+    expect(history).toHaveLength(1);
+    f.getTransactionNoCache.mockClear();
+    const prior = {...f.tip};
+    f.tip.number = 21n;
+    f.tip.hash = userHash("f");
+    f.getHeaderByNumberNoCache.mockResolvedValueOnce(prior);
+    const added = {...unrelated(2), blockNumber: 21n};
+    f.rows.push(added);
+    f.getTransactionNoCache.mockResolvedValueOnce({status: "committed", blockNumber: 21n, blockHash: f.tip.hash,
+      transaction: {hash: () => added.txHash, inputs: [], witnesses: []}});
+    await expect(readPersonalTipHistory(f.scope, f.lock)).resolves.toEqual(history);
+    expect(f.getTransactionNoCache.mock.calls).toEqual([[added.txHash]]);
+    f.rows.pop();
+    await readPersonalTipHistory(f.scope, f.lock);
+    f.row.txIndex++;
+    await readPersonalTipHistory(f.scope, f.lock);
+    f.tip.hash = userHash("c");
+    await readPersonalTipHistory(f.scope, f.lock);
+    await readPersonalTipHistory(f.scope, f.targetLock);
+    await readPersonalTipHistory({...f.scope, network:"mainnet"}, f.lock);
+    expect(f.getTransactionNoCache).toHaveBeenCalledTimes(6);
+  });
+
+  it("does not cache a partial verification when a parent fails", async () => {
+    const f = indexed();
+    f.getTransactionNoCache.mockRejectedValueOnce(new Error("RPC unavailable"));
+    await expect(readPersonalTipHistory(f.scope, f.lock)).rejects.toThrow("RPC unavailable");
+    await expect(readPersonalTipHistory(f.scope, f.lock)).resolves.toHaveLength(1);
+    expect(f.getTransactionNoCache).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a cursor cycle before fetching bodies", async () => {
+    const f = indexed();
+    for (const [page, lastCursor] of ["A","B","A"].entries()) {
+      f.findTransactionsPaged.mockResolvedValueOnce({
+        transactions: Array.from({length: 100}, (_, i) => unrelated(page * 100 + i)), lastCursor,
+      });
+    }
+    await expect(readPersonalTipHistory(f.scope, f.lock)).rejects.toThrow(/pagination/);
+    expect(f.getTransactionNoCache).not.toHaveBeenCalled();
+  });
 });
 
 describe("personal tip recovery",()=>{

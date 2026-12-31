@@ -1,4 +1,7 @@
 "use client";
+import {useContext} from "react";
+import {QueryClientContext} from "@tanstack/react-query";
+import {invalidateCampaignReads} from "@/lib/revamp/campaign-read-cache";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ccc, ssri } from "@ckb-ccc/connector-react";
@@ -210,6 +213,7 @@ function readCurrentContributorResponse(signer: ccc.Signer, context: ReviewConte
 }
 
 export function useSubmissionReview(rawCampaignTypeId: string) {
+  const campaignCache = useContext(QueryClientContext);
   const campaignTypeId = rawCampaignTypeId.toLowerCase();
   const signer = ccc.useSigner();
   const {confirmationTarget, explorerBaseUrl} = usePendingTransactions();
@@ -440,6 +444,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
           : previous);
         if (confirmedAt) setApprovalTimes(previous => ({...previous, ...Object.fromEntries(pending.state.userTypeIds.map(id => [`${pending.state.questId}:${id.toLowerCase()}`, confirmedAt!]))}));
       }
+      invalidateCampaignReads(campaignCache, live.protocolCell.cellOutput.type?.hash(), {id: pending.campaignTypeId});
       setApproval({...pending.state, phase: "confirmed", confirmedAt, message: "Approval confirmed on-chain.",
         feedback: sameScope() ? {...viewer, result:"approved"} : undefined});
       pendingContext.current = null;
@@ -473,7 +478,7 @@ export function useSubmissionReview(rawCampaignTypeId: string) {
     } finally {
       if (confirmationWait.current === pending) confirmationWait.current = null;
     }
-  }, [confirmationTarget, dropQueue, refresh]);
+  }, [confirmationTarget, dropQueue, refresh, campaignCache]);
 
   const readActionContext = useCallback(async (
     queue: ReviewDataset, action: "approve" | "broadcast" | "export", isCurrent: () => boolean,

@@ -86,7 +86,7 @@ export function useAdminOverview(visible = true) {
   }
   const recordsQuery = useQuery({
     queryKey: [...key, "current-records"], enabled: whenNeeded(allowed), retry: shouldRetryDiscovery, staleTime: 30_000, refetchOnWindowFocus: true,
-    queryFn: context => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminCurrentSnapshot(scope!, signal); await guard(captured); return result;}, readSignal(context), 20_000),
+    queryFn: context => withProfileDeadline(async signal => {const captured = current.current; await guard(captured); const result = await readAdminCurrentSnapshot(scope!, signal, tabSession && !revision ? {cache: context.client, session: tabSession} : undefined); await guard(captured); return result;}, readSignal(context), 20_000),
   });
   const snapshot = allowed && !recordsQuery.error ? recordsQuery.data ?? null : null;
   // Key dependent reads by their actual inputs. Refreshing an unchanged

@@ -136,6 +136,43 @@ it("fails as ambiguous for two current User profiles in the latest block", async
   await expect(readProfileBadges(options)).rejects.toThrow("ambiguous");
 });
 
+function unrelatedPage(code: ccc.Hex, page: number) {
+  return Array.from({length: 100}, (_, i) =>
+    cell(code, ccc.hexFrom(ccc.numToBytes(page * 100 + i, 32)), hash("24")));
+}
+
+it("follows definitions and receiver indexes past 20 pages and coalesces simultaneous reads", async () => {
+  const {options, definitionQuery, userQuery} = fixture({claimed: true});
+  for (let page = 0; page < 20; page++) {
+    definitionQuery.mockResolvedValueOnce({cells: unrelatedPage(achievementCode, page), lastCursor: String(page)});
+    userQuery.mockResolvedValueOnce({cells: unrelatedPage(userCode, page), lastCursor: String(page)});
+  }
+  const results = await Promise.all([readProfileBadges(options), readProfileBadges(options)]);
+  for (const result of results) expect(result.badges[0]).toMatchObject({claimed: true, claimable: false});
+  expect(definitionQuery).toHaveBeenCalledTimes(21);
+  expect(userQuery).toHaveBeenCalledTimes(21);
+});
+
+it("rejects a cursor cycle even when all badge cells are distinct", async () => {
+  const {options, definitionQuery, userQuery} = fixture();
+  for (const [page, lastCursor] of ["A","B","A"].entries()) {
+    definitionQuery.mockResolvedValueOnce({cells: unrelatedPage(achievementCode, page), lastCursor});
+  }
+  await expect(readProfileBadges(options)).rejects.toThrow("did not finish");
+  expect(userQuery).not.toHaveBeenCalled();
+});
+
+it("stops a receiver scan after an account switch", async () => {
+  const {options, userQuery} = fixture({claimed: true});
+  let current = true;
+  userQuery.mockImplementationOnce(async () => {
+    current = false;
+    return {cells: unrelatedPage(userCode, 0), lastCursor: "next"};
+  });
+  await expect(readProfileBadges({...options, isCurrent: () => current})).rejects.toThrow("wallet or protocol changed");
+  expect(userQuery).toHaveBeenCalledTimes(1);
+});
+
 it("does not publish receiver status after repeated or nonterminal pagination", async () => {
   const { options, user, userQuery } = fixture({ claimed: true });
   userQuery.mockResolvedValue({ cells: [user, user], lastCursor: "done" });

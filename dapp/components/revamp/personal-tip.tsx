@@ -1,4 +1,5 @@
 "use client";
+import {personalTipHistoryKey, publicTippingKey} from "@/lib/revamp/public-read-keys";
 import {type RefObject,useEffect,useRef,useState,useSyncExternalStore} from "react";
 import {useQuery,useQueryClient} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
@@ -75,11 +76,11 @@ function ProposalReceipt({scope,recipient,sender,receipt,amount,onClose}:Pick<Di
  sender:string;receipt:PersonalTipReceipt;amount:string;
 }){
  const {memo,transactionHash}=receipt;
- const key=["revamp-public-tipping",scope.network,scope.protocolHash,scope.protocolCell?.outPoint?.txHash];
+ const key=publicTippingKey(scope);
  const person=useCachedTipData<Map<string,PublicContributor>>([...key,"people"])?.get(memo.sender);
  // usePublicTipping refreshes the canonical history after confirmation. A receipt
  // alone has no block timestamp, so never substitute the time of this click.
- const history=useCachedTipData<PersonalTipEvent[]>([...key,"personal",memo.recipient,memo.proposalId]);
+ const history=useCachedTipData<PersonalTipEvent[]>(personalTipHistoryKey(scope, memo.recipient));
  const event=history?.find(entry=>entry.transactionHash===transactionHash&&entry.memo.proposalId===memo.proposalId&&entry.memo.sender===memo.sender&&entry.memo.recipient===memo.recipient);
  return <PersonalTipReceiptView
   title={receiptTitle} amount={amount} network={scope.network} transactionHash={transactionHash}
@@ -161,7 +162,10 @@ function TipDialog({scope,recipient,proposalId,proposalUnavailable,onClose,onCon
    onConfirmed?.();
   }
   else{setPrepared(null);setNotice("Previous transaction confirmed. You can now review a new payment.");}
-  void queries.invalidateQueries({predicate:q=>["profile-personal-tips","public-tip-pool-history","personal-tip-balance"].includes(String(q.queryKey[0]))&&q.queryKey[1]===scope.network&&q.queryKey[2]===scope.protocolHash||q.queryKey[0]==="revamp-public-tipping"&&q.queryKey[1]===scope.network&&q.queryKey[2]===scope.protocolHash&&["personal","pool"].includes(String(q.queryKey[4]))});
+  void queries.invalidateQueries({predicate: ({queryKey: [root, network, protocol, , part]}) =>
+    network === scope.network && protocol === scope.protocolHash &&
+    (root === "profile-personal-tips" || root === "public-tip-pool-history" || root === "personal-tip-balance" ||
+      (root === "revamp-public-tipping" && part === "pool"))});
  }
  async function submit(savedReceipt:PersonalTipReceipt){
   if(!signer)return;

@@ -5,6 +5,7 @@ import { ccc } from "@ckb-ccc/connector-react";
 import { ProtocolData } from "ssri-ckboost/types";
 import { readHeaderPointsBalance, useHeaderAccount, type HeaderAccountScope } from "../use-header-account";
 import { AdminTabSession } from "../admin-tab-session";
+import { walletProfileIdentityKey } from "../wallet-profile-cache";
 
 jest.mock("next/navigation", () => ({usePathname: () => "/revamp/admin"}));
 jest.mock("@ckb-ccc/connector-react", () => ({ccc: {
@@ -59,9 +60,61 @@ function mount(scope: HeaderAccountScope = {protocolCell: protocol()}) {
   return renderHook(input => useHeaderAccount(input), {initialProps: scope, wrapper: ({children}: {children: ReactNode}) => <QueryClientProvider client={queries}>{children}</QueryClientProvider>});
 }
 beforeEach(() => {jest.clearAllMocks();jest.spyOn(ProtocolData,"decode").mockImplementation(raw=>JSON.parse(String(raw)));});
-afterEach(() => {clients.splice(0).forEach(query => query.clear());});
+afterEach(() => {clients.splice(0).forEach(query => query.clear()); jest.restoreAllMocks();});
 
 describe("lean header account", () => {
+  it("uses the homepage identity in the menu but always refetches an explicit verification check", async () => {
+    jest.replaceProperty(process, "env", {...process.env, NEXT_PUBLIC_CKBOOST_ISOLATED_QA:"1"});
+    const owner = wallet(), rpc = client();
+    const current = Object.assign(protocol(), {outPoint: {txHash:hash("1"), index:0n}});
+    connected(owner.signer, rpc);
+    mockClaims.mockResolvedValue({cells:[]});
+    const queries = new QueryClient();
+    clients.push(queries);
+    const key = walletProfileIdentityKey(owner.signer, rpc, current, ownerA);
+    queries.setQueryData(key, {lockHash:ownerA, displayName:"Home", verifiedTelegram:false});
+    const {result} = renderHook(() => useHeaderAccount({protocolCell:current}, true), {
+      wrapper: ({children}) => <QueryClientProvider client={queries}>{children}</QueryClientProvider>,
+    });
+    await waitFor(() => expect(result.current.profileName).toBe("Home"));
+    expect(mockIdentity).not.toHaveBeenCalled();
+    expect(result.current.verified).toBe(false);
+    await act(async () => {await result.current.refreshVerification!();});
+    await waitFor(() => expect(result.current.verified).toBe(true));
+    expect(mockIdentity).toHaveBeenCalledTimes(1);
+    expect(queries.getQueryData(key)).toMatchObject({displayName:"Contributor", verifiedTelegram:true});
+  });
+
+  it.each([["1", "verification"], ["0", true]] as const)(
+    "keeps verification and non-QA reads separate (QA %s, details %s)", async (flag, mode) => {
+      jest.replaceProperty(process, "env", {...process.env, NEXT_PUBLIC_CKBOOST_ISOLATED_QA:flag});
+      const owner = wallet(), rpc = client();
+      const current = Object.assign(protocol(), {outPoint: {txHash:hash("1"), index:0n}});
+      connected(owner.signer, rpc);
+      mockClaims.mockResolvedValue({cells:[]});
+      const queries = new QueryClient();
+      clients.push(queries);
+      const key = walletProfileIdentityKey(owner.signer, rpc, current, ownerA);
+      queries.setQueryData(key, {lockHash:ownerA, displayName:"Home", verifiedTelegram:false});
+      const {result} = renderHook(() => useHeaderAccount({protocolCell:current}, mode), {
+        wrapper: ({children}) => <QueryClientProvider client={queries}>{children}</QueryClientProvider>,
+      });
+      await waitFor(() => expect(result.current.profileName).toBe("Contributor"));
+      expect(mockIdentity).toHaveBeenCalledTimes(1);
+      expect(queries.getQueryData(key)).toMatchObject({displayName:"Home"});
+    },
+  );
+
+  it("never shares a profile across accounts, clients, signers or protocol revisions", () => {
+    const owner = wallet(), rpc = client();
+    const cell = (i: bigint) => Object.assign(protocol(), {outPoint: {txHash:hash("1"), index:i}});
+    const key = walletProfileIdentityKey(owner.signer, rpc, cell(0n), ownerA);
+    expect(walletProfileIdentityKey(owner.signer, rpc, cell(0n), ownerA)).toEqual(key);
+    expect(walletProfileIdentityKey(owner.signer, rpc, cell(0n), ownerB)).not.toEqual(key);
+    expect(walletProfileIdentityKey(owner.signer, client(), cell(0n), ownerA)).not.toEqual(key);
+    expect(walletProfileIdentityKey(wallet().signer, rpc, cell(0n), ownerA)).not.toEqual(key);
+    expect(walletProfileIdentityKey(owner.signer, rpc, cell(1n), ownerA)).not.toEqual(key);
+  });
   it("keeps the first header frame across admin tabs only for the same protocol and wallet session", async () => {
     const first = wallet(), second = wallet(ownerB, "walletbbbb");
     const rpc = client([points(5n), points(8n, ownerB)]);

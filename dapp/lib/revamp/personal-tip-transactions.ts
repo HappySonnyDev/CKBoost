@@ -1,6 +1,8 @@
 import {ccc,udt,ssri} from "@ckb-ccc/connector-react";
 import {ConnectedTypeID,TippingData} from "ssri-ckboost/types";
 import {getIsolatedRuntime} from "@/lib/ckb/isolated-runtime.mjs";
+import {readTipHistoryIndex} from "./tip-history-index";
+import {makeHistoryCheckpoint, verifiedHistoryPrefix, type HistoryCheckpoint} from "./history-checkpoint";
 import {reviewedQaDeploymentReaders} from "./reviewed-qa-deployment";
 import {udtRegistry} from "@/lib/services/udt-registry";
 import {assertAdminQaScope} from "./admin-campaigns-approval";
@@ -220,32 +222,71 @@ async function verifyTipWithInputs(scope:ProfileReadScope,tx:ccc.Transaction,mem
 }
 export interface PersonalTipEvent {id:string;memo:PersonalTipMemo;at:number;transactionHash:ccc.Hex}
 
-export async function readPersonalTipHistory(scope:ProfileReadScope,lock:ccc.Script,signal?:AbortSignal):Promise<PersonalTipEvent[]>{
- const events:PersonalTipEvent[]=[],seen=new Set<string>();let cursor:string|undefined;
- const deployments=reviewedQaDeploymentReaders(scope,signal);
- const cancelled=()=>{if(signal?.aborted)throw new DOMException("Read cancelled","AbortError");};
- for(let page=0;page<20;page++){
-  cancelled();const rows=await withProfileDeadline(()=>scope.client.findTransactionsPaged({script:lock,scriptType:"lock",scriptSearchMode:"exact",groupByTransaction:true},"desc",100,cursor),signal,20000);
-  const fresh=rows.transactions.filter(row=>{if(seen.has(row.txHash))return false;seen.add(row.txHash);return true;});let next=0,failure:unknown=null;
-  await Promise.all(Array.from({length:Math.min(4,fresh.length)},async()=>{while(next<fresh.length&&!failure){const row=fresh[next++];try{
-   cancelled();
-   const deployment=deployments.get(row.txHash);
-   if(deployment){await deployment();continue;}
-   const parent=await withProfileDeadline(()=>scope.client.getTransactionNoCache(row.txHash),signal,20000);if(parent?.status!=="committed"||parent.blockNumber==null||parent.transaction.hash()!==row.txHash)throw new Error("Personal tip history has an unconfirmed parent.");const tx=parent.transaction;
-   for(const witness of tx.witnesses.slice(tx.inputs.length)){
-    let text:string;try{text=new TextDecoder().decode(ccc.bytesFrom(witness));}catch{continue;}
-    if(!text.startsWith(PREFIX))continue;
-    let memo:PersonalTipMemo;try{memo=JSON.parse(text.slice(PREFIX.length));}catch{continue;}
-    if(!validPersonalTipMemo(memo)||memo.protocolHash!==scope.protocolHash||(memo.sender!==lock.hash()&&memo.recipient!==lock.hash()))continue;
-    if(!await verifyTipWithInputs(scope,tx,memo,async()=>{
-     const inputHashes=new Set(tx.inputs.map(input=>input.previousOutput.txHash));
-     const knownParents=[...deployments].filter(([hash])=>inputHashes.has(hash));
-     const verifiedParents=await Promise.all(knownParents.map(async ([,read])=>(await read()).transaction));
-     return readProtocolTipTransactionInputs(scope,tx,signal,verifiedParents);
-    }))continue;
-    const header=await withProfileDeadline(()=>scope.client.getHeaderByNumberNoCache(parent.blockNumber!),signal,20000);if(!header||header.hash!==parent.blockHash)throw new Error("Personal tip history is no longer canonical.");events.push({id:`${row.txHash}:${memo.assetId}`,memo,at:Number(header.timestamp),transactionHash:row.txHash});
-   }
-  }catch(error){failure=error;throw error;}}}));
-  if(rows.transactions.length<100)return events.sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));if(!rows.lastCursor||rows.lastCursor===cursor)throw new Error("Personal tip history pagination did not complete.");cursor=rows.lastCursor;
- }throw new Error("Personal tip history exceeds the current complete-read limit.");
+// A display-only checkpoint. Revalidate both the canonical block and *all*
+// indexed positions on refresh, including those that had no tip witness.
+// Retain a few recent wallets per client, never raw transactions or inputs.
+type PersonalTipSnapshot = {checkpoint: HistoryCheckpoint; events: PersonalTipEvent[]};
+const recentHistory = new WeakMap<ccc.Client, Map<string, PersonalTipSnapshot>>();
+
+export async function readPersonalTipHistory(
+  scope: ProfileReadScope, lock: ccc.Script, signal?: AbortSignal,
+): Promise<PersonalTipEvent[]> {
+  const {client, protocolCell} = scope, wallet = lock.hash();
+  const key = [scope.network, scope.protocolHash, protocolCell.outPoint.txHash, protocolCell.outPoint.index, wallet].join(":");
+  const snapshots = recentHistory.get(client) ?? new Map<string, PersonalTipSnapshot>();
+  recentHistory.set(client, snapshots);
+  const previous = snapshots.get(key);
+  const anchor = await withProfileDeadline(() => client.getTipHeader(), signal);
+  const entries = await readTipHistoryIndex(client, lock, anchor.number, signal);
+  const prefix = previous && await withProfileDeadline(
+    active => verifiedHistoryPrefix(previous.checkpoint, client, anchor, entries, active), signal,
+  );
+  const events: PersonalTipEvent[] = previous && prefix ? [...previous.events] : [];
+  const deployments = reviewedQaDeploymentReaders(scope, signal);
+
+  async function inspect(hash: ccc.Hex, block: bigint) {
+    const deployment = deployments.get(hash);
+    if (deployment) {
+      if ((await deployment()).blockNumber !== block) throw new Error("Tip history deployment height changed.");
+      return;
+    }
+    const parent = await withProfileDeadline(() => client.getTransactionNoCache(hash), signal);
+    if (parent?.status !== "committed" || parent.blockNumber !== block || parent.transaction.hash() !== hash)
+      throw new Error("Personal tip history has an unconfirmed parent.");
+    const tx = parent.transaction;
+    for (const witness of tx.witnesses.slice(tx.inputs.length)) {
+      let text: string;
+      try { text = new TextDecoder().decode(ccc.bytesFrom(witness)); } catch { continue; }
+      if (!text.startsWith(PREFIX)) continue;
+      let memo: PersonalTipMemo;
+      try { memo = JSON.parse(text.slice(PREFIX.length)); } catch { continue; }
+      if (!validPersonalTipMemo(memo) || memo.protocolHash !== scope.protocolHash ||
+          (memo.sender !== wallet && memo.recipient !== wallet)) continue;
+      if (!await verifyTipWithInputs(scope, tx, memo, async () => {
+        const inputHashes = new Set(tx.inputs.map(input => input.previousOutput.txHash));
+        const knownParents = [...deployments].filter(([id]) => inputHashes.has(id));
+        const verifiedParents = await Promise.all(knownParents.map(async ([, read]) => (await read()).transaction));
+        return readProtocolTipTransactionInputs(scope, tx, signal, verifiedParents);
+      })) continue;
+      const header = await withProfileDeadline(() => client.getHeaderByNumberNoCache(block), signal);
+      if (!header || header.hash !== parent.blockHash) throw new Error("Personal tip history is no longer canonical.");
+      events.push({id: `${hash}:${memo.assetId}`, memo, at: Number(header.timestamp), transactionHash: hash});
+    }
+  }
+
+  // Bound concurrent RPCs, not the number of transactions an account may have.
+  let next = prefix?.length ?? 0, failed = false;
+  await Promise.all(Array.from({length: Math.min(4, entries.length - next)}, async () => {
+    while (next < entries.length && !failed) {
+      const [hash, block] = entries[next++];
+      try { await inspect(hash, block); } catch (error) { failed = true; throw error; }
+    }
+  }));
+  const closing = await withProfileDeadline(() => client.getHeaderByNumberNoCache(anchor.number), signal);
+  if (!closing || closing.hash !== anchor.hash) throw new Error("Personal tip history is no longer canonical.");
+  events.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
+  snapshots.delete(key);
+  snapshots.set(key, {checkpoint: makeHistoryCheckpoint(anchor, entries), events});
+  if (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value!);
+  return events;
 }

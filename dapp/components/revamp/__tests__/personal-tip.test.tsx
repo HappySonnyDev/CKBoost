@@ -1,3 +1,4 @@
+import {personalTipHistoryKey, publicTippingKey} from "@/lib/revamp/public-read-keys";
 import "@testing-library/jest-dom";
 import {ccc} from "@ckb-ccc/connector-react";
 import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
@@ -332,9 +333,9 @@ test.each([true,false])("confirmed proposal tips show the correct asset and only
   const proposal=userHash("a");
   const f=fixture({proposal,token,phase:"broadcast-attempted"});
   const {scope,receipt}=f;
-  const key=["revamp-public-tipping",scope.network,scope.protocolHash,scope.protocolCell.outPoint.txHash];
+  const key=publicTippingKey(scope);
   f.client.setQueryData([...key,"people"],new Map([[receipt.memo.sender,{name:"Test sender",address:mockAccount.address}]]));
-  f.client.setQueryData([...key,"personal",receipt.memo.recipient,proposal],[{
+  f.client.setQueryData(personalTipHistoryKey(scope, receipt.memo.recipient),[{
     transactionHash:token?receipt.transactionHash:userHash("f"),memo:receipt.memo,at:new Date(2026,11,8,14,2).getTime(),
   }]);
   render(f.modal(f.original,proposal));
@@ -350,7 +351,7 @@ test.each([true,false])("confirmed proposal tips show the correct asset and only
   expect(screen.getByText("Alice")).toBeInTheDocument();
   expect(screen.getByText(token?/Dec 8 · 14:02 \(UTC[+-]/:"Unavailable")).toBeInTheDocument();
   if(!token){
-    act(()=>{f.client.setQueryData([...key,"personal",receipt.memo.recipient,proposal],[{
+    act(()=>{f.client.setQueryData(personalTipHistoryKey(scope, receipt.memo.recipient),[{
       transactionHash:receipt.transactionHash,memo:receipt.memo,at:new Date(2026,11,8,15,30).getTime(),
     }]);});
     expect(await screen.findByText(/Dec 8 · 15:30 \(UTC[+-]/)).toBeInTheDocument();
@@ -477,7 +478,7 @@ test.each([
 
 test.each([[false,"100 CKB"],[true,"3 QAUDT"]] as const)("profile closes only on verified success and refreshes the matching history (%s)",async(token,amount)=>{
   const f=fixture({token,phase:"broadcast-attempted"});
-  const history=["profile-personal-tips",f.scope.network,f.scope.protocolHash,f.original.lockHash];
+  const history=personalTipHistoryKey(f.scope, f.original.lockHash);
   const unrelated=[history[0],history[1],userHash("3"),history[3]];
   f.client.setQueryData(history,[]);
   f.client.setQueryData(unrelated,[]);

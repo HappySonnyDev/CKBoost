@@ -4,11 +4,11 @@ import {personalTipAssets} from "./personal-tip-transactions";
 import type {ProfileReadScope} from "./profile-model";
 import {makeHistoryCheckpoint, verifiedHistoryPrefix, type HistoryCheckpoint} from "./history-checkpoint";
 import {REWARD_QA_PROTOCOL} from "./reward-qa-scope";
+import {readTipHistoryIndex, type TipHistoryEntry} from "./tip-history-index";
 export interface TipPoolHistoryPoint {
   at: number;
   balances: Record<string, bigint>;
 }
-type PoolEntry = [ccc.Hex, bigint, bigint];
 interface TipPoolCheckpoint extends HistoryCheckpoint {
   pool: ccc.Hex;
   assets: string[];
@@ -17,7 +17,7 @@ interface TipPoolCheckpoint extends HistoryCheckpoint {
 
 async function restoreTipPool(
   checkpoint:TipPoolCheckpoint | undefined, scope:ProfileReadScope, pool:ccc.Hex, assets:string[],
-  anchor:ccc.ClientBlockHeader, entries:PoolEntry[], signal?:AbortSignal,
+  anchor:ccc.ClientBlockHeader, entries:TipHistoryEntry[], signal?:AbortSignal,
 ) {
   if (!checkpoint || scope.network!=="testnet" || scope.client.addressPrefix!=="ckt" ||
       scope.protocolHash!==REWARD_QA_PROTOCOL || scope.protocolCell.cellOutput.type?.hash()!==REWARD_QA_PROTOCOL ||
@@ -80,41 +80,7 @@ async function loadTipPoolHistory(scope:ProfileReadScope, signal?:AbortSignal, c
   const anchor = await client.getHeaderByNumberNoCache(height);
   if (!anchor?.hash || anchor.number !== height)
     throw new Error("Pool history anchor unavailable. Refresh the chart.");
-  const indexed = new Map<ccc.Hex, {height: bigint; index: bigint}>();
-  let cursor: string | undefined,
-    complete = false;
-  for (let p = 0; p < 30; p++) {
-    checkActive();
-    const page = await client.findTransactionsPaged(
-      {
-        script: lock,
-        scriptType: "lock",
-        scriptSearchMode: "exact",
-        groupByTransaction: true,
-        filter: {blockRange: [0, height + 1n]},
-      },
-      "asc",
-      100,
-      cursor
-    );
-    for (const tx of page.transactions) {
-      const block = ccc.numFrom(tx.blockNumber);
-      if (block > height) throw new Error("Pool history is outside the confirmed block range.");
-      indexed.set(tx.txHash, {height: block, index: ccc.numFrom(tx.txIndex)});
-    }
-    if (indexed.size > 3000) throw new Error("Pool history exceeds the complete-read limit.");
-    if (page.transactions.length < 100) {
-      complete = true;
-      break;
-    }
-    if (!page.lastCursor || page.lastCursor === cursor)
-      throw new Error("Pool history pagination is incomplete.");
-    cursor = page.lastCursor;
-  }
-  if (!complete) throw new Error("Pool history is incomplete.");
-  const entries = [...indexed].sort((a, b) =>
-    a[1].height === b[1].height ? Number(a[1].index - b[1].index) : a[1].height < b[1].height ? -1 : 1
-  ).map(([hash,position]):PoolEntry=>[hash,position.height,position.index]);
+  const entries = await readTipHistoryIndex(client, lock, height, signal);
   const assetIds=assets.map(asset=>asset.id);
   const series=await restoreTipPool(checkpoint,scope,lock.hash(),assetIds,anchor,entries,signal);
   const balances: Record<string,bigint> = series.length ? {...series.at(-1)!.balances} :

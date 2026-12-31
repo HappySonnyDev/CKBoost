@@ -59,7 +59,7 @@ function App() {
   const content = <Boundary key={path}><Suspense fallback={<div className="qa-missing"><LoadingSkeleton label="Loading Testnet QA…" lines={3}/></div>}><Page/></Suspense></Boundary>;
   if (path === "/revamp") return <DiscoveryProvider>{content}</DiscoveryProvider>;
   if (path === "/revamp/leaderboard" || path === "/revamp/tipping") return content;
-  return <ProtocolProvider readMode="current">
+  return <ProtocolProvider readMode="current" reusePublicProtocol={path === "/revamp/profile"}>
     {ADMIN_NAVIGATION.some(tab => tab.href === path) ? <AdminListSession>{content}</AdminListSession> : content}
   </ProtocolProvider>;
 }

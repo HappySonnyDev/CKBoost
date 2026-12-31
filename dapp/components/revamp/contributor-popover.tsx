@@ -20,9 +20,19 @@ export function ContributorPopover({person,name,letters,metrics,onTip,own}:{
  person:PublicContributor; name:string; letters:string; metrics?:LeaderboardRow; onTip?:(p:PublicContributor)=>void; own:boolean;
 }){
  const board=usePublicLeaderboard("all"),scope=useMemo(()=>board.scope?makeProfileReadScope(board.scope.client,board.scope.protocolCell,ccc.Address.fromScript(person.lock,board.scope.client),board.scope.network):null,[board.scope,person.lock]);
- const facts=useQuery({queryKey:["contributor-popover",scope?.protocolHash,person.lockHash,scope?.protocolCell.outPoint.txHash],enabled:Boolean(scope),retry:false,staleTime:60_000,refetchOnWindowFocus:false,queryFn:({signal})=>withProfileDeadline(async()=>{
-  const identity=await readProfileIdentity(scope!,signal);const [campaigns,badges]=await Promise.all([readProfileCampaigns(scope!,identity,signal),readProfileBadges({client:scope!.client,protocolCell:scope!.protocolCell,identity,isCurrent:()=>!signal.aborted})]);return {role:profileRoleLabel(scope!,campaigns.reviewerAssigned),badges:badges.badges.filter(b=>b.claimed)};
- },signal,60_000)});
+ const facts=useQuery({
+  queryKey:["contributor-popover",scope?.protocolHash,scope?.network,person.lockHash,
+    scope?.protocolCell.outPoint.txHash,scope?.protocolCell.outPoint.index?.toString()],
+  enabled:Boolean(scope),retry:false,staleTime:60_000,refetchOnWindowFocus:false,
+  queryFn:({signal,client:queryClient})=>withProfileDeadline(async active=>{
+   const identity=await readProfileIdentity(scope!,active);
+   const [campaigns,badges]=await Promise.all([
+    readProfileCampaigns({...scope!,campaignCache:queryClient},identity,active,"public"),
+    readProfileBadges({client:scope!.client,protocolCell:scope!.protocolCell,identity,isCurrent:()=>!active.aborted}),
+   ]);
+   return {role:profileRoleLabel(scope!,campaigns.reviewerAssigned),badges:badges.badges.filter(b=>b.claimed)};
+  },signal,60_000),
+ });
  const score=metrics??board.allRows?.find(r=>r.lockHash===person.lockHash);
  return <>
   <div className={styles.popoverHeader}>

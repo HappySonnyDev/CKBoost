@@ -2,6 +2,7 @@
 
 import {useEffect, useEffectEvent, useRef, useState} from "react";
 import {useQueryClient} from "@tanstack/react-query";
+import {walletProfileIdentityKey} from "@/lib/revamp/wallet-profile-cache";
 import {ccc} from "@ckb-ccc/connector-react";
 import {getLatestDisplayName} from "@/lib/profile/profile-data";
 import {avatarUrl, isPhoto} from "@/lib/profile/avatar";
@@ -48,6 +49,7 @@ function feedback(error: unknown) {
 // always reopen it, including after a dismissal or a switch to the co-signer.
 export function HomeOnboarding({actor, protocol}: {actor: string; protocol: ccc.Cell}) {
   const signer = ccc.useSigner();
+  const cache = useQueryClient();
   const [identity, setIdentity] = useState<ProfileIdentity>();
   useEffect(() => {
     if (!signer || !qaNameEnabled(location.host) || protocol.cellOutput.type?.hash() !== QA_ACHIEVEMENTS_PROTOCOL) return;
@@ -58,10 +60,14 @@ export function HomeOnboarding({actor, protocol}: {actor: string; protocol: ccc.
       if (address.script.hash() !== actor || signer.client.addressPrefix !== "ckt") return;
       const scope = makeProfileReadScope(signer.client, protocol, address, "testnet");
       const data = await readProfileIdentity(scope, active);
-      if (!active.aborted && data.lockHash === actor) setIdentity(data);
+      if (active.aborted || data.lockHash !== actor) return;
+      // Always check onboarding against the chain. Let the menu and My profile
+      // reuse this successful read only after resolving their own wallet.
+      cache.setQueryData(walletProfileIdentityKey(signer, signer.client, protocol, actor), data);
+      setIdentity(data);
     }, signal).catch(() => { /* Keep campaign discovery usable. My profile has retry UI. */ });
     return () => controller.abort();
-  }, [signer, actor, protocol]);
+  }, [signer, actor, protocol, cache]);
   return identity && identity.lockHash === actor ? <QaOnboarding identity={identity} home /> : null;
 }
 
@@ -209,7 +215,7 @@ export function QaOnboarding({identity, home, editing, dismiss, avatarOnly}: {
             if (networkOrSession !== "testnet") return false;
             return (root === "public-contributor" && subject === current.lockHash && section === "identity") ||
               (root === "revamp-public-tipping" && part === "people") ||
-              (root === "revamp-public-leaderboard" && section === "history");
+              (root === "revamp-public-leaderboard" && (section === "history" || section === "mints"));
           }});
           return;
         }

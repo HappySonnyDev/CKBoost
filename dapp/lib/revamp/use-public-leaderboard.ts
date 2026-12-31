@@ -1,4 +1,6 @@
 "use client";
+import {publicLeaderboardKey, publicTippingKey} from "./public-read-keys";
+import {seedApprovedCampaigns} from "./campaign-read-cache";
 import {ccc} from "@ckb-ccc/connector-react";
 import {useQuery, useQueryClient} from "@tanstack/react-query";
 import {usePublicProtocol} from "./use-public-protocol";
@@ -9,18 +11,32 @@ import {buildLeaderboardRows,readLeaderboardEvidence,readPublicContributors,type
 
 export function usePublicLeaderboard(periodId:string){
   const protocol=usePublicProtocol(),scope=protocol.scope;
-  const key=["revamp-public-leaderboard",scope?.network,scope?.protocolHash,scope?.protocolCell.outPoint.txHash,scope?.protocolCell.outPoint.index.toString()];
+  const key=publicLeaderboardKey(scope);
   // The scan belongs to this public protocol snapshot. Keep the bounded read
   // alive across tab changes so a second visit can join the original request.
   const evidence=useQuery({
     queryKey:[...key,"history"],enabled:Boolean(scope),retry:false,staleTime:60_000,refetchOnWindowFocus:false,
-    queryFn:()=>withProfileDeadline(active=>readLeaderboardEvidence(scope!,active),undefined,120_000),
+    queryFn:({client,queryKey})=>{
+      const started = Date.now();
+      const query = client.getQueryCache().find({queryKey, exact:true});
+      const request = query?.promise;
+      return withProfileDeadline(active=>readLeaderboardEvidence(scope!,active,(cells,people)=>{
+        // A cancelled or superseded proof must not warm other pages.
+        if (query?.state.fetchStatus !== "fetching" || query.promise !== request || query.state.isInvalidated) return;
+        seedApprovedCampaigns(client,scope!,cells,started);
+        const peopleKey = [...publicTippingKey(scope),"people"];
+        const previous = client.getQueryState(peopleKey);
+        if (!previous?.isInvalidated && (previous?.dataUpdatedAt ?? 0) < started) {
+          client.setQueryData(peopleKey,people,{updatedAt:started});
+        }
+      }),undefined,120_000);
+    },
   });
   const allTime = periodId === "all";
   // The optional period menu should not compete with the initial rankings
   // for the same RPC connection. Direct period links still read immediately.
   const registry=useQuery({
-    queryKey:["revamp-public-tipping",scope?.network,scope?.protocolHash,scope?.protocolCell.outPoint.txHash,"registry"],
+    queryKey:[...publicTippingKey(scope),"registry"],
     enabled:Boolean(scope && (!allTime || !evidence.isPending)),retry:false,staleTime:30_000,refetchOnWindowFocus:false,
     queryFn:()=>withProfileDeadline(active=>readProtocolAdminRegistry(scope!,active),undefined,120_000),
   });
@@ -59,7 +75,7 @@ export function usePublicLeaderboard(periodId:string){
   // A published ranking has its own verified snapshot. Resolving names must
   // not depend on scanning the entire mint history for all-time metrics.
   const people = useQuery({
-    queryKey: ["revamp-public-tipping", scope?.network, scope?.protocolHash, scope?.protocolCell.outPoint.txHash, "people"],
+    queryKey: [...publicTippingKey(scope), "people"],
     enabled: Boolean(scope && period && !evidence.data && (checkingSettlement || finalPreview)),
     retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
     queryFn: ({signal}) => readPublicContributors(scope!, signal),

@@ -4,8 +4,10 @@ import { getLatestDisplayName, getLatestProfileAvatar } from "@/lib/profile/prof
 import { extractIdentityDisplayName } from "@/lib/utils/identity";
 import { verifyCampaignOwnership } from "./campaign-permissions";
 import { decodeCampaignReviewers, REVIEWER_ACCESS_MARKER, REVIEWER_QA_PROTOCOL } from "./reviewer-access";
-import { discoveryCampaignId, readDiscoveryCampaignBatch, readDiscoveryCampaignExact } from "./discovery-cells";
-import { coalesceDiscoveryRead, discoveryAbortError, DiscoveryTimeoutError, loadDiscoveryCampaigns, runDiscoveryRequest } from "./discovery-loader";
+import type {QueryClient} from "@tanstack/react-query";
+import { discoveryCampaignId } from "./discovery-cells";
+import {campaignKey, readCampaignList} from "./campaign-read-cache";
+import { coalesceDiscoveryRead, discoveryAbortError, DiscoveryTimeoutError, runDiscoveryRequest } from "./discovery-loader";
 
 export interface ProfileResource<T> { data: T | null; loading: boolean; error: string | null }
 export interface ProfileCampaignRow { id: string; title: string; questsSubmitted: number | null; pointsEarned: bigint | null }
@@ -28,8 +30,6 @@ export interface ProfileReadScope {
   protocolHash: ccc.Hex; walletLock: ccc.Script; lockHash: ccc.Hex; address: string; network: "mainnet" | "testnet";
 }
 export const PROFILE_PAGE_SIZE = 100;
-export const PROFILE_MAX_PAGES = 20;
-export const PROFILE_MAX_CAMPAIGNS = 300;
 const hashPattern = /^0x[0-9a-f]{64}$/i;
 const hash = (value: unknown): ccc.Hex => {
   const result = typeof value === "string" ? value : ccc.hexFrom(value as ccc.BytesLike);
@@ -84,11 +84,17 @@ function request<T>(scope: ProfileReadScope, key: string, read: () => Promise<T>
     throw error;
   }), { signal });
 }
-/** Bounded, terminal pagination: never report a partial wallet balance/count as complete. */
+/** Follow the indexer to its terminal page. Deadlines, cancellation and repeated
+ * cursors guard the read without imposing a maximum account size. */
 export async function readProfilePages(scope: ProfileReadScope, search: Parameters<ccc.Client["findCellsPaged"]>[0], key: string, signal?: AbortSignal): Promise<ccc.Cell[]> {
   const rows: ccc.Cell[] = [], seen = new Set<string>();
   let after: string | undefined;
-  for (let page = 0; page < PROFILE_MAX_PAGES; page++) {
+  const cursors = new Set<string>();
+  const started = Date.now();
+  while (true) {
+    // Standalone callers such as a public contributor view may not have an
+    // enclosing deadline. Bound a runaway RPC even with advancing cursors.
+    if (Date.now() - started > 120_000) throw profileTimeout();
     const cursor = after;
     const result = await request(scope, `${key}:${cursor ?? "first"}`, () => scope.client.findCellsPaged(search, "asc", PROFILE_PAGE_SIZE, cursor), signal);
     if (signal?.aborted) throw discoveryAbortError();
@@ -98,10 +104,10 @@ export async function readProfilePages(scope: ProfileReadScope, search: Paramete
       seen.add(id); rows.push(cell);
     }
     if (result.cells.length < PROFILE_PAGE_SIZE) return rows;
-    if (!result.lastCursor || result.lastCursor === after) throw new Error("The indexer did not finish the profile query. Retry the query.");
+    if (!result.lastCursor || cursors.has(result.lastCursor)) throw new Error("The indexer did not finish the profile query. Retry the query.");
+    cursors.add(result.lastCursor);
     after = result.lastCursor;
   }
-  throw new Error("This profile exceeds the current query limit. Counts and balances are unavailable.");
 }
 function connected(cell: ccc.Cell, code: ccc.Hex, protocolHash: ccc.Hex): {type_id: ccc.Hex} | null {
   const type = cell.cellOutput.type;
@@ -150,6 +156,10 @@ export async function readProfilePoints(scope: ProfileReadScope, signal?: AbortS
     return total + ccc.numLeFromBytes(bytes.slice(0, 16));
   }, 0n);
 }
+class InvalidProfileCampaign extends Error {
+  constructor(readonly campaignId: string, message: string) { super(message); }
+}
+
 export function buildProfileCampaignData(scope: ProfileReadScope, identity: ProfileIdentity, cells: readonly ccc.Cell[]): ProfileCampaignData {
   const code = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash);
   const submissions = new Map<string, {campaign: string; quest: number; timestamp: number | null}>();
@@ -162,11 +172,14 @@ export function buildProfileCampaignData(scope: ProfileReadScope, identity: Prof
   const participated: ProfileCampaignRow[] = [], created: ProfileCampaignData["created"] = [], activities: ProfileActivityRow[] = [];
   let reviewerAssigned = false, approvedPoints = 0n;
   const seen = new Set<string>();
+  const matched = new Set<string>();
   for (const cell of cells) {
     const id = discoveryCampaignId(cell, {protocolTypeHash: scope.protocolHash, campaignCodeHash: code});
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const data = CampaignData.decode(cell.outputData);
+    let data: ReturnType<typeof CampaignData.decode>;
+    try { data = CampaignData.decode(cell.outputData); }
+    catch { throw new InvalidProfileCampaign(id, "A campaign record could not be decoded."); }
     const title = data.metadata.title || "Untitled campaign";
     reviewerAssigned ||= hasReviewerAssignment(scope, data.staff_lock_hash_vec);
     const ownership = verifyCampaignOwnership({campaignTypeId: id, protocolTypeHash: scope.protocolHash, campaignTypeCodeHash: code,
@@ -179,6 +192,7 @@ export function buildProfileCampaignData(scope: ProfileReadScope, identity: Prof
       const accepted = Boolean(identity.userTypeId && quest.accepted_submission_user_type_ids.some(value => hash(value) === identity.userTypeId));
       if (record) {
         submitted++;
+        matched.add(`${id}:${questId}`);
         activities.push({id: `${id}:${questId}`, campaignId: id, campaignTitle: title, questId, questTitle: quest.metadata.title,
           submittedAt: record.timestamp, status: accepted ? "approved" : "pending"});
       }
@@ -191,8 +205,8 @@ export function buildProfileCampaignData(scope: ProfileReadScope, identity: Prof
   }
   // An unavailable/deleted quest must remain visible as a real submitted record,
   // without inventing approval or reward information from a stale title cache.
-  for (const record of submissions.values()) if (!activities.some(row => row.id === `${record.campaign}:${record.quest}`))
-    throw new Error("A submitted quest is unavailable. Its current approval and campaign totals cannot be determined.");
+  for (const record of submissions.values()) if (!matched.has(`${record.campaign}:${record.quest}`))
+    throw new InvalidProfileCampaign(record.campaign, "A submitted quest is unavailable. Its current approval and campaign totals cannot be determined.");
   activities.sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0));
   return {participated, created, activities, reviewerAssigned, approvedPoints};
 }
@@ -212,10 +226,11 @@ export async function withProfileDeadline<T>(read: (signal: AbortSignal) => Prom
     })]);
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", cancel); }
 }
-export async function readProfileCampaigns(scope: ProfileReadScope, identity: ProfileIdentity, signal?: AbortSignal, visibility: "all" | "public" = "all"): Promise<ProfileCampaignData> {
+export async function readProfileCampaigns(scope: ProfileReadScope & {campaignCache?: QueryClient}, identity: ProfileIdentity, signal?: AbortSignal, visibility: "all" | "public" = "all"): Promise<ProfileCampaignData> {
   // Public profiles follow the discovery allowlist. An ownership scan or a
   // historical submission must never bring an unlisted campaign into the feed.
-  const visible = new Set(scope.protocol.campaigns_approved.map(hash));
+  const approvedIds = scope.protocol.campaigns_approved.map(hash);
+  const visible = new Set(approvedIds);
   const user = identity.user;
   if (visibility === "all") {
     for (const record of user?.submission_records ?? []) visible.add(hash(record.campaign_type_id));
@@ -224,19 +239,31 @@ export async function readProfileCampaigns(scope: ProfileReadScope, identity: Pr
     identity = {...identity, user: {...user, submission_records}};
   }
   const ids = [...visible];
-  if (ids.length > PROFILE_MAX_CAMPAIGNS) throw new Error("This profile needs more campaigns than the current query limit. Campaign totals are unavailable.");
   const code = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash);
   const ownerLock = ccc.Script.from({codeHash: hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_protocol_lock_code_hash),
     hashType: scope.protocolCell.cellOutput.lock.hashType, args: ccc.hexFrom(ConnectedTypeID.encode({type_id: scope.lockHash, connected_key: scope.protocolHash}))});
   const ownPromise = visibility === "public" ? [] : readProfilePages(scope, {script: ownerLock, scriptType: "lock", scriptSearchMode: "exact", withData: true,
     filter: {script: {codeHash: code, hashType: "type", args: "0x"}}}, `owned:${scope.protocolHash}:${code}:${scope.lockHash}`, signal);
-  const campaignScope = {protocolTypeHash: scope.protocolHash, campaignCodeHash: code};
-  const recordsPromise = loadDiscoveryCampaigns<ccc.Cell>({ids, signal,
-    fetchBatch: (requested, onRecord) => readDiscoveryCampaignBatch({client: scope.client, scope: campaignScope, ids: requested, signal, onRecord}),
-    fetchCampaign: async id => { const cell = await readDiscoveryCampaignExact(scope.client, campaignScope, id, signal); if (!cell) throw new Error("A campaign referenced by this profile is unavailable. Retry before using totals."); return cell; }});
+  const source = {network: scope.network, protocolTypeHash: scope.protocolHash, campaignCodeHash: code};
+  const recordsPromise = readCampaignList({
+    client: scope.client, cache: scope.campaignCache, ids, approvedIds, signal, maxAge: 30_000, scope: source,
+  });
   const [own, records] = await Promise.all([ownPromise, recordsPromise]);
   if (Object.keys(records.errors).length) throw new Error("Some campaigns could not be loaded. Participation and earned totals are unavailable; retry the campaign query.");
-  return buildProfileCampaignData(scope, identity, [...own, ...records.records.map(record => record.cell)]);
+  try {
+    return buildProfileCampaignData(scope, identity, [...own, ...records.records.map(record => record.cell)]);
+  } catch (error) {
+    // A wallet submission can be newer than the card cached by discovery.
+    // Retry just that record, leaving any newer replacement and other cards intact.
+    if (error instanceof InvalidProfileCampaign && scope.campaignCache) {
+      const key = campaignKey(source, error.campaignId);
+      const read = records.records.find(record => record.id === error.campaignId);
+      if (read && scope.campaignCache.getQueryData(key) === read.cell) {
+        void scope.campaignCache.invalidateQueries({queryKey: key, exact: true, refetchType: "none"});
+      }
+    }
+    throw error;
+  }
 }
 /** Netlify returns positive wallet deltas, not proof of which quest earned them.
  * Keep provenance unknown instead of matching transactions to submissions by time. */

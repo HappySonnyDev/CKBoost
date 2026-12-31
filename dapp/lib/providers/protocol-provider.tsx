@@ -10,6 +10,8 @@ import React, {
   ReactNode,
 } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { cachedPublicProtocol, publicProtocolKey } from "../revamp/protocol-read-cache";
 import type {
   ProtocolDataLike,
   EndorserInfoLike,
@@ -82,7 +84,23 @@ const ProtocolContext = createContext<ProtocolContextType | undefined>(
 );
 
 // Provider component
-export function ProtocolProvider({ children, readMode = "full" }: { children: ReactNode; readMode?: "full" | "current" }) {
+interface ProtocolProviderProps {
+  children: ReactNode;
+  readMode?: "full" | "current";
+  reusePublicProtocol?: boolean;
+}
+
+export function ProtocolProvider({children, readMode = "full", reusePublicProtocol = false}: ProtocolProviderProps) {
+  // Never expose a display-only snapshot to an admin page, even for the
+  // first render before the new route's wallet read has started.
+  const display = readMode === "current" && reusePublicProtocol;
+  return <ProtocolState key={display ? "display" : "wallet"} readMode={readMode} reusePublicProtocol={display}>
+    {children}
+  </ProtocolState>;
+}
+
+function ProtocolState({ children, readMode, reusePublicProtocol }: Required<ProtocolProviderProps>) {
+  const cache = useContext(QueryClientContext);
   // Protocol data state
   const [protocolData, setProtocolData] = useState<ReturnType<
     typeof ProtocolData.decode
@@ -143,7 +161,8 @@ export function ProtocolProvider({ children, readMode = "full" }: { children: Re
       const read = async () => {
         const service = new ProtocolService(signer || client);
         setProtocolService(service);
-        const cell = await service.getProtocolCell();
+        const snapshot = reusePublicProtocol && cache ? cachedPublicProtocol(cache, signer?.client ?? client) : undefined;
+        const cell = snapshot ?? await service.getProtocolCell();
         return {cell, data: await service.getProtocolData(cell)};
       };
       const timed = new Promise<never>((_, reject) => {
@@ -238,7 +257,7 @@ export function ProtocolProvider({ children, readMode = "full" }: { children: Re
     };
 
     initializeProtocol();
-  }, [signer, client, readMode]);
+  }, [signer, client, readMode, cache, reusePublicProtocol]);
 
   // Update user info when wallet connects
   useEffect(() => {
@@ -320,6 +339,9 @@ export function ProtocolProvider({ children, readMode = "full" }: { children: Re
       }
       const version = ++currentReadVersion.current;
       let deadline: ReturnType<typeof setTimeout> | undefined;
+      // Manual retries and post-write refreshes always reach the wallet RPC.
+      // A previous discovery snapshot must not reappear after navigation.
+      void cache?.invalidateQueries({queryKey: publicProtocolKey([]), refetchType: "none"});
       setIsLoading(true);
       setError(null);
       try {

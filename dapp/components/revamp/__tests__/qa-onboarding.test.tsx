@@ -5,7 +5,8 @@
 import "@testing-library/jest-dom";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RevampThemeProvider } from "../theme";
-import { QaOnboarding } from "../qa-onboarding";
+import { HomeOnboarding, QaOnboarding } from "../qa-onboarding";
+import type { ccc } from "@ckb-ccc/connector-react";
 import { createDisplayNameRecord } from "@/lib/profile/profile-data";
 import * as avatars from "@/lib/profile/avatar";
 import * as crops from "@/lib/revamp/avatar-crop";
@@ -26,12 +27,18 @@ const wallet = (actor: string) => ({
 });
 let mockSigner: ReturnType<typeof wallet> | undefined;
 const mockInvalidate = jest.fn();
+const mockQueries = {invalidateQueries: mockInvalidate, setQueryData: jest.fn()};
+const mockReadIdentity = jest.fn();
 
 jest.mock("@/lib/profile/avatar", () => ({ __esModule:true, ...jest.requireActual("@/lib/profile/avatar") }));
 jest.mock("@/lib/revamp/avatar-crop", () => ({ __esModule:true, ...jest.requireActual("@/lib/revamp/avatar-crop") }));
 jest.mock("@ckb-ccc/connector-react", () => ({ ccc: { ...jest.requireActual("@ckb-ccc/core"), useSigner: () => mockSigner } }));
-jest.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({ invalidateQueries: mockInvalidate }) }));
-jest.mock("@/lib/revamp/profile-model", () => ({}));
+jest.mock("@tanstack/react-query", () => ({ useQueryClient: () => mockQueries }));
+jest.mock("@/lib/revamp/profile-model", () => ({
+  makeProfileReadScope: () => ({}),
+  readProfileIdentity: () => mockReadIdentity(),
+  withProfileDeadline: (read: (signal: AbortSignal) => Promise<void>, signal: AbortSignal) => read(signal),
+}));
 jest.mock("@/lib/revamp/qa-profile-name-scope", () => ({ qaNameEnabled: jest.fn() }));
 jest.mock("@/lib/revamp/qa-onboarding-transactions", () => ({
   prepareQaOnboarding: jest.fn(),
@@ -141,6 +148,23 @@ beforeEach(() => {
     return result;
   });
   confirm.mockResolvedValue({ status: "confirmed", message: "Verified on Testnet." });
+});
+
+it("always reads onboarding from the chain and seeds display data only for the current wallet", async () => {
+  const cell = {cellOutput:{type:{hash:() => protocol}}, outPoint:{txHash:hash("7"), index:0n}} as unknown as ccc.Cell;
+  const home = <RevampThemeProvider><HomeOnboarding actor={member} protocol={cell}/></RevampThemeProvider>;
+  mockSigner = wallet(member);
+  const own = identity(member, true);
+  mockReadIdentity.mockResolvedValueOnce(own).mockResolvedValueOnce(identity(other, true));
+  const first = render(home);
+  await waitFor(() => expect(mockQueries.setQueryData).toHaveBeenCalledWith(
+    ["revamp-profile", "wallet", "ckt", protocol, member, hash("7"), "0", expect.any(Number), expect.any(Number), "identity"], own,
+  ));
+  first.unmount();
+  render(home);
+  await waitFor(() => expect(mockReadIdentity).toHaveBeenCalledTimes(2));
+  expect(mockQueries.setQueryData).toHaveBeenCalledTimes(1);
+  expect(sign).not.toHaveBeenCalled();
 });
 afterEach(() => {
   localStorage.clear();
@@ -346,6 +370,7 @@ it("hands off the member-signed receipt to Account 1 only after independent veri
   expect(matches("public-contributor", admin, "tx", "identity")).toBe(false);
   expect(matches("revamp-public-tipping", "tx", "people")).toBe(true);
   expect(matches("revamp-public-leaderboard", "tx", "0", "history")).toBe(true);
+  expect(matches("revamp-public-leaderboard", "tx", "0", "mints")).toBe(true);
   expect(matches("revamp-public-leaderboard", "tx", "0", "settlement")).toBe(false);
   expect(predicate({queryKey: ["revamp-admin-users", "session", protocol, admin, "records"]})).toBe(true);
   expect(predicate({queryKey: ["revamp-admin-users", "session", other, admin, "records"]})).toBe(false);

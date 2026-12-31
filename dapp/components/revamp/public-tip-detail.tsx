@@ -1,4 +1,5 @@
 "use client";
+import {publicTippingKey} from "@/lib/revamp/public-read-keys";
 import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import {Breadcrumb} from "./breadcrumb";
 import {useEffect, useMemo, useRef, useState} from "react";
@@ -38,10 +39,7 @@ function useProposalGrant({selected: row, scope}: State, recipient: PublicContri
   const active = row?.status === "granted" && !!recipient && !!scope;
   const query = useQuery({
     queryKey: [
-      "revamp-public-tipping",
-      scope?.network,
-      scope?.protocolHash,
-      scope?.protocolCell.outPoint.txHash,
+      ...publicTippingKey(scope),
       "proposal-grant",
       row?.id,
       row?.cell.outPoint.txHash,

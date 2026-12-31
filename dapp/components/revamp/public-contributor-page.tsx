@@ -1,6 +1,7 @@
 "use client";
+import {publicTippingKey} from "@/lib/revamp/public-read-keys";
 import {Breadcrumb} from "./breadcrumb";
-import {useMemo} from "react";
+import {useMemo, useState} from "react";
 import {useQuery} from "@tanstack/react-query";
 import {ccc} from "@ckb-ccc/connector-react";
 import {usePublicProtocol} from "@/lib/revamp/use-public-protocol";
@@ -23,7 +24,7 @@ export function PublicContributorPage({lockHash}:{lockHash:string}){
  // A registered contributor's User cell already proves the wallet. Don't
  // make their entire profile wait for every Points transaction on the network.
  const people = useQuery({
-  queryKey: ["revamp-public-tipping", base?.network, base?.protocolHash, base?.protocolCell.outPoint.txHash, "people"],
+  queryKey: [...publicTippingKey(base), "people"],
   enabled: Boolean(base), retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
   queryFn: ({signal}) => readPublicContributors(base!, signal),
  });
@@ -48,11 +49,14 @@ export function PublicContributorPage({lockHash}:{lockHash:string}){
   ? makeProfileReadScope(base.client, base.protocolCell, ccc.Address.fromScript(person.lock, base.client), base.network)
   : null, [base, person]);
  const tips=useProfileTipGrants(scope);
+ // As on My profile, the balance is needed immediately, but the wallet's
+ // reward receipts are only displayed in Rewards. Leave an opened read alive.
+ const [rewardsFor,setRewardsFor]=useState<string | null>(null);
  const key=["public-contributor",scope?.network,scope?.protocolHash,scope?.lockHash,scope?.protocolCell.outPoint.txHash];
  const identity=useQuery({queryKey:[...key,"identity"],enabled:Boolean(scope),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileIdentity(scope!,signal)});
  const points=useQuery({queryKey:[...key,"points"],enabled:Boolean(scope),retry:false,staleTime:30_000,queryFn:({signal})=>readProfilePoints(scope!,signal)});
- const campaigns=useQuery({queryKey:[...key,"approved-campaigns",identity.dataUpdatedAt],enabled:Boolean(scope&&identity.data),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileCampaigns(scope!,identity.data!,signal,"public")});
- const rewards=useQuery({queryKey:[...key,"rewards"],enabled:Boolean(scope),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileRewards(scope!,signal)});
+ const campaigns=useQuery({queryKey:[...key,"approved-campaigns",identity.dataUpdatedAt],enabled:Boolean(scope&&identity.data),retry:false,staleTime:30_000,queryFn:({signal,client:queryClient})=>readProfileCampaigns({...scope!, campaignCache: queryClient},identity.data!,signal,"public")});
+ const rewards=useQuery({queryKey:[...key,"rewards"],enabled:Boolean(scope && rewardsFor===lockHash),retry:false,staleTime:30_000,queryFn:({signal})=>readProfileRewards(scope!,signal)});
  const badges=useQuery({queryKey:[...key,"badges"],enabled:Boolean(scope&&identity.data),retry:false,staleTime:30_000,queryFn:({signal})=>withProfileDeadline(()=>readProfileBadges({client:scope!.client,protocolCell:scope!.protocolCell,identity:identity.data!,isCurrent:()=>!signal.aborted}),signal,30_000)});
  const verifiedBadges=useVerifiedWinBadges(badges.data,scope?.client,scope?.protocolCell,identity.data);
  const resource=<T,>(data:T|undefined,loading:boolean,error:Error|null):ProfileResource<T>=>({data:data??null,loading,error:error?.message??null});
@@ -71,7 +75,10 @@ export function PublicContributorPage({lockHash}:{lockHash:string}){
  sidebarAction={person&&scope&&viewer.lockHash!==person.lockHash?<ProfileTipButton
   key={[scope.network,scope.protocolHash,person.lockHash,viewer.lockHash].join(":")}
   scope={scope} recipient={person} onConnect={viewer.isConnected?undefined:open}/>:null}
- tipHistory={tips.history} onTabChange={tips.onTabChange}
+ tipHistory={tips.history} onTabChange={tab=>{
+  tips.onTabChange(tab);
+  if(tab==="rewards")setRewardsFor(lockHash);
+ }}
  activitiesContent={scope?<ProfileActivity key={scope.lockHash} scope={scope} tipHistory={tips.history} submissions={campaigns.data?.activities??[]} badges={badges.data?.badges??[]} people={people.data}/>:undefined}
  onRetry={retry} onRetryPoints={()=>void points.refetch()} onRetryCampaigns={()=>void campaigns.refetch()} onRetryRewards={()=>void rewards.refetch()} onRetryAchievements={()=>void badges.refetch()}/></RevampSiteShell>;
 }

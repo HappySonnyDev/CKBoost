@@ -1,9 +1,10 @@
+import {readAdminCampaignCells, type AdminCampaignRead} from "./admin-campaign-read";
 import {ccc} from "@ckb-ccc/connector-react";
 import {CampaignData, ConnectedTypeID} from "ssri-ckboost/types";
 import {campaignOrganizerName} from "./campaign-labels";
 import {verifyCampaignOwnership} from "./campaign-permissions";
 import {getDiscoveryStatus, matchesDiscoveryStatus, type CampaignDiscoveryStatus} from "./campaign-discovery";
-import {profileTimestamp, readProfilePages, type ProfileReadScope} from "./profile-model";
+import {profileTimestamp, type ProfileReadScope} from "./profile-model";
 import {isOverviewAdmin, type AdminCampaignRecord} from "./admin-overview-model";
 import {campaignRejectionFor, pendingRejectionFor, type AdminCampaignRejection, type PendingCampaignRejection} from "./admin-registry-model";
 
@@ -72,10 +73,10 @@ export function selectAdminCampaignRows(rows: readonly AdminCampaignRow[], query
   const pages = Math.max(1, Math.ceil(matching.length / ADMIN_CAMPAIGNS_PAGE_SIZE)), page = Math.min(query.page, pages);
   return {rows: matching.slice((page - 1) * ADMIN_CAMPAIGNS_PAGE_SIZE, page * ADMIN_CAMPAIGNS_PAGE_SIZE), total: matching.length, pages, page};
 }
-export async function readAdminCampaigns(scope: ProfileReadScope, signal?: AbortSignal): Promise<AdminCampaignRecord[]> {
+export async function readAdminCampaigns(scope: ProfileReadScope, signal?: AbortSignal, shared?: AdminCampaignRead): Promise<AdminCampaignRecord[]> {
   if (!isOverviewAdmin(scope)) throw new Error("Current platform Admin access is required.");
   const code = hash(scope.protocol.protocol_config.script_code_hashes.ckb_boost_campaign_type_code_hash), seen = new Set<string>();
-  const cells = await readProfilePages(scope, {script: {codeHash: code, hashType: "type", args: "0x"}, scriptType: "type", scriptSearchMode: "prefix", withData: true}, `admin-campaigns:${scope.protocolHash}:${code}`, signal);
+  const cells = await readAdminCampaignCells(scope, signal, shared);
   const records: AdminCampaignRecord[] = [];
   for (const cell of cells) {
     const type = cell.cellOutput.type; if (!type || type.codeHash !== code || type.hashType !== "type") continue;
