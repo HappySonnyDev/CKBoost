@@ -14,6 +14,7 @@ import {setLogLevel} from "ssri-ckboost/logging";
 import {Link, usePathname, useSearchParams, useRouter} from "./navigation";
 import {getIsolatedRuntime} from "./runtime.mjs";
 import routes, {tabs} from "qa-routes";
+import QaUdtFaucet from "./qaudt-faucet";
 
 setLogLevel("error");
 const profile = getIsolatedRuntime();
@@ -55,7 +56,7 @@ function route(path, query) {
 }
 function App() {
   const path = usePathname(), query = useSearchParams();
-  const Page = useMemo(() => tabs.get(path) ?? route(path,query),[path,path.includes("/funding") || path.includes("/claims") || path.includes("/badges/") ? query : null]);
+  const Page = useMemo(() => path === "/revamp/qaudt-faucet" ? QaUdtFaucet : tabs.get(path) ?? route(path,query),[path,path.includes("/funding") || path.includes("/claims") || path.includes("/badges/") ? query : null]);
   const content = <Boundary key={path}><Suspense fallback={<div className="qa-missing"><LoadingSkeleton label="Loading Testnet QA…" lines={3}/></div>}><Page/></Suspense></Boundary>;
   if (path === "/revamp") return <DiscoveryProvider>{content}</DiscoveryProvider>;
   if (path === "/revamp/leaderboard" || path === "/revamp/tipping") return content;

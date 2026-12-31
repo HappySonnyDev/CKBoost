@@ -105,3 +105,22 @@ deployed scripts do not require every third-party Registry writer to follow
 it. Reload older clients before testing. The historical pins in
 `qa-approval-compat.ts` are only for verifying previous receipts and the two
 known rejected attempts. Keep unknown or pending receipts for confirmation.
+
+## One-time QAUDT faucet
+
+Open [QAUDT faucet](https://ckboost-revamp-qa.netlify.app/revamp/qaudt-faucet)
+on the independent QA site. This route exists only in the QA host. The owner
+reviews a single grant of 100 QAUDT with 269 tCKB of capacity and signs in
+Account 1. After six confirmations the invited wallet can review the claim
+and sign with its original JoyID Testnet passkey. The recipient supplies a
+plain tCKB input for the fee and receives the full grant capacity with the
+tokens. Both transactions charge 0.00005 tCKB each.
+
+The grant uses the recipient-bound claim lock with a separate faucet ID.
+No leaderboard record, mint, server signer or production permission is
+involved. The funding transaction uses two fixed QAUDT outpoints so its ID
+is deterministic. Spending either input elsewhere before funding invalidates
+this allocation. Never substitute inputs on retry. Check the original
+transaction on Testnet and review any new allocation separately.
+
+Run `pnpm exec jest --runInBand scripts/qa-host/faucet-model.test.ts scripts/qa-host/qaudt-faucet.test.tsx` from dapp.
