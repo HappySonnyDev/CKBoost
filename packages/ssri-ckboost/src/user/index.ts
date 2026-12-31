@@ -40,6 +40,15 @@ export class User extends ssri.Trait {
     this.script = ccc.Script.from(script);
   }
 
+  private isNewUser(): boolean {
+    // The creation request has no ConnectedTypeID yet. SSRI derives it from
+    // the first input. Still decode nonempty args so corrupt IDs fail closed.
+    return (
+      this.script.args === "0x" ||
+      ConnectedTypeID.decode(this.script.args).type_id === "0x" + "00".repeat(32)
+    );
+  }
+
   /**
    * Submit a quest completion
    *
@@ -60,16 +69,7 @@ export class User extends ssri.Trait {
     let resTx;
 
     const txReq = ccc.Transaction.from(tx ?? {});
-    // Ensure at least one input for the transaction if User instance does not have a script.
-    let isNewUser = false;
-    // Ensure at least one input for the transaction
-    if (this.script.args.length <= 2) {
-      isNewUser = true;
-    } else {
-    const connectedTypeId = ConnectedTypeID.decode(this.script.args);
-      isNewUser = connectedTypeId.type_id === "0x" + "00".repeat(32);
-    }
-    if (txReq.inputs.length === 0 && isNewUser) {
+    if (this.isNewUser() && txReq.inputs.length === 0) {
       await txReq.completeInputsAtLeastOne(signer);
       await txReq.completeInputsByCapacity(signer);
     }
@@ -131,10 +131,7 @@ export class User extends ssri.Trait {
     let resTx;
 
     const txReq = ccc.Transaction.from(tx ?? {});
-    // Ensure at least one input for the transaction (admin signer provides an input)
-    const connectedTypeId = ConnectedTypeID.decode(this.script.args);
-    const isNewUser = connectedTypeId.type_id === "0x" + "00".repeat(32);
-    if (txReq.inputs.length === 0 && isNewUser) {
+    if (this.isNewUser() && txReq.inputs.length === 0) {
       await txReq.completeInputsAtLeastOne(signer);
       await txReq.completeInputsByCapacity(signer);
     }

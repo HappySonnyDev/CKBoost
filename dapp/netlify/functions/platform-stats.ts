@@ -2,13 +2,20 @@ import type { Handler } from "@netlify/functions";
 import { ccc } from "@ckb-ccc/shell";
 import { deploymentManager } from "@/lib/ckb/deployment-manager";
 import { createLogger } from "@/netlify/lib/log";
-import { ckboost } from "ssri-ckboost";
+import { ConnectedTypeID, UserData } from "ssri-ckboost/types";
 import { readUdtAmount } from "@/netlify/lib/streak-bonus";
+import { getIsolatedProtocolScope } from "@/netlify/lib/isolated-protocol-scope";
 
 type StatsWindowKey = "1d" | "7d" | "30d" | "90d" | "365d" | "total";
 
 type StatsResponse = {
   lastUpdated: string;
+  scope: {
+    network: StatsScope["network"];
+    protocolTypeHash: string;
+    userTypeCodeHash: string;
+    pointsTypeScript: { codeHash: string; hashType: ccc.HashType; args: string };
+  };
   pointsMinted: Record<StatsWindowKey, string>;
   questSubmissions: Record<StatsWindowKey, number>;
   newUsers: Record<StatsWindowKey, number>;
@@ -25,7 +32,16 @@ type TimestampRecord = {
 
 const logger = createLogger("platform-stats");
 
-let cachedStats: { expiresAt: number; data: StatsResponse } | null = null;
+let cachedStats: { scopeKey: string; expiresAt: number; data: StatsResponse } | null = null;
+
+type StatsScope = {
+  network: ReturnType<typeof deploymentManager.getCurrentNetwork>;
+  protocolTypeScript: ccc.Script;
+  protocolTypeHash: string;
+  userTypeCodeHash: string;
+  pointsTypeScript: ccc.Script;
+  scopeKey: string;
+};
 
 const WINDOWS: Array<{ key: StatsWindowKey; ms?: number }> = [
   { key: "1d", ms: 24 * 60 * 60 * 1000 },
@@ -36,8 +52,16 @@ const WINDOWS: Array<{ key: StatsWindowKey; ms?: number }> = [
   { key: "total" },
 ];
 
-const getClient = () => {
-  const network = deploymentManager.getCurrentNetwork();
+// Older records use Unix seconds; the SDK records Date.now() milliseconds.
+// Identify their distinct magnitudes before applying the common window logic.
+const submissionTimestampMs = (value: bigint): number | null => {
+  const milliseconds = value >= 1_000_000_000_000n ? value : value * 1000n;
+  return milliseconds > 0n && milliseconds <= BigInt(Number.MAX_SAFE_INTEGER)
+    ? Number(milliseconds)
+    : null;
+};
+
+const getClient = (network: StatsScope["network"]) => {
   const rpcUrl =
     process.env.NEXT_PUBLIC_CKB_RPC_URL ||
     process.env.CKB_RPC_URL ||
@@ -51,7 +75,11 @@ const getClient = () => {
   return new ccc.ClientPublicTestnet({ url: rpcUrl });
 };
 
-const resolveProtocolTypeHash = (): string => {
+const resolveProtocolTypeScript = (): ccc.Script => {
+  const isolated = getIsolatedProtocolScope();
+  if (isolated) {
+    return ccc.Script.from(isolated);
+  }
   const codeHash = process.env.NEXT_PUBLIC_PROTOCOL_TYPE_CODE_HASH?.trim();
   const hashType =
     (process.env.NEXT_PUBLIC_PROTOCOL_TYPE_HASH_TYPE?.trim() || "type") as ccc.HashType;
@@ -64,7 +92,34 @@ const resolveProtocolTypeHash = (): string => {
   }
 
   const script = ccc.Script.from({ codeHash, hashType, args });
-  return script.hash().toLowerCase();
+  return script;
+};
+
+// Capture the complete identity once per request, before checking the cache.
+// Neither a changed protocol nor a changed contract deployment may reuse a
+// response collected for another scope in this warm function process.
+const resolveStatsScope = (): StatsScope => {
+  const network = deploymentManager.getCurrentNetwork();
+  const pointsCodeHash = deploymentManager.getContractCodeHash(network, "ckboostPointsUdt");
+  const userTypeCodeHash = deploymentManager.getContractCodeHash(network, "ckboostUserType");
+  if (!pointsCodeHash || !userTypeCodeHash) {
+    throw new Error("Required contract code hashes not configured");
+  }
+  const protocolTypeScript = resolveProtocolTypeScript();
+  const protocolTypeHash = protocolTypeScript.hash().toLowerCase();
+  const pointsTypeScript = ccc.Script.from({
+    codeHash: pointsCodeHash,
+    hashType: "type",
+    args: protocolTypeHash,
+  });
+  const scopeKey = JSON.stringify([
+    network,
+    ccc.hexFrom(protocolTypeScript.toBytes()),
+    userTypeCodeHash.toLowerCase(),
+    "type",
+    ccc.hexFrom(pointsTypeScript.toBytes()),
+  ]);
+  return { network, protocolTypeScript, protocolTypeHash, userTypeCodeHash, pointsTypeScript, scopeKey };
 };
 
 const getBlockTimestamp = async (
@@ -89,6 +144,7 @@ const getBlockTimestamp = async (
       return null;
     }
     const timestamp = Number(BigInt(timestampHex));
+    if (!Number.isSafeInteger(timestamp) || timestamp <= 0) return null;
     cache.set(key, timestamp);
     return timestamp;
   } catch (error) {
@@ -160,27 +216,8 @@ const aggregateCountRecords = (
   return totals;
 };
 
-const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> => {
-  const network = deploymentManager.getCurrentNetwork();
-  const pointsCodeHash = deploymentManager.getContractCodeHash(
-    network,
-    "ckboostPointsUdt"
-  );
-  const userTypeCodeHash = deploymentManager.getContractCodeHash(
-    network,
-    "ckboostUserType"
-  );
-
-  if (!pointsCodeHash || !userTypeCodeHash) {
-    throw new Error("Required contract code hashes not configured");
-  }
-
-  const protocolTypeHash = resolveProtocolTypeHash();
-  const pointsTypeScript = ccc.Script.from({
-    codeHash: pointsCodeHash,
-    hashType: "type" as const,
-    args: protocolTypeHash,
-  });
+const collectPlatformStats = async (client: ccc.Client, scope: StatsScope): Promise<StatsResponse> => {
+  const { userTypeCodeHash, protocolTypeHash, pointsTypeScript } = scope;
   const pointsTypeHash = pointsTypeScript.hash();
 
   const mintedRecords: MintRecord[] = [];
@@ -200,7 +237,7 @@ const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> 
     try {
       const txInfo = await client.getTransaction(match.txHash);
       if (!txInfo) {
-        continue;
+        throw new Error("A matching Points transaction could not be loaded.");
       }
       const tx = txInfo.transaction;
       const blockNumber = txInfo.blockNumber
@@ -211,6 +248,7 @@ const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> 
       tx.outputs.forEach((output, index) => {
         if (output.type && output.type.hash() === pointsTypeHash) {
           const data = tx.outputsData[index];
+          if (!data || ccc.bytesFrom(data).length < 16) throw new Error("A matching Points output could not be decoded.");
           const amount = readUdtAmount(data);
           outputTotal += amount;
         }
@@ -220,16 +258,19 @@ const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> 
       for (const input of tx.inputs) {
         try {
           const previous = await input.getCell(client);
-          if (!previous || !previous.cellOutput.type) {
+          if (!previous) throw new Error("A Points transaction input could not be resolved.");
+          if (!previous.cellOutput.type) {
             continue;
           }
           if (previous.cellOutput.type.hash() !== pointsTypeHash) {
             continue;
           }
+          if (ccc.bytesFrom(previous.outputData).length < 16) throw new Error("A matching Points input could not be decoded.");
           const amount = readUdtAmount(previous.outputData);
           inputTotal += amount;
         } catch (error) {
           logger.warn("Failed to load input cell", { txHash: match.txHash, error });
+          throw error;
         }
       }
 
@@ -240,12 +281,13 @@ const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> 
 
       const timestamp = await getBlockTimestamp(client, timestampCache, blockNumber);
       if (!timestamp) {
-        continue;
+        throw new Error("The mint transaction's block time could not be resolved.");
       }
 
       mintedRecords.push({ timestamp, amount: net });
     } catch (error) {
       logger.warn("Failed to process points transaction", { txHash: match.txHash, error });
+      throw error;
     }
   }
 
@@ -266,9 +308,19 @@ const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> 
   >();
 
   for await (const cell of client.findCells(userSearchKey)) {
-    if (!cell.outputData || cell.outputData === "0x") {
+    // A UserType deployment is shared by protocols. Filter the authoritative
+    // complete script before grouping by wallet, in both normal and QA mode.
+    try {
+      const type = cell.cellOutput.type;
+      if (!type || type.hashType !== "type" ||
+        type.codeHash.toLowerCase() !== userTypeCodeHash.toLowerCase()) continue;
+      const connection = ConnectedTypeID.decode(type.args);
+      if (ccc.hexFrom(ConnectedTypeID.encode(connection)) !== type.args.toLowerCase() ||
+        connection.connected_key.toLowerCase() !== protocolTypeHash) continue;
+    } catch {
       continue;
     }
+    if (!cell.outputData || cell.outputData === "0x") throw new Error("A current protocol User cell has no profile data.");
 
     let blockNumber: bigint | null = null;
     try {
@@ -276,8 +328,10 @@ const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> 
       if (txInfo?.blockNumber) {
         blockNumber = BigInt(txInfo.blockNumber);
       }
+      if (blockNumber === null) throw new Error("A current User cell could not be placed in a block.");
     } catch (error) {
       logger.warn("Failed to resolve user cell transaction", error);
+      throw error;
     }
 
     const lockHash = cell.cellOutput.lock.hash().toLowerCase();
@@ -307,13 +361,10 @@ const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> 
 
   for (const entry of latestByLock.values()) {
     try {
-      const userData = ckboost.types.UserData.decode(entry.cell.outputData);
+      const userData = UserData.decode(entry.cell.outputData);
       const submissions = userData.submission_records || [];
       submissions.forEach((record) => {
-        const timestampRaw = record.submission_timestamp
-          ? Number(ccc.numFrom(record.submission_timestamp))
-          : 0;
-        const timestamp = timestampRaw > 0 ? timestampRaw * 1000 : null;
+        const timestamp = submissionTimestampMs(ccc.numFrom(record.submission_timestamp));
         if (timestamp) {
           questSubmissionEvents.push({ timestamp });
         }
@@ -327,10 +378,11 @@ const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> 
         );
         if (firstTimestamp) {
           newUserEvents.push({ timestamp: firstTimestamp });
-        }
+        } else throw new Error("A current User cell's block time could not be resolved.");
       }
     } catch (error) {
       logger.warn("Failed to decode user data", error);
+      throw error;
     }
   }
 
@@ -341,6 +393,12 @@ const collectPlatformStats = async (client: ccc.Client): Promise<StatsResponse> 
 
   return {
     lastUpdated: new Date(now).toISOString(),
+    scope: {
+      network: scope.network,
+      protocolTypeHash,
+      userTypeCodeHash: userTypeCodeHash.toLowerCase(),
+      pointsTypeScript: { codeHash: pointsTypeScript.codeHash, hashType: pointsTypeScript.hashType, args: pointsTypeScript.args },
+    },
     pointsMinted: mintedTotals,
     questSubmissions: submissionTotals,
     newUsers: newUserTotals,
@@ -357,18 +415,19 @@ export const handler: Handler = async (event) => {
   }
 
   const now = Date.now();
-  if (cachedStats && cachedStats.expiresAt > now) {
-    return {
-      statusCode: 200,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(cachedStats.data),
-    };
-  }
-
   try {
-    const client = getClient();
-    const data = await collectPlatformStats(client);
+    const scope = resolveStatsScope();
+    if (cachedStats && cachedStats.scopeKey === scope.scopeKey && cachedStats.expiresAt > now) {
+      return {
+        statusCode: 200,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cachedStats.data),
+      };
+    }
+    const client = getClient(scope.network);
+    const data = await collectPlatformStats(client, scope);
     cachedStats = {
+      scopeKey: scope.scopeKey,
       expiresAt: now + 24 * 60 * 60 * 1000,
       data,
     };

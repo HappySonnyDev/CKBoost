@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ckboost-reward-settlement-vm-verification/v1",
+  "title": "Public actual-reserved-seed Settlement Ledger VM evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "purpose", "synthetic", "expectedStateTypeId", "seed", "binary", "buildSourceFingerprintSha256", "inputs", "validation", "command", "exitCode"],
+  "properties": {
+    "schema": {"const": "ckboost-reward-settlement-vm-verification/v1"},
+    "purpose": {"const": "actual-reserved-seed"},
+    "synthetic": {"const": false},
+    "expectedStateTypeId": {"$ref": "#/$defs/hash"},
+    "seed": {
+      "type": "object", "additionalProperties": false,
+      "required": ["serializedInput", "stateOutputIndex"],
+      "properties": {
+        "serializedInput": {"type": "string", "pattern": "^0x0{16}[0-9a-f]{72}$"},
+        "stateOutputIndex": {"const": 0}
+      }
+    },
+    "binary": {
+      "type": "object", "additionalProperties": false,
+      "required": ["dataHash", "sha256", "bytes"],
+      "properties": {
+        "dataHash": {"$ref": "#/$defs/hash"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "bytes": {"type": "integer", "minimum": 64, "maximum": 2097152}
+      }
+    },
+    "buildSourceFingerprintSha256": {"$ref": "#/$defs/sha256"},
+    "inputs": {
+      "type": "array", "minItems": 1, "maxItems": 64,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+        "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 512}, "sha256": {"$ref": "#/$defs/sha256"}}
+      }
+    },
+    "validation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["nativeGroups", "actualVmGroups", "codecTests"],
+      "properties": {
+        "nativeGroups": {"type": "integer", "minimum": 12},
+        "actualVmGroups": {"type": "integer", "minimum": 14},
+        "codecTests": {"type": "integer", "minimum": 15}
+      }
+    },
+    "command": {"type": "string", "minLength": 1, "maxLength": 16384},
+    "exitCode": {"const": 0}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^0x(?!0{64}$)[0-9a-f]{64}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

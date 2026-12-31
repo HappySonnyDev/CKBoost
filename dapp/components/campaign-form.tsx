@@ -1,11 +1,11 @@
 "use client";
 
+import {DescriptionEditor} from "@/components/revamp/description-editor";
 import type React from "react";
 import { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Select,
@@ -327,13 +327,13 @@ export function CampaignForm({
 
                 <div>
                   <Label htmlFor="longDescription">Long Description</Label>
-                  <Textarea
+                  <DescriptionEditor
                     id="longDescription"
                     value={formData.longDescription}
-                    onChange={(e) =>
+                    onValueChange={(text) =>
                       setFormData({
                         ...formData,
-                        longDescription: e.target.value,
+                        longDescription: text,
                       })
                     }
                     placeholder="Detailed description of your campaign, objectives, and rewards..."
@@ -908,11 +908,11 @@ function QuestCreationForm({
 
       <div>
         <Label htmlFor="quest-description">Quest Description</Label>
-        <Textarea
+        <DescriptionEditor
           id="quest-description"
           value={questData.description}
-          onChange={(e) =>
-            setQuestData({ ...questData, description: e.target.value })
+          onValueChange={(text) =>
+            setQuestData({ ...questData, description: text })
           }
           placeholder="Describe what participants need to do..."
           className="h-20"
@@ -1010,10 +1010,10 @@ function QuestCreationForm({
 
                   <div>
                     <Label>Description</Label>
-                    <Textarea
-                      value={subtask.description}
-                      onChange={(e) =>
-                        updateSubtask(index, "description", e.target.value)
+                    <DescriptionEditor
+                      value={subtask.description ?? ""}
+                      onValueChange={(text) =>
+                        updateSubtask(index, "description", text)
                       }
                       placeholder="Detailed instructions..."
                       className="h-16"

@@ -1,0 +1,26 @@
+.main { flex: 1; width: min(100% - 32px, 560px); margin: 0 auto; padding: 64px 0; }
+.main h1 { font-size: 32px; line-height: 40px; font-weight: 700; }
+.card {
+  display: flex; flex-direction: column; gap: 20px; margin-top: 24px; padding: 32px;
+  background: var(--ckb-background-surface); border: 1px solid var(--ckb-border-subtle); border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.amount, .amount h2, .actions, .details > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.amount, .details > div { justify-content: space-between; }
+.amount h2 { font-size: 24px; line-height: 32px; font-weight: 700; }
+.amount svg { color: var(--ckb-brand-text); }
+.card p, .details dt { color: var(--ckb-text-secondary); }
+.details { display: grid; gap: 12px; font-size: 14px; line-height: 20px; border-block: 1px solid var(--ckb-border-subtle); padding-block: 16px; }
+.steps { font-size: 14px; line-height: 20px; }
+.details code { font: 13px/20px "CKBoost Mono", monospace; }
+.details dd { min-width: 0; font-weight: 600; }
+.card .link { align-self: flex-start; color: var(--ckb-text-link); font-size: 14px; font-weight: 600; }
+.card .link:hover { text-decoration: underline; }
+.actions button:last-child { flex: 1; }
+@media (max-width: 600px) {
+  .main { padding: 32px 0; }
+  .card { padding: 20px; gap: 16px; }
+}
+.stock { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--ckb-text-secondary); }
+.stock .link { flex: 0 0 auto; white-space: nowrap; }
+.stock .link:disabled { opacity: .5; }

@@ -1,3 +1,4 @@
+import {DescriptionEditor} from "@/components/revamp/description-editor";
 import { useState, useEffect } from "react";
 import {
   Dialog,
@@ -401,16 +402,16 @@ export function QuestDialog({
 
           <div>
             <Label htmlFor="questLongDesc">Long Description</Label>
-            <Textarea
+            <DescriptionEditor
               id="questLongDesc"
               rows={4}
               value={questForm.metadata?.long_description || ""}
-              onChange={(e) =>
+              onValueChange={(text) =>
                 onQuestFormChange({
                   ...questForm,
                   metadata: {
                     ...questForm.metadata,
-                    long_description: e.target.value,
+                    long_description: text,
                   },
                 })
               }
@@ -690,14 +691,14 @@ export function QuestDialog({
 
                         <div>
                           <Label>Description</Label>
-                          <Textarea
+                          <DescriptionEditor
                             rows={2}
-                            value={subtask.description}
-                            onChange={(e) =>
+                            value={subtask.description ?? ""}
+                            onValueChange={(text) =>
                               handleSubtaskChange(
                                 index,
                                 "description",
-                                e.target.value
+                                text
                               )
                             }
                             placeholder="Detailed instructions..."

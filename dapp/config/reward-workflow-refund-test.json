@@ -1,0 +1,16 @@
+{
+  "schema": "ckboost-reward-workflow-refund-acceptance/v1",
+  "purpose": "native-unused-refund-2026-12-07",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "codeDataHash": "0x517a53ef3394b0b4c68374040c5993ea4891c83771960cd9d06394a6991b5359",
+  "campaignTypeId": "0x13ae74f60d1590eec6c026d8ac10fd249a91e15031ff7db74dacd3143c601fea",
+  "campaignTypeHash": "0xee984f111f5c62b4f09e327145ee78beed95907d4d41fb745617de4cfb79886c",
+  "campaignType": "0x810000001000000030000000310000009004d12f500e558df19c14e08907e014dbfc50ae249500bb5c389f883a1487d2014c0000004c0000000c0000002c00000013ae74f60d1590eec6c026d8ac10fd249a91e15031ff7db74dacd3143c601fea4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "ownerLockHash": "0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192",
+  "initializationSeed": {
+    "txHash": "0x08e2fcb63e649feb076aeb05ebdda4d14665f71817de5b5f7a1556a4946e7d98",
+    "index": "1"
+  },
+  "plannedNativeDepositShannons": "100000000"
+}

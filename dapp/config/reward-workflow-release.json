@@ -1,0 +1,114 @@
+{
+  "schema": "ckboost-reward-workflow-release/v1",
+  "network": "testnet",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "code": {
+    "path": "/qa/reward-workflow/v1.elf",
+    "bytes": 74032,
+    "dataHash": "0x517a53ef3394b0b4c68374040c5993ea4891c83771960cd9d06394a6991b5359",
+    "sha256": "88126cb442fd22928fe7934b45e129524356f3545e0142f23e10dbb1f39ac577",
+    "hashType": "data2"
+  },
+  "sourceFingerprint": {
+    "sources": [
+      {
+        "path": "contracts/admin-registry/Cargo.toml",
+        "sha256": "4d1ad261c4d22b652c4c70c05205b6ae36fee375b8b257a18bcea20878c37eb1"
+      },
+      {
+        "path": "contracts/admin-registry/src/lib.rs",
+        "sha256": "5bb6ecaecc7f03b87ed4df596d014dab6b8a7910ecaaf1a7f52189ecfdf620a9"
+      },
+      {
+        "path": "contracts/admin-registry/src/main.rs",
+        "sha256": "88de20c5577ce8feb1e1087b460f1d61775eb88fed08513aff396b32bd1d95ae"
+      },
+      {
+        "path": "contracts/admin-registry/src/onchain.rs",
+        "sha256": "7fa1d6693c6a297f6bfffbd0a83443adc54c05c64cf0b022386fb071d90e31a6"
+      },
+      {
+        "path": "contracts/admin-registry/src/protocol.rs",
+        "sha256": "f7f6beac3f23a80020b9a28e554d1fc4ce4c1b558e7a115847aab8020d584db0"
+      },
+      {
+        "path": "contracts/admin-registry/src/registry_policy.rs",
+        "sha256": "7a60ff7d95eea4d2161385055039bcc5e56d99a3fffa8b9d2ba1c9162a637f91"
+      },
+      {
+        "path": "contracts/reward-workflow/Cargo.lock",
+        "sha256": "1ea29f34a3b598b1461913138a5be27724265d319a68bd40d0f7268f16e12c17"
+      },
+      {
+        "path": "contracts/reward-workflow/Cargo.toml",
+        "sha256": "cadd42aca3c6c7c50b6f1b79a25303e9f9335ab4c4717b6c9519f2d2b3172c47"
+      },
+      {
+        "path": "contracts/reward-workflow/examples/fixture.rs",
+        "sha256": "894d318911a53472b88fefd46ef72fcb5a61ae9d2395ac9ae85af79ce34c4fe9"
+      },
+      {
+        "path": "contracts/reward-workflow/src/codec.rs",
+        "sha256": "f48c76a849a15a411da064fd63a15d05cfd8c345162899a4224e1723f7da5c90"
+      },
+      {
+        "path": "contracts/reward-workflow/src/lib.rs",
+        "sha256": "efb3434c6ffd0f80c2f803e8f7e0efc50c9f8f8b879049e2e4f525093b8b2db4"
+      },
+      {
+        "path": "contracts/reward-workflow/src/main.rs",
+        "sha256": "d94f751a6f54efda447e495b8afceeb054e88738fd90b4ce67c77f4ba2bc754e"
+      },
+      {
+        "path": "contracts/reward-workflow/src/onchain.rs",
+        "sha256": "ca5f38b2b60bb5962b8bc27e3200a7775f2e1f681f1873b1b40bcd153f41ff9d"
+      },
+      {
+        "path": "contracts/reward-workflow/src/policy.rs",
+        "sha256": "bc4e88f48f72319d34b9384461b4e99c0c61ba47318e4305bc91ce7189dbdb99"
+      },
+      {
+        "path": "contracts/reward-workflow/src/scope.rs",
+        "sha256": "4085b57562da65e4b92997a5435e3bd3563f819639a0dfe3b5aa1ec0e9e6b330"
+      },
+      {
+        "path": "contracts/reward-workflow/tests/fixtures/populated.hex",
+        "sha256": "9ef504bf107af497303cc62a5ac9fc5b926b412bb7f7d47d462b913a3c9289bc"
+      },
+      {
+        "path": "contracts/reward-workflow/tests/policy.rs",
+        "sha256": "bfb9263e86ba334d87058feb1e0aca4db66bf310feb717a2383cd7f3d35b3be0"
+      },
+      {
+        "path": "contracts/reward-workflow/tests/sign-synthetic.cjs",
+        "sha256": "88fda48c98638ce56bd15cf9dbb7b43b1a380d0f6da2b53c3c1002b32c5a3593"
+      },
+      {
+        "path": "contracts/reward-workflow/tests/vm_workflow.rs",
+        "sha256": "bd0f4259c05b2b208f5bf1ba4eab895bff063acf9920cae6fc336767a06a3da8"
+      },
+      {
+        "path": "dapp/lib/revamp/__tests__/reward-workflow-codec.test.ts",
+        "sha256": "5ed3aae244d7c8c3f792903649f6b91012190649f36ba45b28941ac07ce2d8bc"
+      },
+      {
+        "path": "dapp/lib/revamp/reward-workflow-codec.ts",
+        "sha256": "661e6a89281b37f960503f6c8d7093745ba36150c5910aec1e782f8f0041a507"
+      },
+      {
+        "path": "dapp/scripts/reward-workflow-release.mjs",
+        "sha256": "ea2c5970349682406c5dad6f888136ca437f50e988eb9f2c66e0ccacfa1257fc"
+      }
+    ],
+    "sha256": "316e462c1eb6223d4ddcf1ea97a9e505e7a34a818f38d19bb64a3ef241cae023"
+  },
+  "verified": {
+    "nativeGroups": 15,
+    "vmGroups": 14,
+    "codecTests": 11,
+    "realOmnilock": true,
+    "unchangedPoints": true
+  },
+  "deployment": "not deployed"
+}

@@ -1,0 +1,8 @@
+{
+  "name": "ckboost-qa-build-tools",
+  "private": true,
+  "dependencies": {
+    "esbuild": "0.28.1",
+    "pnpm": "9.15.9"
+  }
+}

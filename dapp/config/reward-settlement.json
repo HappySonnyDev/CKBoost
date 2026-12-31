@@ -1,0 +1,72 @@
+{
+  "schema": "ckboost-reward-settlement-bindings/v1",
+  "bindings": [
+    {
+      "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+      "network": "testnet",
+      "protocolHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+      "registryTypeScript": {
+        "codeHash": "0x12a5aa7950a17c8b11d28fdffad7c7cdf699811291437ad87826b422392e39d5",
+        "hashType": "type",
+        "args": "0x980c906dab1f1198e9cb615ac321cb69ac703945c5983de9e4b4c40139ea778c4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034"
+      },
+      "code": {
+        "outPoint": {
+          "txHash": "0x360ca1876a4609593f5cc6c0f90f581c62305dd7fd7d01e34e6a74163e3b5a81",
+          "index": "0x0"
+        },
+        "typeScript": {
+          "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+          "hashType": "type",
+          "args": "0xb369667026c8e130b578839ef02f6c2a9a7ae7e77a48dbc1d0be064dec632252"
+        },
+        "typeHash": "0x7edf09111207db3a4a63a10e510b3181fc8b4e7a42552875b9c9602a86f9bc63",
+        "dataHash": "0x73c0b75284547c9775cdc02822a659106ad709a162be53297940792c27ebeafb",
+        "byteLength": 61720,
+        "creationInput": "0x0000000000000000bbff22b6e42e8031e62c23aed4a877552fe1e62d8e1f9b24a7315a8d934e7ea001000000"
+      },
+      "assetCodes": [
+        {
+          "assetScript": {
+            "codeHash": "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb",
+            "hashType": "type",
+            "args": "0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192"
+          },
+          "code": {
+            "outPoint": {
+              "txHash": "0xbf6fb538763efec2a70a6a3dcb7242787087e1030c4e7d86585bc63a9d337f5f",
+              "index": "0x0"
+            },
+            "genesisOutPoint": {
+              "txHash": "0xd99fd4cc59477273e1cf01df14b80bf5fd83b2e68af3807aa5dece284a74fd12",
+              "index": "0x0"
+            },
+            "typeScript": {
+              "codeHash": "0x00000000000000000000000000000000000000000000000000545950455f4944",
+              "hashType": "type",
+              "args": "0x44ec8b96663e06cc94c8c468a4d46d7d9af69eaf418f6390c9f11bb763dda0ae"
+            },
+            "typeHash": "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb",
+            "dataHash": "0x50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95",
+            "byteLength": 33696,
+            "creationInput": "0x000000000000000094a93f88d8f085858bd557300edc879615621f8337a18ad32f9d21e60cab337600000000"
+          }
+        }
+      ],
+      "seed": {
+        "outPoint": {
+          "txHash": "0xbbff22b6e42e8031e62c23aed4a877552fe1e62d8e1f9b24a7315a8d934e7ea0",
+          "index": "0x0"
+        },
+        "cellInputSince": "0",
+        "stateOutputIndex": 0,
+        "expectedTypeId": "0x5203798f6c0d2e011e943bdb3fbfbad1602a2aa0d571ef85dd08db1e95f2ca08"
+      },
+      "ledgerTypeScript": {
+        "codeHash": "0x7edf09111207db3a4a63a10e510b3181fc8b4e7a42552875b9c9602a86f9bc63",
+        "hashType": "type",
+        "args": "0x5203798f6c0d2e011e943bdb3fbfbad1602a2aa0d571ef85dd08db1e95f2ca084eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e03497e23b14d33e0445c1eac09f1948e2c3652547bfbb7fb7db56978f48baff9690"
+      }
+    }
+  ]
+}

@@ -38,3 +38,6 @@ beforeAll(() => {
 afterAll(() => {
   console.error = originalError
 })
+
+// JSDOM cannot load the external TinyMCE runtime or its editing frame.
+jest.mock('./components/revamp/rich-text-surface', () => require('./test/mocks/tinymce-react'))

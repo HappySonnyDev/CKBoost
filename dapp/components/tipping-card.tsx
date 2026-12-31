@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -643,7 +644,7 @@ export function TippingCard({
           </div>
           {isResolvingLongDescription ? (
             <div className="text-sm text-muted-foreground italic">
-              Loading description from Nostr…
+              <LoadingSkeleton label="Loading description from Nostr…" lines={3} />
             </div>
           ) : resolveError ? (
             <div className="text-sm text-muted-foreground italic">
@@ -1062,6 +1063,7 @@ export function TippingCard({
           <DialogFooter className="gap-2">
             <Button
               variant="outline"
+              className="rounded-lg"
               onClick={() => setIsAdditionalTipModalOpen(false)}
             >
               Cancel
@@ -1073,7 +1075,7 @@ export function TippingCard({
                 !additionalTipAmount ||
                 Number.parseFloat(additionalTipAmount) <= 0
               }
-              className="rounded-full text-white font-semibold shadow-lg border-0 hover:opacity-90 transition-opacity disabled:opacity-50"
+              className="rounded-lg text-white font-semibold shadow-lg border-0 hover:opacity-90 transition-opacity disabled:opacity-50"
               style={{ backgroundColor: "#10B981" }}
             >
               {isSendingTip ? (

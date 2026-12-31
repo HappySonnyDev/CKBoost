@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SocialInteractions } from "./social-interactions";
 import { useUser } from "@/lib/providers/user-provider";
@@ -135,9 +136,7 @@ export function TippingCommentsSection({
             if (exists) {
               setPendingComment(comment);
               setAwaitingProfileReady(true);
-              setModuleError(
-                "Loading your profile data. Comment will post once ready."
-              );
+              setModuleError(null);
               await refreshUserData();
               return false;
             }
@@ -220,12 +219,7 @@ export function TippingCommentsSection({
     <div className="space-y-3">
       {moduleError && <p className="text-sm text-destructive">{moduleError}</p>}
       {error && <p className="text-sm text-destructive">{error}</p>}
-      {awaitingProfileReady && (
-        <p className="text-sm text-muted-foreground">
-          Waiting for your profile to be created on-chain. This can take a few
-          seconds...
-        </p>
-      )}
+      {awaitingProfileReady && <LoadingSkeleton label="Loading your profile" />}
       <SocialInteractions
         tipping_type_id={tippingTypeId ?? ""}
         initialLikes={likesCount}

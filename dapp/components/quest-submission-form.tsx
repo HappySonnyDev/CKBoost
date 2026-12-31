@@ -1,6 +1,7 @@
 /* eslint-disable react/no-unescaped-entities */
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -670,9 +671,8 @@ Lines        : 93.84% ( 183/195 )
       <Card>
         <CardContent className="py-8">
           <div className="flex items-center justify-center">
-            <Loader2 className="w-6 h-6 animate-spin mr-2" />
             <span className="text-muted-foreground">
-              Loading submission status...
+              <LoadingSkeleton label="Loading submission status..." lines={3} />
             </span>
           </div>
         </CardContent>
@@ -1179,7 +1179,7 @@ Lines        : 93.84% ( 183/195 )
                     variant="outline"
                     size="lg"
                     onClick={fillTestData}
-                    className="border-dashed border-2"
+                    className="rounded-lg border-dashed border-2"
                   >
                     <TestTube className="w-5 h-5 mr-2" />
                     Fill Test Data
@@ -1191,6 +1191,7 @@ Lines        : 93.84% ( 183/195 )
                     type="button"
                     variant="outline"
                     size="lg"
+                    className="rounded-lg"
                     onClick={() => {
                       setIsEditMode(false);
                       // Reload original submission content
@@ -1210,7 +1211,7 @@ Lines        : 93.84% ( 183/195 )
                     (isFirstTime && !userVerificationData.name) ||
                     Object.keys(subtaskResponses).length === 0
                   }
-                  className="ml-auto bg-[#FF4D00] hover:bg-[#E64500] active:bg-[#CC3D00] dark:bg-[#3300FF] dark:hover:bg-[#2A00CC] dark:active:bg-[#220099] text-white font-medium rounded-full px-6 py-2.5 border-0 shadow-none transition-colors"
+                  className="ml-auto bg-[#FF4D00] hover:bg-[#E64500] active:bg-[#CC3D00] dark:bg-[#3300FF] dark:hover:bg-[#2A00CC] dark:active:bg-[#220099] text-white font-medium rounded-lg px-6 py-2.5 border-0 shadow-none transition-colors"
                 >
                   {isSubmitting ? (
                     <>

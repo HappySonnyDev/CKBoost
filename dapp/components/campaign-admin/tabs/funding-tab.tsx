@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Card,
@@ -419,8 +420,7 @@ export function FundingTab({ campaignTypeId, initialQuotas }: FundingTabProps) {
   if (isServiceLoading || isLoading) {
     return (
       <div className="flex items-center justify-center py-12">
-        <RefreshCw className="w-6 h-6 animate-spin mr-2" />
-        <span>Loading funding data...</span>
+        <span><LoadingSkeleton label="Loading funding data" /></span>
       </div>
     );
   }

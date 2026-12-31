@@ -1,4 +1,5 @@
 import { ccc } from "@ckb-ccc/connector-react";
+import { isProfileAvatar } from "./avatar";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -19,6 +20,7 @@ export interface ProfileDataRecord<T = unknown> {
 
 export interface DisplayNamePayload {
   value: string;
+  avatar?: string;
 }
 
 export type ProfileDataBytes = ccc.BytesLike;
@@ -47,18 +49,36 @@ const decodeRecord = (entry: ProfileDataBytes): ProfileDataRecord | null => {
   }
 };
 
-export const createDisplayNameRecord = (name: string): string =>
-  encodeRecord({
+export const createDisplayNameRecord = (name: string, avatar?: string): string => {
+  if (avatar !== undefined && !isProfileAvatar(avatar)) throw new Error("Invalid avatar reference.");
+  return encodeRecord({
     kind: PROFILE_DATA_KIND.DISPLAY_NAME,
     version: 1,
     createdAt: Date.now(),
-    payload: { value: name },
+    payload: { value: name, avatar },
   });
+};
+
+/** Legacy name-only edits leave the last explicitly chosen portrait intact. */
+export function getLatestProfileAvatar(records: ProfileDataBytes[] | undefined): string | null {
+  let latest = -Infinity;
+  let avatar: string | null = null;
+  for (const record of decodeProfileRecords(records)) {
+    const data = record.payload as Partial<DisplayNamePayload> | null;
+    if (record.kind === PROFILE_DATA_KIND.DISPLAY_NAME && record.version === 1 &&
+        Number.isSafeInteger(record.createdAt) && record.createdAt >= latest &&
+        typeof data?.value === "string" && isProfileAvatar(data.avatar)) {
+      latest = record.createdAt;
+      avatar = data.avatar;
+    }
+  }
+  return avatar;
+}
 
 export const appendProfileRecord = (
   records: ProfileDataBytes[] = [],
   newRecord: ProfileDataRecord
-): string[] => [...records, encodeRecord(newRecord)];
+): ProfileDataBytes[] => [...records, encodeRecord(newRecord)];
 
 export const decodeProfileRecords = (
   records: ProfileDataBytes[] | undefined

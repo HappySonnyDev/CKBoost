@@ -1,0 +1,37 @@
+.card[data-saved="false"] { gap: 12px; }
+.card[data-multiple="true"], .card[data-multiple="true"] .fields { gap: 16px; }
+[data-quest-setup="true"] .card + .card { margin-top: 8px; }
+.card[data-collapsed="true"] { padding-block: 16px; }
+.card[data-compact="true"] { padding-block: 8px; }
+.card .heading { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.card .heading h2 { white-space: normal; }
+.card .heading button { display: block; width: 100%; text-align: left; }
+.card[data-collapsed="true"] .heading h2 { font-size: 16px; line-height: 24px; }
+.card[data-compact="true"] .heading h2 { font-size: 20px; line-height: 28px; }
+.card .heading .summary { margin-top: 2px; color: var(--ckb-text-secondary); font-size: 14px; line-height: 20px; }
+.toggle { border: 0; background: none; padding: 0; cursor: pointer; }
+.confirmDelete:enabled { border: 1px solid var(--ckb-status-error-text); }
+.fields :is(input,textarea)[aria-invalid="true"] + [role="alert"] { margin-top: -8px; font-size: 14px; line-height: 20px; }
+.fields textarea.text {
+  field-sizing: content;
+  min-height: 40px;
+  padding-block: 9px;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+.fields [role="combobox"] { padding-inline: 16px 8px; font-size: 14px; font-weight: 400; line-height: 20px; }
+.fields [role="combobox"] > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .required { gap: 7px; }
+.card .required input { margin: 0; }
+.taskNumber { flex: 1; font-size: 14px; line-height: 20px; font-weight: 700; }
+.card .add { min-height: 20px; gap: 4px; }
+.card[data-saved="false"] .task { border-bottom: 1px solid var(--ckb-background-subtle); padding-bottom: 8px; }
+.card[data-saved="true"] .fields { gap: 16px; }
+.card[data-saved="true"] .tasks { gap: 12px; }
+.card[data-saved="true"] .task { border: 0; padding-bottom: 0; }
+.card[data-saved="true"] .required { gap: 11px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+
+@media (max-width: 559px) {
+  .card[data-collapsed="true"] .toggle { align-self: flex-start; }
+}

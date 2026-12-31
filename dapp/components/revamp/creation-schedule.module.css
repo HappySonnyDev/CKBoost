@@ -1,0 +1,101 @@
+.zoneTrigger, .field {
+  position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
+  border: 1px solid var(--ckb-border-subtle); border-radius: 8px; padding: 0 16px;
+  height: 40px; background: var(--ckb-background-surface); color: var(--ckb-text-primary);
+  font-size: 14px; line-height: 20px; font-weight: 400; cursor: pointer;
+}
+.zoneTrigger { justify-content: space-between; padding-right: 8px; }
+.zoneTrigger > span, .zoneList span, .display { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.field[data-deadline=true] { min-height:40px; height:auto; padding-block:8px; }
+.field[data-deadline=true] .display { white-space:normal; overflow-wrap:anywhere; }
+.zoneTrigger:disabled, .field[data-disabled=true] {
+  background: var(--ckb-action-disabled); color: var(--ckb-action-on-disabled); cursor: default;
+}
+.field[data-empty=true]:not([data-disabled=true]) { color: var(--ckb-text-muted); }
+.zoneTrigger[data-state=open], button.zoneTrigger:focus-visible, .field[data-open=true], .field:focus-within {
+  border-color: var(--ckb-focus-ring); outline: none;
+}
+.field input { position: absolute; inset: 0; width: 100%; height: 100%; cursor: inherit; opacity: 0; }
+.field input::-webkit-calendar-picker-indicator { display: none; }
+.field[data-open=false] input:focus-visible {
+  opacity: 1; background: var(--ckb-background-surface); color: var(--ckb-text-primary); padding: 0 12px;
+  border: none; border-radius: 7px; outline: none;
+}
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hint, .error, .zones p { font-size: 12px; line-height: 16px; color: var(--ckb-text-secondary); overflow-wrap: anywhere; }
+.error { color: var(--ckb-status-error-text); }
+.zones, .picker {
+  z-index: 1002; padding: 8px; background: var(--ckb-background-raised); color: var(--ckb-text-primary);
+  display: flex; flex-direction: column; border-radius: 8px; border: 1px solid var(--ckb-border-subtle);
+  max-width: calc(100vw - 24px); max-height: var(--radix-popover-content-available-height);
+}
+.zones { width: var(--radix-popover-trigger-width); gap: 4px; }
+.search { display: flex; align-items: center; gap: 8px; flex: none; height: 40px; padding: 0 12px;
+  border-radius: 8px; border: 1px solid var(--ckb-border-subtle); background: var(--ckb-background-surface); }
+.search input, .part input {
+  border: none; padding: 0; margin: 0; min-width: 0; width: 100%; font-size: 16px; line-height: 24px;
+  font-weight: 400; background: transparent; color: inherit;
+}
+.search input { font-size: 14px; line-height: 20px; }
+.search:focus-within { border-color: var(--ckb-focus-ring); }
+.search input::placeholder { color: var(--ckb-text-muted); }
+.zoneList { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: 32px; gap: 4px; overflow-y: auto; overscroll-behavior: contain; max-height: 320px; }
+.picker button:not(.actions button), .zoneList button, .search button {
+  display: flex; align-items: center; justify-content: center; background: transparent; border: 0;
+  border-radius: 4px; color: inherit; padding: 0; font: inherit; cursor: pointer;
+}
+.zoneList button { width: 100%; justify-content: space-between; padding: 0 8px 0 16px; gap: 8px;
+  font-size: 12px; line-height: 16px; height: 32px; }
+.zoneList button:hover, .zoneList button[data-active=true], .picker button:not(.actions button):hover { background: var(--ckb-background-hover); }
+.picker { width: 448px; padding: 12px; gap: 8px; overflow-y: auto; overscroll-behavior: contain; font-size: 14px; line-height: 20px; }
+/* Keep validation and actions visible when the popover has limited space. */
+.columns {
+  display: flex; align-items: flex-start; gap: 16px; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 4px;
+}
+.picker > .error, .actions { flex: none; }
+/* On short screens neither side of the trigger may fit the calendar.
+ * Move only the excess back over the field, keeping the outer gutter. */
+@media (max-height: 740px) {
+  .picker { max-height: calc(100dvh - 24px); }
+  .picker[data-side="bottom"] { translate: 0 min(0px, var(--radix-popover-content-available-height) - 100%); }
+  .picker[data-side="top"] { translate: 0 max(0px, 100% - var(--radix-popover-content-available-height)); }
+}
+.calendar { width: 280px; min-width: 0; display: grid; gap: 8px; }
+.month { display: flex; justify-content: space-between; align-items: center; height: 32px; }
+.month button { height: 32px; width: 32px; }
+.days { display: grid; gap: 4px; grid-template-columns: repeat(7,minmax(0,1fr)); grid-auto-rows: 28px; }
+.days span { font-size: 12px; line-height: 16px; display: grid; place-items: center; color: var(--ckb-text-muted); }
+.picker .days button[data-other=true] { color: var(--ckb-text-muted); }
+.picker .days button[aria-current=date] { border: 1px solid var(--ckb-border-strong); }
+.picker .days button[aria-pressed=true], .picker .days button[aria-pressed=true]:hover {
+  background: var(--ckb-action-primary); color: var(--ckb-action-on-primary); border: none;
+}
+.time { display: grid; justify-items: center; gap: 8px; background: var(--ckb-background-subtle);
+  border-radius: 8px; width: 120px; padding: 8px; }
+.time > div { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.time small { font-size: 12px; line-height: 16px; color: var(--ckb-text-muted); }
+.part { display: grid; gap: 2px; width: 40px; justify-items: center; }
+.part input { text-align: center; height: 20px; font-size: 14px; line-height: 20px; }
+.part button { height: 24px; width: 32px; }
+.actions { display: flex; gap: 8px; justify-content: flex-end; }
+.calendarIcon, .caret, .check, .clear::after, .previous, .next, .up, .down {
+  background: currentColor; flex: none; mask: var(--symbol) center no-repeat; width: 16px; height: 16px;
+}
+.calendarIcon { --symbol: url("/assets/revamp/schedule-calendar.svg"); width: 18px; height: 18px; color: var(--ckb-text-secondary); }
+.caret { --symbol: url("/assets/revamp/contributor-caret.svg"); width: 24px; height: 24px; }
+.check { --symbol: url("/assets/revamp/schedule-check.svg"); width: 24px; height: 24px; }
+.clear { width: 20px; height: 28px; flex: none; }
+.clear::after { content: ""; --symbol: url("/assets/revamp/home-clear-search.svg"); width: 14px; height: 14px; }
+.previous { --symbol: url("/assets/revamp/schedule-previous.svg"); transform: rotate(180deg); }
+.next { --symbol: url("/assets/revamp/schedule-next.svg"); }
+.up { --symbol: url("/assets/revamp/schedule-up.svg"); transform: rotate(180deg); }
+.down { --symbol: url("/assets/revamp/schedule-down.svg"); }
+@media (max-width: 471px) {
+  .picker { padding-block: 8px; gap: 4px; }
+  .columns { flex-direction: column; align-items: center; gap: 4px; }
+  .time { display: flex; align-items: center; justify-content: space-between; width: min(280px, 100%); padding-block: 4px; }
+  .calendar { max-width: 100%; gap: 4px; }
+  .days { row-gap: 0; }
+}
+.picker :is(.month, .days, .part) button:disabled { opacity: .35; cursor: not-allowed; background: transparent; }

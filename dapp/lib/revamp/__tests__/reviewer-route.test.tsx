@@ -1,0 +1,10 @@
+import Setup from'@/app/revamp/admin/rewards/reviewers/setup/page';
+import Campaign from'@/app/revamp/campaign/[campaignTypeId]/reviewers/page';
+import {REWARD_QA_PROFILE,REWARD_QA_PROTOCOL}from'../reward-qa-scope';
+let mockRuntime:unknown;
+jest.mock('@/lib/ckb/isolated-runtime.mjs',()=>({getIsolatedRuntime:()=>mockRuntime}));
+jest.mock('next/navigation',()=>({notFound:()=>{throw Error('404');}}));
+jest.mock('@/components/revamp/reviewer-access-upgrade-page',()=>({ReviewerAccessUpgradePage:()=>null}));
+jest.mock('@/components/revamp/campaign-reviewers-workspace',()=>({CampaignReviewersWorkspace:()=>null}));
+test.each([null,{network:'mainnet'},{network:'testnet',profileHash:'shared'},{network:'testnet',profileHash:REWARD_QA_PROFILE,protocol:{typeHash:'shared'}}])('both new permission routes are unavailable in production/shared environments',async runtime=>{mockRuntime=runtime;expect(()=>Setup()).toThrow('404');await expect(Campaign({params:Promise.resolve({campaignTypeId:'0x'+'aa'.repeat(32)})})).rejects.toThrow('404');});
+test('only exact independent QA accepts a valid campaign identity',async()=>{mockRuntime={network:'testnet',profileHash:REWARD_QA_PROFILE,protocol:{typeHash:REWARD_QA_PROTOCOL}};expect(Setup()).toBeTruthy();await expect(Campaign({params:Promise.resolve({campaignTypeId:'0x'+'aa'.repeat(32)})})).resolves.toBeTruthy();await expect(Campaign({params:Promise.resolve({campaignTypeId:'bad'})})).rejects.toThrow('404');});

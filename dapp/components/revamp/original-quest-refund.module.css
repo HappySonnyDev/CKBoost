@@ -1,0 +1,9 @@
+.amount { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.address { white-space: nowrap; }
+@media (max-width: 400px) {
+  .reviewActions { flex-direction: column; }
+  .reviewActions > button { width: 100%; }
+}
+.transaction { overflow-wrap: anywhere; }
+.transaction code { font-size: 12px; }
+.error { color: var(--ckb-status-error-text); overflow-wrap: anywhere; }

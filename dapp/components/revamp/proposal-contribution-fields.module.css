@@ -1,0 +1,85 @@
+.fields, .field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 24px;
+}
+.fields { container-type: inline-size; }
+.field {
+  gap: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--ckb-text-primary);
+  overflow-wrap: anywhere;
+}
+.field > b, .field > span > b, .field > label > b, .field > small, .error {
+  font-weight: 400;
+  color: var(--ckb-status-error-text);
+}
+.field > small, .error { font-size: 12px; line-height: 16px; }
+.row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 216px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px 16px;
+}
+.field button.select { padding: 7px 8px 7px 16px; }
+.options [role="option"] { padding-inline: 12px 4px; }
+.options [role="option"][aria-selected="true"] { color: var(--ckb-text-primary); }
+.field textarea.single {
+  field-sizing: content;
+  resize: none;
+  min-height: 40px;
+  padding-block: 9px;
+  max-height: max(240px, 50vh);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.field button.select[aria-invalid=true], .tagControl:has(button[aria-invalid=true]),
+.field > [data-description-editor][data-invalid=true] {
+  border-color: var(--ckb-status-error-border);
+}
+.tagControl {
+  border: 1px solid var(--ckb-border-subtle);
+  border-radius: 8px;
+  padding: 7px 11px;
+  background: var(--ckb-background-surface);
+}
+.tagControl:has(.tagTrigger:enabled:hover) { border-color: var(--ckb-border-strong); }
+.tagControl:has(.tagTrigger:is(:focus-visible,[aria-expanded=true])) { border-color: var(--ckb-focus-ring); }
+.tagControl[data-disabled=true] { background: var(--ckb-action-disabled); }
+.tagTrigger {
+  order: 1;
+  display: grid;
+  place-items: center;
+  flex: none;
+  align-self: stretch;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.tagTrigger:disabled { cursor: not-allowed; }
+.tagTrigger::before { content: ""; position: absolute; inset: 0; }
+.tagControl > div { z-index: 1; }
+.editTag {
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 0;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  pointer-events: auto;
+}
+.editTag:hover:enabled { text-decoration: underline; }
+.editTag:disabled { cursor: not-allowed; }
+.field > label { width: fit-content; }
+@container (max-width: 570px) {
+  .row { grid-template-columns: minmax(0, 1fr); }
+}

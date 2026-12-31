@@ -1,11 +1,15 @@
 "use client";
 
 import React from "react";
+import { usePathname } from "next/navigation";
+import { ccc } from "@ckb-ccc/connector-react";
+import { currentDeployment, getCurrentProtocolTypeScript } from "@/lib/ckb/current-deployment";
+import { emptyLedger, RevampTransactionLedger, validTransactionHash } from "./revamp-transaction-ledger";
 import {
   PendingTransactionMetadata,
   setPendingTransactionRegistrar,
 } from "@/lib/pending-transactions";
-import { createScopedLogger } from "ssri-ckboost";
+import { createScopedLogger } from "ssri-ckboost/logging";
 
 const STORAGE_KEY = "ckboost:pending-transactions";
 const DEFAULT_RPC_URL =
@@ -30,6 +34,7 @@ export type TransactionLifecycleStatus =
   | "waiting"
   | "rpc_seen"
   | "confirming"
+  | "rejected"
   | "finalized";
 
 export type PendingTransactionRecord = {
@@ -47,6 +52,9 @@ export type PendingTransactionRecord = {
 };
 
 type PendingTransactionContextValue = {
+  scopeKey: string | null;
+  recentTransactions: PendingTransactionRecord[];
+  storageUnavailable: boolean;
   pendingTransactions: PendingTransactionRecord[];
   pendingCount: number;
   activeCount: number;
@@ -207,7 +215,105 @@ async function getTipBlockNumber(rpcUrl: string): Promise<number | undefined> {
   }
 }
 
-export function PendingTransactionProvider({
+export function PendingTransactionProvider({children}: {children: React.ReactNode}) {
+  const pathname = usePathname();
+  return pathname === "/revamp" || pathname?.startsWith("/revamp/")
+    ? <RevampTransactionProvider>{children}</RevampTransactionProvider>
+    : <LegacyTransactionProvider>{children}</LegacyTransactionProvider>;
+}
+
+function resolveDeployment() {
+  try {
+    const network = currentDeployment.getCurrentNetwork();
+    const protocol = ccc.Script.from(getCurrentProtocolTypeScript()).hash().toLowerCase();
+    if (validTransactionHash(protocol)) return {network, protocol};
+  } catch { /* No shared fallback when the configured protocol is unavailable. */ }
+  return null;
+}
+
+function useWalletLock() {
+  const signer = ccc.useSigner();
+  const {client} = ccc.useCcc();
+  const [revision, replace] = React.useReducer(n => n + 1, 0);
+  const [wallet, setWallet] = React.useState<{
+    signer: ccc.Signer; client: ccc.Client; revision: number; hash: string;
+  } | null>(null);
+  React.useEffect(() => {
+    setWallet(null);
+    if (!signer) return;
+    let cancelled = false;
+    const unsubscribe = signer.onReplaced?.(() => {
+      cancelled = true;
+      replace();
+    });
+    signer.getRecommendedAddressObj().then(address => {
+      const hash = address.script.hash().toLowerCase();
+      if (!cancelled && validTransactionHash(hash)) setWallet({signer, client, revision, hash});
+    }).catch(() => { /* Keep history hidden until the address is known. */ });
+    return () => { cancelled = true; unsubscribe?.(); };
+  }, [signer, client, revision]);
+  return wallet && signer === wallet.signer && client === wallet.client && wallet.revision === revision
+    ? {hash: wallet.hash, prefix: client.addressPrefix} : null;
+}
+
+const noSubscription = () => () => {};
+const noSnapshot = () => emptyLedger;
+const noop = () => {};
+
+function RevampTransactionProvider({children}: {children: React.ReactNode}) {
+  const deployment = React.useMemo(resolveDeployment, []);
+  const wallet = useWalletLock();
+  const network = deployment?.network;
+  const rpcUrl = process.env.NEXT_PUBLIC_CKB_RPC_URL ||
+    (network === "mainnet" ? "https://mainnet.ckb.dev" : "https://testnet.ckb.dev");
+  const target = Number.isSafeInteger(CONFIRMATION_TARGET) && CONFIRMATION_TARGET > 0 ? CONFIRMATION_TARGET : 6;
+  const ledgers = React.useRef(new Map<string, RevampTransactionLedger>());
+  const ledgerFor = React.useCallback((lock: string | undefined) => {
+    if (!deployment || !validTransactionHash(lock)) return null;
+    const key = [deployment.network, deployment.protocol, lock.toLowerCase()].join(":");
+    let ledger = ledgers.current.get(key);
+    if (!ledger) {
+      ledger = new RevampTransactionLedger(key, rpcUrl, target);
+      ledgers.current.set(key, ledger);
+    }
+    return ledger;
+  }, [deployment, rpcUrl, target]);
+  const ledger = wallet && wallet.prefix === (network === "testnet" ? "ckt" : "ckb")
+    ? ledgerFor(wallet.hash) : null;
+  const snapshot = React.useSyncExternalStore(
+    ledger?.subscribe ?? noSubscription, ledger?.getSnapshot ?? noSnapshot, noSnapshot
+  );
+
+  React.useEffect(() => {
+    // Non-React calls can finish after a wallet switch. Only route events
+    // carrying the actor checked at submission, never the active wallet then.
+    setPendingTransactionRegistrar((txHash, meta) => {
+      if (meta?.context?.startsWith("revamp-")) ledgerFor(meta.actorLockHash)?.register(txHash, meta);
+    });
+    return () => setPendingTransactionRegistrar(null);
+  }, [ledgerFor]);
+
+  const hasActive = snapshot.activeCount > 0;
+  React.useEffect(() => {
+    if (!ledger || !hasActive) return;
+    const interval = Number.isFinite(DEFAULT_POLL_INTERVAL) ? Math.max(1000, DEFAULT_POLL_INTERVAL) : 5000;
+    const check = () => void ledger.check(interval);
+    check();
+    const id = window.setInterval(check, interval);
+    return () => window.clearInterval(id);
+  }, [ledger, hasActive]);
+  const refresh = React.useCallback(async () => { await ledger?.check(); }, [ledger]);
+  const value = React.useMemo<PendingTransactionContextValue>(() => ({
+    ...snapshot, pendingCount: snapshot.activeCount, scopeKey: ledger?.scopeKey ?? null,
+    hasTrackedTransactions: snapshot.pendingTransactions.length > 0,
+    register: ledger?.register ?? noop, remove: ledger?.remove ?? noop, refresh, confirmationTarget: target,
+    rpcUrl, explorerBaseUrl: network === "mainnet"
+      ? "https://explorer.nervos.org/transaction/" : "https://pudge.explorer.nervos.org/transaction/",
+  }), [snapshot, ledger, refresh, target, network, rpcUrl]);
+  return <PendingTransactionContext.Provider value={value}>{children}</PendingTransactionContext.Provider>;
+}
+
+function LegacyTransactionProvider({
   children,
 }: {
   children: React.ReactNode;
@@ -240,7 +346,7 @@ export function PendingTransactionProvider({
 
   const registerTx = React.useCallback(
     (txHash: string, metadata?: PendingTransactionMetadata) => {
-      if (!txHash) return;
+      if (!txHash || metadata?.context?.startsWith("revamp-")) return;
       setPendingTransactions((current) => {
         const normalized = txHash.toLowerCase();
         const filtered = current.filter(
@@ -427,6 +533,9 @@ export function PendingTransactionProvider({
   const value = React.useMemo<PendingTransactionContextValue>(
     () => ({
       pendingTransactions,
+      scopeKey: null,
+      recentTransactions: pendingTransactions,
+      storageUnavailable: false,
       pendingCount: activeCount,
       activeCount,
       hasTrackedTransactions,

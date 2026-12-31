@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import {
@@ -248,8 +249,7 @@ export function ClaimablePoolsTab() {
         <CardContent>
           {isLoading ? (
             <div className="flex items-center justify-center py-12 text-muted-foreground">
-              <RefreshCw className="w-5 h-5 mr-2 animate-spin" />
-              Loading pools...
+              <LoadingSkeleton label="Loading pools..." lines={3} />
             </div>
           ) : !signer ? (
             <div className="text-center py-12 text-muted-foreground">

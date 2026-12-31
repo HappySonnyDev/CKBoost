@@ -1,0 +1,19 @@
+# Publish the QA entry point and qa-static only.
+exclude:
+  - assets
+  - background-catalyst-program.md
+  - ckboost-platform.prd.txt
+  - contract-architecture.md
+  - figma-design-decisions.zh.md
+  - grant-proposal-zh.md
+  - grant-proposal.md
+  - integration-architecture.md
+  - leaderboard-settlement.md
+  - leaderboard-tipping-qa.md
+  - milestones
+  - protocol-deployment-guide.md
+  - recipes
+  - revamp-admin-delivery-2026-11-25.md
+  - reward-qa-functions.md
+  - telegram.md
+  - udt-funding-integration-test.md

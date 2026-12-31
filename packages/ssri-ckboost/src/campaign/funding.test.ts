@@ -1,0 +1,11 @@
+import {ccc} from "@ckb-ccc/core";
+import {fundingUdtAmount,selectNativeRewardFunding} from "./funding";
+const lock=ccc.Script.from({codeHash:`0x${"11".repeat(32)}`,hashType:"type",args:`0x${"22".repeat(32)}`}),CKB=100000000n;
+const cell=(amount:bigint,index=0)=>ccc.Cell.from({outPoint:{txHash:`0x${"33".repeat(32)}`,index},cellOutput:{capacity:amount*CKB,lock},outputData:"0x"});
+test.each([0n,100n,(1n<<64n)+7n,(1n<<127n)+1n,(1n<<128n)-1n])("decodes all sixteen bytes for %s",amount=>expect(fundingUdtAmount(ccc.numToBytes(amount,16))).toBe(amount));
+test("supports extension data and rejects truncated amounts",()=>{expect(fundingUdtAmount(ccc.hexFrom([...ccc.numToBytes(100n,16),1,2]))).toBe(100n);expect(()=>fundingUdtAmount("0x1234")).toThrow(/16-byte/);});
+test("selects one exact input without a change cell",()=>{const a=cell(100n);expect(selectNativeRewardFunding([a,cell(73n,1)],100n*CKB,73n*CKB)).toEqual({cells:[a],total:100n*CKB,change:0n});});
+test("continues beyond covered rewards when the first change would be dust",()=>{const a=cell(150n),b=cell(73n,1);expect(selectNativeRewardFunding([a,b],100n*CKB,73n*CKB)).toEqual({cells:[a,b],total:223n*CKB,change:123n*CKB});});
+test("fails before signing for underfunding or unspendable remaining capacity",()=>{expect(()=>selectNativeRewardFunding([cell(100n)],101n*CKB,73n*CKB)).toThrow(/Insufficient CKB/);expect(()=>selectNativeRewardFunding([cell(150n)],100n*CKB,73n*CKB)).toThrow(/minimum/);});
+test("rejects typed/nonempty cells and invalid target amounts",()=>{const bad=cell(100n);bad.outputData="0x01";expect(()=>selectNativeRewardFunding([bad],100n*CKB,73n*CKB)).toThrow(/plain/);expect(()=>selectNativeRewardFunding([],0n,73n*CKB)).toThrow(/positive/);});
+test("repeated native inputs cannot create fictitious funding",()=>{const a=cell(150n);expect(()=>selectNativeRewardFunding([a,a],100n*CKB,73n*CKB)).toThrow(/repeated/);});

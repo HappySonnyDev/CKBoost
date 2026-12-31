@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["reviewer-access", "reward-workflow-v2"]
 
 members = [
   # Please don't remove the following line, we use it to automatically

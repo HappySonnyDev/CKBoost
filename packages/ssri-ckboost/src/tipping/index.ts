@@ -2,10 +2,12 @@ import { ccc } from "@ckb-ccc/core";
 import { ssri } from "@ckb-ccc/ssri";
 import {
   ConnectedTypeID,
+  ProtocolData,
   TippingData,
   type TippingDataLike,
 } from "../generated";
 import { createScopedLogger } from "../logging/index.js";
+import { retainOutputCapacityFloor } from "../campaign/actor-proof";
 
 const log = createScopedLogger("Tipping");
 
@@ -58,7 +60,10 @@ export class Tipping extends ssri.Trait {
   async updateTipping(
     signer: ccc.Signer,
     tippingData: TippingDataLike,
-    tx?: ccc.Transaction
+    tx?: ccc.Transaction,
+    /** Only the independently reviewed Registry-aware Tip VM accepts the
+     * third SSRI argument. Legacy callers keep their original two arguments. */
+    declaredAtMs?: bigint
   ): Promise<ssri.ExecutorResponse<ccc.Transaction>> {
     if (!this.executor) {
       throw new Error("Executor required for SSRI operations");
@@ -78,10 +83,13 @@ export class Tipping extends ssri.Trait {
     const tippingDataHex = ccc.hexFrom(tippingDataBytes);
     const txHex = ccc.hexFrom(txReq.toBytes());
 
+    if (declaredAtMs !== undefined && (declaredAtMs <= 0n || declaredAtMs > 0xffffffffffffffffn)) {
+      throw new Error("A V2 tipping time declaration must be a positive Uint64 millisecond value");
+    }
     const res = await this.executor.runScript(
       this.code,
       "CKBoostTipping.update_tipping",
-      [txHex, tippingDataHex],
+      [txHex, tippingDataHex, ...(declaredAtMs === undefined ? [] : [ccc.hexFrom(ccc.numLeToBytes(declaredAtMs, 8))])],
       { script: this.script }
     );
 
@@ -92,46 +100,58 @@ export class Tipping extends ssri.Trait {
       resTx.res.addCellDeps({
         outPoint: this.code,
         depType: "code",
-      }); // SSRI Method might fail to find the tipping cell by out point, so we need to find it manually for both input and output
-      log.info("Finding tipping cell by type:", {
-        codeHash: this.script.codeHash,
-        hashType: "type",
-        args: this.script.args,
       });
-      for await (const cell of signer.client.findCellsByType({
-        codeHash: this.script.codeHash,
-        hashType: "type",
-        args: this.script.args, // Empty args to match any args
-      })) {
-        log.info("Found tipping cell:", cell.outPoint);
-        // Check if the cell is in the inputs of the transaction. If none, add it as an input.
-        if (
-          !resTx.res.inputs.some(
+      // A new proposal uses the all-zero placeholder ID and has no previous
+      // Cell to hydrate. Query only updates, whose existing owner and capacity
+      // must be restored from the actual input Cell.
+      if (!isNewTipping) {
+        log.info("Finding tipping cell by type:", {
+          codeHash: this.script.codeHash,
+          hashType: "type",
+          args: this.script.args,
+        });
+        for await (const cell of signer.client.findCellsByType({
+          codeHash: this.script.codeHash,
+          hashType: "type",
+          args: this.script.args,
+        })) {
+          log.info("Found tipping cell:", cell.outPoint);
+          // Check if the cell is in the inputs of the transaction. If none, add it as an input.
+          const existingInput = resTx.res.inputs.find(
             (input) =>
               input.previousOutput.txHash === cell.outPoint.txHash &&
               input.previousOutput.index === cell.outPoint.index
-          )
-        ) {
-          log.info("Adding tipping cell as input:", cell.outPoint);
-          resTx.res.addInput(cell);
-        }
-        // Check if the cell is in the outputs of the transaction. If none, add it as an output.
-        if (
-          !resTx.res.outputs.some(
-            (output) =>
-              output.type?.codeHash === cell.cellOutput.type?.codeHash &&
-              output.type?.args === cell.cellOutput.type?.args
-          )
-        ) {
-          log.info("Adding new tipping cell as output:", cell.outPoint);
-          const tippingCellOutput = ccc.CellOutput.from({
-            lock: cell.cellOutput.lock,
-            type: cell.cellOutput.type,
-          });
-          resTx.res.addOutput(
-            tippingCellOutput,
-            ccc.hexFrom(TippingData.encode(tippingData))
           );
+          if (existingInput) {
+            // Molecule serializes only the reference and since. Restore the
+            // resolved cell metadata so callers can distinguish an update from
+            // creation without replacing the original owner's lock.
+            existingInput.cellOutput = cell.cellOutput;
+            existingInput.outputData = cell.outputData;
+          } else {
+            log.info("Adding tipping cell as input:", cell.outPoint);
+            resTx.res.addInput(cell);
+          }
+          // Check if the cell is in the outputs of the transaction. If none, add it as an output.
+          if (
+            !resTx.res.outputs.some(
+              (output) =>
+                output.type?.codeHash === cell.cellOutput.type?.codeHash &&
+                output.type?.args === cell.cellOutput.type?.args
+            )
+          ) {
+            log.info("Adding new tipping cell as output:", cell.outPoint);
+            const tippingCellOutput = ccc.CellOutput.from({
+              lock: cell.cellOutput.lock,
+              type: cell.cellOutput.type,
+            });
+            resTx.res.addOutput(
+              tippingCellOutput,
+              ccc.hexFrom(TippingData.encode(tippingData))
+            );
+          }
+          const preserved = resTx.res.outputs.find(output => output.type?.eq(cell.cellOutput.type!));
+          if (preserved && preserved.capacity < cell.cellOutput.capacity) preserved.capacity = cell.cellOutput.capacity;
         }
       }
 
@@ -210,6 +230,28 @@ export class Tipping extends ssri.Trait {
           resTx.res.outputs[tippingCellOutputIndex].type.args
         );
       }
+
+      const tippingOutput = resTx.res.outputs[tippingCellOutputIndex];
+      if (isNewTipping) {
+        // SSRI initially uses the wallet lock. Complete the longer protocol
+        // owner lock before computing capacity, rather than relying on callers
+        // to replace the lock after the output has already been priced.
+        const protocolData = ProtocolData.decode(this.connectedProtocolCell.outputData);
+        const owner = (await signer.getRecommendedAddressObj()).script;
+        tippingOutput.lock = ccc.Script.from({
+          codeHash: ccc.hexFrom(protocolData.protocol_config.script_code_hashes.ckb_boost_protocol_lock_code_hash),
+          hashType: "type",
+          args: ccc.hexFrom(ConnectedTypeID.encode({
+            type_id: owner.hash(),
+            connected_key: connectedProtocolCellTypeHash,
+          })),
+        });
+      }
+      // Final type args, owner lock, metadata and supporter/status changes all
+      // affect occupied capacity. Recompute without an explicit capacity (CCC
+      // otherwise preserves a nonzero, possibly undersized SSRI value), then
+      // retain the existing floor. Do not resize pool or payout outputs.
+      retainOutputCapacityFloor(resTx.res, tippingCellOutputIndex, tippingOutput.capacity);
 
       resTx.res.addCellDeps({
         outPoint: this.connectedProtocolCell.outPoint,

@@ -3,6 +3,7 @@ import { ccc } from "@ckb-ccc/shell";
 import { deploymentManager } from "@/lib/ckb/deployment-manager";
 import { readUdtAmount } from "@/netlify/lib/streak-bonus";
 import { createLogger } from "@/netlify/lib/log";
+import { getIsolatedProtocolScope } from "@/netlify/lib/isolated-protocol-scope";
 
 type JsonResponse = {
   address: string;
@@ -101,13 +102,14 @@ export const handler: Handler = async (event) => {
   const userLockScript = addressObj.script;
 
   // Determine protocol type hash (args for points UDT)
+  const isolated = getIsolatedProtocolScope();
   const protocolTypeCodeHash =
-    process.env.NEXT_PUBLIC_PROTOCOL_TYPE_CODE_HASH?.trim();
+    isolated?.codeHash ?? process.env.NEXT_PUBLIC_PROTOCOL_TYPE_CODE_HASH?.trim();
   const protocolTypeHashType =
-    (process.env.NEXT_PUBLIC_PROTOCOL_TYPE_HASH_TYPE?.trim() ||
+    isolated?.hashType ?? (process.env.NEXT_PUBLIC_PROTOCOL_TYPE_HASH_TYPE?.trim() ||
       "type") as ccc.HashType;
   const protocolTypeArgs =
-    process.env.NEXT_PUBLIC_PROTOCOL_TYPE_ARGS?.trim() || "";
+    isolated?.args ?? (process.env.NEXT_PUBLIC_PROTOCOL_TYPE_ARGS?.trim() || "");
 
   if (!protocolTypeCodeHash || !protocolTypeArgs) {
     return {
@@ -187,11 +189,11 @@ export const handler: Handler = async (event) => {
 
   const responseTransactions: JsonResponse["transactions"] = [];
 
-  for (const match of matches) {
+  async function resolveMatch(match: typeof matches[number]) {
     try {
       const txResponse = await client.getTransaction(match.txHash);
       if (!txResponse) {
-        continue;
+        throw new Error("A matching Points transaction could not be loaded.");
       }
       const tx = txResponse.transaction;
 
@@ -202,6 +204,9 @@ export const handler: Handler = async (event) => {
       const outputs = outputCells.map((cell) => {
         const index = Number(cell.cellIndex);
         const data = tx.outputsData[index];
+        if (!Number.isSafeInteger(index) || index < 0 || !data || ccc.bytesFrom(data).length < 16) {
+          throw new Error("A matching Points output could not be decoded.");
+        }
         const amount = readUdtAmount(data);
         outputTotal += amount;
         return { index, amount: amount.toString() };
@@ -213,37 +218,56 @@ export const handler: Handler = async (event) => {
       for (const cell of inputCells) {
         const index = Number(cell.cellIndex);
         const input = tx.inputs[index];
-        if (!input) continue;
-        try {
-          const previous = await input.getCell(client);
-          if (!previous) continue;
-          const amount = readUdtAmount(previous.outputData);
-          inputTotal += amount;
-          inputs.push({ index, amount: amount.toString() });
-        } catch (error) {
-          logger.warn(
-            `Failed to load input cell for tx ${match.txHash} index ${index}:`,
-            error
-          );
+        if (!Number.isSafeInteger(index) || index < 0 || !input) {
+          throw new Error("A matching Points input is missing from its transaction.");
         }
+        // Omitting one unresolved input inflates the net amount (for example,
+        // a 100 -> 100 consolidation would falsely appear to earn 100 Points).
+        // Preserve unknown on failure instead of returning a partial history.
+        const previous = await input.getCell(client);
+        if (!previous || ccc.bytesFrom(previous.outputData).length < 16) {
+          throw new Error("A matching Points input could not be resolved or decoded.");
+        }
+        const amount = readUdtAmount(previous.outputData);
+        inputTotal += amount;
+        inputs.push({ index, amount: amount.toString() });
       }
 
       const netPoints = outputTotal - inputTotal;
       if (netPoints <= 0n) {
-        continue;
+        return null;
       }
 
-      responseTransactions.push({
+      return {
         txHash: match.txHash,
         blockNumber: match.blockNumber ? match.blockNumber.toString() : null,
         txIndex: match.txIndex ? match.txIndex.toString() : null,
         netPoints: netPoints.toString(),
         outputs,
         inputs,
-      });
+      };
     } catch (error) {
       logger.warn(`Failed to process transaction ${match.txHash}`, error);
+      throw error;
     }
+  }
+
+  // A full QA wallet page can require dozens of round trips. Bound concurrent
+  // reads, retain indexer order and never expose a partially resolved page.
+  const batchSize = isolated && network === "testnet" ? 4 : 1;
+  try {
+    for (let start = 0; start < matches.length; start += batchSize) {
+      const batch = await Promise.all(matches.slice(start, start + batchSize).map(resolveMatch));
+      for (const row of batch) if (row) responseTransactions.push(row);
+    }
+  } catch {
+    return {
+      statusCode: 500,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        error: "Points transaction history could not be fully resolved. Please retry.",
+      }),
+    };
   }
 
   const response: JsonResponse = {

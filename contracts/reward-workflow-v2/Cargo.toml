@@ -1,0 +1,38 @@
+[package]
+name = "ckboost-reward-workflow-v2"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+name = "ckboost_reward_workflow"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ckboost-reward-workflow-v2"
+path = "src/main.rs"
+required-features = ["onchain"]
+test = false
+bench = false
+
+[dependencies]
+ckboost-reviewer-access = { path = "../reviewer-access" }
+blake2b-ref = { version = "=0.3.1", default-features = false }
+ckboost-admin-registry = { path = "../admin-registry" }
+ckb-std = { version = "=0.16.4", default-features = false, features = ["allocator", "ckb-types", "dummy-atomic"], optional = true }
+ckb-testtool = { version = "=0.15.1", optional = true }
+
+[features]
+default = []
+onchain = ["dep:ckb-std"]
+vm-tests = ["dep:ckb-testtool"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+overflow-checks = true
+strip = "symbols"

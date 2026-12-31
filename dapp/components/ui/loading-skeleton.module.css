@@ -1,0 +1,9 @@
+.inline, .block { vertical-align: middle; max-width: 100%; gap: 12px; }
+.inline { display: inline-grid; width: 8ch; }
+.block { display: grid; width: 100%; padding-block: 8px; }
+.bar { display: block; height: 1em; min-height: 12px; border-radius: 4px; background: var(--ckb-background-subtle, color-mix(in srgb, currentColor 16%, transparent)); animation: pulse 1.5s ease-in-out infinite; }
+.block .bar:nth-child(3n) { width: 72%; }
+.block .bar:nth-child(4n) { width: 88%; }
+.label { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
+@keyframes pulse { 0%, 100% { opacity: .85; } 50% { opacity: .42; } }
+@media (prefers-reduced-motion: reduce) { .bar { animation: none; opacity: .65; } }

@@ -1,0 +1,16 @@
+{
+  "schema": "ckboost-reward-workflow-qaudt-acceptance/v1",
+  "purpose": "qaudt-unused-refund-2026-12-10",
+  "profileHash": "0x4faf44b759bbcd6218fdb86acb3a27b28c1d41a867c21a60d0b169745563ee06",
+  "protocolTypeHash": "0x4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "codeDataHash": "0x517a53ef3394b0b4c68374040c5993ea4891c83771960cd9d06394a6991b5359",
+  "campaignTypeId": "0x5d1df7ea1503eb78ab20495301080c0813318b7a7bcb40ff04f53dff6e014c2b",
+  "campaignTypeHash": "0x99a236741a9d34dea65b12e347b69d9d0ab75163bf3ba1d4a13afd9d84160a00",
+  "campaignType": "0x810000001000000030000000310000009004d12f500e558df19c14e08907e014dbfc50ae249500bb5c389f883a1487d2014c0000004c0000000c0000002c0000005d1df7ea1503eb78ab20495301080c0813318b7a7bcb40ff04f53dff6e014c2b4eacaf9b1a120d2bfd99f26fcedfdcfe6ef116484e9b478b0a104a872316e034",
+  "ownerLockHash": "0xf3da4d6310b03c2c62f3ce5d6b1573da3432549b7e2faa78d84e4a6e7b245192",
+  "initializationSeed": {
+    "txHash": "0xf2b9bbbf5d19096f53a91675f36d20889cbe18a948ecc139dc11de53359cfd23",
+    "index": "4"
+  },
+  "plannedDepositUnits": "10"
+}

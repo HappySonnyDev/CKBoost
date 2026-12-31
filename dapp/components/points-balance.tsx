@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import { Trophy, Coins, RefreshCw } from "lucide-react";
@@ -666,9 +667,9 @@ export function PointsBalance() {
           "bg-gradient-to-r from-purple-100 to-blue-100 dark:from-purple-900/20 dark:to-blue-900/20 border-purple-200 dark:border-purple-800",
         )}
       >
-        <div className="animate-pulse flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5">
           <Trophy className="w-3.5 h-3.5" />
-          <span className="text-xs">Loading...</span>
+          <span className="text-xs"><LoadingSkeleton label="Loading" /></span>
         </div>
       </div>
     );

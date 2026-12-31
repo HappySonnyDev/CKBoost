@@ -1,0 +1,20 @@
+.creator {
+  color: var(--ckb-text-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+.row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  height: 40px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--ckb-brand-subtle);
+  color: var(--ckb-brand-text);
+  font-weight: 700;
+}
+.identity { min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.identity strong { color: var(--ckb-text-primary); font-size: 14px; line-height: 20px; }
+.placeholder { width: min(144px, 100%); height: 16px; border-radius: 4px; background: var(--ckb-background-subtle); }

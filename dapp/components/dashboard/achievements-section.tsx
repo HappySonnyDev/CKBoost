@@ -1,5 +1,6 @@
 "use client";
 
+import {LoadingSkeleton} from "@/components/ui/loading-skeleton";
 import React, {
   useCallback,
   useEffect,
@@ -603,8 +604,7 @@ export function AchievementsSection(): React.JSX.Element {
                               </h4>
                               {metadata?.loading && (
                                 <div className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                  Loading metadata...
+                                  <LoadingSkeleton label="Loading metadata..." />
                                 </div>
                               )}
                               {metadata?.error && (

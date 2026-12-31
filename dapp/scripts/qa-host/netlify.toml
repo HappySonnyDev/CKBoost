@@ -1,0 +1,38 @@
+"$schema" = "https://open-api.netlify.com/netlify.schema.json"
+# Only the QA project has dapp/scripts/qa-host as its Git base directory.
+[build]
+  command = "node ci.mjs"
+  ignore = 'test "$BRANCH" != "codex/ckboost-revamp" || test "$CONTEXT" != "production"'
+  publish = "public"
+  functions = "functions"
+
+[build.environment]
+  NODE_VERSION = "22.19.0"
+
+[functions]
+  node_bundler = "esbuild"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+    Referrer-Policy = "no-referrer"
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Content-Security-Policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://testnet.ckbapp.dev https://testnet.ckb.dev; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"
+[[redirects]]
+  from = "/"
+  to = "/revamp"
+  status = 302
+[[redirects]]
+  from = "/identity"
+  to = "/revamp/profile/identity"
+  status = 302
+[[redirects]]
+  from = "/revamp"
+  to = "/index.html"
+  status = 200
+[[redirects]]
+  from = "/revamp/*"
+  to = "/index.html"
+  status = 200

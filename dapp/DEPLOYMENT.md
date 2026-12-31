@@ -162,6 +162,8 @@ Set your development/staging domain in BotFather so the Telegram Login widget ac
 3. Choose your bot
 4. Send your site host (no protocol), e.g. `your-site.netlify.app`
 
+Set `NEXT_PUBLIC_TELEGRAM_BOT_DOMAIN` to that hostname and `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` to the matching bot username before building. Keep the corresponding `TELEGRAM_BOT_TOKEN` server-side. Local preview skips the widget by default.
+
 ## Step 5: Deploy Smart Contracts
 
 1. Deploy the enhanced ckboost-user-type contract:
