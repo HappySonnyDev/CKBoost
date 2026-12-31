@@ -109,7 +109,7 @@ async function verifyInput(client: ccc.Client, cell: ccc.Cell) {
 
 // A locally saved hash is only a lookup hint. Recovery on another device uses
 // the indexed spend of the exact grant, never a balance or arbitrary receipt.
-const hintKey = (grant: Grant) => "ckboost:qaudt-faucet:" + grant.tx.hash();
+const hintKey = (fundingHash: ccc.Hex) => "ckboost:qaudt-faucet:" + fundingHash;
 async function claimStatus(client: ccc.Client, grant: Grant, hash: ccc.Hex): Promise<FaucetStatus | null> {
   const result = await lookup(client, hash);
   if (!result || !result.tx.inputs.some(i => i.previousOutput.eq(grant.pool.outPoint))) return null;
@@ -131,7 +131,7 @@ export async function readFaucet(client: ccc.Client): Promise<FaucetStatus> {
     return {state: "unfunded"};
   }
   if (result.confirmations < FINALITY) return {state: "funding", hash, confirmations: result.confirmations};
-  const saved = localStorage.getItem(hintKey(grant));
+  const saved = localStorage.getItem(hintKey(hash));
   if (saved && /^0x[0-9a-f]{64}$/.test(saved)) {
     const status = await claimStatus(client, grant, saved as ccc.Hex);
     if (status) return status;
@@ -219,7 +219,7 @@ export async function submitFaucet(
   onPhase: (phase: "wallet" | "submit") => void,
 ): Promise<ccc.Hex> {
   const record = reviews.get(review);
-  check(!busy && record && record.signer === signer && record.protocol === protocol && Date.now() < record.expires,
+  check(!busy && record && record.signer === signer && sameWorkflowCell(protocol, record.protocol) && Date.now() < record.expires,
     "This review expired or the wallet changed. Review the transaction again.");
   const {tx, inputs} = record;
   const client = signer.client;
@@ -234,6 +234,7 @@ export async function submitFaucet(
     guard();
     check(address.script.eq(inputs[0].cellOutput.lock), "The signing wallet changed. Review again.");
     onPhase("wallet");
+    guard();
     const signed = await signer.signOnlyTransaction(tx.clone());
     guard();
     check(signed.hash() === review.hash && signed.witnesses.length === inputs.length &&
@@ -246,7 +247,7 @@ export async function submitFaucet(
     check((await signer.getRecommendedAddressObj()).script.eq(address.script), "The signing wallet changed.");
     guard();
     if (review.action === "claim") {
-      const key = "ckboost:qaudt-faucet:" + inputs[1].outPoint.txHash;
+      const key = hintKey(inputs[1].outPoint.txHash);
       localStorage.setItem(key, review.hash);
       check(localStorage.getItem(key) === review.hash, "The claim reference could not be saved.");
     }

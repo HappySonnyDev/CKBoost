@@ -11,6 +11,7 @@
 .amount svg { color: var(--ckb-brand-text); }
 .card p, .details dt { color: var(--ckb-text-secondary); }
 .details { display: grid; gap: 12px; font-size: 14px; line-height: 20px; border-block: 1px solid var(--ckb-border-subtle); padding-block: 16px; }
+.steps { font-size: 14px; line-height: 20px; }
 .details code { font: 13px/20px "CKBoost Mono", monospace; }
 .details dd { min-width: 0; font-weight: 600; }
 .card .link { align-self: flex-start; color: var(--ckb-text-link); font-size: 14px; font-weight: 600; }

@@ -79,6 +79,8 @@ it("binds a single fixed grant and conserves both the issued QAUDT and tCKB", as
   expect(faucetRole(new ccc.Address(grant.recipient,"ckb"))).toBe("other");
   const key = ccc.hashCkb(ccc.bytesFrom("ckboost/qaudt-faucet/v1/" + grant.recipient.hash(), "utf8"));
   expect(leaderboardClaimRecipient(grant.pin,grant.pool.cellOutput.lock,key)?.eq(grant.recipient)).toBe(true);
+  // Derived independently from both committed sources and the resolved OmniLock dependencies.
+  expect(grant.tx.hash()).toBe("0x0e339bf0aed3e625c5bfb39034c33c334acca1ca63b5114c21e8df3ee3f98312");
   expect(grant.pool.cellOutput.occupiedSize + 16).toBe(269);
   const review = await prepareFaucet(signer, protocol);
   expect(review).toMatchObject({action:"fund", changeAmount:658n, changeCapacity:173n*CKB-5000n, hash:grant.tx.hash()});

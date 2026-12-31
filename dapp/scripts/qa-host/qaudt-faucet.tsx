@@ -5,7 +5,8 @@ import {usePendingTransactions} from "@/lib/providers/pending-transaction-provid
 import {claimWalletDeclined} from "@/lib/revamp/leaderboard-claim-key";
 import {RevampSiteShell} from "@/components/revamp/site-shell";
 import {FigmaIcon} from "@/components/revamp/figma-icon";
-import {SigningProgress, type SigningStage} from "@/components/revamp/signing-progress";
+import {LaunchSteps} from "@/components/revamp/publication-steps";
+import type {SigningStage} from "@/components/revamp/signing-progress";
 import {RevampAlert, RevampButton, RevampTag} from "@/components/revamp/ui";
 import {
   AMOUNT, GRANT_CKB, RECIPIENT_ADDRESS, faucetRole, prepareFaucet, readFaucet, submitFaucet,
@@ -97,6 +98,7 @@ function Connected({session}: {session: Session}) {
     claimed: owner ? "The recipient claimed these tokens." : "Claim complete. Your tokens are in your wallet.",
   };
   const waiting = status?.state === (owner ? "funding" : "claiming");
+  const progress = stage === "preparing" ? 0 : stage === "wallet" ? 1 : stage === "submitting" ? 2 : 3;
   const checkAgain = () => {
     setReading(true);
     setError("");
@@ -128,8 +130,10 @@ function Connected({session}: {session: Session}) {
       </div>}
     {(error || (status && !canAct && status.state !== "claimed")) &&
       <RevampButton variant="secondary" disabled={reading} onClick={checkAgain}>Check status</RevampButton>}
-    {(stage || waiting) && <SigningProgress title={title} stage={stage ?? "confirming"}
-      txHash={waiting ? status?.hash : undefined} error={error || undefined}/>}
+    {(stage || waiting) && <div className={styles.steps} aria-live="polite">
+      <LaunchSteps count={progress} failed={false} unverified={!!error}
+        steps={["Prepare transaction", "Sign in your wallet", "Submit to CKB", "Confirm on CKB"]}/>
+    </div>}
   </>;
 }
 

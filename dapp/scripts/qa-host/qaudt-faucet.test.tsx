@@ -21,7 +21,6 @@ jest.mock("@ckb-ccc/connector-react", () => ({ccc: {
 jest.mock("@/lib/providers/protocol-provider", () => ({useProtocol: () => ({protocolCell: {}})}));
 jest.mock("@/lib/providers/pending-transaction-provider", () => ({usePendingTransactions: () => ({register: mockRegister})}));
 jest.mock("@/components/revamp/site-shell", () => ({RevampSiteShell: ({children}: {children: React.ReactNode}) => children}));
-jest.mock("@/components/revamp/signing-progress", () => ({SigningProgress: ({stage}: {stage: string}) => <p>{stage}</p>}));
 jest.mock("./faucet-model", () => ({
   AMOUNT: 100n, GRANT_CKB: 269n, RECIPIENT_ADDRESS: "ckt1recipient",
   faucetRole: (role: string) => role, prepareFaucet: jest.fn(), readFaucet: jest.fn(), submitFaucet: jest.fn(),
@@ -74,6 +73,7 @@ test("only explicit confirmation signs once and pending status checks never sign
   jest.mocked(readFaucet).mockResolvedValue({state: "claiming", confirmations: 3, hash: "0x1111"});
   fireEvent.click(button);
   await screen.findByText(/3 of 6 confirmations/);
+  expect(screen.getByText("Confirm on CKB").closest("li")).toHaveAttribute("aria-current", "step");
   expect(mockRegister).toHaveBeenCalledTimes(1);
   jest.mocked(readFaucet).mockResolvedValue({state: "claimed", hash: "0x1111"});
   fireEvent.click(screen.getByText("Check status"));
