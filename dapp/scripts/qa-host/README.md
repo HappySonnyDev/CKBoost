@@ -106,21 +106,30 @@ it. Reload older clients before testing. The historical pins in
 `qa-approval-compat.ts` are only for verifying previous receipts and the two
 known rejected attempts. Keep unknown or pending receipts for confirmation.
 
-## One-time QAUDT faucet
+## QAUDT Testnet faucet
 
-Open [QAUDT faucet](https://ckboost-revamp-qa.netlify.app/revamp/qaudt-faucet)
-on the independent QA site. This route exists only in the QA host. The owner
-reviews a single grant of 100 QAUDT with 269 tCKB of capacity and signs in
-Account 1. After six confirmations the invited wallet can review the claim
-and sign with its original JoyID Testnet passkey. The recipient supplies a
-plain tCKB input for the fee and receives the full grant capacity with the
-tokens. Both transactions charge 0.00005 tCKB each.
+The [faucet page](https://ckboost-revamp-qa.netlify.app/revamp/qaudt-faucet)
+uses a [dedicated contract](../../../contracts/qa-udt-faucet-lock/README.md).
+It distributes existing QAUDT to the wallet that signs each claim. No
+administrator role or campaign is required to claim. No server key or
+address cooldown is involved.
 
-The grant uses the recipient-bound claim lock with a separate faucet ID.
-No leaderboard record, mint, server signer or production permission is
-involved. The funding transaction uses two fixed QAUDT outpoints so its ID
-is deterministic. Spending either input elsewhere before funding invalidates
-this allocation. Never substitute inputs on retry. Check the original
-transaction on Testnet and review any new allocation separately.
+Connect Account 1 when the faucet is empty. Review a deposit of 800 existing
+QAUDT with 155 tCKB of storage and a 0.00005 tCKB fee. All change goes back
+to the funding wallet. The contract releases 25 QAUDT per transaction and
+returns the 155 tCKB to Account 1 with the last claim. The contract has no
+early withdrawal path. Anyone may claim repeatedly until all 32 grants
+have been paid.
 
-Run `pnpm exec jest --runInBand scripts/qa-host/faucet-model.test.ts scripts/qa-host/qaudt-faucet.test.tsx` from dapp.
+The receiving wallet provides the capacity for its QAUDT output and pays
+the 0.00005 tCKB network fee. EVM OmniLock and JoyID main-key users should
+allow 207.00005 tCKB for a 144 tCKB token cell, fee and change. Review the
+breakdown before signing. Check the original transaction if broadcasting
+is interrupted. After a competing claim, refresh and review the new balance.
+The page waits for six confirmations before spending a new faucet cell.
+
+Use the reviewed deposit flow only. Keep the executable cell and the faucet
+cell separate. A different lock, asset, data size or capacity may make funds
+unspendable. Never use a production wallet.
+
+Run `pnpm exec jest --runInBand scripts/qa-host/faucet-model.test.ts scripts/qa-host/faucet-claim.test.ts scripts/qa-host/qaudt-faucet.test.tsx` from dapp.
