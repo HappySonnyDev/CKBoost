@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from "react";
+import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref} from "react";
 import {usePendingTransactions, type PendingTransactionRecord} from "@/lib/providers/pending-transaction-provider";
 import {useSigningRows, type LiveProgress} from "./signing-tray";
 import {ThemeIcon} from "./theme-icon";
@@ -106,8 +106,9 @@ function Stages({row}: {row:Row}) {
 }
 
 type Ledger = ReturnType<typeof usePendingTransactions>;
-function Activity({row, expanded, toggle, ledger, now}: {
+function Activity({row, expanded, toggle, ledger, now, reviewRef}: {
   row:Row; expanded:boolean; toggle:()=>void; ledger:Ledger; now:number;
+  reviewRef?:Ref<HTMLDivElement>;
 }) {
   const {tx,live}=row;
   const hash=hashOf(live?.txHash ?? tx?.txHash);
@@ -140,7 +141,7 @@ function Activity({row, expanded, toggle, ledger, now}: {
         <ThemeIcon name={expanded?"transaction-collapse":"transaction-expand"} size={16}/>
       </button>
     </div>
-    <div id={contentId} className={styles.details} hidden={!expanded}>
+    <div ref={reviewRef} id={contentId} className={styles.details} hidden={!expanded}>
       {!done && !(error && live && complete(live)) && <Stages row={row}/>}
       {live?.error && <p role="alert">{live.error}</p>}
       {live?.children}
@@ -175,6 +176,7 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
   const trigger=useRef<HTMLButtonElement>(null);
   const root=useRef<HTMLDivElement>(null);
   const list=useRef<HTMLDivElement>(null);
+  const reviewDetails=useRef<HTMLDivElement>(null);
   const id=useId();
   const previous=useRef(new Map<string,LiveProgress>());
   const registered=useRef(new Set<string>());
@@ -185,6 +187,31 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
   const rows=useMemo(()=>monitorRows(ledger.pendingTransactions,live,scope).slice(0,RECENT_LIMIT),[ledger.pendingTransactions,live,scope]);
   const active=rows.filter(row=>!failed(row) && !finished(row));
   const shown=onlyActive?active:rows;
+  const reviewKey=shown.find(row=>row.key===expanded && row.live?.paused && row.live.children)?.key;
+  useLayoutEffect(()=>{
+    const activity=list.current;
+    const panel=activity?.parentElement;
+    if (!open || !activity || !panel) return;
+    // Keep the history compact, but make room for a pending review (including
+    // its summary and actions). The sticky header can sit below a wrapped banner.
+    const review=reviewDetails.current?.parentElement;
+    const fitPanel=()=>panel.style.setProperty("--panel-top", Math.ceil(panel.getBoundingClientRect().top)+"px");
+    const fitReview=()=>{
+      if (review) activity.style.setProperty("--review-height", Math.ceil(review.getBoundingClientRect().height)+"px");
+    };
+    const fit=()=>{fitReview();fitPanel();};
+    fit();
+    const observer=review && typeof ResizeObserver!=="undefined" ? new ResizeObserver(fitReview) : null;
+    if (review) observer?.observe(review);
+    window.addEventListener("resize",fit);
+    window.addEventListener("scroll",fitPanel,{passive:true});
+    return ()=>{
+      observer?.disconnect();
+      window.removeEventListener("resize",fit);
+      window.removeEventListener("scroll",fitPanel);
+      activity.style.removeProperty("--review-height");
+    };
+  },[open,reviewKey]);
   const uploadFailure=live.find(r=>r.scope===scope && r.onRetry && r.error && !r.txHash && r.count===0);
   useEffect(()=>{
     if (!uploadFailure) {setToast(false);return;}
@@ -282,6 +309,7 @@ function Monitor({scope,ledger,live}:{scope:string;ledger:Ledger;live:LiveProgre
           <p>Your CKBoost transactions will appear here.</p>
         </div>}
         {shown.map(row=><Activity key={row.key} row={row} expanded={expanded===row.key}
+          reviewRef={row.key===reviewKey?reviewDetails:undefined}
           toggle={()=>setExpanded(expanded===row.key?null:row.key)} ledger={ledger} now={now}/>)}
       </div>
       <div className={styles.footer}>{ledger.storageUnavailable

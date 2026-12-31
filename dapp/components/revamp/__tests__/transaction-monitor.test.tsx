@@ -89,6 +89,26 @@ it("keeps the avatar review expanded after the editor releases focus",async()=>{
   expect(register).not.toHaveBeenCalled();
 });
 
+it("fits an expanded profile review and restores the compact list on collapse",()=>{
+  const {show}=openAvatarEditor();
+  show("preparing");
+  const row=within(dialog()).getByRole("region",{name:"Public profile progress"});
+  const list=row.parentElement!;
+  const rect=row.getBoundingClientRect();
+  const bounds=jest.spyOn(row,"getBoundingClientRect").mockReturnValue({...rect,height:503.5});
+  expect(list.style.getPropertyValue("--review-height")).toBe("");
+  show("wallet");
+  expect(list.style.getPropertyValue("--review-height")).toBe("504px");
+  bounds.mockReturnValue({...rect,height:548});
+  fireEvent(window,new Event("resize"));
+  expect(list.style.getPropertyValue("--review-height")).toBe("548px");
+  fireEvent.click(within(row).getByRole("button",{name:"Collapse details"}));
+  expect(list.style.getPropertyValue("--review-height")).toBe("");
+  fireEvent.click(within(row).getByRole("button",{name:"Expand details"}));
+  expect(list.style.getPropertyValue("--review-height")).toBe("548px");
+  bounds.mockRestore();
+});
+
 it.each(["directly","after returning from progress"])("restores the original opener when closing the avatar editor %s",async path=>{
   const {opener,show}=openAvatarEditor();
   if (path==="after returning from progress") {

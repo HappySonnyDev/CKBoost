@@ -27,7 +27,7 @@
 .panel {
   position: absolute; top: calc(100% + 16px); right: 0;
   display: flex; flex-direction: column; width: min(400px, calc(100vw - 24px));
-  max-height: calc(100dvh - 106px); padding: 0 16px; border-radius: 16px;
+  max-height: calc(100dvh - var(--panel-top, 94px) - 12px); padding: 0 16px; border-radius: 16px;
   border: 1px solid var(--ckb-border-subtle); background: var(--ckb-background-raised);
   box-shadow: 0 4px 8px #0000001a; overflow-wrap: anywhere;
 }
@@ -35,7 +35,7 @@
 .filter { display: flex; gap: 8px; border-bottom: 1px solid var(--ckb-border-subtle); }
 .anchor .filter button { gap: 4px; color: var(--ckb-text-secondary); border-bottom: 2px solid transparent; padding: 8px 16px; min-height: 40px; }
 .anchor .filter button[aria-pressed=true] { border-color: var(--ckb-brand-text); color: var(--ckb-brand-text); }
-.activity { max-height: 360px; overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+.activity { max-height: max(360px, var(--review-height, 0px)); overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 0; min-height: 168px; text-align: center; }
 .empty > span { color: var(--ckb-brand-text); margin-bottom: 12px; }
 .empty strong { font-size: 16px; font-weight: 500; line-height: 24px; }
@@ -104,7 +104,7 @@
   .summary { gap: 4px; }
 }
 @media(max-height:460px) {
-  .panel {max-height: calc(100dvh - 80px); overflow: auto;}
+  .panel {overflow: auto;}
   .panel h2 {padding-block: 4px;}
   .footer {padding: 4px 0;}
 }
